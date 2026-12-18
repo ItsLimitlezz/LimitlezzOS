@@ -57,6 +57,11 @@ jobs:
       - name: Build native simulator
         run: pio run -e native
 
+      - name: Run MeshCore codec tests
+        run: |
+          gcc -std=c11 -Wall -Wextra -I src -I src/services tests/mcproto_test.c src/services/mcproto.c src/services/mc_x25519.c src/services/mc_fe.c -o mcproto_test
+          ./mcproto_test
+
       - name: Run native protocol selftest
         run: .pio/build/native/program --selftest
 
