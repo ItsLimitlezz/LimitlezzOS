@@ -1,7 +1,7 @@
 # LimitlezzOS
 
 A mesh-native handheld OS for the **LilyGO T-Deck** (ESP32-S3, SX1262 LoRa,
-320×240 TFT, BlackBerry QWERTY, trackball) that unifies **Meshtastic** and
+320x240 TFT, BlackBerry QWERTY, trackball) that unifies **Meshtastic** and
 **MeshCore** into a single network-tagged inbox, driven entirely by the
 trackball.
 
@@ -9,26 +9,44 @@ It is a working **Beta 0.6**: real LVGL 8.3 firmware (display via LovyanGFX),
 a desktop SDL2 simulator sharing the exact same UI code, and a live dual-stack
 **Meshtastic + MeshCore** radio stack on the one SX1262 (time-shared by a
 split-airtime scheduler), plus a USB/BLE companion bridge — flashed and tested
-on real T-Deck hardware. The UI
-follows the design handoff (`docs/design/`) exactly as the master spec
-prescribes: flat solid fills, 1px hairlines, a 2px near-white focus ring, baked
-font tables, no images, no gradients, no alpha layering — now moving toward an
-iPhone-style dark look (status bar, battery glyph, grouped settings cards).
+on real T-Deck hardware. The UI follows the design handoff (`docs/design/`)
+exactly as the master spec prescribes: flat solid fills, 1px hairlines, a 2px
+near-white focus ring, baked font tables, no images, no gradients, no alpha
+layering — now moving toward an iPhone-style dark look (status bar, battery
+glyph, grouped settings cards).
 
-> 🚀 **Public Beta release (Beta 0.6).** It runs on real
-> hardware and the core **Meshtastic** experience is genuinely usable — encrypted
-> DMs both ways, channel messaging, a USB companion bridge, lock-screen
-> notifications — but some features are still unfinished (see below). The
-> near-term goal is to make this a great Meshtastic OS, on par with the official
-> device UI (MUI), before fully building out **MeshCore**. Status reflects
-> hands-on hardware testing as of **2026-06-13**.
+> **Public Beta release (Beta 0.6).** It runs on real hardware and the core
+> **Meshtastic** experience is genuinely usable — encrypted DMs both ways,
+> channel messaging, a USB companion bridge, lock-screen notifications — but
+> some features are still unfinished (see below). The near-term goal is to make
+> this a great Meshtastic OS, on par with the official device UI (MUI), before
+> fully building out **MeshCore**. Status reflects hands-on hardware testing as
+> of **2026-06-13**.
+
+## Features at a glance
+
+| Area | Details |
+|------|---------|
+| **Display** | 320x240 ST7789 TFT, double PSRAM framebuffers, tear-free full-frame push, 5-100% LEDC PWM backlight |
+| **Input** | Trackball focus engine (row-major grid), GT911 capacitive touch (3-tap calibration), ESP32-C3 QWERTY keyboard |
+| **Meshtastic** | LongFast channel send/receive, PKI DMs (X25519 + AES-256-CCM), node discovery (250 max), message history, delivery status (sending/delivered/failed + long-press resend) |
+| **MeshCore** | Public-channel chat, encrypted DMs, self-advert Ed25519 signing, time-division multiplexed on the same SX1262 radio |
+| **Companion bridges** | Meshtastic over USB serial (official app), BLE GATT service (advertising + ToRadio/FromRadio), MeshCore MC0 over USB (v0) |
+| **Time** | NTP sync over Wi-Fi, named timezone picker (EST, PST...), automatic US/EU DST, 12-hour (AM/PM) or 24-hour format, manual clock editor |
+| **Wi-Fi** | Scan, connect (masked password), auto-connect, forget, credentials stored in ESP32 NVS on T-Deck |
+| **Power** | Live battery %, charging state, sleep-after timeout (15s/30s/1m/5m/Never), CPU down-clock power save |
+| **Storage** | SD card (`/sd/limitlezz`): messages, threads, nodes, settings, identity, app data. FAT `appfs` partition (`/appfs`) for local apps |
+| **UI** | iPhone-style dark theme, lock screen with notifications (+N more), paged Home launcher, virtualized node/message lists, chat mute (long-press crescent moon) |
+| **App platform (SDK 0.1)** | Local app manifests (`manifest.json`), bounded foreground shell, scoped `data/` storage (64 KB quota), read-only `{time}`/`{battery}` tokens, permission-gated, 704-byte runtime metadata budget |
+| **Serial console** | USB-CDC command shell (`help`, `time`, `net`, `rf`, `dm`, `companion`, `touch`, `sys`, `power`, `security`, `ota`, ...) |
 
 ## Beta status
 
-### ✅ Working (hardware-tested)
+### Working (hardware-tested)
+
 - **Display, screens & navigation** — renders cleanly, tear-free, screen-to-screen nav.
 - **Trackball + QWERTY keyboard** — focus, scroll, typing, back gesture.
-- **Touchscreen** — tap items/tabs/buttons/toggles; **3-tap on-screen calibration** (Settings → Calibrate touch) that any T-Deck can run, persisted across reboot.
+- **Touchscreen** — tap items/tabs/buttons/toggles; **3-tap on-screen calibration** (Settings > Calibrate touch) that any T-Deck can run, persisted across reboot.
 - **Clock** — status-bar time, NTP sync over Wi-Fi, named timezone picker, automatic DST (US/EU), **12-hour (AM/PM) or 24-hour** format.
 - **Meshtastic channel messaging (LongFast)** — send **and** receive on the public channel.
 - **Meshtastic direct messages (PKI)** — encrypted DMs both ways with real nodes
@@ -43,12 +61,12 @@ iPhone-style dark look (status bar, battery glyph, grouped settings cards).
 - **User settings** — network toggles, brightness, sleep timeout, keyboard
   light, TX power, time zone, clock format, GPS toggle, and power saving persist.
 - **Battery & charging** — live percentage + charge state; System page telemetry.
-- **Keyboard backlight** — Auto / On / Off (I²C).
+- **Keyboard backlight** — Auto / On / Off (I2C).
 - **Sleep & power saving** — idle dim/sleep, CPU down-clock.
 - **MeshCore self-advert (TX)** — signed Ed25519 advert broadcasts (flood + zero-hop); persistent identity; Advertise buttons only shown when MeshCore is on.
-- **Split airtime (TDM)** — both networks on → SX1262 alternates MC↔MT every 500 ms; one on → 100%.
+- **Split airtime (TDM)** — both networks on > SX1262 alternates MC<=>MT every 500 ms; one on > 100%.
 - **Companion bridge (Meshtastic over USB)** — pair the official Meshtastic app over
-  USB serial (Nodes tab → Companion mode): full handshake, live node DB, and
+  USB serial (Nodes tab > Companion mode): full handshake, live node DB, and
   send/receive through the T-Deck's own radio. Hardware-verified.
 - **Lock-screen notifications** — a centered new-message card; tap it to open the chat
   (clears once you view it); **"+N more"** when several conversations are unread.
@@ -60,25 +78,27 @@ iPhone-style dark look (status bar, battery glyph, grouped settings cards).
   battery glyph on the right), grouped Settings cards with hairline dividers, and
   enabled-network icons on the lock screen.
 - **Unread, at a glance** — unread chats are highlighted in the list, the Messages icon
-  carries a red counter badge (1–9, then "9+"), and you can **long-press any chat to
+  carries a red counter badge (1-9, then "9+"), and you can **long-press any chat to
   silence it** (crescent moon; no notification, no badge).
 - **sym + L = lock** — a keyboard shortcut to drop straight to the lock screen from
   anywhere (still types a `"` inside a message, password, or the terminal).
 - **Developer Mode gate** — Terminal is hidden from Home by default and only
   appears after enabling Developer Mode in Settings.
-- **Serial console** — USB-CDC command shell for control + diagnostics (`help`, `time`, `tz`, `net`, `rf`, `mc`, `companion`, `touch`, …).
+- **Serial console** — USB-CDC command shell for control + diagnostics (`help`, `time`, `tz`, `net`, `rf`, `mc`, `companion`, `touch`, ...).
 
-### ✅ Working — MeshCore (Beta 0.6)
+### MeshCore (Beta 0.6)
+
 - **MeshCore Public chat** — send/receive on the default Public channel,
   hardware-verified against a live mesh, in the same unified inbox as Meshtastic.
 - **MeshCore encrypted DMs** — per-pair X25519 ECDH + AES, ACK/delivery state,
   hardware-verified against a real MeshCore peer.
 - **Split airtime** — the one SX1262 is time-shared between Meshtastic and MeshCore
   by a scheduler that never cuts an in-flight RX/TX. Hardware-verified: both networks
-  on → SPLIT mode, dwell per preset, ~6 switches/s, both receiving. Presets ship in
+  on > SPLIT mode, dwell per preset, ~6 switches/s, both receiving. Presets ship in
   Settings + the `airtime` serial command (MT 60/40, Balanced 50/50, MC 40/60).
 
-### 🧪 In testing
+### In testing
+
 - **Meshtastic BLE companion** — the firmware exposes the official Meshtastic
   BLE GATT service (`ToRadio`, `FromRadio`, `FromNum`) through NimBLE, advertises,
   and the official app discovers + connects. **Open bug:** the session drops on
@@ -96,44 +116,50 @@ iPhone-style dark look (status bar, battery glyph, grouped settings cards).
   disconnect, and coexistence soak. (Wi-Fi and BLE are mutually exclusive on
   this RAM-tight ESP32-S3; enabling one frees the other.)
 
-### 🛠️ Roadmap — versioned plan
-- ✅ **0.3** — DM profile shortcuts; **Meshtastic DMs (PKI, both ways)**; **delivery
+## Roadmap
+
+### Completed
+
+- **0.3** — DM profile shortcuts; **Meshtastic DMs (PKI, both ways)**; **delivery
   status** (green sending / blue delivered / red failed + long-press to resend).
-- ✅ **0.4** — **USB companion** for Meshtastic: enable in the Meshtastic app (Nodes
-  tab → Companion mode), then connect the official app over USB serial.
-- ✅ **0.41** — **lock-screen notifications** (centered card + "+N more"),
+- **0.4** — **USB companion** for Meshtastic: enable in the Meshtastic app (Nodes
+  tab > Companion mode), then connect the official app over USB serial.
+- **0.41** — **lock-screen notifications** (centered card + "+N more"),
   **tap-to-wake/unlock**, **virtualized node list** (fixes the big-mesh crash), the
   **iPhone-style dark UI** pass, and the USB companion **confirmed working on hardware**.
-- ✅ **0.42** — highlight chats with unread messages (dark-mint row + brighter name).
-- ✅ **0.43** — unread **counter badge** on the Messages icon (1–9, then "9+"); muted excluded.
-- ✅ **0.44** — **silence** chats (long-press to mute: crescent moon, no
+- **0.42** — highlight chats with unread messages (dark-mint row + brighter name).
+- **0.43** — unread **counter badge** on the Messages icon (1-9, then "9+"); muted excluded.
+- **0.44** — **silence** chats (long-press to mute: crescent moon, no
   notification/badge) and the **sym + L** keyboard shortcut to lock the screen from anywhere.
-- ✅ **Phase 0 hardening** — persistent user settings and a **Developer Mode**
+- **Phase 0 hardening** — persistent user settings and a **Developer Mode**
   launcher gate for Terminal.
-- **0.45** — responsiveness pass in progress: conversation typing/backspace now
-  updates the compose pill in place, Contacts uses virtualized rows, and Settings
-  brightness adjusts without a full screen rebuild; chat rebuilds preserve scroll
-  unless pinned to the newest message. Hardware regression is still open.
-- ✅ **0.5** — **BLE companion** for Meshtastic: firmware GATT transport in
+- **0.5** — **BLE companion** for Meshtastic: firmware GATT transport in
   place, official Android app connection and LongFast send/receive validated on
   COM8; reconnect/disconnect soak remains to repeat.
-- 🚀 **0.6 — this release** — **MeshCore is live**: public-channel chat **and**
+- **0.6 — this release** — **MeshCore is live**: public-channel chat **and**
   encrypted DMs (X25519 + AES), in the same unified inbox as Meshtastic and
   time-shared on the one SX1262 by a **split-airtime scheduler** that never cuts
   an in-flight RX/TX. **BLE companion** merged and running on hardware
   (advertising + GATT mailbox; Android app connection, nodes, and LongFast
   send/receive validated; reconnect/disconnect soak next). A full
   **desktop simulator** (virtual mesh + 50+ self-test assertions) to cut hardware
-  testing. **Wi-Fi and BLE are mutually exclusive** on this RAM-tight ESP32-S3 —
+  testing. **Wi-Fi and BLE are mutually exclusive** on this RAM-tight ESP32-S3 -
   enabling one frees the other.
 
-### 🔭 Later
+### In progress
+
+- **0.45** — responsiveness pass in progress: conversation typing/backspace now
+  updates the compose pill in place, Contacts uses virtualized rows, and Settings
+  brightness adjusts without a full screen rebuild; chat rebuilds preserve scroll
+  unless pinned to the newest message. Hardware regression is still open.
+
+### Later
+
 - **MeshCore companion bridge** — V0 protocol foundation is drafted, and an
   initial `companion mc ...` USB serial-console smoke surface can report
   snapshots and exercise send boundaries; the formal USB/BLE bridge remains
   planned, and it is not official MeshCore app compatible unless the real
   MeshCore app protocol is confirmed.
-- **Roll the iPhone look everywhere** — grouped cards / dividers across Messages, Nodes, Contacts.
 - **Local app platform** - scan local app manifests from `/sd/limitlezz/apps`,
   `/sd/apps`, `/appfs/apps`, and simulator data dirs, then show accepted apps
   across paged Home launcher screens and App Store detail shells. Home can open
@@ -151,16 +177,10 @@ iPhone-style dark look (status bar, battery glyph, grouped settings cards).
   package diagnostics visible in Developer Mode. Apps that request `storage`
   get a scoped package `data/` directory prepared with a 64 KB launch-time quota
   guard, and the App Store detail screen can clear only that app's scoped data.
-  Script execution, richer API injection, downloads, and updates are still TODO.
-  tokens in foreground text. SDK `api_version` and permission metadata are
-  parsed fail-closed, with rejected package diagnostics visible in Developer
-  Mode. Apps that request `storage` get a scoped package `data/` directory
-  prepared with a 64 KB launch-time quota guard, and the App Store detail screen
-  can clear only that app's scoped data. The future network catalog now has a
-  bounded `index.json` schema validator and serial `app catalog status|test`
-  diagnostics. Script execution, richer API injection, catalog fetch, downloads,
-  and updates are still TODO.
-- **App flash (`appfs`)** - T-Deck builds mount the FAT `appfs` partition at
+  The future network catalog now has a bounded `index.json` schema validator and
+  serial `app catalog status|test` diagnostics. Script execution, richer API
+  injection, downloads, and updates are still TODO.
+- **App flash (appfs)** - T-Deck builds mount the FAT `appfs` partition at
   `/appfs` without formatting, expose it beside SD/local storage in Files, and
   scan `/appfs/apps` even when the SD card is absent.
 - **OTA manifest diagnostics** - validate cached `limitlezz.ota_manifest.v1`
@@ -202,29 +222,7 @@ iPhone-style dark look (status bar, battery glyph, grouped settings cards).
 
 ![screens](docs/screens.png)
 
-## Layout
-
-```
-platformio.ini         two envs: tdeck (ESP32-S3 firmware) + native (SDL2 sim)
-partitions.csv         OTA_0 / OTA_1 / otadata / config / appfs  (locked early, spec §11)
-include/lv_conf.h      LVGL 8.3.11, aggressively stripped (spec §4.4)
-src/ui/theme*.h        design tokens (colors computed from the design's oklch values)
-src/ui/ui.{h,c}        state machine, nav stack, trackball focus engine, shared widgets
-src/ui/screens/        the 13 screens (read live data from the mesh service)
-src/ui/fonts/          Material Symbols Rounded subsets baked to LVGL C arrays
-src/services/mesh.{h,c}  mesh service: node table, thread index, send/receive API
-src/services/store.c   persistent store (messages, threads, nodes, settings)
-src/services/mtproto.* Meshtastic wire codec: header, AES-CTR, channel hash, protobuf
-src/services/aes_min.h portable AES-128/256-CTR for the simulator
-src/services/mesh_seed.c demo mesh (matches the design's sample data)
-src/backend_sx1262.cpp real Meshtastic radio over SX1262 (RadioLib) — T-Deck
-sim/backend_sim.c      simulated radio (auto-reply) for the desktop sim
-src/main_tdeck.cpp     hardware bring-up: ST7789, GT911 touch, keyboard, trackball, SD
-sim/main_sim.c         SDL2 simulator + headless screenshots + --selftest
-docs/design/           the original design handoff bundle (source of truth)
-```
-
-## Architecture: UI ↔ service ↔ radio
+## Architecture
 
 The UI never touches the radio. It reads nodes/threads/messages from the
 **mesh service** (`src/services/`), which owns the node table and the
@@ -245,11 +243,50 @@ All RF/protocol constants are sourced to the Meshtastic firmware (master) and
 cited in `mtproto.c`. `program --selftest` round-trips the codec
 (header + AES-CTR + protobuf) and asserts the LongFast channel hash.
 
+### Layout
+
+```
+platformio.ini         two envs: tdeck (ESP32-S3 firmware) + native (SDL2 sim)
+partitions.csv         OTA_0 / OTA_1 / otadata / config / appfs  (locked early, spec 11)
+include/lv_conf.h      LVGL 8.3.11, aggressively stripped (spec 4.4)
+src/ui/theme_colors.h  design tokens (oklch-derived colors: focus, accent, tiles, SNR)
+src/ui/theme.h         layout metrics, fonts (Montserrat), icon glyphs
+src/ui/ui.{h,c}        state machine, nav stack, trackball focus engine, shared widgets
+src/ui/screens/        the 13+ screens (read live data from the mesh service)
+src/ui/vlist.c         virtualized list — renders only on-screen rows + 2 buffer
+src/ui/data.{h,c}      mock data model (sample threads, nodes, channels for sim)
+src/services/mesh.{h,c}  mesh service: node table, thread index, send/receive API
+src/services/store.c   persistent store (messages, threads, nodes, settings, apps, catalog)
+src/services/mtproto.c Meshtastic wire codec: header, AES-CTR, channel hash, protobuf
+src/services/aes_min.h portable AES-128/256-CTR for the simulator
+src/services/mesh_seed.c demo mesh (matches the design's sample data)
+src/services/wifi.{h,c} Wi-Fi scan/connect/status service
+src/services/mcproto.c MeshCore v0 companion line protocol
+src/services/mc_x25519.c MeshCore X25519 helpers
+src/services/feedback.c feedback / notification service
+src/services/power_policy.c battery state assessment (low/critical thresholds)
+src/services/emergency_guard.c emergency trigger state machine (hold > arm > confirm)
+src/services/app_permissions.c permission name/lookup for SDK apps
+src/services/ota_boot.c OTA boot-decision state machine (clean/pending/rollback)
+src/backend_sx1262.cpp real Meshtastic radio over SX1262 (RadioLib) + MeshCore TDM
+sim/                   desktop simulator (SDL2, sim_fs.c, sim backend)
+src/main_tdeck.cpp     hardware bring-up: ST7789, GT911 touch, keyboard, trackball, SD
+src/serial_cli.cpp     USB-CDC command shell
+src/mtpki.{h,c}        Meshtastic PKI crypto (X25519 + SHA256 + AES-256-CCM)
+src/ota_boot.c         OTA boot-decision state machine
+src/mt_companion.cpp   Meshtastic companion bridge (USB)
+src/mc_companion.cpp   MeshCore companion bridge (USB, MC0 line protocol)
+examples/local-apps/   SDK 0.1 local app samples (Calculator, Field Notes, LoRa Chess, ...)
+lzdata_appinstall/     install-pipeline test packages
+docs/                  design handoff, user guide, developer guide, release docs
+scripts/               smoke tests, budget checker, artifact fetcher, CI tooling
+```
+
 ### First-boot onboarding
 
 On a device with no saved identity, the OS opens a three-step onboarding
-(spec §5): your **long name** ("What should people call you?"), a **short
-4-character tag** (auto-derived from the long name, editable — this is the
+(spec 5): your **long name** ("What should people call you?"), a **short
+4-character tag** (auto-derived from the long name, editable - this is the
 Meshtastic short name), then the **networks** chooser (both on by default,
 Continue focused so one click proceeds). The identity persists to the store
 and is what the radio broadcasts as the node's Meshtastic `User`. Subsequent
@@ -257,12 +294,12 @@ boots skip straight to the lock screen.
 
 ### Messages, contacts, and roles
 
-Contacts are people you **purposely add** — not every node ever heard. A node's
+Contacts are people you **purposely add** - not every node ever heard. A node's
 **role** decides whether it can be messaged: only `Client` (Meshtastic) and
 `Chat` (MeshCore) get a Message button; `Router`, `Repeater`, `Sensor`, and
 `Room` are observable but show **Add contact / Trace** instead. The unified
 inbox lists conversations newest-first; history is kept when a network is
-disabled (spec §6.5) and persists across reboots via the SD-backed store.
+disabled (spec 6.5) and persists across reboots via the SD-backed store.
 
 ## Build & run
 
@@ -280,9 +317,7 @@ pio run -e native
 .pio/build/native/program --selftest           # verify the Meshtastic codec
 ```
 
-Keys: arrows = trackball roll · Page Up = trackball press · Enter = select/send ·
-Esc/Backspace = back · 1/2/3 = Messages network filter · mouse = touchscreen ·
-typing goes into the conversation composer.
+Keys: arrows = trackball roll Page Up = trackball press Enter = select/send Esc/Backspace = back 1/2/3 = Messages network filter mouse = touchscreen typing goes into the conversation composer.
 
 **T-Deck firmware**:
 
@@ -301,7 +336,7 @@ For the standard read-only smoke commands, `tdeck_smoke.py` now automatically
 tries one no-reset serial reattach if the first post-flash console attach times
 out; custom command lists do not retry unless `--reattach-retries` is provided.
 
-**GitHub Actions artifact → local T-Deck** (fast remote build, local hardware proof):
+**GitHub Actions artifact to local T-Deck** (fast remote build, local hardware proof):
 
 ```sh
 git push fork HEAD
@@ -340,10 +375,6 @@ python scripts/tdm_airtime_smoke.py --port /dev/ttyACM0
 It drives `net`, `airtime`, and `rf`, asserts the 60/40, 50/50, and 40/60 dwell
 splits, checks that the TDM switch counter advances, and fails clearly if the
 flashed firmware still has MeshCore gated.
-downloads the matching successful `Firmware CI` artifact with `gh`. It refuses
-to use an older run unless `--allow-latest-success` is passed, and verifies the
-downloaded `FLASH_MANIFEST.txt` before printing the local flash command: artifact
-SHA, Actions run id, and T-Deck budget status must match.
 
 CI runs the native simulator build, native codec selftest, deterministic simulator
 scenario, screenshot generation, T-Deck firmware build, and T-Deck size report
@@ -353,16 +384,9 @@ enforces the current T-Deck budget gate (2,200,000 bytes for `firmware.bin`,
 307,200 bytes static RAM), writes the result into `FLASH_MANIFEST.txt`, then
 uploads the firmware artifacts from `.pio/build/tdeck` plus the generated
 simulator screenshots.
-scenario, screenshot generation, the default T-Deck firmware build, the opt-in
-MeshCore-enabled TDM validation build, and size reports for both firmware
-artifacts in `.github/workflows/firmware.yml`. It also enforces the current
-T-Deck budget gate (2,200,000 bytes for `firmware.bin`, 307,200 bytes static
-RAM), writes each result into its own `FLASH_MANIFEST.txt`, then uploads the
-`tdeck-firmware-<sha>` and `tdeck-meshcore-firmware-<sha>` bundles plus the
-generated simulator screenshots.
 
 Current footprint: ~1.48 MB flash (28.2% of the 5 MB OTA slot), 271 KB static RAM
-(82.7%) — the rest of RAM is PSRAM-backed double framebuffers. Message history,
+(82.7%) - the rest of RAM is PSRAM-backed double framebuffers. Message history,
 identity, user settings, and the node database live on the SD card
 (`/sd/limitlezz`). On T-Deck hardware, saved Wi-Fi credentials are stored in
 ESP32 NVS instead of plaintext SD files; the desktop simulator keeps its local
@@ -372,21 +396,21 @@ for local apps and read-only inspection when present.
 
 ## What's implemented (UI portion of spec Stage 1/2)
 
-- **Trackball-first focus engine** — exactly one focused element; row-major
-  grid nav (`up=i-cols, down=i+cols`, clamped, no row wrap); focusless
+- **Trackball-first focus engine** - exactly one focused element; row-major
+  grid nav (`up=i-cols, down=i+cols, clamped, no row wrap`); focusless
   screens scroll; focused row auto-scrolls into view. Left/right also
   switches tabs on tabbed screens so everything is reachable by trackball.
-- **Lock** — clock, network presence, unlock via ball click.
-- **Home** — paged iOS-style 4×2 grid, solid color tiles, near-white ring,
+- **Lock** - clock, network presence, unlock via ball click.
+- **Home** - paged iOS-style 4x2 grid, solid color tiles, near-white ring,
   unread badge, Developer Mode app gating, and local app manifest tiles.
-- **Messages** — unified inbox; Direct/Channels tabs; All/Meshtastic/MeshCore
+- **Messages** - unified inbox; Direct/Channels tabs; All/Meshtastic/MeshCore
   filter chips (keys 1/2/3); per-thread network dot + unread badge; threads
   of a disabled network are dimmed, not removed, with a "history kept" note.
-- **Conversation** — network-bound thread: tag in the nav bar, encrypted
+- **Conversation** - network-bound thread: tag in the nav bar, encrypted
   caption, bubbles, and a send button that names the outgoing network so
   reply routing is never ambiguous. QWERTY types into the composer; Enter
   appends the bubble and pins the thread to the bottom.
-- **Meshtastic / MeshCore managers** — per-network identity cards,
+- **Meshtastic / MeshCore managers** - per-network identity cards,
   Nodes/Channels and Contacts/Rooms tabs, SNR color coding, role badges,
   online dots.
 - **Files** - read-only browser for mounted storage roots. When SD/local store
@@ -400,43 +424,33 @@ for local apps and read-only inspection when present.
   and scoped storage counters plus read-only `{time}` / `{battery}` tokens;
   Close/Esc terminates the foreground session instead of leaving it resident;
   unsupported action effects launch-block instead of being ignored; the static
-  catalog remains a prototype (GET -> "..." -> OPEN).
+  catalog remains a prototype (GET > "..." > OPEN).
 - **Local app sample pack** - `examples/local-apps/` contains copyable SDK 0.1
   packages for Calculator, Field Notes, Offline Maps, Weather Mesh, Mesh BBS,
   Signal Scope, LoRa Chess, and APRS Bridge; CI validates that each package
   stays inside the firmware's bounded manifest, permission, token, action, and
   scoped-storage rules.
-  and scoped storage counters plus read-only `{time}` / `{battery}` tokens. The
-  foreground shell reports and enforces the 704-byte resident runtime metadata
-  budget; unsupported action effects launch-block instead of being ignored; the
-  static catalog remains a prototype (GET -> "..." -> OPEN).
-  unsupported action effects launch-block instead of being ignored; network
-  catalog schema validation exists, while fetch/download/install remains ahead;
-  the static catalog remains a prototype (GET -> "..." -> OPEN).
-  unsupported action effects launch-block instead of being ignored; the network
-  catalog has a CI-validated `index.json` schema, while fetch/download/install
-  are still prototype/future work (GET -> "..." -> OPEN).
-- **Contacts / detail** — unified directory with network dots; detail page
+- **Contacts / detail** - unified directory with network dots; detail page
   with Message (jumps into the bound conversation) and spec table.
-- **Settings** — airtime scheduler bar that rebalances live when the
+- **Settings** - airtime scheduler bar that rebalances live when the
   first-class network toggles flip (and drives the Messages dimming);
   value-cycling rows; brightness slider (left/right while focused); functional
   TX power, GPS toggle, and keyboard backlight (Auto/On/Off, driven over I2C);
-  **time zone picker** (named zones — EST, PST… — not raw UTC offsets) and a
+  **time zone picker** (named zones - EST, PST... - not raw UTC offsets) and a
   **manual clock editor**, with **NTP auto-sync** over Wi-Fi; **System & battery**
   page with a live arc gauge, stat bars, self-updating uptime, and battery-health
   readout derived from resting voltage. User-facing settings save to
   `settings.cfg` and are applied again at boot, including the Developer Mode
   toggle that reveals Terminal on Home.
-- **Wi-Fi** — scan, join (masked password entry), remembers one network's
+- **Wi-Fi** - scan, join (masked password entry), remembers one network's
   credentials in ESP32 NVS on T-Deck hardware, an **auto-connect** toggle
   (rejoin on boot / on reappearance / after a drop, or never), and
   long-press-to-forget so you can change a saved password. The desktop
   simulator keeps a file-backed store for repeatable local testing.
-- **MeshCore via TDM** — MeshCore runs as a second RF profile time-division
+- **MeshCore via TDM** - MeshCore runs as a second RF profile time-division
   multiplexed with Meshtastic on the one SX1262: the radio listens on one
-  profile, retunes, listens on the other, round-robin. Both networks on → 50/50
-  airtime split (the scheduler the airtime bar visualizes); only one on → that
+  profile, retunes, listens on the other, round-robin. Both networks on > 50/50
+  airtime split (the scheduler the airtime bar visualizes); only one on > that
   profile gets the radio 100% with no switching. Discovery works both ways:
   inbound ADVERTs (signed, unencrypted) are decoded to learn nodes by name +
   role (Chat/Repeater/Room/Sensor), and we **broadcast our own Ed25519-signed
@@ -444,20 +458,20 @@ for local apps and read-only inspection when present.
   persistent MeshCore keypair; signatures verify under the same rweather/Crypto
   Ed25519 MeshCore uses). MeshCore US profile: 910.525 MHz / 62.5 kHz / SF7 /
   CR4-5 / sync PRIVATE.
-- **Real status everywhere** — the status bar clock, battery %, and charge
+- **Real status everywhere** - the status bar clock, battery %, and charge
   state are live; identity, settings, node table, and message history persist
   across reboots; nothing on screen is hard-coded demo data on hardware.
-- **Serial console** — a USB-CDC command shell (`help`, `time`, `tz`, `net`,
-  `rf`, `dm status`, `nodes`, `send`, `stats`, `wifi`, `sys`, …) for control +
+- **Serial console** - a USB-CDC command shell (`help`, `time`, `tz`, `net`,
+  `rf`, `dm status`, `nodes`, `send`, `stats`, `wifi`, `sys`, ...) for control +
   diagnostics; `rf` also reports TDM delayed-switch timing and RX/ACK hold
   counters for split-airtime soak runs.
-- **Companion bridge controls** — USB companion mode and BLE companion advertising
-  are separate rows in Meshtastic → Nodes. Only one external app transport owns
+- **Companion bridge controls** - USB companion mode and BLE companion advertising
+  are separate rows in Meshtastic > Nodes. Only one external app transport owns
   the bridge at a time: enabling BLE returns USB to the serial console; enabling
   USB turns BLE advertising/connection off. `companion` reports BLE session
   counters (`c`/`d`), last disconnect reason (`r`), MTU, ToRadio writes,
   FromRadio reads, and FromNum reads/writes for official-app debugging.
-- **Terminal / Files** — Developer Mode mono console with blinking cursor;
+- **Terminal / Files** - Developer Mode mono console with blinking cursor;
   read-only Files browser for the mounted SD/local store.
 
 ## Status against the master-spec roadmap
@@ -511,31 +525,31 @@ flash tells you the whole story:
 ```
 
 If a line shows `--`/`FAIL`, the cause is isolated:
-- **Everything fails at once** → GPIO10 power rail (shouldn't happen; it's first).
-- **SD/radio fail, display works** → a CS pin (the three are driven HIGH before
+- **Everything fails at once** > GPIO10 power rail (shouldn't happen; it's first).
+- **SD/radio fail, display works** > a CS pin (the three are driven HIGH before
   `SPI.begin()` to prevent exactly this) or a swapped MISO/MOSI.
-- **`begin=` is non-zero** → RadioLib error code (e.g. `-2` chip-not-found,
-  `-707` SPI timeout) — points at radio wiring/TCXO, not the OS.
-- **Photo-negative colors** → `TFT_INVERSION_ON` (it's set; flag if your panel rev differs).
+- **`begin=` is non-zero** > RadioLib error code (e.g. `-2` chip-not-found,
+  `-707` SPI timeout) - points at radio wiring/TCXO, not the OS.
+- **Photo-negative colors** > `TFT_INVERSION_ON` (it's set; flag if your panel rev differs).
 
 Key hardware facts (all in `platformio.ini` / `src/main_tdeck.cpp`, sourced to
 LilyGO `utilities.h` + Meshtastic `variant.h`): shared SPI SCK40/MOSI41/MISO38;
-CS — TFT 12, SD 39, radio 9 (all HIGH at boot); ST7789 landscape rotation 1 with
+CS - TFT 12, SD 39, radio 9 (all HIGH at boot); ST7789 landscape rotation 1 with
 inversion; backlight LEDC PWM on GPIO 42 (driven by the Brightness setting);
 I2C SDA18/SCL8 for keyboard (0x55) + GT911 touch; trackball GPIOs up3/down15/
 left1/right2/click0; SX1262 CS9/DIO1-45/BUSY13/RST17, DIO2-as-RF-switch, TCXO 1.8 V.
 
-This is for the standard **T-Deck / T-Deck Plus (ESP32-S3 + SX1262)** — the
+This is for the standard **T-Deck / T-Deck Plus (ESP32-S3 + SX1262)** - the
 **T-Deck Pro** is a different board with a different pin map. `partitions.csv`
-is locked per spec §11.
+is locked per spec 11.
 
 ## Sleep & power
 
-The **Sleep after** setting (Settings → Display: 15 s / 30 s / 1 m / 5 m /
+The **Sleep after** setting (Settings > Display: 15 s / 30 s / 1 m / 5 m /
 Never) idles the screen: after the timeout with no trackball/keyboard/touch
 input, the backlight goes dark and the OS returns to the lock screen. Waking is
-two-step — the **first** touch/key/click only lights the screen (still locked),
-and a **second** one unlocks — so a bump in your pocket can't open the device.
+two-step - the **first** touch/key/click only lights the screen (still locked),
+and a **second** one unlocks - so a bump in your pocket can't open the device.
 The Brightness slider drives the same LEDC backlight live.
 Brightness, sleep timeout, keyboard light mode, clock format, time zone, TX
 power, network toggles, GPS toggle, and power-save mode are restored on boot
