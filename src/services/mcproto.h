@@ -89,9 +89,10 @@ extern const uint8_t MC_PUBLIC_SECRET[16];
  * sender name — the sender is identified by src_hash + the matched contact. */
 typedef struct {
     uint32_t timestamp;
-    uint8_t  txt_type;          /* 0 PLAIN, 1 CLI_DATA, 2 SIGNED_PLAIN */
+    uint8_t  txt_type;          /* 0 PLAIN, 1 CLI_DATA, 2 SIGNED_PLAIN, 3 CLI_COMMAND */
     uint8_t  attempt;
     uint8_t  src_hash;          /* first byte of sender's pubkey */
+    uint8_t  sender_prefix[4];  /* SIGNED_PLAIN only: first 4 bytes of the signer pubkey */
     char     text[176];
 } mc_dm_msg_t;
 
@@ -131,6 +132,9 @@ int  mc_group_encode(uint8_t *frame, int cap, const uint8_t secret16[16],
 /* the 4-byte delivery checksum = SHA256( [ts:4][typebyte:1][text, no NUL] || sender_pub[32] )[:4] */
 void mc_dm_ack4(uint8_t out4[4], uint32_t timestamp, uint8_t type_byte,
                 const char *text, const uint8_t sender_pub[32]);
+/* ACK for a SIGNED_PLAIN DM: SHA256([ts:4][typebyte][prefix:4][text] || self_pub[32])[:4] */
+void mc_dm_ack4_signed(uint8_t out4[4], uint32_t timestamp, uint8_t type_byte,
+                       const uint8_t prefix4[4], const char *text, const uint8_t self_pub[32]);
 /* decode a TXT_MSG payload: verify MAC + AES-128-ECB decrypt. false if not a DM,
  * malformed, wrong payload version, or MAC mismatch (=> wrong peer/channel). */
 bool mc_dm_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_dm_msg_t *out);

@@ -109,6 +109,20 @@ int main(void)
         uint8_t pt5[32] = { 1,2,3,4, (uint8_t)(MC_TXT_TYPE_SIGNED_PLAIN << 2), 0xDE,0xAD,0xBE,0xEF, 'r','m',0 };
         fl = dm_frame(f, sh, 0xAA, 0xBB, pt5, 12);
         CHECK(mc_parse(f, fl, &p) && mc_dm_decode(&p, sh, &d) && strcmp(d.text, "rm") == 0, "DM signed plain skips prefix");
+        CHECK(d.sender_prefix[0] == 0xDE && d.sender_prefix[1] == 0xAD && d.sender_prefix[2] == 0xBE && d.sender_prefix[3] == 0xEF,
+              "DM signed plain extracts prefix");
+
+        uint8_t pre2[11]; pre2[0] = 1; pre2[1] = 2; pre2[2] = 3; pre2[3] = 4;
+        pre2[4] = (uint8_t)((MC_TXT_TYPE_SIGNED_PLAIN << 2));
+        pre2[5] = 0xDE; pre2[6] = 0xAD; pre2[7] = 0xBE; pre2[8] = 0xEF;
+        pre2[9] = 'r'; pre2[10] = 'm';
+        uint8_t self[32]; memset(self, 0x77, 32);
+        lz_sha256_ctx c2; lz_sha256_init(&c2);
+        lz_sha256_update(&c2, pre2, sizeof pre2);
+        lz_sha256_update(&c2, self, 32);
+        uint8_t dg[32]; lz_sha256_final(&c2, dg);
+        uint8_t a4[4]; mc_dm_ack4_signed(a4, d.timestamp, (uint8_t)((d.txt_type << 2) | d.attempt), d.sender_prefix, d.text, self);
+        CHECK(memcmp(a4, dg, 4) == 0, "signed DM ack matches MeshCore");
     }
 
     /* ---- group decode: txt_type must be PLAIN, text must be valid UTF-8 ---- */

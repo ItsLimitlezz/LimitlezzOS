@@ -167,6 +167,27 @@ void mc_dm_ack4(uint8_t out4[4], uint32_t ts, uint8_t type_byte,
     memcpy(out4, d, 4);
 }
 
+void mc_dm_ack4_signed(uint8_t out4[4], uint32_t ts, uint8_t type_byte,
+                       const uint8_t prefix4[4], const char *text, const uint8_t self_pub[32])
+{
+    uint8_t pre[9 + 192]; int n = 0;
+    pre[n++] = (uint8_t)(ts);
+    pre[n++] = (uint8_t)(ts >> 8);
+    pre[n++] = (uint8_t)(ts >> 16);
+    pre[n++] = (uint8_t)(ts >> 24);
+    pre[n++] = type_byte;
+    memcpy(pre + n, prefix4, 4); n += 4;
+    int tl = (int)strlen(text);
+    if(tl > (int)sizeof pre - 9) tl = (int)sizeof pre - 9;
+    memcpy(pre + n, text, tl); n += tl;
+    /* SHA256( ts||typebyte||prefix:4||text  ||  self_pub[32] )[:4] */
+    lz_sha256_ctx c; lz_sha256_init(&c);
+    lz_sha256_update(&c, pre, n);
+    lz_sha256_update(&c, self_pub, 32);
+    uint8_t d[32]; lz_sha256_final(&c, d);
+    memcpy(out4, d, 4);
+}
+
 /* DM payload layout: [dest_hash:1][src_hash:1][cipher_mac:2][AES-128-ECB ciphertext] */
 bool mc_dm_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_dm_msg_t *o)
 {
@@ -191,6 +212,8 @@ bool mc_dm_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_dm_msg_t *o)
 
     memset(o, 0, sizeof *o);
     memcpy(&o->timestamp, pt, 4);                          /* LE */
+    if(ctlen >= 9 && (pt[4] >> 2) == MC_TXT_TYPE_SIGNED_PLAIN)
+        memcpy(o->sender_prefix, pt + 5, 4);
     o->txt_type = (uint8_t)(pt[4] >> 2);
     o->attempt  = (uint8_t)(pt[4] & 3);
     o->src_hash = src_hash;

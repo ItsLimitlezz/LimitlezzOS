@@ -814,7 +814,10 @@ static void handle_mc_dm(const mc_pkt_t *p, float snr)
 
     uint8_t ack4[4];
     uint8_t type_byte = (uint8_t)((dm.txt_type << 2) | dm.attempt);
-    mc_dm_ack4(ack4, dm.timestamp, type_byte, dm.text, ppub);
+    if(dm.txt_type == MC_TXT_TYPE_SIGNED_PLAIN)
+        mc_dm_ack4_signed(ack4, dm.timestamp, type_byte, dm.sender_prefix, dm.text, g_mc_pub);
+    else
+        mc_dm_ack4(ack4, dm.timestamp, type_byte, dm.text, ppub);
     send_mc_ack(ack4);                                /* so the sender sees delivery */
 }
 
