@@ -23,14 +23,9 @@ bool mc_parse(const uint8_t *buf, int len, mc_pkt_t *o)
 
     if(i >= len) return false;
     uint8_t path_len = buf[i++];
-    uint8_t hash_count = path_len & 63;
-    uint8_t hash_size  = (path_len >> 6) + 1;
-    if(hash_size == 4) return false;                          /* reserved */
-    int bl = hash_count * hash_size;
-    if(bl > 64 || i + bl > len) return false;                 /* MAX_PATH_SIZE */
-    i += bl;
-
-    if(i > len) return false;
+    if(!mc_path_len_valid(path_len)) return false;
+    i += (path_len & 63) * ((path_len >> 6) + 1);
+    if(i >= len) return false;                                /* path overruns, or empty payload */
     o->payload = buf + i;
     o->payload_len = len - i;
     return true;
@@ -58,7 +53,11 @@ bool mc_advert_decode(const mc_pkt_t *p, mc_advert_t *o)
     if((flags & 0x80) && app_len > i) {                       /* name = remainder */
         int nlen = app_len - i;
         if(nlen > (int)sizeof o->name - 1) nlen = sizeof o->name - 1;
-        memcpy(o->name, app + i, nlen);
+        uint8_t tmp[32];
+        memcpy(tmp, app + i, nlen);
+        tmp[nlen] = 0;
+        nlen = mc_utf8_prefix_len((char *)tmp, sizeof o->name - 1);
+        memcpy(o->name, tmp, nlen);
         o->name[nlen] = 0;
         o->has_name = nlen > 0;
     }
@@ -92,6 +91,8 @@ bool mc_group_decode(const mc_pkt_t *p, const uint8_t secret16[16], mc_group_msg
     memset(o, 0, sizeof *o);
     memcpy(&o->timestamp, pt, 4);                          /* LE */
     o->flags = pt[4];
+    if((pt[4] >> 2) != 0) return false;                  /* only TXT_TYPE_PLAIN */
+    if(!mc_utf8_text_valid(pt + 5, ctlen - 5)) return false;
 
     char body[208];
     int blen = ctlen - 5;
@@ -106,7 +107,7 @@ bool mc_group_decode(const mc_pkt_t *p, const uint8_t secret16[16], mc_group_msg
         o->sender[sl] = 0;
         snprintf(o->text, sizeof o->text, "%s", colon + 2);
     } else {
-        snprintf(o->text, sizeof o->text, "%s", body);
+        snprintf(o->text, sizeof o->text, "%.*s", (int)sizeof o->text - 1, body);
     }
     return true;
 }
@@ -195,7 +196,8 @@ bool mc_dm_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_dm_msg_t *o)
     o->src_hash = src_hash;
     int body_off = 5;
     if(o->txt_type == MC_TXT_TYPE_SIGNED_PLAIN) body_off = 9;   /* 4B sender-pub prefix */
-    if(body_off > ctlen) body_off = ctlen;
+    if(ctlen < body_off) return false;
+    if(!mc_utf8_text_valid(pt + body_off, ctlen - body_off)) return false;
     int blen = ctlen - body_off;
     if(blen > (int)sizeof o->text - 1) blen = sizeof o->text - 1;
     memcpy(o->text, pt + body_off, blen);
@@ -245,16 +247,139 @@ int mc_dm_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
 const char *mc_type_name(uint8_t t)
 {
     switch(t) {
-        case MC_PAYLOAD_REQ:      return "REQ";
-        case MC_PAYLOAD_RESPONSE: return "RESP";
-        case MC_PAYLOAD_TXT_MSG:  return "TXT";
-        case MC_PAYLOAD_ACK:      return "ACK";
-        case MC_PAYLOAD_ADVERT:   return "ADVERT";
-        case MC_PAYLOAD_GRP_TXT:  return "GRP_TXT";
-        case MC_PAYLOAD_GRP_DATA: return "GRP_DATA";
-        case MC_PAYLOAD_ANON_REQ: return "ANON_REQ";
-        case MC_PAYLOAD_PATH:     return "PATH";
-        case MC_PAYLOAD_TRACE:    return "TRACE";
-        default:                  return "?";
+        case MC_PAYLOAD_REQ:            return "REQ";
+        case MC_PAYLOAD_RESPONSE:       return "RESP";
+        case MC_PAYLOAD_TXT_MSG:        return "TXT";
+        case MC_PAYLOAD_ACK:            return "ACK";
+        case MC_PAYLOAD_ADVERT:         return "ADVERT";
+        case MC_PAYLOAD_GRP_TXT:        return "GRP_TXT";
+        case MC_PAYLOAD_GRP_DATA:       return "GRP_DATA";
+        case MC_PAYLOAD_ANON_REQ:       return "ANON_REQ";
+        case MC_PAYLOAD_PATH:           return "PATH";
+        case MC_PAYLOAD_TRACE:          return "TRACE";
+        case MC_PAYLOAD_MULTIPART:      return "MULTIPART";
+        case MC_PAYLOAD_CONTROL:        return "CONTROL";
+        case MC_PAYLOAD_RAW_CUSTOM:     return "RAW_CUSTOM";
+        default:                        return "?";
     }
+}
+
+bool mc_path_len_valid(uint8_t pl)
+{
+    uint8_t hash_count = pl & 63;
+    uint8_t hash_size  = (pl >> 6) + 1;
+    if(hash_size == 4) return false;
+    return hash_count * hash_size <= MC_MAX_PATH_SIZE;
+}
+
+bool mc_is_zeroes(const uint8_t *buf, int n)
+{
+    for(int i = 0; i < n; i++)
+        if(buf[i] != 0) return false;
+    return true;
+}
+
+int mc_utf8_prefix_len(const char *text, int max_bytes)
+{
+    if(!text) return 0;
+    int offset = 0;
+    while(text[offset] != 0) {
+        uint8_t first = (uint8_t)text[offset];
+        int len;
+        if(first <= 0x7F) len = 1;
+        else if(first >= 0xC2 && first <= 0xDF) len = 2;
+        else if(first >= 0xE0 && first <= 0xEF) len = 3;
+        else if(first >= 0xF0 && first <= 0xF4) len = 4;
+        else break;
+        if(offset + len > max_bytes) break;
+        for(int k = 1; k < len; k++) {
+            uint8_t b = (uint8_t)text[offset + k];
+            if(b == 0 || (b & 0xC0) != 0x80) goto done;
+        }
+        if(len == 3) {
+            uint8_t second = (uint8_t)text[offset + 1];
+            if((first == 0xE0 && second < 0xA0) || (first == 0xED && second > 0x9F)) break;
+        }
+        if(len == 4) {
+            uint8_t second = (uint8_t)text[offset + 1];
+            if((first == 0xF0 && second < 0x90) || (first == 0xF4 && second > 0x8F)) break;
+        }
+        offset += len;
+    }
+done:
+    return offset;
+}
+
+bool mc_utf8_text_valid(const uint8_t *data, int len)
+{
+    int offset = 0;
+    bool seen_null = false;
+    int null_pos = 0;
+    while(offset < len) {
+        uint8_t b = data[offset];
+        if(seen_null) {
+            if(b == 0) { offset++; }
+            else if(offset == null_pos + 1 && b >= 4 && b != 0xFF) { offset++; }
+            else return false;
+        } else {
+            if(b == 0) { seen_null = true; null_pos = offset; offset++; }
+            else {
+                if(b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D) return false;
+                int elen;
+                if(b <= 0x7F) elen = 1;
+                else if(b >= 0xC2 && b <= 0xDF) elen = 2;
+                else if(b >= 0xE0 && b <= 0xEF) elen = 3;
+                else if(b >= 0xF0 && b <= 0xF4) elen = 4;
+                else return false;
+                if(offset + elen > len) return false;
+                for(int k = 1; k < elen; k++) {
+                    if((data[offset + k] & 0xC0) != 0x80) return false;
+                }
+                offset += elen;
+            }
+        }
+    }
+    return true;
+}
+
+/* PATH decode: [dest_hash:1][src_hash:1][mac:2][ciphertext] */
+bool mc_path_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_path_msg_t *o)
+{
+    if(p->payload_type != MC_PAYLOAD_PATH) return false;
+    int ctlen = p->payload_len - 4;
+    if(ctlen <= 0 || ctlen % 16 != 0 || ctlen > 240) return false;
+
+    const uint8_t *payload = p->payload;
+    uint8_t dest_hash = payload[0];
+    uint8_t src_hash  = payload[1];
+    const uint8_t *mac = payload + 2;
+    const uint8_t *ct  = payload + 4;
+
+    uint8_t full[32];
+    lz_hmac_sha256(shared32, 32, ct, ctlen, full);
+    if(full[0] != mac[0] || full[1] != mac[1]) return false;
+
+    uint8_t pt[240];
+    lz_aes128_ecb_decrypt(shared32, ct, pt, ctlen / 16);
+
+    memset(o, 0, sizeof *o);
+    o->dest_hash = dest_hash;
+    o->src_hash  = src_hash;
+
+    int k = 0;
+    o->path_len = pt[k++];
+    if(!mc_path_len_valid(o->path_len)) return false;
+    int bytes = (o->path_len & 63) * ((o->path_len >> 6) + 1);
+    if(k + bytes + 1 > ctlen) return false;
+    memcpy(o->path, pt + k, bytes);
+    o->path_bytes = bytes;
+    k += bytes;
+    if(k < ctlen) {
+        o->extra_type = pt[k++];
+        int extra_remaining = ctlen - k;
+        int extra_len = extra_remaining < (int)sizeof o->extra ? extra_remaining : (int)sizeof o->extra;
+        if(extra_len > 0) memcpy(o->extra, pt + k, extra_len);
+        o->extra_len = extra_len;
+    }
+    return true;
 }
