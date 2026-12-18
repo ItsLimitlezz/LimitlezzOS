@@ -470,6 +470,27 @@ static void handle_mc_dm(const mc_pkt_t *p, float snr);               /* fwd */
 static void handle_mc_ack(const uint8_t *ack4);                       /* fwd */
 static void handle_mc_path(const mc_pkt_t *p);                        /* fwd */
 
+/* advert replay guard (BaseChatMesh::onAdvertRecv): ignore an advert whose
+ * timestamp is not newer than the last one we accepted from that key. Also
+ * drops the repeated reflood copies of one advert. RAM only, per session. */
+#define MC_ADV_SEEN_N 32
+static struct { uint8_t key[8]; uint32_t ts; bool used; } g_mc_adv_seen[MC_ADV_SEEN_N];
+static int g_mc_adv_seen_head;
+static bool mc_advert_replay(const uint8_t pub[32], uint32_t ts)
+{
+    for(int i = 0; i < MC_ADV_SEEN_N; i++)
+        if(g_mc_adv_seen[i].used && memcmp(g_mc_adv_seen[i].key, pub, 8) == 0) {
+            if(ts <= g_mc_adv_seen[i].ts) return true;
+            g_mc_adv_seen[i].ts = ts;
+            return false;
+        }
+    memcpy(g_mc_adv_seen[g_mc_adv_seen_head].key, pub, 8);
+    g_mc_adv_seen[g_mc_adv_seen_head].ts = ts;
+    g_mc_adv_seen[g_mc_adv_seen_head].used = true;
+    g_mc_adv_seen_head = (g_mc_adv_seen_head + 1) % MC_ADV_SEEN_N;
+    return false;
+}
+
 static void handle_rx_mc(void)
 {
     uint8_t buf[256];
@@ -504,6 +525,7 @@ static void handle_rx_mc(void)
                 Serial.printf("[mc] ADVERT bad signature (snr %.1f)\n", snr);
                 return;
             }
+            if(mc_advert_replay(a.pubkey, a.timestamp)) return;   /* old/replayed or reflood copy */
             lz_core_on_mc_node(a.pubkey, a.has_name ? a.name : NULL, a.adv_type, snr);  /* persists key for DM ECDH */
             Serial.printf("[mc] ADVERT %s (snr %.1f)\n", a.has_name ? a.name : "(noname)", snr);
         }
