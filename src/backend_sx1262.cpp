@@ -464,9 +464,32 @@ static void handle_rx_mt(void)
  * We decode ADVERTs (signed, unencrypted) to learn nodes by name + role.
  * Other MeshCore types are encrypted (need ECDH/channel keys we don't hold),
  * so they're counted but not opened. */
+static uint8_t g_mc_prv[32], g_mc_pub[32];
+
 static void handle_mc_dm(const mc_pkt_t *p, float snr);               /* fwd */
 static void handle_mc_ack(const uint8_t *ack4);                       /* fwd */
 static void handle_mc_path(const mc_pkt_t *p);                        /* fwd */
+
+/* advert replay guard (BaseChatMesh::onAdvertRecv): ignore an advert whose
+ * timestamp is not newer than the last one we accepted from that key. Also
+ * drops the repeated reflood copies of one advert. RAM only, per session. */
+#define MC_ADV_SEEN_N 32
+static struct { uint8_t key[8]; uint32_t ts; bool used; } g_mc_adv_seen[MC_ADV_SEEN_N];
+static int g_mc_adv_seen_head;
+static bool mc_advert_replay(const uint8_t pub[32], uint32_t ts)
+{
+    for(int i = 0; i < MC_ADV_SEEN_N; i++)
+        if(g_mc_adv_seen[i].used && memcmp(g_mc_adv_seen[i].key, pub, 8) == 0) {
+            if(ts <= g_mc_adv_seen[i].ts) return true;
+            g_mc_adv_seen[i].ts = ts;
+            return false;
+        }
+    memcpy(g_mc_adv_seen[g_mc_adv_seen_head].key, pub, 8);
+    g_mc_adv_seen[g_mc_adv_seen_head].ts = ts;
+    g_mc_adv_seen[g_mc_adv_seen_head].used = true;
+    g_mc_adv_seen_head = (g_mc_adv_seen_head + 1) % MC_ADV_SEEN_N;
+    return false;
+}
 
 static void handle_rx_mc(void)
 {
@@ -486,6 +509,23 @@ static void handle_rx_mc(void)
     if(p.payload_type == MC_PAYLOAD_ADVERT) {
         mc_advert_t a;
         if(mc_advert_decode(&p, &a)) {
+            /* drop null-key sinks and our own advert echoed back by repeaters */
+            if(mc_is_zeroes(a.pubkey, 32) || memcmp(a.pubkey, g_mc_pub, 32) == 0) return;
+            /* verify the Ed25519 signature over pubkey||timestamp||app_data, with
+             * app_data clamped to MAX_ADVERT_DATA_SIZE exactly like Mesh.cpp */
+            const uint8_t *pk = p.payload, *ts = p.payload + 32, *sig = p.payload + 36, *app = p.payload + 100;
+            int app_len = p.payload_len - 100;
+            if(app_len < 0) app_len = 0;
+            if(app_len > MC_MAX_ADVERT_DATA_SIZE) app_len = MC_MAX_ADVERT_DATA_SIZE;
+            uint8_t msg[32 + 4 + MC_MAX_ADVERT_DATA_SIZE]; int ml = 0;
+            memcpy(msg + ml, pk, 32);       ml += 32;
+            memcpy(msg + ml, ts, 4);        ml += 4;
+            memcpy(msg + ml, app, app_len); ml += app_len;
+            if(!Ed25519::verify(sig, pk, msg, ml)) {
+                Serial.printf("[mc] ADVERT bad signature (snr %.1f)\n", snr);
+                return;
+            }
+            if(mc_advert_replay(a.pubkey, a.timestamp)) return;   /* old/replayed or reflood copy */
             lz_core_on_mc_node(a.pubkey, a.has_name ? a.name : NULL, a.adv_type, snr);  /* persists key for DM ECDH */
             Serial.printf("[mc] ADVERT %s (snr %.1f)\n", a.has_name ? a.name : "(noname)", snr);
         }
@@ -611,7 +651,6 @@ extern "C" void lz_backend_request_nodeinfo(uint32_t to)
  * the advert. A real MeshCore node verifies the advert with Ed25519::verify over
  * pubkey||timestamp||app_data — the same library + algorithm, so it accepts us. */
 #define MAX_ADVERT_DATA_SIZE_LZ 32     /* MeshCore MAX_ADVERT_DATA_SIZE */
-static uint8_t  g_mc_prv[32], g_mc_pub[32];
 static bool     g_mc_id_ok;
 static uint32_t g_last_mc_advert;
 
@@ -641,9 +680,9 @@ static int build_mc_advert(uint8_t *frame, int cap, bool flood)
 
     /* app_data: flags (Chat + has-name) then the node name */
     uint8_t app[MAX_ADVERT_DATA_SIZE_LZ]; int al = 0;
-    app[al++] = MC_ADV_TYPE_CHAT | 0x80;          /* 0x81: Chat node, name present */
-    for(int i = 0; id->long_name[i] && al < MAX_ADVERT_DATA_SIZE_LZ; i++)
-        app[al++] = (uint8_t)id->long_name[i];
+    int nl = mc_utf8_prefix_len(id->long_name, MAX_ADVERT_DATA_SIZE_LZ - 1);
+    app[al++] = MC_ADV_TYPE_CHAT | (nl > 0 ? 0x80 : 0);
+    memcpy(app + al, id->long_name, nl); al += nl;
 
     uint32_t ts = lz_svc_epoch();
 
@@ -735,10 +774,12 @@ static struct { uint8_t ack4[4]; char peer[24]; uint32_t t_ms; bool used; } g_mc
 static void send_mc_ack(const uint8_t ack4[4])
 {
     retune_guarded(PROF_MC, millis());
-    uint8_t frame[8]; int fl = 0;
+    uint8_t frame[10]; int fl = 0;
     frame[fl++] = (MC_PAYLOAD_ACK << MC_TYPE_SHIFT) | MC_ROUTE_FLOOD;
     frame[fl++] = 0;                                  /* path_len = 0 */
     memcpy(frame + fl, ack4, 4); fl += 4;
+    frame[fl++] = 0x00;                               /* extended-attempt byte (v1.19 6-byte ACK) */
+    frame[fl++] = (uint8_t)(esp_random() & 0xFF);     /* random: keeps repeat ACKs' packet hash unique */
     delay(200);                                       /* TXT_ACK_DELAY */
     tx_frame(frame, fl);
 }
@@ -754,7 +795,7 @@ static void handle_mc_dm(const mc_pkt_t *p, float snr)
     mc_dm_msg_t dm;
     uint8_t ppub[32]; char pname[24]; bool found = false;
     for(int i = 0; i < nn; i++) {
-        if(nodes[i].net != LZ_NET_MC || !nodes[i].has_key || nodes[i].pubkey[0] != src_hash) continue;
+        if(nodes[i].net != LZ_NET_MC || !nodes[i].has_key || nodes[i].pubkey[0] != src_hash || mc_is_zeroes(nodes[i].pubkey, 32)) continue;
         uint8_t shared[32];
         mc_ed25519_dh(shared, nodes[i].pubkey, g_mc_prv);
         if(mc_dm_decode(p, shared, &dm)) {
@@ -767,7 +808,7 @@ static void handle_mc_dm(const mc_pkt_t *p, float snr)
         Serial.printf("[mc] DM to us from %02x: undecodable (peer key unknown?)\n", src_hash);
         return;
     }
-    if(dm.txt_type == MC_TXT_TYPE_CLI_DATA) return;   /* CLI command, not chat, no ack */
+    if(dm.txt_type == MC_TXT_TYPE_CLI_DATA || dm.txt_type == MC_TXT_TYPE_CLI_COMMAND) return;   /* CLI command, not chat, no ack */
     Serial.printf("[mc] DM from %s: %s  (snr %.1f)\n", pname[0] ? pname : "?", dm.text, snr);
     lz_core_on_mc_dm(ppub, pname, dm.text, snr);      /* -> Messages app */
 
@@ -789,16 +830,23 @@ static void handle_mc_ack(const uint8_t *ack4)
 
 static void handle_mc_path(const mc_pkt_t *p)
 {
-    /* a flood DM is ACKed via PATH carrying the ack as 'extra':
-     * [path_len:1][path bytes][extra_type:1][extra...]. Best-effort plaintext parse. */
-    if(p->payload_len < 2) return;
-    int i = 0;
-    uint8_t plen = p->payload[i++];
-    if(i + plen + 1 > p->payload_len) return;
-    i += plen;
-    uint8_t extra_type = p->payload[i++];
-    if(extra_type == MC_PAYLOAD_ACK && i + 4 <= p->payload_len)
-        handle_mc_ack(p->payload + i);
+    /* a flood DM is ACKed via PATH carrying the ack as 'extra'.
+     * PATH payloads are encrypted per-peer: [dest_hash:1][src_hash:1][mac:2][ciphertext] */
+    if(p->payload_len < 4) return;
+    uint8_t dest = p->payload[0], src = p->payload[1];
+    if(dest != g_mc_pub[0]) return;
+    const lz_node_rt *nodes; int nn = lz_svc_nodes(&nodes);
+    mc_path_msg_t pm;
+    for(int i = 0; i < nn; i++) {
+        if(nodes[i].net != LZ_NET_MC || !nodes[i].has_key || nodes[i].pubkey[0] != src || mc_is_zeroes(nodes[i].pubkey, 32)) continue;
+        uint8_t shared[32];
+        mc_ed25519_dh(shared, nodes[i].pubkey, g_mc_prv);
+        if(mc_path_decode(p, shared, &pm)) {
+            Serial.printf("[mc] PATH from %s: %d hop(s)\n", nodes[i].name, pm.path_len & 63);
+            if(pm.extra_type == MC_PAYLOAD_ACK && pm.extra_len >= 4) handle_mc_ack(pm.extra);
+            return;
+        }
+    }
 }
 
 /* send a direct message to a known MeshCore peer (matched by node-name substring). */
@@ -809,6 +857,7 @@ extern "C" bool lz_backend_mc_dm(const char *name, const char *text)
     uint8_t ppub[32]; char pname[24]; bool found = false;
     for(int i = 0; i < nn; i++)
         if(nodes[i].net == LZ_NET_MC && nodes[i].has_key && nodes[i].name[0] &&
+           !mc_is_zeroes(nodes[i].pubkey, 32) &&
            strstr(nodes[i].name, name)) {
             memcpy(ppub, nodes[i].pubkey, 32);
             snprintf(pname, sizeof pname, "%s", nodes[i].name);
@@ -845,7 +894,7 @@ extern "C" int lz_backend_mc_peers(char *buf, int n)
 {
     const lz_node_rt *nodes; int nn = lz_svc_nodes(&nodes);
     int k = 0, count = 0;
-    for(int i = 0; i < nn; i++) if(nodes[i].net == LZ_NET_MC && nodes[i].has_key) {
+    for(int i = 0; i < nn; i++) if(nodes[i].net == LZ_NET_MC && nodes[i].has_key && !mc_is_zeroes(nodes[i].pubkey, 32)) {
         count++;
         if(k < n - 1)
             k += snprintf(buf + k, n - k, "  %02x  %s\n", nodes[i].pubkey[0],
