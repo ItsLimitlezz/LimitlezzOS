@@ -6,6 +6,7 @@
  * Paint depends on lq_look() (Glass / Solid / Outdoor).
  */
 #include "lq.h"
+#include "lq_fonts.h"
 #include "../theme.h"
 #include "../ui.h"
 #include <string.h>
@@ -196,7 +197,7 @@ lv_obj_t *lq_circle_btn(lv_obj_t *parent, const char *glyph, bool primary)
     lv_obj_set_flex_align(o, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
 
-    lq_icon(o, glyph, &lz_icons_18, LQ_INK_PRIMARY);
+    lq_icon(o, glyph, LQ_I_SMALL, LQ_INK_PRIMARY);
     lv_obj_center(o);
 
     return o;

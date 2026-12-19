@@ -3,6 +3,7 @@
  * keycap, button, avatar, bubble, progress, ring, widget.
  */
 #include "lq.h"
+#include "lq_fonts.h"
 #include "../ui.h"
 #include "../theme.h"
 #include <string.h>
@@ -61,7 +62,7 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
     }
 
     /* glyph */
-    lv_obj_t *gl = lq_icon(tile, glyph, (size >= 30) ? &lz_icons_24 : &lz_icons_14, LQ_INK_PRIMARY);
+    lv_obj_t *gl = lq_icon(tile, glyph, (size >= 30) ? LQ_I_TILE : LQ_I_ROW, LQ_INK_PRIMARY);
     lv_obj_center(gl);
     if (soon) {
         lv_obj_set_style_bg_opa(tile, 115, 0);             /* 45%: the tile, not its badge */
@@ -241,7 +242,7 @@ void lq_row_value(lv_obj_t *row, const char *text)
 
 void lq_row_chevron(lv_obj_t *row)
 {
-    lq_icon(row, LZ_I_CHEV_R, &lz_icons_14, LQ_INK_MUTED);
+    lq_icon(row, LZ_I_CHEV_R, LQ_I_ROW, LQ_INK_MUTED);
 }
 
 lv_obj_t *lq_row_toggle(lv_obj_t *row, bool on, bool disabled)
@@ -580,7 +581,7 @@ lv_obj_t *lq_button(lv_obj_t *parent, const char *label, bool primary,
     }
 
     if (glyph) {
-        lv_obj_t *ic = lq_icon(b, glyph, &lz_icons_14, LQ_INK_PRIMARY);
+        lv_obj_t *ic = lq_icon(b, glyph, LQ_I_ROW, LQ_INK_PRIMARY);
         if (outdoor_primary) lv_obj_set_style_text_color(ic, LQ_C_WHITE, 0);
     }
 
