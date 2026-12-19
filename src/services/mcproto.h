@@ -4,7 +4,10 @@
  * carry a node's public key, type, and name in the clear).
  *
  * Constants + layout verified against meshcore-dev/MeshCore (src/Packet.cpp,
- * src/Mesh.h, src/helpers/AdvertDataHelpers.cpp), 2026-06:
+ * src/Mesh.h, src/helpers/AdvertDataHelpers.cpp), 2026-06; re-synced with
+ * companion/repeater v1.19.0 (2026-12): UTF-8 text/padding validation, UTF-8
+ * safe advert names, group-text type check, TXT_TYPE_CLI_COMMAND, encrypted
+ * PATH decode, block-aligned MAC-then-decrypt, null-key sink guard.
  *   on-air: [header][transport_codes(4 if route 0/3)][path_len][path][payload]
  *   header: route(bits0-1) | payload_type(bits2-5) | version(bits6-7)
  *   ADVERT payload: pubkey[32] timestamp[4 LE] signature[64] app_data[<=32]
@@ -41,6 +44,12 @@ extern "C" {
 #define MC_PAYLOAD_ANON_REQ       0x07
 #define MC_PAYLOAD_PATH           0x08
 #define MC_PAYLOAD_TRACE          0x09
+#define MC_PAYLOAD_MULTIPART      0x0A
+#define MC_PAYLOAD_CONTROL        0x0B
+#define MC_PAYLOAD_RAW_CUSTOM     0x0F
+
+#define MC_MAX_PATH_SIZE          64
+#define MC_MAX_ADVERT_DATA_SIZE   32
 
 #define MC_ADV_TYPE_CHAT          1
 #define MC_ADV_TYPE_REPEATER      2
@@ -80,15 +89,30 @@ extern const uint8_t MC_PUBLIC_SECRET[16];
  * sender name — the sender is identified by src_hash + the matched contact. */
 typedef struct {
     uint32_t timestamp;
-    uint8_t  txt_type;          /* 0 PLAIN, 1 CLI_DATA, 2 SIGNED_PLAIN */
+    uint8_t  txt_type;          /* 0 PLAIN, 1 CLI_DATA, 2 SIGNED_PLAIN, 3 CLI_COMMAND */
     uint8_t  attempt;
     uint8_t  src_hash;          /* first byte of sender's pubkey */
+    uint8_t  sender_prefix[4];  /* SIGNED_PLAIN only: first 4 bytes of the signer pubkey */
     char     text[176];
 } mc_dm_msg_t;
 
 #define MC_TXT_TYPE_PLAIN        0
 #define MC_TXT_TYPE_CLI_DATA     1
 #define MC_TXT_TYPE_SIGNED_PLAIN 2
+#define MC_TXT_TYPE_CLI_COMMAND  3   /* v1.18+: explicit remote CLI command (no ack, not chat) */
+
+/* a decoded returned-path packet (PATH). Sent by a peer that received our FLOOD
+ * DM: it carries the route back to them, and usually our ACK as 'extra'. */
+typedef struct {
+    uint8_t  dest_hash;
+    uint8_t  src_hash;
+    uint8_t  path_len;          /* encoded: bits0-5 hash count, bits6-7 (hash size - 1) */
+    uint8_t  path[MC_MAX_PATH_SIZE];
+    int      path_bytes;        /* hash_count * hash_size */
+    uint8_t  extra_type;        /* MC_PAYLOAD_ACK when it carries an ACK; 0xFF = none (dummy) */
+    uint8_t  extra[16];
+    int      extra_len;
+} mc_path_msg_t;
 
 /* parse the on-air framing; false if the header/path are malformed */
 bool mc_parse(const uint8_t *buf, int len, mc_pkt_t *out);
@@ -108,6 +132,9 @@ int  mc_group_encode(uint8_t *frame, int cap, const uint8_t secret16[16],
 /* the 4-byte delivery checksum = SHA256( [ts:4][typebyte:1][text, no NUL] || sender_pub[32] )[:4] */
 void mc_dm_ack4(uint8_t out4[4], uint32_t timestamp, uint8_t type_byte,
                 const char *text, const uint8_t sender_pub[32]);
+/* ACK for a SIGNED_PLAIN DM: SHA256([ts:4][typebyte][prefix:4][text] || self_pub[32])[:4] */
+void mc_dm_ack4_signed(uint8_t out4[4], uint32_t timestamp, uint8_t type_byte,
+                       const uint8_t prefix4[4], const char *text, const uint8_t self_pub[32]);
 /* decode a TXT_MSG payload: verify MAC + AES-128-ECB decrypt. false if not a DM,
  * malformed, wrong payload version, or MAC mismatch (=> wrong peer/channel). */
 bool mc_dm_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_dm_msg_t *out);
@@ -117,6 +144,28 @@ int  mc_dm_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
                   uint8_t dest_hash, uint8_t src_hash, uint32_t timestamp,
                   uint8_t txt_type, uint8_t attempt, const char *text,
                   const uint8_t sender_pub[32], uint8_t out_ack4[4]);
+/* decode a PATH payload ([dest_hash:1][src_hash:1][mac:2][ciphertext]) with
+ * the per-peer shared secret: verify MAC + decrypt, then parse
+ * [path_len:1][path:hash_size*count][extra_type:1][extra...]. false if not a
+ * PATH, malformed, MAC mismatch, or path_len invalid (mc_path_len_valid). */
+bool mc_path_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_path_msg_t *out);
+
+/* MeshCore Packet::isValidPathLen: hash size 4 is reserved, count*size <= 64 */
+bool mc_path_len_valid(uint8_t path_len);
+
+/* UTF8Helpers::validUtf8PrefixLength: the longest prefix of `text` (stopping
+ * at NUL) that is complete, well-formed UTF-8 and at most max_bytes long. */
+int  mc_utf8_prefix_len(const char *text, int max_bytes);
+
+/* UTF8Helpers::isValidUtf8TextAndPadding: data[0..len) is well-formed UTF-8
+ * text (no control chars except \t \n \r), optionally followed by a NUL, at
+ * most one "extended attempt" byte (>=4, !=0xFF) right after the NUL, then
+ * only zero padding. */
+bool mc_utf8_text_valid(const uint8_t *data, int len);
+
+/* true if all n bytes are zero (an all-zero pubkey/secret is a null-key sink) */
+bool mc_is_zeroes(const uint8_t *buf, int n);
+
 /* human label for a payload type (for diagnostics) */
 const char *mc_type_name(uint8_t payload_type);
 

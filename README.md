@@ -30,7 +30,7 @@ glyph, grouped settings cards).
 | **Display** | 320x240 ST7789 TFT, double PSRAM framebuffers, tear-free full-frame push, 5-100% LEDC PWM backlight |
 | **Input** | Trackball focus engine (row-major grid), GT911 capacitive touch (3-tap calibration), ESP32-C3 QWERTY keyboard |
 | **Meshtastic** | LongFast channel send/receive, PKI DMs (X25519 + AES-256-CCM), node discovery (250 max), message history, delivery status (sending/delivered/failed + long-press resend) |
-| **MeshCore** | Public-channel chat, encrypted DMs, self-advert Ed25519 signing, time-division multiplexed on the same SX1262 radio |
+| **MeshCore** | Public-channel chat, encrypted DMs, self-advert Ed25519 signing, time-division multiplexed on the same SX1262 radio, wire-compatible with MeshCore v1.19.0 (Ed25519-verified adverts, encrypted PATH delivery ACKs, UTF-8 validated text) |
 | **Companion bridges** | Meshtastic over USB serial (official app), BLE GATT service (advertising + ToRadio/FromRadio), MeshCore MC0 over USB (v0) |
 | **Time** | NTP sync over Wi-Fi, named timezone picker (EST, PST...), automatic US/EU DST, 12-hour (AM/PM) or 24-hour format, manual clock editor |
 | **Wi-Fi** | Scan, connect (masked password), auto-connect, forget, credentials stored in ESP32 NVS on T-Deck |
@@ -39,6 +39,10 @@ glyph, grouped settings cards).
 | **UI** | iPhone-style dark theme, lock screen with notifications (+N more), paged Home launcher, virtualized node/message lists, chat mute (long-press crescent moon) |
 | **App platform (SDK 0.1)** | Local app manifests (`manifest.json`), bounded foreground shell, scoped `data/` storage (64 KB quota), read-only `{time}`/`{battery}` tokens, permission-gated, 704-byte runtime metadata budget |
 | **Serial console** | USB-CDC command shell (`help`, `time`, `net`, `rf`, `dm`, `companion`, `touch`, `sys`, `power`, `security`, `ota`, ...) |
+
+### MeshCore compatibility
+
+Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). LimitlezzOS carries its own clean-room codec (`src/services/mcproto.c`), re-verified against upstream: UTF-8 text/padding validation (DMs and channels), UTF-8-safe advert names, group text type check, `TXT_TYPE_CLI_COMMAND` (3) ignored as non-chat, encrypted `PATH` returns decoded so flood DMs show delivered, 6-byte ACKs, Ed25519 advert signature verification, and the null-key (all-zero pubkey) sink guard. Codec tests: `tests/mcproto_test.c` (runs in CI). The v1.19 changes still need a hardware retest against a live mesh.
 
 ## Beta status
 
@@ -261,7 +265,7 @@ src/services/mtproto.c Meshtastic wire codec: header, AES-CTR, channel hash, pro
 src/services/aes_min.h portable AES-128/256-CTR for the simulator
 src/services/mesh_seed.c demo mesh (matches the design's sample data)
 src/services/wifi.{h,c} Wi-Fi scan/connect/status service
-src/services/mcproto.c MeshCore v0 companion line protocol
+src/services/mcproto.c MeshCore wire codec (v1.19-compatible)
 src/services/mc_x25519.c MeshCore X25519 helpers
 src/services/feedback.c feedback / notification service
 src/services/power_policy.c battery state assessment (low/critical thresholds)
