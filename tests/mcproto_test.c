@@ -201,6 +201,182 @@ int main(void)
     CHECK(strcmp(mc_type_name(MC_PAYLOAD_CONTROL), "CONTROL") == 0, "type name CONTROL");
     CHECK(strcmp(mc_type_name(MC_PAYLOAD_RAW_CUSTOM), "RAW_CUSTOM") == 0, "type name RAW_CUSTOM");
 
+    /* ---- remote admin: login encode / decode + login_reply_ok ---- */
+    {
+        uint8_t shared32[32];
+        for(int i = 0; i < 32; i++) shared32[i] = (uint8_t)(i * 7 + 3);
+
+        uint8_t sender_pub[32];
+        for(int i = 0; i < 32; i++) sender_pub[i] = (uint8_t)(0xA0 + i);
+
+        uint8_t frame[256];
+        uint8_t dest_hash = 0xAA;
+        uint8_t src_hash = 0xBB;
+        uint32_t ts = 0x01020304;
+
+        /* a. mc_login_encode repeater, password "hunter2" */
+        int n = mc_login_encode(frame, sizeof frame, shared32, dest_hash, sender_pub, ts, false, 0, "hunter2");
+        CHECK(n > 0, "login_encode returns n > 0");
+
+        mc_pkt_t p;
+        CHECK(mc_parse(frame, n, &p), "parse login frame");
+        CHECK(p.payload_type == MC_PAYLOAD_ANON_REQ, "ANON_REQ payload type");
+
+        /* p.payload = [dest_hash][sender_pub][mac0][mac1][ct...] */
+        CHECK(p.payload[0] == dest_hash, "dest_hash matches");
+        CHECK(memcmp(p.payload + 1, sender_pub, 32) == 0, "sender_pub matches");
+
+        /* ciphertext length */
+        int ctlen = p.payload_len - 35;
+        CHECK(ctlen == 16, "ciphertext length == 16");
+
+        /* recompute HMAC over ct */
+        uint8_t mac[32];
+        lz_hmac_sha256(shared32, 32, p.payload + 35, ctlen, mac);
+        CHECK(p.payload[33] == mac[0] && p.payload[34] == mac[1], "MAC matches");
+
+        /* decrypt and check plaintext: ts(4) + password(7) + pad(5) = 16 */
+        {
+            uint8_t ct16[16];
+            memcpy(ct16, p.payload + 35, 16);
+            uint8_t pt16[16];
+            lz_aes128_ecb_decrypt(shared32, ct16, pt16, 1);
+            CHECK(pt16[0] == 0x04 && pt16[1] == 0x03 && pt16[2] == 0x02 && pt16[3] == 0x01,
+                  "pt ts bytes match LE");
+            CHECK(pt16[4] == 'h' && pt16[5] == 'u' && pt16[6] == 'n' && pt16[7] == 't' &&
+                  pt16[8] == 'e' && pt16[9] == 'r' && pt16[10] == '2',
+                  "pt password bytes match");
+            CHECK(pt16[11] == 0 && pt16[12] == 0 && pt16[13] == 0 && pt16[14] == 0 && pt16[15] == 0,
+                  "zero padding");
+        }
+
+        /* b. room login with sync_since */
+        uint32_t sync_since = 0x0A0B0C0D;
+        int n2 = mc_login_encode(frame, sizeof frame, shared32, dest_hash, sender_pub, ts, true, sync_since, "pw");
+        CHECK(n2 > 0, "room login encode returns > 0");
+        {
+            mc_pkt_t p2;
+            CHECK(mc_parse(frame, n2, &p2), "parse room login frame");
+            CHECK(p2.payload_type == MC_PAYLOAD_ANON_REQ, "room login is ANON_REQ");
+            int ctlen2 = p2.payload_len - 35;
+            CHECK(ctlen2 == 16, "room login ct length == 16");
+            uint8_t pt2[16];
+            lz_aes128_ecb_decrypt(shared32, p2.payload + 35, pt2, ctlen2 / 16);
+            CHECK(pt2[0] == 0x04 && pt2[1] == 0x03 && pt2[2] == 0x02 && pt2[3] == 0x01,
+                  "room login pt ts bytes");
+            CHECK(pt2[4] == 0x0D && pt2[5] == 0x0C && pt2[6] == 0x0B && pt2[7] == 0x0A,
+                  "pt sync_since bytes");
+            CHECK(pt2[8] == 'p' && pt2[9] == 'w', "pt room password bytes");
+        }
+
+        /* c. 20-char password cut to 15: ct length should be 32 (4+15=19 -> 32) */
+        {
+            const char *long_pw = "12345678901234567890";
+            int n3 = mc_login_encode(frame, sizeof frame, shared32, dest_hash, sender_pub, ts, false, 0, long_pw);
+            CHECK(n3 > 0, "long pw encode ok");
+            mc_pkt_t p3;
+            CHECK(mc_parse(frame, n3, &p3) && p3.payload_type == MC_PAYLOAD_ANON_REQ, "parse long pw");
+            int ctlen3 = p3.payload_len - 35;
+            CHECK(ctlen3 == 32, "20-char password ct length == 32");
+        }
+
+        /* d. 12-char password: 4+12 = 16, ct length == 16 */
+        {
+            const char *pw12 = "123456789012";
+            int n4 = mc_login_encode(frame, sizeof frame, shared32, dest_hash, sender_pub, ts, false, 0, pw12);
+            CHECK(n4 > 0, "12-char pw encode ok");
+            mc_pkt_t p4;
+            CHECK(mc_parse(frame, n4, &p4) && p4.payload_type == MC_PAYLOAD_ANON_REQ, "parse 12-char pw");
+            int ctlen4 = p4.payload_len - 35;
+            CHECK(ctlen4 == 16, "12-char password ct length == 16");
+        }
+
+        /* e. mc_response_encode -> parse -> mc_response_decode round-trip */
+        {
+            uint8_t data[9] = { 0x00, 0x00, 0x01, 0x07, 0xAA, 0xBB, 0xCC, 0xDD, 0x05 };
+            uint32_t tag = 0x11223344;
+            int n5 = mc_response_encode(frame, sizeof frame, shared32, dest_hash, src_hash, tag, data, 9);
+            CHECK(n5 > 0, "response_encode returns > 0");
+
+            mc_pkt_t p5;
+            CHECK(mc_parse(frame, n5, &p5) && p5.payload_type == MC_PAYLOAD_RESPONSE,
+                  "parse response frame");
+
+            mc_response_t r;
+            memset(&r, 0, sizeof r);
+            CHECK(mc_response_decode(&p5, shared32, &r), "response decode true");
+            CHECK(r.tag == 0x11223344, "tag matches");
+            CHECK(r.dest_hash == dest_hash, "dest_hash matches");
+            CHECK(r.src_hash == src_hash, "src_hash matches");
+            CHECK(r.data_len == 16 - 4, "data_len == 12 (16 ct - 4 tag)");
+            CHECK(memcmp(r.data, data, 9) == 0, "first 9 data bytes match");
+
+            bool adm = false; uint8_t perm = 0;
+            CHECK(mc_login_reply_ok(r.data, r.data_len, &adm, &perm), "login_reply_ok true");
+            CHECK(adm == true, "is_admin true");
+            CHECK(perm == 7, "perms == 7");
+        }
+
+        /* f. decode with different shared secret -> false */
+        {
+            uint8_t bad_key[32]; memcpy(bad_key, shared32, 32); bad_key[0] ^= 0xFF;
+            int n5 = mc_response_encode(frame, sizeof frame, shared32, dest_hash, src_hash, 0x11223344, NULL, 0);
+            mc_pkt_t p5;
+            CHECK(mc_parse(frame, n5, &p5), "parse response for bad-key test");
+            mc_response_t r2;
+            CHECK(!mc_response_decode(&p5, bad_key, &r2), "decode wrong key false");
+        }
+
+        /* g. flip one ciphertext byte -> decode false */
+        {
+            uint8_t frame2[256];
+            mc_pkt_t p7;
+            int n6 = mc_login_encode(frame2, sizeof frame2, shared32, dest_hash, sender_pub, ts, false, 0, "hunter2");
+            CHECK(mc_parse(frame2, n6, &p7), "parse login for flip test");
+            /* flip a byte in the ciphertext region (frame2 is mutable) */
+            frame2[2 + 1 + 32 + 2 + 16] ^= 0xFF; /* flip first byte of ct */
+            mc_response_t r3;
+            CHECK(!mc_response_decode(&p7, shared32, &r3), "flip ct byte -> decode false");
+        }
+
+        /* h. TXT_MSG packet passed to mc_response_decode -> false */
+        {
+            uint8_t dpt[16] = { 1,2,3,4, 0x00, 'o','k',0, 0, 0, 0, 0, 0, 0, 0, 0 };
+            uint8_t ftxt[64];
+            int ntxt = dm_frame(ftxt, shared32, dest_hash, src_hash, dpt, 16);
+            mc_pkt_t p8;
+            CHECK(mc_parse(ftxt, ntxt, &p8) && p8.payload_type == MC_PAYLOAD_TXT_MSG,
+                  "TXT_MSG parse ok");
+            mc_response_t r4;
+            CHECK(!mc_response_decode(&p8, shared32, &r4), "TXT_MSG to response_decode false");
+        }
+
+        /* i. mc_login_reply_ok edge cases */
+        {
+            uint8_t d_ok[1] = { MC_RESP_SERVER_LOGIN_OK };
+            CHECK(!mc_login_reply_ok(d_ok, 0, NULL, NULL), "login_reply len 0 false");
+            CHECK(!mc_login_reply_ok(NULL, 0, NULL, NULL), "login_reply NULL data false");
+            uint8_t d_wrong[1] = { 0x01 };
+            CHECK(!mc_login_reply_ok(d_wrong, 1, NULL, NULL), "wrong code false");
+
+            uint8_t d_noadm[1] = { 0x00 };
+            bool adm2 = true; uint8_t perm2 = 0xFF;
+            CHECK(mc_login_reply_ok(d_noadm, 1, &adm2, &perm2), "1-byte reply true");
+            CHECK(adm2 == false, "is_admin false for short reply");
+            CHECK(perm2 == 0, "perms 0 for short reply");
+
+            uint8_t d_full[4] = { 0x00, 0x00, 0x00, 0x03 };
+            bool adm3 = false; uint8_t perm3 = 0xFF;
+            CHECK(mc_login_reply_ok(d_full, 4, &adm3, &perm3), "full reply true");
+            CHECK(adm3 == false, "is_admin false when data[2]==0");
+            CHECK(perm3 == 3, "perms == 3");
+        }
+
+        /* j. mc_login_encode with cap too small */
+        CHECK(mc_login_encode(frame, 20, shared32, dest_hash, sender_pub, ts, false, 0, "hunter2") == -1,
+              "login_encode cap too small returns -1");
+    }
+
     printf("mcproto_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
