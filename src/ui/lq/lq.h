@@ -127,7 +127,7 @@ lv_obj_t *lq_sheet(lv_obj_t *root, lv_coord_t w, lv_coord_t h);
 /* ===================== controls (lq_controls.c) ===================== */
 
 /* app tile: gradient rounded square (size 36 grid / 32 dock / 21 row) with a
- * white glyph (lz_icons_24 for >= 32, lz_icons_14 for row tiles), optional
+ * white glyph (LQ_I_TILE for >= 30, LQ_I_ROW for row tiles), optional
  * label under it (ROW font for grid, LABEL for dock), badge (>0 = red count),
  * soon = amber "SOON" badge + 45% opacity. focused = white 1.5px ring + teal
  * glow (tiles do not use the lens). Returns the outer cell (tile + label). */
