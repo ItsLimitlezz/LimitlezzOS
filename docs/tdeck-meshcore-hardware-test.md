@@ -9,19 +9,19 @@ evidence for each step.
 
 - Advert signature check: Ed25519-verified adverts; nodes with bad signatures
   are rejected.
-- Advert replay guard (RAM only): duplicate adverts within the replay window
-  are ignored; a reboot clears the guard.
+- Advert replay guard (RAM only): an advert whose timestamp is not newer than
+  the last one seen from that key is ignored; a reboot clears the guard.
 - UTF-8 checks on DM and channel text and node names: invalid UTF-8 and
   multi-byte cuts are rejected gracefully.
 - Encrypted PATH delivery receipts for flood (multi-hop) DMs: the sender sees
   "delivered" when the PATH returns.
 - Correct receipts for signed (room server) messages: the server stops retrying
   once it receives our receipt.
-- 6-byte ACKs: compact ACK fields on all MeshCore frames.
+- 6-byte ACKs: `[ack:4][attempt:1][random:1]`, as upstream sends them.
 - All-zero-key contacts skipped: the null pubkey sink is not treated as a valid
   contact.
-- CLI_DATA / CLI_COMMAND DMs not shown as chat: `TXT_TYPE_CLI_COMMAND` (3)
-  messages are ignored as non-chat.
+- CLI_DATA / CLI_COMMAND DMs not shown as chat: remote-CLI text (types 1 and
+  3) is never shown as a chat message or acknowledged.
 
 ## What you need
 
@@ -88,7 +88,7 @@ reboot.
 ### 5. Name with emoji / accented letters shows correctly on both sides
 
 **Steps:** Set the T-Deck's name to include at least one emoji and one accented
-letter (e.g. `Juan ñ ü 😄`). Run `mc advert`. On the phone app, verify the name.
+letter (e.g. `Tést ñ 😄`). Run `mc advert`. On the phone app, verify the name.
 On the T-Deck, run `mc peers` and confirm the phone's name (if it also contains
 emoji/accents) displays correctly.
 
@@ -149,17 +149,18 @@ stops retrying (receipt was correct).
 
 ### 11. Remote CLI text from the phone app is NOT shown as a chat message
 
-**Steps:** Send a CLI_COMMAND text from the MeshCore phone app (the protocol
-type `TXT_TYPE_CLI_COMMAND` / 3) to the T-Deck.
+**Steps:** In the MeshCore phone app, open the T-Deck contact's remote
+management / command screen and send any command (this sends CLI text,
+type 1 or 3, instead of a chat message).
 
-**Pass if** The CLI_COMMAND does not appear as a chat bubble in the T-Deck's
+**Pass if** The command text does not appear as a chat bubble in the T-Deck's
 conversation view.
 
-**Fail if** A chat bubble is created for the CLI_COMMAND text.
+**Fail if** A chat bubble is created for the command text.
 
 ### 12. Regression: Meshtastic still works with both networks on
 
-**Steps:** Ensure both networks are enabled (`net mt on && net mc on`). Send one
+**Steps:** Ensure both networks are enabled (`net mt on`, then `net mc on`). Send one
 Meshtastic channel message and receive one back from a Meshtastic peer.
 
 **Pass if** The Meshtastic message is sent and received normally while
