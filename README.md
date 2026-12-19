@@ -44,6 +44,8 @@ glyph, grouped settings cards).
 
 Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). LimitlezzOS carries its own clean-room codec (`src/services/mcproto.c`), re-verified against upstream: UTF-8 text/padding validation (DMs and channels), UTF-8-safe advert names, group text type check, `TXT_TYPE_CLI_COMMAND` (3) ignored as non-chat, encrypted `PATH` returns decoded so flood DMs show delivered, 6-byte ACKs, Ed25519 advert signature verification, and the null-key (all-zero pubkey) sink guard. Codec tests: `tests/mcproto_test.c` (runs in CI). The v1.19 changes still need a hardware retest against a live mesh.
 
+**Remote admin (repeaters / room servers):** log in and send CLI commands from the serial console or the on-device Terminal: `mc login <peer> <password>`, `mc cmd <peer> <command>`, `mc sessions`. Replies appear live in the Terminal; the password is never echoed. Logins are kept in RAM only, and the T-Deck never executes CLI commands sent to it. Needs a hardware test against a real repeater. Hardware checklist: [`docs/tdeck-meshcore-hardware-test.md`](docs/tdeck-meshcore-hardware-test.md).
+
 ## Beta status
 
 ### Working (hardware-tested)
