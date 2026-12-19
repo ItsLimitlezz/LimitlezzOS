@@ -1115,6 +1115,7 @@ static int codec_selftest(void)
             true, false, LZ_AIRTIME_MC_FIRST, 1, true, 63, 3, 2, 6,
             true, true, true,
         };
+        saved.look = 2;                                 /* Outdoor */
         lz_store_save_settings(&saved);
         lz_user_settings_t loaded;
         memset(&loaded, 0, sizeof loaded);
@@ -1124,8 +1125,8 @@ static int codec_selftest(void)
                   loaded.tx == 1 && loaded.gps && loaded.bright == 63 &&
                   loaded.timeout == 3 && loaded.kb_light == 2 &&
                   loaded.tz_idx == 6 && loaded.clock24 && loaded.save &&
-                  loaded.developer,
-              "store: settings v3 round-trip");
+                  loaded.developer && loaded.look == 2,
+              "store: settings round-trip (incl. look)");
         char node_err[64];
         CHECK(lz_store_nodes_selftest(node_err, sizeof node_err),
               "store: node DB schema migration selftest");
@@ -1307,8 +1308,8 @@ static int codec_selftest(void)
         char line[160] = {0};
         bool line_ok = sf && fgets(line, sizeof line, sf) != NULL;
         if(sf) fclose(sf);
-        CHECK(line_ok && strncmp(line, "4 ", 2) == 0,
-              "store: settings save writes schema v4");
+        CHECK(line_ok && strncmp(line, "5 ", 2) == 0,
+              "store: settings save writes schema v5");
 
         sf = fopen("./settings.cfg", "wb");
         if(sf) { fputs("1 1 0 2 1 66 3 2 4 1 1\n", sf); fclose(sf); }

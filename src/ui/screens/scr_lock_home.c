@@ -84,7 +84,7 @@ void lz_scr_lock(lv_obj_t *root)
         lv_obj_set_flex_grow(nm, 1);
         lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
         if(g_notif_t->unread > 1) {
-            char cnt[8]; snprintf(cnt, sizeof cnt, "%d", g_notif_t->unread);
+            char cnt[12]; snprintf(cnt, sizeof cnt, "%d", g_notif_t->unread);
             lq_label(top, cnt, LQ_F_META, LQ_INK_MESH);
         } else {
             lq_label(top, "now", LQ_F_META, LQ_INK_MUTED);

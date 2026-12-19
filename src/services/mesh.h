@@ -394,7 +394,7 @@ void lz_svc_set_identity(const char *long_name, const char *short_name);
 void lz_svc_set_node_num(uint32_t num);                   /* real node id (from MAC); call before init */
 
 /* ---- persisted user settings ---- */
-#define LZ_SETTINGS_SCHEMA_VERSION 4   /* v4 adds app_source; loads v1-v3 */
+#define LZ_SETTINGS_SCHEMA_VERSION 5   /* v5 adds look; v4 app_source; loads v1-v4 */
 
 typedef struct {
     bool net_mt, net_mc;
@@ -409,6 +409,7 @@ typedef struct {
     bool save;
     bool developer;
     int  app_source;
+    int  look;                   /* 0 Glass, 1 Solid, 2 Outdoor (lq_look_t) */
 } lz_user_settings_t;
 
 void lz_store_save_settings(const lz_user_settings_t *s);

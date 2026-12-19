@@ -75,6 +75,7 @@ typedef struct {
         int region, preset, airtime, tx;      /* cycle indices */
         bool wifi, gps, dark, save;
         int bright;                           /* 5..100 */
+        int look;                             /* lq_look_t: 0 Glass, 1 Solid, 2 Outdoor */
         int timeout;                          /* cycle index */
         int kb_light;                         /* 0 Auto, 1 On, 2 Off */
         int tz_idx;                           /* timezone: offset hours = tz_idx - 12 */

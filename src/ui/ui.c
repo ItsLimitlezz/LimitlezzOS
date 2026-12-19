@@ -129,6 +129,7 @@ static void settings_defaults(void)
     S.settings.clock24 = false;
     S.settings.developer = false;
     S.settings.app_source = LZ_APP_SOURCE_OFFICIAL;
+    S.settings.look = LQ_LOOK_GLASS;
 }
 
 static void settings_sanitize(void)
@@ -141,6 +142,7 @@ static void settings_sanitize(void)
     S.settings.kb_light = clamp_i(S.settings.kb_light, 0, 2);
     S.settings.tz_idx = clamp_i(S.settings.tz_idx, 0, lz_tz_count() - 1);
     S.settings.app_source = lz_app_source_clamp(S.settings.app_source);
+    S.settings.look = clamp_i(S.settings.look, LQ_LOOK_GLASS, LQ_LOOK_OUTDOOR);
 }
 
 static void settings_load(void)
@@ -160,6 +162,7 @@ static void settings_load(void)
     S.settings.save = p.save;
     S.settings.developer = p.developer;
     S.settings.app_source = p.app_source;
+    S.settings.look = p.look;
     settings_sanitize();
 }
 
@@ -170,7 +173,7 @@ void lz_settings_save(void)
         S.net_mt, S.net_mc, S.settings.airtime, S.settings.tx, S.settings.gps,
         S.settings.bright, S.settings.timeout, S.settings.kb_light,
         S.settings.tz_idx, S.settings.clock24, S.settings.save,
-        S.settings.developer, S.settings.app_source,
+        S.settings.developer, S.settings.app_source, S.settings.look,
     };
     lz_store_save_settings(&p);
     g_bright_dirty = false;      /* any full save also commits brightness */
@@ -190,6 +193,7 @@ static void settings_apply_runtime(void)
     lz_backend_set_airtime(S.settings.airtime);
     lz_apply_networks();
     lz_backend_set_tx_power(tx_dbm_for_idx(S.settings.tx));
+    lq_set_look((lq_look_t)S.settings.look);
 }
 
 /* ================= engine ================= */
