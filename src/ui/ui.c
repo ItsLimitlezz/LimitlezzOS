@@ -219,7 +219,13 @@ void lz_nav_set(int cols, int count, void (*activate)(int idx))
 
 void lz_nav_set_skip(bool (*fn)(int)) { g_skip = fn; }
 
-void lz_nav_set_scroll(lv_obj_t *scroll) { g_scroll = scroll; }
+static void scroll_lens_cb(lv_event_t *e) { (void)e; lq_lens_sync(); }
+
+void lz_nav_set_scroll(lv_obj_t *scroll)
+{
+    if(scroll && scroll != g_scroll) lv_obj_add_event_cb(scroll, scroll_lens_cb, LV_EVENT_SCROLL, NULL);
+    g_scroll = scroll;
+}
 
 /* Tap dispatch is deferred with lv_async_call: activating usually rebuilds
  * the screen, and deleting the pressed object from inside its own event is
@@ -266,14 +272,14 @@ void lz_rebuild(void)
     convo_scroll_capture();
     g_cols = 1; g_count = 0; g_activate = NULL; g_scroll = NULL; g_focus_obj = NULL; g_skip = NULL;
     lz_vlist_invalidate();   /* body about to be deleted; drop vlist's pointers */
+    lq_lens_detach();        /* its target is about to be deleted too */
     lv_obj_clean(g_root);
     /* screens style the root itself (flex flow, bg) — reset it fully so
      * layout from the previous screen can't leak into the next build */
     lv_obj_remove_style_all(g_root);
     lv_obj_set_size(g_root, LZ_W, LZ_H);
     lv_obj_clear_flag(g_root, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(g_root, LZ_SCREEN_BG, 0);
-    lv_obj_set_style_bg_opa(g_root, LV_OPA_COVER, 0);
+    lq_paint_root(g_root, LQ_WP_APP);   /* liquid backdrop; Home/Lock repaint with LQ_WP_HOME */
     switch(S.view) {
         case LZ_V_ONBOARD:    lz_scr_onboard(g_root); break;
         case LZ_V_LOCK:       lz_scr_lock(g_root); break;
@@ -611,61 +617,55 @@ lv_obj_t *lz_icon(lv_obj_t *parent, const char *glyph, const lv_font_t *font, lv
     return lz_text(parent, glyph, font, color);
 }
 
+/* Legacy screen scaffolding, re-skinned on the liquid kit until each screen
+ * is migrated to lq_header / lq_group / lq_row directly. */
 lv_obj_t *lz_navbar(lv_obj_t *parent, const char *title, const char *back_label)
 {
+    (void)back_label;
+    /* transparent 320x45 slot in the screen's flex column; screens may still
+     * align their own buttons inside it (RIGHT_MID lands inside the capsule) */
     lv_obj_t *bar = lz_box(parent);
-    lv_obj_set_size(bar, LZ_W, LZ_NAVBAR_H);
-    lv_obj_set_style_bg_color(bar, LZ_NAVBAR_BG, 0);
-    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_width(bar, 1, 0);
-    lv_obj_set_style_border_color(bar, LZ_HAIRLINE, 0);
+    lv_obj_set_size(bar, LZ_W, LQ_CONTENT_Y);
+    lv_obj_set_style_pad_right(bar, LQ_MARGIN_CHROME + 4, 0);
+    lv_obj_set_style_pad_top(bar, LQ_HEADER_Y, 0);
+    lv_obj_set_style_pad_bottom(bar, LQ_CONTENT_Y - LQ_HEADER_Y - LQ_HEADER_H, 0);
+    lv_obj_add_flag(bar, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
 
-    lv_obj_t *chev = lz_icon(bar, LZ_I_CHEV_L, &lz_icons_18, LZ_TEXT_NAV);
-    lv_obj_align(chev, LV_ALIGN_LEFT_MID, 5, 0);
-    if(back_label) {
-        lv_obj_t *bl = lz_text(bar, back_label, LZ_F_SMALL, lv_color_hex(0xCFD4DA));
-        lv_obj_align(bl, LV_ALIGN_LEFT_MID, 24, 0);
-    }
+    lv_obj_t *cap = lq_glass(bar, LQ_GLASS_DARKER, LQ_R_CAPSULE);
+    lv_obj_add_flag(cap, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_set_size(cap, LZ_W - 2 * LQ_MARGIN_CHROME, LQ_HEADER_H);
+    lv_obj_set_pos(cap, LQ_MARGIN_CHROME, LQ_HEADER_Y);
+
+    lv_obj_t *back = lq_circle_btn(cap, LZ_I_CHEV_L, false);
+    lv_obj_align(back, LV_ALIGN_LEFT_MID, 5, 0);
+    lz_on_click(back, lz_back);
     if(title) {
-        lv_obj_t *t = lz_text(bar, title, LZ_F_HEAD, lv_color_hex(0xF2F4F6));
-        lv_obj_align(t, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_t *t = lq_label(cap, title, LQ_F_TITLE, LQ_INK_PRIMARY);
+        lv_obj_align(t, LV_ALIGN_LEFT_MID, 5 + LQ_CIRCLE_BTN + 8, 0);
     }
-    /* invisible back hit area over the chevron */
-    lv_obj_t *hit = lz_box(bar);
-    lv_obj_set_size(hit, 64, LZ_NAVBAR_H);
-    lv_obj_set_pos(hit, 0, 0);
-    lz_on_click(hit, lz_back);
     return bar;
 }
 
 lv_obj_t *lz_row(lv_obj_t *parent, bool focused)
 {
-    lv_obj_t *row = lz_box(parent);
+    lv_obj_t *row = lq_glass(parent, LQ_GLASS_DARK, LQ_R_ROW);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_width(row, lv_pct(100));
     lv_obj_set_height(row, LV_SIZE_CONTENT);
-    lv_obj_set_style_radius(row, LZ_RADIUS_ROW, 0);
-    lv_obj_set_style_bg_color(row, focused ? LZ_ROW_FOCUS_BG : LZ_ROW_BG, 0);
-    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(row, focused ? LZ_FOCUS_RING_W : 1, 0);
-    lv_obj_set_style_border_color(row, focused ? LZ_FOCUS : LZ_ROW_BORDER, 0);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_hor(row, 9, 0);
     lv_obj_set_style_pad_ver(row, 7, 0);
     lv_obj_set_style_pad_column(row, 9, 0);
+    if(focused) lq_lens_target(row, LQ_R_ROW);
     return row;
 }
 
 lv_obj_t *lz_card(lv_obj_t *parent)
 {
-    lv_obj_t *c = lz_box(parent);
+    lv_obj_t *c = lq_glass(parent, LQ_GLASS_DARK, LQ_R_CARD);
+    lv_obj_clear_flag(c, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_width(c, lv_pct(100));
-    lv_obj_set_style_radius(c, LZ_RADIUS_CARD, 0);
-    lv_obj_set_style_bg_color(c, LZ_CARD_BG, 0);
-    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(c, 1, 0);
-    lv_obj_set_style_border_color(c, LZ_CARD_BORDER, 0);
     return c;
 }
 
@@ -681,14 +681,8 @@ lv_obj_t *lz_dot(lv_obj_t *parent, int size, lv_color_t color)
 
 lv_obj_t *lz_toggle(lv_obj_t *parent, bool on, lv_color_t on_color)
 {
-    lv_obj_t *t = lz_box(parent);
-    lv_obj_set_size(t, 38, 22);
-    lv_obj_set_style_radius(t, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(t, on ? on_color : LZ_TRACK_OFF, 0);
-    lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
-    lv_obj_t *k = lz_dot(t, 18, LZ_KNOB);
-    lv_obj_align(k, on ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, on ? -2 : 2, 0);
-    return t;
+    (void)on_color;
+    return lq_toggle(parent, on, false);
 }
 
 lv_obj_t *lz_vflex(lv_obj_t *parent)

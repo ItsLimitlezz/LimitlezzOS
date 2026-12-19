@@ -191,6 +191,15 @@ static lv_obj_t  *g_lens;
 static lv_obj_t  *g_lens_target;
 static lv_coord_t g_lens_r;
 static bool       g_lens_shown;
+static lv_obj_t  *g_lens_obj;      /* committed target, valid until lq_lens_detach() */
+static bool       g_lens_animate = true;
+
+void lq_lens_set_animate(bool on) { g_lens_animate = on; }
+
+static void lens_target_del_cb(lv_event_t *e)
+{
+    if(lv_event_get_target(e) == g_lens_obj) g_lens_obj = NULL;
+}
 
 void lq_lens_target(lv_obj_t *obj, lv_coord_t radius)
 {
@@ -242,7 +251,8 @@ static void lens_anim(lv_anim_exec_xcb_t cb, int32_t from, int32_t to)
 
 void lq_lens_hide(void)
 {
-    g_lens_target = NULL;                 /* also cancels a pending target */
+    g_lens_target = NULL;
+    g_lens_obj = NULL;                 /* also cancels a pending target */
     if(g_lens) {
         lv_anim_del(g_lens, NULL);
         lv_obj_add_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
@@ -250,10 +260,24 @@ void lq_lens_hide(void)
     g_lens_shown = false;
 }
 
+void lq_lens_detach(void) { g_lens_obj = NULL; }
+
+void lq_lens_sync(void)
+{
+    if(!g_lens || !g_lens_obj || !g_lens_shown) return;
+    lv_area_t a;
+    lv_obj_get_coords(g_lens_obj, &a);
+    lv_anim_del(g_lens, NULL);
+    lv_obj_set_pos(g_lens, a.x1, a.y1);
+    lv_obj_set_size(g_lens, lv_area_get_width(&a), lv_area_get_height(&a));
+}
+
 void lq_lens_commit(void)
 {
     lv_obj_t *t = g_lens_target;
     g_lens_target = NULL;
+    g_lens_obj = t;
+    if(t) lv_obj_add_event_cb(t, lens_target_del_cb, LV_EVENT_DELETE, NULL);
     if(!t) { lq_lens_hide(); return; }
     if(!g_lens) {
         g_lens = lv_obj_create(lv_layer_top());
@@ -267,7 +291,7 @@ void lq_lens_commit(void)
     lens_style();
     lv_coord_t x = a.x1, y = a.y1, w = lv_area_get_width(&a), h = lv_area_get_height(&a);
     lv_anim_del(g_lens, NULL);
-    if(!g_lens_shown || lq_reduce_motion()) {
+    if(!g_lens_shown || !g_lens_animate || lq_reduce_motion()) {
         lv_obj_set_pos(g_lens, x, y);
         lv_obj_set_size(g_lens, w, h);
     } else {
@@ -326,4 +350,9 @@ lq_tile_color_t lq_tile_for_hue(int hue)
     if(hue < 331)  return LQ_TILE_VIOLET;
     if(hue < 346)  return LQ_TILE_PINK;
     return LQ_TILE_RED;
+}
+
+void lq_lens_flush(void)
+{
+    if(g_lens_target) lq_lens_commit();
 }

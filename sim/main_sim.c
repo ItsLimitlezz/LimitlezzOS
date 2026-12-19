@@ -31,6 +31,7 @@
  */
 #include "lvgl.h"
 #include "ui/ui.h"
+#include "ui/lq/lq.h"
 #include "services/app_permissions.h"
 #include "services/mesh.h"
 #include "services/feedback.h"
@@ -2202,6 +2203,7 @@ int main(int argc, char **argv)
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
     bool headless = argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery);
     g_headless = headless;
+    if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
 
     SDL_Init(headless ? 0 : SDL_INIT_VIDEO);
     lv_init();

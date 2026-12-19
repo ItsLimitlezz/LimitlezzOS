@@ -72,6 +72,10 @@ void      lq_glass_apply(lv_obj_t *obj, lq_tint_t tint, lv_coord_t radius);  /* 
 void lq_lens_target(lv_obj_t *obj, lv_coord_t radius);
 void lq_lens_commit(void);
 void lq_lens_hide(void);
+void lq_lens_detach(void);  /* call before deleting the screen (lz_rebuild does) */
+void lq_lens_sync(void);    /* snap the lens to its target after a scroll */
+void lq_lens_flush(void);   /* commit a target set outside lz_rebuild (virtual lists) */
+void lq_lens_set_animate(bool on);   /* sim screenshots turn the glide off */
 
 /* app tile palette (§6 idea 09) */
 typedef enum {
