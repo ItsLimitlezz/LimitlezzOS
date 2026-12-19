@@ -7,6 +7,7 @@
 #define LQ_FONTS_H
 
 #include "lvgl.h"
+#define LQ_HAVE_INTER 1
 
 #ifdef LQ_HAVE_INTER
 LV_FONT_DECLARE(lq_inter_56_light)     /* digits, ':' and ' ' only */
