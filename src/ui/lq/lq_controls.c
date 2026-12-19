@@ -191,18 +191,12 @@ lv_obj_t *lq_row(lv_obj_t *group, const char *title, const char *subtitle, bool 
     lv_obj_set_style_flex_grow(col, 1, 0);
     lv_obj_set_style_pad_row(col, 0, 0);
 
-    lv_obj_t *tl = lv_label_create(col);
-    lv_label_set_text(tl, title ? title : "");
-    lv_obj_set_style_text_font(tl, LQ_F_ROW, 0);
-    lv_obj_set_style_text_color(tl, lq_ink(LQ_INK_PRIMARY), 0);
+    lv_obj_t *tl = lq_label(col, title ? title : "", LQ_F_ROW, LQ_INK_PRIMARY);
     lv_obj_set_style_width(tl, lv_pct(100), 0);
     lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
 
     if (subtitle) {
-        lv_obj_t *sl = lv_label_create(col);
-        lv_label_set_text(sl, subtitle);
-        lv_obj_set_style_text_font(sl, LQ_F_META, 0);
-        lv_obj_set_style_text_color(sl, lq_ink(LQ_INK_MUTED), 0);
+        lv_obj_t *sl = lq_label(col, subtitle, LQ_F_META, LQ_INK_MUTED);
         lv_obj_set_style_width(sl, lv_pct(100), 0);
         lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT);
     }
@@ -233,10 +227,7 @@ void lq_row_lead_avatar(lv_obj_t *row, const char *tag, lq_net_t net)
 void lq_row_value(lv_obj_t *row, const char *text)
 {
     if (!text) return;
-    lv_obj_t *v = lv_label_create(row);
-    lv_label_set_text(v, text);
-    lv_obj_set_style_text_font(v, LQ_F_META, 0);
-    lv_obj_set_style_text_color(v, lq_ink(LQ_INK_MUTED), 0);
+    lv_obj_t *v = lq_label(row, text, LQ_F_META, LQ_INK_MUTED);
 }
 
 void lq_row_chevron(lv_obj_t *row)
@@ -267,10 +258,7 @@ void lq_row_pill(lv_obj_t *row, const char *text, lq_ink_t ink)
     lv_obj_set_style_border_width(p, 1, 0);
     lv_obj_set_style_border_opa(p, 120 * 255 / 255, 0);
 
-    lv_obj_t *pl = lv_label_create(p);
-    lv_label_set_text(pl, text);
-    lv_obj_set_style_text_font(pl, LQ_F_LABEL, 0);
-    lv_obj_set_style_text_color(pl, lq_ink(ink), 0);
+    lv_obj_t *pl = lq_label(p, text, LQ_F_LABEL, ink);
 }
 
 void lq_row_time_badge(lv_obj_t *row, const char *time, int unread)
@@ -283,10 +271,7 @@ void lq_row_time_badge(lv_obj_t *row, const char *time, int unread)
     lv_obj_set_flex_align(tc, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(tc, 3, 0);
 
-    lv_obj_t *tl = lv_label_create(tc);
-    lv_label_set_text(tl, time ? time : "");
-    lv_obj_set_style_text_font(tl, LQ_F_META, 0);
-    lv_obj_set_style_text_color(tl, lq_ink(LQ_INK_MUTED), 0);
+    lv_obj_t *tl = lq_label(tc, time ? time : "", LQ_F_META, LQ_INK_MUTED);
 
     if (unread > 0) {
         lv_obj_t *ub = lv_obj_create(tc);
@@ -302,10 +287,8 @@ void lq_row_time_badge(lv_obj_t *row, const char *time, int unread)
 
         char ubuf[12];
         snprintf(ubuf, sizeof ubuf, "%d", unread);
-        lv_obj_t *ul = lv_label_create(ub);
-        lv_label_set_text(ul, ubuf);
-        lv_obj_set_style_text_font(ul, LQ_F_LABEL, 0);
-        lv_obj_set_style_text_color(ul, lv_color_hex(0x06140F), 0);
+        lv_obj_t *ul = lq_label(ub, ubuf, LQ_F_LABEL, LQ_INK_PRIMARY);
+        lv_obj_set_style_text_color(ul, LQ_C_ON_MESH, 0);
     }
 }
 
@@ -338,11 +321,9 @@ lv_obj_t *lq_toggle(lv_obj_t *parent, bool on, bool disabled)
         }
     } else {
         if (on) {
-            lv_color_t top, bot;
-            lq_tile_colors(LQ_TILE_TEAL, &top, &bot);
             /* mesh -> action gradient */
-            lv_obj_set_style_bg_color(track, lv_color_hex(0x3FE6C8), 0);
-            lv_obj_set_style_bg_grad_color(track, lv_color_hex(0x0D7D74), 0);
+            lv_obj_set_style_bg_color(track, LQ_C_MESH, 0);
+            lv_obj_set_style_bg_grad_color(track, LQ_C_ACTION_A, 0);
             lv_obj_set_style_bg_grad_dir(track, LV_GRAD_DIR_VER, 0);
             lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
         } else {
@@ -425,17 +406,14 @@ lv_obj_t *lq_segmented(lv_obj_t *parent, const char *const *labels, int n, int a
             lq_keycap(s, keys[i]);
         }
 
-        lv_obj_t *sl = lv_label_create(s);
-        lv_label_set_text(sl, labels[i] ? labels[i] : "");
-        lv_obj_set_style_text_font(sl, LQ_F_ROW, 0);
+        lq_ink_t sl_ink = LQ_INK_PRIMARY;
+        if (i != active)
+            sl_ink = LQ_INK_MUTED;
+        lv_obj_t *sl = lq_label(s, labels[i] ? labels[i] : "", LQ_F_ROW, sl_ink);
         if (i == active) {
             bool outdoor = (lq_look() == LQ_LOOK_OUTDOOR);
             if (outdoor)
                 lv_obj_set_style_text_color(sl, lv_color_white(), 0);
-            else
-                lv_obj_set_style_text_color(sl, lq_ink(LQ_INK_PRIMARY), 0);
-        } else {
-            lv_obj_set_style_text_color(sl, lq_ink(LQ_INK_MUTED), 0);
         }
     }
 
@@ -497,10 +475,9 @@ lv_obj_t *lq_chip(lv_obj_t *parent, const char *label, bool active, lq_net_t net
         lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
     }
 
-    lv_obj_t *cl = lv_label_create(c);
-    lv_label_set_text(cl, label ? label : "");
-    lv_obj_set_style_text_font(cl, LQ_F_META, 0);
-    lv_obj_set_style_text_color(cl, lq_ink(LQ_INK_PRIMARY), 0);
+    lv_obj_t *cl = lq_label(c, label ? label : "", LQ_F_META, LQ_INK_PRIMARY);
+    if (active && outdoor)
+        lv_obj_set_style_text_color(cl, LQ_C_WHITE, 0);
 
     return c;
 }
@@ -544,10 +521,7 @@ lv_obj_t *lq_keycap(lv_obj_t *parent, const char *key)
     lv_obj_set_style_bg_opa(be, 23, 0);        /* 9% */
     lv_obj_align(be, LV_ALIGN_BOTTOM_MID, 0, 0);
 
-    lv_obj_t *kl = lv_label_create(k);
-    lv_label_set_text(kl, key ? key : "");
-    lv_obj_set_style_text_font(kl, LQ_F_LABEL, 0);
-    lv_obj_set_style_text_color(kl, lq_ink(LQ_INK_PRIMARY), 0);
+    lv_obj_t *kl = lq_label(k, key ? key : "", LQ_F_LABEL, LQ_INK_PRIMARY);
     lv_obj_set_style_text_align(kl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(kl);
 
@@ -635,9 +609,7 @@ lv_obj_t *lq_avatar(lv_obj_t *parent, const char *tag, lq_net_t net, lv_coord_t 
 
     /* tag label */
     size_t tlen = strlen(tag ? tag : "");
-    lv_obj_t *tl = lv_label_create(outer);
-    lv_label_set_text(tl, tag ? tag : "");
-    lv_obj_set_style_text_font(tl, (tlen > 2) ? LQ_F_LABEL : LQ_F_ROW, 0);
+    lv_obj_t *tl = lq_label(outer, tag ? tag : "", (tlen > 2) ? LQ_F_LABEL : LQ_F_ROW, LQ_INK_PRIMARY);
     lv_obj_set_style_text_color(tl, lv_color_white(), 0);
     lv_obj_set_style_text_align(tl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_width(tl, lv_pct(100), 0);
@@ -652,7 +624,7 @@ lv_obj_t *lq_avatar(lv_obj_t *parent, const char *tag, lq_net_t net, lv_coord_t 
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(dot, lq_net_color(net), 0);
         lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(dot, lv_color_hex(0x0A101C), 0);
+        lv_obj_set_style_border_color(dot, LQ_C_GLASS_DARK, 0);
         lv_obj_set_style_border_width(dot, 1, 0);
         lv_obj_align(dot, LV_ALIGN_BOTTOM_RIGHT, 1, 1);
     }
@@ -745,10 +717,7 @@ lv_obj_t *lq_bubble(lv_obj_t *parent, const char *text, bool outgoing,
         lv_obj_set_style_pad_right(mr, 4, 0);
         lv_obj_set_style_pad_column(mr, 3, 0);
 
-        lv_obj_t *ml = lv_label_create(mr);
-        lv_label_set_text(ml, meta);
-        lv_obj_set_style_text_font(ml, LQ_F_META, 0);
-        lv_obj_set_style_text_color(ml, lq_ink(LQ_INK_MUTED), 0);
+        lv_obj_t *ml = lq_label(mr, meta, LQ_F_META, LQ_INK_MUTED);
 
         /* tick indicator */
         if (tick != LQ_TICK_NONE) {
@@ -813,8 +782,8 @@ lv_obj_t *lq_progress(lv_obj_t *parent, lv_coord_t w, int pct)
     lv_obj_clear_flag(fill, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(fill, fw, 4);
     lv_obj_set_style_radius(fill, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(fill, lv_color_hex(0x3FE6C8), 0);
-    lv_obj_set_style_bg_grad_color(fill, lv_color_hex(0x0D7D74), 0);
+    lv_obj_set_style_bg_color(fill, LQ_C_MESH, 0);
+    lv_obj_set_style_bg_grad_color(fill, LQ_C_ACTION_A, 0);
     lv_obj_set_style_bg_grad_dir(fill, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
 

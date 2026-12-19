@@ -24,6 +24,7 @@
 #define LQ_C_TX             lv_color_hex(0x9B7BFF)   /* pill TX pulse (violet) */
 #define LQ_C_WHITE          lv_color_hex(0xFFFFFF)
 #define LQ_C_BLACK          lv_color_hex(0x000000)
+#define LQ_C_ON_MESH        lv_color_hex(0x06140F)   /* dark text on mesh-teal fills */
 
 /* glass tints: color + opacity */
 #define LQ_C_GLASS_LIGHT    lv_color_hex(0xFFFFFF)
