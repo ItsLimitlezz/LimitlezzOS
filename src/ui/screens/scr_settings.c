@@ -1,6 +1,7 @@
 /* Settings (airtime scheduler, first-class network toggles, grouped rows)
  * + System (battery ring & stats, opened via Settings -> Device) */
 #include "../ui.h"
+#include "../lq/lq.h"
 #include <stdio.h>
 
 static const char *TXPOW[]    = { "Low", "Medium", "High", "Max" };
@@ -130,60 +131,18 @@ static void settings_activate(int f)
     lz_rebuild();
 }
 
-/* iPhone-style grouped list: a gray rounded card with the rows laid inside it,
- * separated by light-gray hairline dividers. Colors are local to Settings so we
- * can dial in the iOS look here before rolling it across the rest of the OS. */
-#define LZ_IOS_GROUP_BG  lv_color_hex(0x1A1E25)   /* gray menu-group fill        */
-#define LZ_IOS_DIVIDER   lv_color_hex(0x2C313A)   /* light-gray hairline divider */
-#define LZ_IOS_ROW_SEL   lv_color_hex(0x272D38)   /* highlighted (focused) row   */
+/* tile color for each focus index (2..16); index = focus index f */
+static const lq_tile_color_t SROW_TILE[17] = {
+    LQ_TILE_TEAL, LQ_TILE_AMBER,                 /* 0,1 networks (unused here) */
+    LQ_TILE_TEAL, LQ_TILE_ORANGE,                /* 2 airtime, 3 tx power */
+    LQ_TILE_BLUE, LQ_TILE_PURPLE, LQ_TILE_GREEN, /* 4 wifi, 5 app source, 6 gps */
+    LQ_TILE_AMBER, LQ_TILE_SLATE, LQ_TILE_VIOLET,/* 7 brightness, 8 kb light, 9 timeout */
+    LQ_TILE_CYAN, LQ_TILE_BLUE, LQ_TILE_SLATE,   /* 10 tz, 11 set time, 12 clock */
+    LQ_TILE_GREEN,                               /* 13 power save */
+    LQ_TILE_SLATE, LQ_TILE_PINK, LQ_TILE_RED,    /* 14 system, 15 calibrate, 16 developer */
+};
 
-static lv_obj_t *group_card(lv_obj_t *body, const char *title)
-{
-    if(title) {
-        lv_obj_t *hd = lz_text(body, title, LZ_F_SMALL, LZ_TEXT_3);
-        lv_obj_set_style_pad_left(hd, 6, 0);
-        lv_obj_set_style_pad_top(hd, 4, 0);
-    }
-    lv_obj_t *card = lz_box(body);
-    lv_obj_set_width(card, lv_pct(100));
-    lv_obj_set_height(card, LV_SIZE_CONTENT);
-    lv_obj_set_style_radius(card, 12, 0);
-    lv_obj_set_style_bg_color(card, LZ_IOS_GROUP_BG, 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_clip_corner(card, true, 0);   /* rows stay inside the radius */
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    return card;
-}
-
-static lv_obj_t *setting_row_base(lv_obj_t *card, bool focused, bool last)
-{
-    lv_obj_t *row = lz_box(card);
-    lv_obj_set_width(row, lv_pct(100));
-    lv_obj_set_height(row, LV_SIZE_CONTENT);
-    if(focused) {
-        lv_obj_set_style_bg_color(row, LZ_IOS_ROW_SEL, 0);
-        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(row, 2, 0);
-        lv_obj_set_style_border_color(row, LZ_FOCUS, 0);
-    } else if(!last) {
-        /* transparent over the group gray, with a light hairline divider */
-        lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
-        lv_obj_set_style_border_width(row, 1, 0);
-        lv_obj_set_style_border_color(row, LZ_IOS_DIVIDER, 0);
-    }
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_hor(row, 12, 0);
-    lv_obj_set_style_pad_ver(row, 9, 0);
-    lv_obj_set_style_pad_column(row, 11, 0);
-    return row;
-}
-
-static void value_chevron(lv_obj_t *row, const char *value)
-{
-    lz_text(row, value, LZ_F_SMALL, LZ_TEXT_VALUE);
-    lz_icon(row, LZ_I_CHEV_R, &lz_icons_14, LZ_TEXT_3);
-}
+static void value_chevron(lv_obj_t *row, const char *value) { lq_row_value(row, value); lq_row_chevron(row); }
 
 bool lz_settings_brightness_refresh(void)
 {
@@ -199,20 +158,13 @@ void lz_scr_settings(lv_obj_t *root)
     g_bright_fill = NULL;
     g_bright_knob = NULL;
     bool mt = S.net_mt, mc = S.net_mc && LZ_MESHCORE_ENABLED, both = mt && mc;
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, "Settings", NULL);
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 8, 0);
-    lv_obj_set_style_pad_hor(body, 9, 0);
-    lv_obj_set_style_pad_bottom(body, 10, 0);
-    lv_obj_set_style_pad_row(body, 5, 0);
-    lz_nav_set_scroll(body);
+    lv_obj_t *body = lq_body(root, false);
 
     /* --- airtime scheduler card --- */
     int pref_mt, pref_mc;
     lz_airtime_split_pct(S.settings.airtime, &pref_mt, &pref_mc);
-    lv_obj_t *air = lz_card(body);
+    lv_obj_t *air = lq_glass(body, LQ_GLASS_DARK, LQ_R_CARD);
+    lv_obj_set_width(air, lv_pct(100));
     lv_obj_set_height(air, LV_SIZE_CONTENT);
     lv_obj_set_style_pad_all(air, 9, 0);
     lv_obj_set_flex_flow(air, LV_FLEX_FLOW_COLUMN);
@@ -223,19 +175,20 @@ void lz_scr_settings(lv_obj_t *root)
     lv_obj_set_height(ahead, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(ahead, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(ahead, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lz_text(ahead, "AIRTIME SCHEDULER", LZ_F_SMALL, lv_color_hex(0x7F868F));
+    lq_label(ahead, "AIRTIME SCHEDULER", LQ_F_LABEL, LQ_INK_MUTED);
     char split_label[36];
-    snprintf(split_label, sizeof split_label, "Split %d / %d", pref_mt, pref_mc);
-    const char *alabel = both ? split_label : mt ? "Meshtastic 100%"
-                       : mc ? "MeshCore 100%" : "Idle";
-    lz_text(ahead, alabel, LZ_F_SMALL, LZ_TEXT_VALUE);
+    snprintf(split_label, sizeof split_label, "SPLIT %d / %d", pref_mt, pref_mc);
+    const char *alabel = both ? split_label : mt ? "MESHTASTIC 100%"
+                       : mc ? "MESHCORE 100%" : "IDLE";
+    lq_ink_t ink = (both || mt) ? LQ_INK_MESH : mc ? LQ_INK_CORE : LQ_INK_MUTED;
+    lq_label(ahead, alabel, LQ_F_LABEL, ink);
 
     lv_obj_t *abar = lz_box(air);
     lv_obj_set_width(abar, lv_pct(100));
-    lv_obj_set_height(abar, 7);
-    lv_obj_set_style_radius(abar, 4, 0);
-    lv_obj_set_style_bg_color(abar, LZ_INSET_BG, 0);
-    lv_obj_set_style_bg_opa(abar, LV_OPA_COVER, 0);
+    lv_obj_set_height(abar, 6);
+    lv_obj_set_style_radius(abar, 3, 0);
+    lv_obj_set_style_bg_color(abar, LQ_C_WHITE, 0);
+    lv_obj_set_style_bg_opa(abar, 36, 0);
     lv_obj_set_style_clip_corner(abar, true, 0);
     lv_obj_set_flex_flow(abar, LV_FLEX_FLOW_ROW);
     int mt_pct = mt ? (both ? pref_mt : 100) : 0;
@@ -243,13 +196,13 @@ void lz_scr_settings(lv_obj_t *root)
     if(mt_pct) {
         lv_obj_t *seg = lz_box(abar);
         lv_obj_set_size(seg, lv_pct(mt_pct), lv_pct(100));
-        lv_obj_set_style_bg_color(seg, LZ_AIRTIME_MT, 0);
+        lv_obj_set_style_bg_color(seg, LQ_C_MESH, 0);
         lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
     }
     if(mc_pct) {
         lv_obj_t *seg = lz_box(abar);
         lv_obj_set_size(seg, lv_pct(mc_pct), lv_pct(100));
-        lv_obj_set_style_bg_color(seg, LZ_AIRTIME_MC, 0);
+        lv_obj_set_style_bg_color(seg, LQ_C_CORE, 0);
         lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
     }
 
@@ -262,54 +215,29 @@ void lz_scr_settings(lv_obj_t *root)
     else
         snprintf(note, sizeof note, "Both networks disabled. Enable one to start receiving.");
     const char *anote = note;
-    lv_obj_t *noteL = lz_text(air, anote, LZ_F_SMALL, lv_color_hex(0x7F868F));
+    lv_obj_t *noteL = lq_label(air, anote, LQ_F_META, LQ_INK_MUTED);
     lv_label_set_long_mode(noteL, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(noteL, lv_pct(100));
 
     /* --- NETWORKS: first-class toggles; flipping these drives the radio's
      *     time-division schedule (both = split, one = 100%) --- */
-    lv_obj_t *nets = group_card(body, "NETWORKS");
+    lq_section(body, "NETWORKS", NULL, LQ_INK_MUTED);
+    lv_obj_t *nets = lq_group(body);
     for(int i = 0; i < 2; i++) {
         bool is_mt = i == 0;
         bool on = is_mt ? mt : mc;
         bool locked = !is_mt && !LZ_MESHCORE_ENABLED;
-        lv_obj_t *row = setting_row_base(nets, S.focus == i, i == 1);
-        if(locked) lv_obj_set_style_opa(row, LV_OPA_50, 0);
-        lv_obj_t *tile = lz_box(row);
-        lv_obj_set_size(tile, 28, 28);
-        lv_obj_set_style_radius(tile, 8, 0);
-        lv_obj_set_style_bg_color(tile, is_mt ? LZ_IDTILE_MT : LZ_IDTILE_MC, 0);
-        lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-        lv_obj_t *ic = lz_icon(tile, is_mt ? LZ_I_HUB : LZ_I_LAN, &lz_icons_16f,
-                               is_mt ? LZ_ON_CYAN : LZ_ON_AMBER);
-        lv_obj_center(ic);
-        lv_obj_t *cl = lz_box(row);
-        lv_obj_set_flex_grow(cl, 1);
-        lv_obj_set_height(cl, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(cl, 1, 0);
-        lz_text(cl, is_mt ? "Meshtastic" : "MeshCore", LZ_F_BODY, LZ_TEXT);
         char mtsub[40], mcsub[48];
-        snprintf(mtsub, sizeof mtsub, "Node %s - US - LongFast", lz_svc_identity()->short_name);
+        snprintf(mtsub, sizeof mtsub, "Node %s \xC2\xB7 US \xC2\xB7 LongFast", lz_svc_identity()->short_name);
         int mcn = lz_svc_node_count(LZ_NET_MC);   /* real heard-node count */
         if(mcn > 0) snprintf(mcsub, sizeof mcsub, "%d node%s heard", mcn, mcn == 1 ? "" : "s");
         else        snprintf(mcsub, sizeof mcsub, "Listening for nodes");
         const char *sub = is_mt
-            ? (mt ? mtsub : "Disabled - history kept")
-            : (locked ? "Coming soon" : (mc ? mcsub : "Disabled - history kept"));
-        lz_text(cl, sub, LZ_F_SMALL, is_mt ? LZ_TEXT_2 : lv_color_hex(0x988E7C));
-        if(locked) {
-            lv_obj_t *chip = lz_box(row);
-            lv_obj_set_size(chip, LV_SIZE_CONTENT, 16);
-            lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(chip, lv_color_hex(0x252A31), 0);
-            lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
-            lv_obj_set_style_pad_hor(chip, 7, 0);
-            lv_obj_t *cl2 = lz_text(chip, "Soon", LZ_F_SMALL, lv_color_hex(0x868F99));
-            lv_obj_center(cl2);
-        } else {
-            lz_toggle(row, on, is_mt ? LZ_TRACK_MT : LZ_TRACK_MC);
-        }
+            ? (mt ? mtsub : "Disabled \xC2\xB7 history kept")
+            : (locked ? "Coming soon" : (mc ? mcsub : "Disabled \xC2\xB7 history kept"));
+        lv_obj_t *row = lq_row(nets, is_mt ? "Meshtastic" : "MeshCore", sub, S.focus == i, locked);
+        lq_row_lead_tile(row, is_mt ? LZ_I_HUB : LZ_I_LAN, is_mt ? LQ_TILE_CYAN : LQ_TILE_AMBER);
+        lq_row_toggle(row, locked ? false : on, locked);
         lz_nav_track(row, i);   /* make the toggle respond to touch, not just the trackball */
     }
 
@@ -321,14 +249,13 @@ void lz_scr_settings(lv_obj_t *root)
     };
     char bval[32];
     for(int g = 0; g < 6; g++) {
-        lv_obj_t *card = group_card(body, GROUPS[g].title);
+        lq_section(body, GROUPS[g].title, NULL, LQ_INK_MUTED);
+        lv_obj_t *card = lq_group(body);
         for(int k = 0; k < GROUPS[g].count; k++) {
             int f = GROUPS[g].first + k;
             const srow_t *r = &SROWS[f - 2];
-            lv_obj_t *row = setting_row_base(card, S.focus == f, k == GROUPS[g].count - 1);
-            lz_icon(row, r->icon, &lz_icons_18, lv_color_hex(0xAAB0B9));
-            lv_obj_t *lbl = lz_text(row, r->label, LZ_F_BODY, LZ_TEXT_SETTING);
-            lv_obj_set_flex_grow(lbl, 1);
+            lv_obj_t *row = lq_row(card, r->label, NULL, S.focus == f, false);
+            lq_row_lead_tile(row, r->icon, SROW_TILE[f]);
             switch(f) {
                 case 2:
                     snprintf(bval, sizeof bval, "%s %d/%d",
@@ -339,20 +266,21 @@ void lz_scr_settings(lv_obj_t *root)
                 case 4: value_chevron(row, lz_wifi_connected() ? lz_wifi_connected()
                                           : (lz_wifi_enabled() ? "On" : "Off")); break;
                 case 5: value_chevron(row, lz_app_source_label(S.settings.app_source)); break;
-                case 6: lz_toggle(row, S.settings.gps, LZ_TOGGLE_ON); break;
+                case 6: lq_row_toggle(row, S.settings.gps, false); break;
                 case 7: {
                     /* brightness slider (left/right adjusts while focused) */
                     lv_obj_t *track = lz_box(row);
-                    lv_obj_set_size(track, 96, 5);
-                    lv_obj_set_style_radius(track, 3, 0);
-                    lv_obj_set_style_bg_color(track, lv_color_hex(0x22272F), 0);
-                    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+                    lv_obj_set_size(track, 96, 4);
+                    lv_obj_set_style_radius(track, 2, 0);
+                    lv_obj_set_style_bg_color(track, LQ_C_WHITE, 0);
+                    lv_obj_set_style_bg_opa(track, 36, 0);
+                    lv_obj_add_flag(track, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
                     g_bright_fill = lz_box(track);
-                    lv_obj_set_size(g_bright_fill, lv_pct(S.settings.bright), 5);
-                    lv_obj_set_style_radius(g_bright_fill, 3, 0);
-                    lv_obj_set_style_bg_color(g_bright_fill, LZ_SLIDER_HI, 0);
+                    lv_obj_set_size(g_bright_fill, lv_pct(S.settings.bright), 4);
+                    lv_obj_set_style_radius(g_bright_fill, 2, 0);
+                    lv_obj_set_style_bg_color(g_bright_fill, LQ_C_MESH, 0);
                     lv_obj_set_style_bg_opa(g_bright_fill, LV_OPA_COVER, 0);
-                    g_bright_knob = lz_dot(track, 11, LZ_KNOB);
+                    g_bright_knob = lz_dot(track, 11, LQ_C_WHITE);
                     lz_settings_brightness_refresh();
                     break;
                 }
@@ -363,40 +291,33 @@ void lz_scr_settings(lv_obj_t *root)
                            value_chevron(row, zb); break; }
                 case 11: { char tb[12]; value_chevron(row, lz_fmt_now(tb, sizeof tb)); break; }
                 case 12: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
-                case 13: lz_toggle(row, S.settings.save, LZ_TOGGLE_ON); break;
+                case 13: lq_row_toggle(row, S.settings.save, false); break;
                 case 14: {
                     lz_sysinfo_t si; lz_svc_sysinfo(&si);
                     char sb[16];
-                    if(si.battery_pct >= 0) snprintf(sb, sizeof sb, "%d%% - %dC", si.battery_pct, si.temp_c);
-                    else snprintf(sb, sizeof sb, "USB - %dC", si.temp_c);
+                    if(si.battery_pct >= 0) snprintf(sb, sizeof sb, "%d%% \xC2\xB7 %dC", si.battery_pct, si.temp_c);
+                    else snprintf(sb, sizeof sb, "USB \xC2\xB7 %dC", si.temp_c);
                     value_chevron(row, sb); break;
                 }
-                case 15: value_chevron(row, ""); break;   /* Calibrate touch (NAV) */
-                case 16: lz_toggle(row, S.settings.developer, LZ_TOGGLE_ON); break;
+                case 15: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
+                case 16: lq_row_toggle(row, S.settings.developer, false); break;
             }
             lz_nav_track(row, f);
         }
     }
     /* --- ABOUT (static) --- */
-    lv_obj_t *about = group_card(body, "ABOUT");
+    lq_section(body, "ABOUT", NULL, LQ_INK_MUTED);
+    lv_obj_t *about = lq_group(body);
     const char *ks[2] = { "Device", "Firmware" };
     const char *vs[2] = { "LilyGo T-Deck", "LimitlezzOS Beta 0.6" };
     for(int i = 0; i < 2; i++) {
-        lv_obj_t *r = lz_box(about);
-        lv_obj_set_width(r, lv_pct(100));
-        lv_obj_set_height(r, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_hor(r, 12, 0);
-        lv_obj_set_style_pad_ver(r, 9, 0);
-        if(i == 0) {
-            lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
-            lv_obj_set_style_border_width(r, 1, 0);
-            lv_obj_set_style_border_color(r, LZ_IOS_DIVIDER, 0);
-        }
-        lz_text(r, ks[i], LZ_F_SMALL, lv_color_hex(0x8B939C));
-        lz_text(r, vs[i], LZ_F_SMALL, LZ_TEXT_STRONG);
+        lv_obj_t *r = lq_row(about, ks[i], NULL, false, false);
+        lq_row_value(r, vs[i]);
     }
+
+    /* header last so it draws over the scrolling body */
+    lv_obj_t *hdr = lq_header(root, "Settings", NULL, true);
+    lq_circle_btn(lq_header_right(hdr), LQ_G_SEARCH, false);
 
     lz_nav_set(1, SETTINGS_FOCUS_COUNT, settings_activate);
     lz_nav_set_skip(settings_disabled);
