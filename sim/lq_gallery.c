@@ -13,22 +13,31 @@ static void page_home(lv_obj_t *root)
     lq_paint_root(root, LQ_WP_HOME);
     lq_status_row(root);
 
-    lv_obj_t *w1 = lq_widget(root, 148, 60);
+    lv_obj_t *w1 = lq_widget(root, 148, 66);
     lv_obj_set_pos(w1, 9, 31);
     lq_label(w1, "MESHTASTIC · LONGFAST", LQ_F_LABEL, LQ_INK_MESH_SOFT);
-    lq_label(w1, "5 nodes nearby", LQ_F_HERO, LQ_INK_PRIMARY);
+    lv_obj_t *hero = lv_obj_create(w1);
+    lv_obj_remove_style_all(hero);
+    lv_obj_set_size(hero, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(hero, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_column(hero, 4, 0);
+    lq_label(hero, "5", LQ_F_HERO, LQ_INK_PRIMARY);
+    lq_label(hero, "nodes nearby", LQ_F_BODY, LQ_INK_PRIMARY);
     lq_label(w1, "Best -7 SNR · Ava Reyes", LQ_F_META, LQ_INK_MUTED);
 
-    lv_obj_t *w2 = lq_widget(root, 148, 60);
+    lv_obj_t *w2 = lq_widget(root, 148, 66);
     lv_obj_set_pos(w2, 163, 31);
     lq_label(w2, "# LONGFAST", LQ_F_LABEL, LQ_INK_MESH_SOFT);
-    lq_label(w2, "9d4f anyone copy on the public channel?", LQ_F_BODY, LQ_INK_PRIMARY);
+    lv_obj_t *msg = lq_label(w2, "9d4f anyone copy on the public channel?", LQ_F_BODY, LQ_INK_PRIMARY);
+    lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(msg, lv_pct(100));
     lq_label(w2, "+2 more unread", LQ_F_META, LQ_INK_MUTED);
 
     lv_obj_t *apps = lv_obj_create(root);
     lv_obj_remove_style_all(apps);
     lv_obj_set_size(apps, 302, 64);
-    lv_obj_set_pos(apps, 9, 98);
+    lv_obj_set_pos(apps, 9, 104);
     lv_obj_set_flex_flow(apps, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(apps, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lq_tile(apps, LQ_TILE_GRID, LZ_I_STOREFRONT, LQ_TILE_PURPLE, "App Store", false, 0, false);
@@ -117,7 +126,7 @@ static void page_controls(lv_obj_t *root)
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, 6, 0);
     lv_obj_set_style_pad_row(row, 6, 0);
-    lq_button(row, "Continue", true, NULL, "↵");
+    lq_button(row, "Continue", true, NULL, "Ent");
     lq_button(row, "Back", false, LZ_I_CHEV_L, NULL);
     lq_keycap(row, "S");
     lq_toggle(row, true, false);
@@ -132,6 +141,7 @@ static void page_controls(lv_obj_t *root)
 static void page_sheet(lv_obj_t *root)
 {
     page_list(root);
+    lq_lens_hide();                       /* focus belongs to the sheet */
     lv_obj_t *card = lq_sheet(root, 240, 120);
     lq_label(card, "Join Basecamp-2G", LQ_F_HEAD, LQ_INK_PRIMARY);
     lq_label(card, "Password", LQ_F_META, LQ_INK_MUTED);

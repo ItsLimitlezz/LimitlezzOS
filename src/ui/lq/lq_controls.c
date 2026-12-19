@@ -18,7 +18,8 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
     lv_obj_t *cell = lv_obj_create(parent);
     lv_obj_remove_style_all(cell);
     lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(cell, size, LV_SIZE_CONTENT);
+    lv_obj_set_size(cell, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_width(cell, size, 0);
     lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(cell, 3, 0);
@@ -30,6 +31,7 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
     lv_obj_set_size(tile, size, size);
     lv_coord_t r = (size >= 36) ? LQ_R_TILE_GRID : (size >= 30 ? LQ_R_TILE_DOCK : LQ_R_TILE_ROW);
     lv_obj_set_style_radius(tile, r, 0);
+    lv_obj_add_flag(tile, LV_OBJ_FLAG_OVERFLOW_VISIBLE);   /* badges sit past the corner */
 
     bool outdoor = (lq_look() == LQ_LOOK_OUTDOOR);
     if (outdoor) {
@@ -59,7 +61,12 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
     }
 
     /* glyph */
-    lq_icon(tile, glyph, (size >= 30) ? &lz_icons_24 : &lz_icons_14, LQ_INK_PRIMARY);
+    lv_obj_t *gl = lq_icon(tile, glyph, (size >= 30) ? &lz_icons_24 : &lz_icons_14, LQ_INK_PRIMARY);
+    lv_obj_center(gl);
+    if (soon) {
+        lv_obj_set_style_bg_opa(tile, 115, 0);             /* 45%: the tile, not its badge */
+        lv_obj_set_style_text_opa(gl, 115, 0);
+    }
 
     /* focused ring */
     if (focused && !outdoor) {
@@ -91,16 +98,14 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
 
         char buf[12];
         snprintf(buf, sizeof buf, "%d", badge);
-        lv_obj_t *bl = lv_label_create(b);
-        lv_label_set_text(bl, buf);
-        lv_obj_set_style_text_color(bl, lv_color_white(), 0);
-        lv_obj_set_style_text_font(bl, LQ_F_LABEL, 0);
+        lv_obj_t *bl = lq_label(b, buf, LQ_F_LABEL, LQ_INK_PRIMARY);
+        lv_obj_set_style_text_color(bl, lv_color_white(), 0);   /* white on red in every look */
+        lv_obj_center(bl);
     }
 
     /* soon */
     if (soon) {
-        lv_obj_set_style_opa(cell, 115, 0);
-        lv_obj_t *cap = lv_obj_create(cell);
+        lv_obj_t *cap = lv_obj_create(tile);
         lv_obj_remove_style_all(cap);
         lv_obj_clear_flag(cap, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_size(cap, LV_SIZE_CONTENT, 10);
@@ -109,22 +114,13 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
         lv_obj_set_style_radius(cap, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_pad_left(cap, 4, 0);
         lv_obj_set_style_pad_right(cap, 4, 0);
-        lv_obj_set_style_pad_top(cap, 2, 0);
-        lv_obj_set_style_pad_bottom(cap, 2, 0);
         lv_obj_align(cap, LV_ALIGN_TOP_RIGHT, 6, -5);
-
-        lv_obj_t *sl = lv_label_create(cap);
-        lv_label_set_text(sl, "SOON");
-        lv_obj_set_style_text_color(sl, LQ_C_TEXT, 0);
-        lv_obj_set_style_text_font(sl, LQ_F_LABEL, 0);
+        lv_obj_center(lq_label(cap, "SOON", LQ_F_LABEL, LQ_INK_PRIMARY));
     }
 
     /* label */
     if (label) {
-        lv_obj_t *ll = lv_label_create(cell);
-        lv_label_set_text(ll, label);
-        lv_obj_set_style_text_font(ll, (size >= 36) ? LQ_F_ROW : LQ_F_LABEL, 0);
-        lv_obj_set_style_text_color(ll, lq_ink(soon ? LQ_INK_MUTED : LQ_INK_PRIMARY), 0);
+        lq_label(cell, label, (size >= 36) ? LQ_F_ROW : LQ_F_LABEL, soon ? LQ_INK_MUTED : LQ_INK_PRIMARY);
     }
 
     return cell;
@@ -145,17 +141,12 @@ lv_obj_t *lq_section(lv_obj_t *parent, const char *label, const char *right, lq_
     lv_obj_set_style_pad_right(row, 2, 0);
     lv_obj_set_style_pad_top(row, 3, 0);
 
-    lv_obj_t *l = lv_label_create(row);
-    lv_label_set_text(l, label ? label : "");
-    lv_obj_set_style_text_font(l, LQ_F_LABEL, 0);
-    lv_obj_set_style_text_color(l, lq_ink(LQ_INK_MUTED), 0);
+    lv_obj_t *l = lq_label(row, label, LQ_F_LABEL, LQ_INK_MUTED);
     lv_obj_set_style_text_letter_space(l, 1, 0);
+    lv_obj_set_flex_grow(l, 1);                   /* pushes the right text to the edge */
 
     if (right) {
-        lv_obj_t *rl = lv_label_create(row);
-        lv_label_set_text(rl, right);
-        lv_obj_set_style_text_font(rl, LQ_F_LABEL, 0);
-        lv_obj_set_style_text_color(rl, lq_ink(right_ink), 0);
+        lv_obj_t *rl = lq_label(row, right, LQ_F_LABEL, right_ink);
         lv_obj_set_style_text_letter_space(rl, 1, 0);
     }
 
@@ -522,6 +513,7 @@ lv_obj_t *lq_keycap(lv_obj_t *parent, const char *key)
     lv_obj_t *k = lv_obj_create(parent);
     lv_obj_remove_style_all(k);
     lv_obj_clear_flag(k, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(k, LV_SIZE_CONTENT, LQ_KEYCAP_MIN + 2);   /* default obj size is ~100px */
     lv_obj_set_style_min_width(k, LQ_KEYCAP_MIN, 0);
     lv_obj_set_style_min_height(k, LQ_KEYCAP_MIN, 0);
     lv_obj_set_style_pad_left(k, 2, 0);
@@ -576,21 +568,24 @@ lv_obj_t *lq_button(lv_obj_t *parent, const char *label, bool primary,
     lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(b, 5, 0);
 
-    if (primary) {
-        lv_obj_set_style_bg_color(b, lv_color_hex(0x3FE6C8), 0);
-        lv_obj_set_style_bg_grad_color(b, lv_color_hex(0x0D7D74), 0);
+    bool outdoor_primary = primary && lq_look() == LQ_LOOK_OUTDOOR;
+    if (outdoor_primary) {
+        lv_obj_set_style_bg_color(b, LQ_C_OUT_TEXT, 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    } else if (primary) {
+        lv_obj_set_style_bg_color(b, LQ_C_MESH, 0);
+        lv_obj_set_style_bg_grad_color(b, LQ_C_ACTION_A, 0);
         lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
     }
 
     if (glyph) {
-        lq_icon(b, glyph, &lz_icons_14, LQ_INK_PRIMARY);
+        lv_obj_t *ic = lq_icon(b, glyph, &lz_icons_14, LQ_INK_PRIMARY);
+        if (outdoor_primary) lv_obj_set_style_text_color(ic, LQ_C_WHITE, 0);
     }
 
-    lv_obj_t *bl = lv_label_create(b);
-    lv_label_set_text(bl, label ? label : "");
-    lv_obj_set_style_text_font(bl, LQ_F_ROW, 0);
-    lv_obj_set_style_text_color(bl, lq_ink(LQ_INK_PRIMARY), 0);
+    lv_obj_t *bl = lq_label(b, label ? label : "", LQ_F_ROW, LQ_INK_PRIMARY);
+    if (outdoor_primary) lv_obj_set_style_text_color(bl, LQ_C_WHITE, 0);
 
     if (key) {
         lq_keycap(b, key);
@@ -671,78 +666,72 @@ lv_obj_t *lq_avatar(lv_obj_t *parent, const char *tag, lq_net_t net, lv_coord_t 
 lv_obj_t *lq_bubble(lv_obj_t *parent, const char *text, bool outgoing,
                     const char *sender, const char *meta, lq_tick_t tick)
 {
-    /* wrapper */
+    bool outdoor = (lq_look() == LQ_LOOK_OUTDOOR);
+    if (!text) text = "";
+
+    /* wrapper: full width column; the bubble hugs the left or right edge */
     lv_obj_t *w = lv_obj_create(parent);
     lv_obj_remove_style_all(w);
     lv_obj_clear_flag(w, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(w, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(w, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_align(w, outgoing ? LV_ALIGN_OUT_BOTTOM_RIGHT : LV_ALIGN_OUT_BOTTOM_LEFT, 0);
+    lv_flex_align_t side = outgoing ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START;
+    lv_obj_set_flex_align(w, LV_FLEX_ALIGN_START, side, side);   /* track too, or it stays left */
     lv_obj_set_style_pad_row(w, 2, 0);
 
-    /* optional sender tag (incoming only) */
-    if (!outgoing && sender) {
-        lv_obj_t *sl = lv_label_create(w);
-        lv_label_set_text(sl, sender);
-        lv_obj_set_style_text_font(sl, LQ_F_LABEL, 0);
-        lv_obj_set_style_text_color(sl, lq_ink(LQ_INK_MESH_SOFT), 0);
+    if (!outgoing && sender && sender[0]) {
+        lv_obj_t *sl = lq_label(w, sender, LQ_F_LABEL, LQ_INK_MESH_SOFT);
         lv_obj_set_style_pad_left(sl, 4, 0);
     }
 
-    /* bubble box */
-    lv_obj_t *b = lq_glass(parent, LQ_GLASS_LIGHT, LQ_R_BUBBLE);
+    /* bubble */
+    lv_obj_t *b = lv_obj_create(w);
+    lv_obj_remove_style_all(b);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(b, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_left(b, 9, 0);
-    lv_obj_set_style_pad_right(b, 9, 0);
-    lv_obj_set_style_pad_top(b, 6, 0);
-    lv_obj_set_style_pad_bottom(b, 6, 0);
-    lv_obj_set_style_max_width(b, 226, 0);
-
-    /* bubble style */
+    lv_obj_set_style_pad_hor(b, 9, 0);
+    lv_obj_set_style_pad_ver(b, 6, 0);
+    lv_obj_set_style_radius(b, LQ_R_BUBBLE, 0);
+    lv_color_t fill_a = LQ_C_BUBBLE_OUT_A, fill_b = LQ_C_BUBBLE_OUT_B;
+    bool opaque = true;
     if (outgoing) {
-        lv_obj_set_style_bg_color(b, lv_color_hex(0x0E8279), 0);
-        lv_obj_set_style_bg_grad_color(b, lv_color_hex(0x0A6470), 0);
+        if (outdoor) {
+            fill_a = fill_b = LQ_C_OUT_TEXT;
+        }
+        lv_obj_set_style_bg_color(b, fill_a, 0);
+        lv_obj_set_style_bg_grad_color(b, fill_b, 0);
         lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
     } else {
+        lq_glass_apply(b, LQ_GLASS_LIGHT, LQ_R_BUBBLE);
         if (lq_look() == LQ_LOOK_GLASS) {
-            lv_obj_set_style_bg_opa(b, 33, 0);
+            lv_obj_set_style_bg_opa(b, 33, 0);              /* white 13% */
+            opaque = false;
         }
     }
 
-    /* tail: small square same fill, behind the label */
-    lv_obj_t *tail = lv_obj_create(b);
-    lv_obj_remove_style_all(tail);
-    lv_obj_clear_flag(tail, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(tail, LQ_R_BUBBLE, LQ_R_BUBBLE);
-    lv_obj_set_style_radius(tail, LQ_R_BUBBLE_TAIL, 0);
-    /* match the fill */
-    if (outgoing) {
-        lv_obj_set_style_bg_color(tail, lv_color_hex(0x0E8279), 0);
+    /* tail: square off one bottom corner to a 4px radius. Only on opaque
+     * fills: on translucent glass a second layer would show as a darker patch. */
+    if (opaque && !(outdoor && !outgoing)) {
+        lv_obj_t *tail = lv_obj_create(b);
+        lv_obj_remove_style_all(tail);
+        lv_obj_add_flag(tail, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_set_size(tail, LQ_R_BUBBLE, LQ_R_BUBBLE);
+        lv_obj_set_style_radius(tail, LQ_R_BUBBLE_TAIL, 0);
+        lv_obj_set_style_bg_color(tail, outgoing ? fill_b : lv_obj_get_style_bg_color(b, 0), 0);
         lv_obj_set_style_bg_opa(tail, LV_OPA_COVER, 0);
-    } else {
-        lv_obj_set_style_bg_color(tail, LQ_C_GLASS_LIGHT, 0);
-        if (lq_look() == LQ_LOOK_GLASS)
-            lv_obj_set_style_bg_opa(tail, 33, 0);
-        else
-            lv_obj_set_style_bg_opa(tail, LV_OPA_COVER, 0);
+        /* the bubble's padding would push an aligned child inward: undo it */
+        lv_obj_align(tail, outgoing ? LV_ALIGN_BOTTOM_RIGHT : LV_ALIGN_BOTTOM_LEFT,
+                     outgoing ? 9 : -9, 6);
     }
-    lv_obj_set_style_bg_grad_color(tail, lv_color_hex(0x0A6470), 0);
-    lv_obj_set_style_bg_grad_dir(tail, LV_GRAD_DIR_VER, 0);
-    if (outgoing)
-        lv_obj_align(tail, LV_ALIGN_OUT_BOTTOM_RIGHT, -1, -1);
-    else
-        lv_obj_align(tail, LV_ALIGN_OUT_BOTTOM_LEFT, 1, -1);
 
-    /* label */
-    lv_obj_t *tl = lv_label_create(b);
-    lv_label_set_text(tl, text ? text : "");
-    lv_obj_set_style_text_font(tl, LQ_F_BODY, 0);
-    lv_obj_set_style_text_color(tl, lq_ink(LQ_INK_PRIMARY), 0);
+    /* text: wrap at 208px, but hug short messages */
+    lv_obj_t *tl = lq_label(b, text, LQ_F_BODY, LQ_INK_PRIMARY);
+    if (outgoing && outdoor) lv_obj_set_style_text_color(tl, lv_color_white(), 0);
+    lv_point_t sz;
+    lv_txt_get_size(&sz, text, LQ_F_BODY, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_letter_space(tl, 0, 0);
-    lv_obj_set_style_width(tl, lv_pct(100), 0);
-    lv_obj_set_style_max_width(tl, 208, 0);
+    lv_obj_set_width(tl, sz.x < 208 ? sz.x + 1 : 208);
 
     /* meta row */
     if (meta) {

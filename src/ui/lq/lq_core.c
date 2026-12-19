@@ -242,6 +242,7 @@ static void lens_anim(lv_anim_exec_xcb_t cb, int32_t from, int32_t to)
 
 void lq_lens_hide(void)
 {
+    g_lens_target = NULL;                 /* also cancels a pending target */
     if(g_lens) {
         lv_anim_del(g_lens, NULL);
         lv_obj_add_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
