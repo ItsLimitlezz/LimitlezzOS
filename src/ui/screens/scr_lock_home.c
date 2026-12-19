@@ -3,9 +3,6 @@
 #include "../lq/lq.h"
 #include "../lq/lq_fonts.h"
 #include <math.h>
-#ifndef LQ_I_ROW
-#define LQ_I_ROW (&lz_icons_14)   /* until the liquid icon fonts land */
-#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -329,7 +326,7 @@ static void home_search_pill(lv_obj_t *root)
     lv_obj_set_flex_flow(p, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(p, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(p, 6, 0);
-    lq_icon(p, LZ_I_SEARCH, LQ_I_ROW, LQ_INK_MUTED);
+    lq_icon(p, LQ_G_SEARCH, LQ_I_ROW, LQ_INK_MUTED);
     lv_obj_t *ph = lq_label(p, "Just start typing to search", LQ_F_BODY, LQ_INK_MUTED);
     lv_obj_set_flex_grow(ph, 1);
     lq_label(p, "apps \xC2\xB7 people \xC2\xB7 channels", LQ_F_META, LQ_INK_MUTED);
@@ -365,7 +362,7 @@ void lz_scr_home(lv_obj_t *root)
             const lz_local_app_t *la = &local[it.local];
             name = la->name; glyph = lz_app_icon_glyph(la->icon); color = lq_tile_for_hue(la->hue);
         } else {
-            name = "Get apps"; glyph = "\xEE\x85\x85"; color = LQ_TILE_GLASS;   /* add */
+            name = "Get apps"; glyph = LQ_G_ADD; color = LQ_TILE_GLASS;
         }
         lv_obj_t *cell = lq_tile(root, LQ_TILE_GRID, glyph, color, name, i == S.focus, 0, soon);
         lv_obj_update_layout(cell);

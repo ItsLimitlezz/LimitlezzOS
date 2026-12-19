@@ -47,4 +47,10 @@ LV_FONT_DECLARE(lq_icons_20)
 #define LQ_I_SMALL  (&lq_icons_14)   /* circle buttons */
 #define LQ_I_TILE   (&lq_icons_20)   /* grid + dock tiles */
 
+/* glyphs whose codepoint differs from the legacy LZ_I_* set (theme.h) */
+#define LQ_G_SEARCH  "\xEE\xA2\xB6"   /* U+E8B6 */
+#define LQ_G_ADD     "\xEE\x85\x85"   /* U+E145 */
+#define LQ_G_CHECK   "\xEE\x97\x8A"   /* U+E5CA */
+#define LQ_G_CLOSE   "\xEE\x97\x8D"   /* U+E5CD */
+
 #endif
