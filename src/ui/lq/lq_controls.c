@@ -228,7 +228,7 @@ void lq_row_lead_avatar(lv_obj_t *row, const char *tag, lq_net_t net)
 void lq_row_value(lv_obj_t *row, const char *text)
 {
     if (!text) return;
-    lv_obj_t *v = lq_label(row, text, LQ_F_META, LQ_INK_MUTED);
+    lq_label(row, text, LQ_F_META, LQ_INK_MUTED);
 }
 
 void lq_row_chevron(lv_obj_t *row)
@@ -259,7 +259,7 @@ void lq_row_pill(lv_obj_t *row, const char *text, lq_ink_t ink)
     lv_obj_set_style_border_width(p, 1, 0);
     lv_obj_set_style_border_opa(p, 120 * 255 / 255, 0);
 
-    lv_obj_t *pl = lq_label(p, text, LQ_F_LABEL, ink);
+    lq_label(p, text, LQ_F_LABEL, ink);
 }
 
 void lq_row_time_badge(lv_obj_t *row, const char *time, int unread)
@@ -272,7 +272,7 @@ void lq_row_time_badge(lv_obj_t *row, const char *time, int unread)
     lv_obj_set_flex_align(tc, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(tc, 3, 0);
 
-    lv_obj_t *tl = lq_label(tc, time ? time : "", LQ_F_META, LQ_INK_MUTED);
+    lq_label(tc, time ? time : "", LQ_F_META, LQ_INK_MUTED);
 
     if (unread > 0) {
         lv_obj_t *ub = lv_obj_create(tc);

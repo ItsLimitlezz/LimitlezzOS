@@ -88,7 +88,7 @@ static void page_list(lv_obj_t *root)
     lq_row_chevron(r);
 
     lv_obj_t *h = lq_header(root, "Settings", NULL, false);
-    lq_circle_btn(lq_header_right(h), LZ_I_SEARCH, false);
+    lq_circle_btn(lq_header_right(h), LQ_G_SEARCH, false);
 }
 
 static void page_chat(lv_obj_t *root)
