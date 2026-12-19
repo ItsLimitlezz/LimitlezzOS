@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "vlist.h"
+#include "lq/lq.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -313,6 +314,7 @@ void lz_rebuild(void)
         lv_obj_update_layout(g_scroll);
         lv_obj_scroll_to_y(g_scroll, LV_COORD_MAX, LV_ANIM_OFF);
     }
+    lq_lens_commit();        /* glide the focus lens to this build's lq_lens_target(), or hide it */
 }
 
 void lz_go(lz_view_t v)

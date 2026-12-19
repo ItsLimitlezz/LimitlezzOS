@@ -23,6 +23,7 @@
  *   Ctrl+A   toggle ambient auto-traffic on/off
  *
  * `--shots <dir>` renders every screen headless and dumps BMPs.
+ * `--gallery <dir>` renders the Liquid UI component gallery in all three looks.
  * `--simtest`    runs a deterministic radio scenario and asserts the resulting
  *                inbox state (threads/decode/dedup/self-echo/ACK/TDM), then
  *                exits non-zero on any failure. CI regression value.
@@ -2192,7 +2193,8 @@ int main(int argc, char **argv)
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0) return codec_selftest();
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
 
-    bool headless = argc >= 3 && strcmp(argv[1], "--shots") == 0;
+    bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
+    bool headless = argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery);
     g_headless = headless;
 
     SDL_Init(headless ? 0 : SDL_INIT_VIDEO);
@@ -2244,6 +2246,10 @@ int main(int argc, char **argv)
     lz_wifi_init();
     lz_ui_init(lv_scr_act());
 
+    if(gallery) {
+        extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));
+        return lq_gallery_shots(argv[2], write_bmp);
+    }
     if(headless) {
         return shots(argv[2]);
     }
