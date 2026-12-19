@@ -1309,7 +1309,7 @@ void lz_scr_terminal(lv_obj_t *root)
     lv_obj_add_event_cb(cur, blink_del_cb, LV_EVENT_DELETE, tm);
 #if LZ_MESHCORE_ENABLED
     lv_timer_t *pt = lv_timer_create(term_poll_cb, 500, NULL);
-    lv_obj_add_event_cb(root, blink_del_cb, LV_EVENT_DELETE, pt);
+    lv_obj_add_event_cb(bar, blink_del_cb, LV_EVENT_DELETE, pt);   /* root is reused across rebuilds; bar is not */
 #endif
 
     lz_nav_set(1, 0, NULL);  /* typing handled by lz_term_key; up/down scroll */
