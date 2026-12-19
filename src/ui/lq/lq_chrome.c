@@ -22,8 +22,7 @@
 lv_obj_t *lq_body(lv_obj_t *root, bool has_composer)
 {
     lv_obj_t *o = lv_obj_create(root);
-    lv_obj_remove_style_all(o);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_style_all(o);              /* transparent: the wallpaper shows through */
 
     lv_obj_set_size(o, 320, 240);
     lv_obj_set_pos(o, 0, 0);
@@ -43,9 +42,6 @@ lv_obj_t *lq_body(lv_obj_t *root, bool has_composer)
                                     : 14, 0);
     lv_obj_set_style_pad_row(o, 5, 0);
 
-    lv_obj_set_style_bg_color(o, LQ_C_BG_BASE, 0);
-    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-
     lz_nav_set_scroll(o);
     return o;
 }
@@ -59,7 +55,6 @@ typedef struct {
     lv_obj_t *right;
 } lq_slot_info_t;
 
-static lq_slot_info_t *g_header_slots;
 
 static void header_delete_cb(lv_event_t *e)
 {
@@ -139,10 +134,10 @@ lv_obj_t *lq_header(lv_obj_t *root, const char *title, const char *subtitle, boo
     lv_obj_add_flag(right, LV_OBJ_FLAG_HIDDEN);
 
     /* Allocate slot info struct and register delete handler */
-    g_header_slots = (lq_slot_info_t *)lv_mem_alloc(sizeof(lq_slot_info_t));
-    g_header_slots->lead = lead;
-    g_header_slots->right = right;
-    lv_obj_set_user_data(hdr, g_header_slots);
+    lq_slot_info_t *slots = (lq_slot_info_t *)lv_mem_alloc(sizeof(lq_slot_info_t));
+    slots->lead = lead;
+    slots->right = right;
+    lv_obj_set_user_data(hdr, slots);
     lv_obj_add_event_cb(hdr, header_delete_cb, LV_EVENT_DELETE, NULL);
 
     return hdr;
@@ -281,11 +276,7 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
                           LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_column(bars, 1, 0);
 
-    /* Lit count: MeshCore on = 2 + Meshtastic quality */
-    int lit = 0;
-    if (S.net_mc)
-        lit = 2;
-
+    /* lit count from the strongest heard Meshtastic link (same as lz_status_bar) */
     bool any = false;
     float best = -1000.0f;
     const lz_node_rt *ns;
@@ -301,16 +292,7 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
                 best = s;
         }
     }
-    if (any) {
-        if (best >= 5.0f)
-            lit += 2;
-        else if (best >= -2.0f)
-            lit += 1;
-        else
-            lit += 0;
-    }
-    if (lit > 4)
-        lit = 4;
+    int lit = !any ? 0 : best >= 5.0f ? 4 : best >= -2.0f ? 3 : best >= -8.0f ? 2 : 1;
 
     static const int bar_h[4] = { 3, 5, 7, 9 };
     for (int i = 0; i < 4; i++) {
@@ -319,13 +301,8 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
         lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_size(b, 2, bar_h[i]);
         lv_obj_set_style_radius(b, 1, 0);
-        if (i < lit) {
-            lv_obj_set_style_bg_color(b, LQ_C_WHITE, 0);
-            lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-        } else {
-            lv_obj_set_style_bg_color(b, LQ_C_WHITE, 0);
-            lv_obj_set_style_bg_opa(b, LV_OPA_30, 0);
-        }
+        lv_obj_set_style_bg_color(b, lq_ink(LQ_INK_PRIMARY), 0);
+        lv_obj_set_style_bg_opa(b, i < lit ? LV_OPA_COVER : LV_OPA_30, 0);
     }
 
     /* 5. Battery percent + glyph */
@@ -495,7 +472,7 @@ lv_obj_t *lq_dock(lv_obj_t *root)
 {
     lv_obj_t *dock = lq_glass(root, LQ_GLASS_LIGHT, LQ_R_CARD + 4);
     lv_obj_set_size(dock, 302, 54);
-    lv_obj_align(dock, LV_ALIGN_BOTTOM_MID, 9, -7);
+    lv_obj_align(dock, LV_ALIGN_BOTTOM_MID, 0, -7);
 
     lv_obj_set_flex_flow(dock, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(dock, LV_FLEX_ALIGN_SPACE_EVENLY,
