@@ -267,10 +267,11 @@ void lq_row_time_badge(lv_obj_t *row, const char *time, int unread)
     lv_obj_t *tc = lv_obj_create(row);
     lv_obj_remove_style_all(tc);
     lv_obj_clear_flag(tc, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(tc, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    /* explicit height: LVGL 8.3 under-measures this content-sized column */
+    lv_obj_set_size(tc, LV_SIZE_CONTENT, unread > 0 ? 23 : LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(tc, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(tc, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(tc, 3, 0);
+    lv_obj_set_flex_align(tc, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_row(tc, 2, 0);
 
     lq_label(tc, time ? time : "", LQ_F_META, LQ_INK_MUTED);
 
@@ -283,13 +284,15 @@ void lq_row_time_badge(lv_obj_t *row, const char *time, int unread)
         lv_obj_set_style_radius(ub, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(ub, LQ_C_MESH, 0);
         lv_obj_set_style_bg_opa(ub, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(ub, LQ_C_OUT_BG, 0);
-        lv_obj_set_style_border_width(ub, 1, 0);
+        lv_obj_set_style_pad_hor(ub, 3, 0);
+        lv_obj_set_flex_flow(ub, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(ub, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        if (lq_look() == LQ_LOOK_OUTDOOR) lv_obj_set_style_bg_color(ub, LQ_C_OUT_TEXT, 0);
 
         char ubuf[12];
         snprintf(ubuf, sizeof ubuf, "%d", unread);
         lv_obj_t *ul = lq_label(ub, ubuf, LQ_F_LABEL, LQ_INK_PRIMARY);
-        lv_obj_set_style_text_color(ul, LQ_C_ON_MESH, 0);
+        lv_obj_set_style_text_color(ul, lq_look() == LQ_LOOK_OUTDOOR ? LQ_C_WHITE : LQ_C_ON_MESH, 0);
     }
 }
 
