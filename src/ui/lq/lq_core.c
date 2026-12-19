@@ -310,3 +310,20 @@ lv_color_t lq_tile_pastel(lq_tile_color_t c)
     lq_tile_colors(c, &t, &b);
     return lv_color_mix(t, LQ_C_WHITE, 90);     /* ~35% color, 65% white */
 }
+
+lq_tile_color_t lq_tile_for_hue(int hue)
+{
+    if(hue < 0)    return LQ_TILE_SLATE;
+    hue %= 360;
+    if(hue < 16)   return LQ_TILE_RED;
+    if(hue < 46)   return LQ_TILE_ORANGE;
+    if(hue < 76)   return LQ_TILE_AMBER;
+    if(hue < 151)  return LQ_TILE_GREEN;
+    if(hue < 186)  return LQ_TILE_TEAL;
+    if(hue < 216)  return LQ_TILE_CYAN;
+    if(hue < 251)  return LQ_TILE_BLUE;
+    if(hue < 291)  return LQ_TILE_PURPLE;
+    if(hue < 331)  return LQ_TILE_VIOLET;
+    if(hue < 346)  return LQ_TILE_PINK;
+    return LQ_TILE_RED;
+}

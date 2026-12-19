@@ -81,6 +81,7 @@ typedef enum {
 } lq_tile_color_t;
 void lq_tile_colors(lq_tile_color_t c, lv_color_t *top, lv_color_t *bottom);  /* gradient pair */
 lv_color_t lq_tile_pastel(lq_tile_color_t c);                                  /* Outdoor fill */
+lq_tile_color_t lq_tile_for_hue(int hue);   /* app hue (0-359, <0 = none) -> nearest tile color */
 
 /* ===================== chrome (lq_chrome.c) ===================== */
 

@@ -445,15 +445,19 @@ static int shots(const char *dir)
     /* input regression: the Home grid is the launcher users hit most with the
      * trackball. Assert state transitions so the CI screenshot pass also fails
      * on focus/page regressions instead of only producing changed bitmaps. */
-    S.view = LZ_V_HOME; S.home_page = 0; S.focus = 0; lz_rebuild(); pump(30);
+    /* page 1 grid: MeshCore (disabled), App Store, Files, first local app;
+     * the fixed dock (Messages, Meshtastic, Contacts, Settings) is 4..7 */
+    S.view = LZ_V_HOME; S.home_page = 0; S.focus = 1; lz_rebuild(); pump(30);
     lz_ui_key(LZ_K_UP, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 0,
-               "INPUT: Home up clamps at first tile");
+    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 1,
+               "INPUT: Home up clamps at the top row");
 
-    S.focus = 1; lz_rebuild(); pump(30);
-    lz_ui_key(LZ_K_RIGHT, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 3,
-               "INPUT: Home right skips disabled MeshCore tile");
+    S.focus = 0; lz_rebuild(); pump(30);
+    SHOT_CHECK(S.focus == 4, "INPUT: Home focus never rests on disabled MeshCore");
+
+    S.focus = 5; lz_rebuild(); pump(30);
+    lz_ui_key(LZ_K_UP, 0); pump(30);
+    SHOT_CHECK(S.view == LZ_V_HOME && S.focus == 1, "INPUT: Home up from dock enters the grid");
 
     S.focus = 3; lz_rebuild(); pump(30);
     lz_ui_key(LZ_K_RIGHT, 0); pump(30);
@@ -463,8 +467,10 @@ static int shots(const char *dir)
     SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 3,
                "INPUT: Home left pages back from first column");
 
+    lz_ui_key(LZ_K_DOWN, 0); pump(30);
+    SHOT_CHECK(S.view == LZ_V_HOME && S.focus == 7, "INPUT: Home down from grid enters the dock");
     lz_ui_key(LZ_K_ENTER, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_CONTACTS,
+    SHOT_CHECK(S.view == LZ_V_SETTINGS,
                "INPUT: Home Enter opens the focused tile");
     lz_ui_key(LZ_K_BACK, 0); pump(30);
 
