@@ -53,7 +53,9 @@ bool lz_convo_draft_refresh(void)
     bool has_draft = false;
     draft_label_text(g_draft_thread, shown, sizeof shown, &has_draft);
     lv_label_set_text(g_draft_label, shown);
-    lv_obj_set_style_text_color(g_draft_label, lq_ink(has_draft ? LQ_INK_PRIMARY : LQ_INK_MUTED), 0);
+    lq_ink_t ink = has_draft ? LQ_INK_PRIMARY : LQ_INK_MUTED;
+    lv_obj_set_style_text_color(g_draft_label, lq_ink(ink), 0);
+    lv_obj_set_style_text_opa(g_draft_label, lq_ink_opa(ink), 0);
     if(g_left_label) lv_label_set_text_fmt(g_left_label, "%d left", (int)(LZ_DRAFT_MAX - 1 - strlen(S.draft)));
     return true;
 }
