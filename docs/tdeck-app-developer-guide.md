@@ -149,7 +149,7 @@ Glyph tokens supported by `lz_app_icon_glyph()`: `description`, `calculate`,
 `dns`, `bbs`, `graphic_eq`, `scope`, `gamepad`, `game`, `map`, `maps`,
 `terminal`, `folder`, `store`, `storefront`, `chat`, `message`, `wifi`,
 `location`, `gps`, `sensors`, `route`, `monitoring`, `chart`, `star`, `key`,
-`schedule`, `clock`, `public`, `globe`, `bolt`, `power`, `camera`, `campaign`.
+`schedule`, `clock`, `public`, `globe`, `bolt`, `power`, `campaign`.
 
 Minimal example manifest:
 

@@ -136,7 +136,7 @@ const char *lz_app_icon_glyph(const char *token)
     if(strcmp(token, "schedule") == 0 || strcmp(token, "clock") == 0) return LZ_I_SCHEDULE;
     if(strcmp(token, "public") == 0 || strcmp(token, "globe") == 0) return LZ_I_PUBLIC;
     if(strcmp(token, "bolt") == 0 || strcmp(token, "power") == 0) return LZ_I_BOLT;
-    if(strcmp(token, "camera") == 0 || strcmp(token, "campaign") == 0) return LZ_I_CAMPAIGN;
+    if(strcmp(token, "campaign") == 0) return LZ_I_CAMPAIGN;
     return LZ_I_DESCRIPTION;
 }
 
