@@ -128,7 +128,7 @@ void lz_scr_wifi(lv_obj_t *root)
         if(isconn)           lq_row_pill(row, "Connected", LQ_INK_MESH);
         else if(saved)       lq_row_value(row, "Saved");
         /* lock glyph lives in the 16px filled font, not the row tile set */
-        if(nets[i].secure) { lv_obj_t *lk = lz_icon(row, LZ_I_LOCK, &lz_icons_16f, lq_ink(LQ_INK_MUTED)); (void)lk; }
+        if(nets[i].secure) { lv_obj_t *lk = lz_icon(row, LZ_I_LOCK, &lz_icons_16f, lq_ink(LQ_INK_MUTED)); lv_obj_set_style_text_opa(lk, lq_ink_opa(LQ_INK_MUTED), 0); }
         signal_bars(row, nets[i].rssi);
         /* long-press a remembered network to forget it (then re-tap to set a new password) */
         if(saved) { lv_obj_add_event_cb(row, wifi_forget_cb, LV_EVENT_LONG_PRESSED, NULL); any_saved = true; }
