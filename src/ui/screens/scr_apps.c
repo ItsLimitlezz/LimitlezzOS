@@ -1560,7 +1560,9 @@ void lz_scr_files(lv_obj_t *root)
             lq_tile(top, 24, strstr(file_rows[i].path, "appfs") ? LZ_I_DESCRIPTION : LZ_I_FOLDER,
                     strstr(file_rows[i].path, "appfs") ? LQ_TILE_SLATE : LQ_TILE_BLUE, NULL, false, 0, false);
             lq_label(top, file_rows[i].name, LQ_F_HEAD, LQ_INK_PRIMARY);
-            lq_label(c, file_rows[i].path, LZ_F_MONO, LQ_INK_MUTED);
+            lv_obj_t *pl = lq_label(c, file_rows[i].path, LZ_F_MONO, LQ_INK_MUTED);
+            lv_obj_set_width(pl, lv_pct(100));
+            lv_label_set_long_mode(pl, LV_LABEL_LONG_DOT);
             if(i == S.focus) lq_lens_target(c, LQ_R_CARD);
             lz_nav_track(c, i);
         }
