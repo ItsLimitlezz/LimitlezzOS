@@ -353,183 +353,86 @@ static void system_timer_del_cb(lv_event_t *e) { lv_timer_del((lv_timer_t *)lv_e
 
 void lz_scr_system(lv_obj_t *root)
 {
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, NULL, "Settings");
+    lv_obj_t *body = lq_body(root, false);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_column(body, 8, 0);
 
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 10, 0);
-    lv_obj_set_style_pad_hor(body, 11, 0);
-    lv_obj_set_style_pad_bottom(body, 10, 0);
-    lv_obj_set_style_pad_row(body, 8, 0);
-    lz_nav_set_scroll(body);
-
-    /* battery ring + summary */
-    lv_obj_t *hero = lz_box(body);
-    lv_obj_set_width(hero, lv_pct(100));
-    lv_obj_set_height(hero, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(hero, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(hero, 13, 0);
-
-    lv_obj_t *ring = lv_arc_create(hero);
-    lv_obj_remove_style_all(ring);
-    lv_obj_set_size(ring, 58, 58);
-    lv_arc_set_rotation(ring, 270);
-    lv_arc_set_bg_angles(ring, 0, 360);
-    lv_arc_set_range(ring, 0, 100);
-    lv_obj_remove_style(ring, NULL, LV_PART_KNOB);
-    lv_obj_clear_flag(ring, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_arc_width(ring, 6, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(ring, lv_color_hex(0x20252D), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(ring, 6, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(ring, LZ_GREEN_BRIGHT, LV_PART_INDICATOR);
+    /* ---- LEFT: battery ring + power summary ---- */
+    lv_obj_t *left = lv_obj_create(body);
+    lv_obj_remove_style_all(left);
+    lv_obj_clear_flag(left, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(left, 120, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(left, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(left, 4, 0);
 
     /* real values from the platform (sim shows demo numbers) */
     lz_sysinfo_t si; lz_svc_sysinfo(&si);
     bool have_batt = si.battery_pct >= 0;
-    lv_arc_set_value(ring, have_batt ? si.battery_pct : 0);
+    lv_obj_t *ring = lq_ring(left, 72, have_batt ? si.battery_pct : 0, 7);
     char rpb[8]; snprintf(rpb, sizeof rpb, have_batt ? "%d%%" : "USB", si.battery_pct);
-    lv_obj_t *rp = lz_text(ring, rpb, LZ_F_HEAD, LZ_TEXT);
-    lv_obj_align(rp, LV_ALIGN_CENTER, 0, -4);
-    char rvb[10]; snprintf(rvb, sizeof rvb, "%.2fV", (double)si.battery_v);
-    lv_obj_t *rv = lz_text(ring, rvb, LZ_F_SMALL, lv_color_hex(0x7F868F));
-    lv_obj_align(rv, LV_ALIGN_CENTER, 0, 12);
+    lv_obj_t *rp = lq_label(ring, rpb, LQ_F_HERO, LQ_INK_PRIMARY);
+    lv_obj_align(rp, LV_ALIGN_CENTER, 0, -5);
+    char rvb[10]; snprintf(rvb, sizeof rvb, "%.2f V", (double)si.battery_v);
+    lv_obj_t *rv = lq_label(ring, rvb, LQ_F_META, LQ_INK_MUTED);
+    lv_obj_align(rv, LV_ALIGN_CENTER, 0, 14);
 
-    lv_obj_t *hc = lz_box(hero);
-    lv_obj_set_flex_grow(hc, 1);
-    lv_obj_set_height(hc, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(hc, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(hc, 2, 0);
-    lz_text(hc, si.usb ? "On USB power" : (have_batt ? "On battery" : "Powered"), LZ_F_HEAD, LZ_TEXT);
-    char vline[24]; snprintf(vline, sizeof vline, "%.2f V", (double)si.battery_v);
-    lz_text(hc, vline, LZ_F_SMALL, LZ_TEXT_2);
-    lv_obj_t *chip = lz_box(hc);
-    lv_obj_set_size(chip, LV_SIZE_CONTENT, 16);
-    lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(chip, LZ_GREEN_BG, 0);
-    lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_hor(chip, 7, 0);
-    lv_obj_set_flex_flow(chip, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(chip, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(chip, 4, 0);
+    lq_label(left, si.usb ? "On USB power" : (have_batt ? "On battery" : "Powered"),
+             LQ_F_HEAD, LQ_INK_PRIMARY);
+
     /* health baseline from resting voltage: a healthy LiPo sits ~3.7-4.2V under
      * light load; sustained low voltage means it needs service/charging */
-    const char *health; lv_color_t hcol, hdot;
-    if(si.usb)                  { health = "Powered over USB"; hcol = LZ_GREEN_TXT; hdot = LZ_GREEN_BRIGHT; }
-    else if(si.battery_v >= 3.7f){ health = "Battery healthy";  hcol = LZ_GREEN_TXT; hdot = LZ_GREEN_BRIGHT; }
-    else if(si.battery_v >= 3.4f){ health = "Battery OK";       hcol = LZ_GREEN_TXT; hdot = LZ_GREEN_BRIGHT; }
-    else if(si.battery_v >= 3.2f){ health = "Battery low";      hcol = LZ_SNR_MID;   hdot = LZ_SNR_MID; }
-    else                         { health = "Service battery";  hcol = LZ_SNR_BAD;   hdot = LZ_SNR_BAD; }
-    lv_obj_set_style_bg_color(chip, lv_color_hex(0x1A2520), 0);
-    lz_dot(chip, 5, hdot);
-    lz_text(chip, health, LZ_F_SMALL, hcol);
+    const char *health;
+    if(si.usb)                    { health = "Charging over USB"; }
+    else if(si.battery_v >= 3.7f) { health = "Battery healthy"; }
+    else if(si.battery_v >= 3.4f) { health = "Battery OK"; }
+    else if(si.battery_v >= 3.2f) { health = "Battery low"; }
+    else                          { health = "Service battery"; }
+    lq_chip(left, health, false, LQ_NET_NONE, NULL);
 
-    /* live stat rows */
-    char cpuv[16], ramv[24], flashv[24], tempv[12], upv[20];
+    /* ---- RIGHT: live stat card ---- */
+    lv_obj_t *card = lq_glass(body, LQ_GLASS_DARK, LQ_R_CARD);
+    lv_obj_set_flex_grow(card, 1);
+    lv_obj_set_height(card, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(card, 9, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(card, 6, 0);
+
+    char cpuv[16], ramv[24], flashv[24], tempv[12], upv[20], utilv[12];
     snprintf(cpuv, sizeof cpuv, "%d MHz", si.cpu_mhz);
     snprintf(ramv, sizeof ramv, "%d / %d KB", si.ram_used_kb, si.ram_total_kb);
     snprintf(flashv, sizeof flashv, "%.1f / %.1f MB", si.flash_used_kb / 1024.0, si.flash_total_kb / 1024.0);
-    snprintf(tempv, sizeof tempv, "%d C", si.temp_c);
-    uint32_t up = si.uptime_s;
-    if(up >= 86400) snprintf(upv, sizeof upv, "%ud %02u:%02u", up/86400, (up%86400)/3600, (up%3600)/60);
-    else            snprintf(upv, sizeof upv, "%02u:%02u:%02u", up/3600, (up%3600)/60, up%60);
-    struct { const char *label, *value; int pct; bool bar; } rows[5] = {
+    snprintf(tempv, sizeof tempv, "%d \xC2\xB0""C", si.temp_c);
+    fmt_uptime(si.uptime_s, upv, sizeof upv);
+    lz_radio_stats_t rs; lz_svc_radio_stats(&rs);
+    snprintf(utilv, sizeof utilv, "%.1f%%", (double)rs.util_pct);
+    struct { const char *label, *value; int pct; bool bar; } rows[6] = {
         { "CPU",           cpuv,   0,  false },
         { "RAM",           ramv,   si.ram_total_kb ? si.ram_used_kb * 100 / si.ram_total_kb : 0, true },
-        { "Flash storage", flashv, si.flash_total_kb ? si.flash_used_kb * 100 / si.flash_total_kb : 0, true },
-        { "Temperature",   tempv,  si.temp_c > 0 ? (si.temp_c * 100 / 90) : 0, true },
+        { "Flash",         flashv, si.flash_total_kb ? si.flash_used_kb * 100 / si.flash_total_kb : 0, true },
+        { "Temperature",   tempv,  0,  false },
         { "Uptime",        upv,    0,  false },
+        { "Air utilization", utilv, (int)rs.util_pct, true },
     };
-    const lv_color_t bar_colors[5] = { LZ_BAR_CYAN, LZ_BAR_CYAN, LZ_BAR_MINT,
-                                       LZ_BAR_GREEN, LZ_BAR_PURPLE };
-    for(int i = 0; i < 5; i++) {
-        lv_obj_t *st = lz_box(body);
+    for(int i = 0; i < 6; i++) {
+        lv_obj_t *st = lv_obj_create(card);
+        lv_obj_remove_style_all(st);
+        lv_obj_clear_flag(st, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_width(st, lv_pct(100));
         lv_obj_set_height(st, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(st, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(st, 3, 0);
-        lv_obj_t *hd = lz_box(st);
-        lv_obj_set_width(hd, lv_pct(100));
-        lv_obj_set_height(hd, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(hd, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(hd, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lz_text(hd, rows[i].label, LZ_F_SMALL, LZ_TEXT_VALUE);
-        lv_obj_t *vlbl = lz_text(hd, rows[i].value, LZ_F_SMALL, LZ_TEXT_STRONG);
+        lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(st, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lq_label(st, rows[i].label, LQ_F_ROW, LQ_INK_PRIMARY);
+        lv_obj_t *vlbl = lq_label(st, rows[i].value, LQ_F_ROW, LQ_INK_MUTED);
         if(i == 4) g_uptime_lbl = vlbl;   /* the per-second live tick target */
         if(!rows[i].bar) continue;
         int p = rows[i].pct; if(p < 0) p = 0; if(p > 100) p = 100;
-        lv_obj_t *track = lz_box(st);
-        lv_obj_set_size(track, lv_pct(100), 5);
-        lv_obj_set_style_radius(track, 3, 0);
-        lv_obj_set_style_bg_color(track, LZ_INSET_BG, 0);
-        lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
-        lv_obj_t *fillb = lz_box(track);
-        lv_obj_set_size(fillb, lv_pct(p), 5);
-        lv_obj_set_style_radius(fillb, 3, 0);
-        lv_obj_set_style_bg_color(fillb, bar_colors[i], 0);
-        lv_obj_set_style_bg_opa(fillb, LV_OPA_COVER, 0);
+        lq_progress(card, lv_pct(100), p);   /* full-width bar under the row */
     }
 
-    /* radio cards — live TX/RX + airtime */
-    lz_radio_stats_t rs; lz_svc_radio_stats(&rs);
-    char txrx[20], util[12];
-    snprintf(txrx, sizeof txrx, "%u / %u", (unsigned)rs.tx_count, (unsigned)rs.rx_count);
-    snprintf(util, sizeof util, "%.1f%%", (double)rs.util_pct);
-    lv_obj_t *cards = lz_box(body);
-    lv_obj_set_width(cards, lv_pct(100));
-    lv_obj_set_height(cards, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(cards, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(cards, 7, 0);
-    const char *cl[2] = { "LoRa TX / RX", "Air utilization" };
-    const char *cv[2] = { txrx, util };
-    for(int i = 0; i < 2; i++) {
-        lv_obj_t *c = lz_box(cards);
-        lv_obj_set_flex_grow(c, 1);
-        lv_obj_set_height(c, LV_SIZE_CONTENT);
-        lv_obj_set_style_radius(c, 9, 0);
-        lv_obj_set_style_bg_color(c, LZ_CARD_BG, 0);
-        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(c, 1, 0);
-        lv_obj_set_style_border_color(c, LZ_CARD_BORDER, 0);
-        lv_obj_set_style_pad_all(c, 8, 0);
-        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(c, 2, 0);
-        lz_text(c, cl[i], LZ_F_SMALL, lv_color_hex(0x7F868F));
-        lz_text(c, cv[i], LZ_F_BODY, LZ_TEXT_STRONG);
-    }
-
-    /* built-in controls / key bindings reference */
-    static const struct { const char *key, *act; } BINDS[] = {
-        { "Trackball",    "Roll = move - click = select" },
-        { "Enter",        "Select / send message" },
-        { "Backspace",    "Delete char - back when empty" },
-        { "Esc",          "Back" },
-        { "sym + L",      "Lock screen (from anywhere)" },
-        { "Left / Right", "Switch tabs - adjust slider" },
-        { "1 / 2 / 3",    "Messages filter: All / MT / MC" },
-        { "Long-press",   "Mute chat - resend - profile" },
-    };
-    lz_text(body, "Controls", LZ_F_SMALL, lv_color_hex(0x7F868F));
-    lv_obj_t *kb = lz_box(body);
-    lv_obj_set_width(kb, lv_pct(100));
-    lv_obj_set_height(kb, LV_SIZE_CONTENT);
-    lv_obj_set_style_radius(kb, 9, 0);
-    lv_obj_set_style_bg_color(kb, LZ_CARD_BG, 0);
-    lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(kb, 1, 0);
-    lv_obj_set_style_border_color(kb, LZ_CARD_BORDER, 0);
-    lv_obj_set_style_pad_all(kb, 8, 0);
-    lv_obj_set_flex_flow(kb, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(kb, 6, 0);
-    for(int i = 0; i < (int)(sizeof BINDS / sizeof BINDS[0]); i++) {
-        lv_obj_t *r = lz_box(kb);
-        lv_obj_set_width(r, lv_pct(100));
-        lv_obj_set_height(r, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lz_text(r, BINDS[i].key, LZ_F_SMALL, LZ_TEXT_STRONG);
-        lz_text(r, BINDS[i].act, LZ_F_SMALL, LZ_TEXT_2);
-    }
+    /* header last so it draws on top of the body */
+    lq_header(root, "System", "Settings", true);
 
     lz_nav_set(1, 0, NULL);
 

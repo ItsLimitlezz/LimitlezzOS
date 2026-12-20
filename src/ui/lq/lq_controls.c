@@ -780,7 +780,7 @@ lv_obj_t *lq_progress(lv_obj_t *parent, lv_coord_t w, int pct)
     lv_obj_set_style_bg_color(track, LQ_C_WHITE, 0);
     lv_obj_set_style_bg_opa(track, 92, 0);    /* 36% */
 
-    lv_coord_t fw = (lv_coord_t)(w * pct / 100);
+    lv_coord_t fw = lv_pct(pct);   /* of the track, so w may be px or lv_pct() */
     lv_obj_t *fill = lv_obj_create(track);
     lv_obj_remove_style_all(fill);
     lv_obj_clear_flag(fill, LV_OBJ_FLAG_SCROLLABLE);
