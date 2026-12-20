@@ -381,6 +381,69 @@ void lq_status_row(lv_obj_t *root)
     lv_obj_t *time_lbl = lq_label(root, clk, LQ_F_TITLE, LQ_INK_PRIMARY);
     lv_obj_set_pos(time_lbl, 10, 4);
 
+    if (lq_look() == LQ_LOOK_OUTDOOR) {
+        /* Outdoor: no glass pill — a plain transparent row of black-on-white
+         * elements (high contrast in sunlight) plus a full-width divider. */
+        lv_obj_t *row = lv_obj_create(root);
+        lv_obj_remove_style_all(row);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(row, 6, 0);
+        lv_obj_align(row, LV_ALIGN_TOP_RIGHT, -8, 5);
+
+        /* "OUTDOOR" capsule: black fill, white label */
+        lv_obj_t *cap = lv_obj_create(row);
+        lv_obj_remove_style_all(cap);
+        lv_obj_clear_flag(cap, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(cap, LV_SIZE_CONTENT, 13);
+        lv_obj_set_style_radius(cap, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(cap, LQ_C_OUT_TEXT, 0);
+        lv_obj_set_style_bg_opa(cap, LV_OPA_COVER, 0);
+        lv_obj_set_style_pad_left(cap, 5, 0);
+        lv_obj_set_style_pad_right(cap, 5, 0);
+        lv_obj_t *capl = lq_label(cap, "OUTDOOR", LQ_F_LABEL, LQ_INK_PRIMARY);
+        lv_obj_set_style_text_color(capl, lv_color_white(), 0);
+        lv_obj_center(capl);
+
+        /* Meshtastic dot */
+        lv_obj_t *dot = lv_obj_create(row);
+        lv_obj_remove_style_all(dot);
+        lv_obj_clear_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(dot, 6, 6);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, LQ_C_OUT_TEXT, 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+
+        /* node count */
+        char nbuf[16];
+        snprintf(nbuf, sizeof nbuf, "%d nodes", lz_svc_node_count(LZ_NET_MT));
+        lq_label(row, nbuf, LQ_F_ROW, LQ_INK_PRIMARY);
+
+        /* battery */
+        lz_sysinfo_t si;
+        lz_svc_sysinfo(&si);
+        if (si.battery_pct < 0)
+            lq_label(row, "USB", LQ_F_ROW, LQ_INK_PRIMARY);
+        else {
+            char bbuf[8];
+            snprintf(bbuf, sizeof bbuf, "%d%%", si.battery_pct);
+            lq_label(row, bbuf, LQ_F_ROW, LQ_INK_PRIMARY);
+        }
+
+        /* 1 px full-width divider under the status row */
+        lv_obj_t *div = lv_obj_create(root);
+        lv_obj_remove_style_all(div);
+        lv_obj_clear_flag(div, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(div, 320, 1);
+        lv_obj_set_pos(div, 0, 24);
+        lv_obj_set_style_bg_color(div, LQ_C_OUT_TEXT, 0);
+        lv_obj_set_style_bg_opa(div, LV_OPA_COVER, 0);
+        return;
+    }
+
     /* Status pill aligned to top-right */
     lv_obj_t *pill = lq_status_pill(root);
     lv_obj_align(pill, LV_ALIGN_TOP_RIGHT, -LQ_MARGIN_CHROME, 4);
