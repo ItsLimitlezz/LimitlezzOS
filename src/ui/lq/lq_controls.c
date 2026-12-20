@@ -399,6 +399,7 @@ lv_obj_t *lq_segmented(lv_obj_t *parent, const char *const *labels, int n, int a
                 lv_obj_t *hs = lv_obj_create(s);
                 lv_obj_remove_style_all(hs);
                 lv_obj_clear_flag(hs, LV_OBJ_FLAG_SCROLLABLE);
+                lv_obj_add_flag(hs, LV_OBJ_FLAG_IGNORE_LAYOUT);   /* not a flex item */
                 lv_obj_set_size(hs, lv_pct(100), 1);
                 lv_obj_set_style_bg_color(hs, LQ_C_WHITE, 0);
                 lv_obj_set_style_bg_opa(hs, LQ_OPA_GLASS_HILITE, 0);

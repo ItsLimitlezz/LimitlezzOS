@@ -170,6 +170,12 @@ void lz_scr_control(lv_obj_t *root)
     lv_obj_t *seg = lq_segmented(lc, LOOKS, 3, S.settings.look, NULL);
     lv_obj_set_pos(seg, 6, 24);
     lv_obj_set_width(seg, 116);
+    for(uint32_t k = 0; k < lv_obj_get_child_cnt(seg); k++) {   /* 3 segments in 116 px */
+        lv_obj_t *s = lv_obj_get_child(seg, k);
+        lv_obj_set_style_pad_left(s, 3, 0);
+        lv_obj_set_style_pad_right(s, 3, 0);
+        lv_obj_set_flex_grow(s, 1);
+    }
     if(S.focus == 7) lq_lens_target(lc, LQ_R_CARD);
     lz_nav_track(lc, 7);
 
