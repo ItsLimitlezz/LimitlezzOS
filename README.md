@@ -167,6 +167,14 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Local app platform** - scan local app manifests from `/sd/limitlezz/apps`,
   `/sd/apps`, `/appfs/apps`, and simulator data dirs, then show accepted apps
   across paged Home launcher screens and App Store detail shells. Home can open
+  accepted apps in a safe SDK 0.1 foreground shell with bounded actions,
+  permission-gated `{time}` / `{battery}` tokens, scoped storage, notification
+  effects, rejected-package diagnostics, and a 704-byte resident runtime budget.
+  The network catalog path now validates the documented `index.json` schema and
+  can refresh a bounded metadata cache with `app catalog fetch`; script
+  execution, richer API injection, package downloads, installs, and updates are
+  still TODO.
+- **App flash (`appfs`)** - T-Deck builds mount the FAT `appfs` partition at
   accepted apps in a safe SDK 0.1 foreground shell that reads bounded display
   metadata plus up to two bounded foreground actions from the entry file and
   terminates on exit. Storage-enabled actions can increment a safe counter in
@@ -434,6 +442,11 @@ for local apps and read-only inspection when present.
   Signal Scope, LoRa Chess, and APRS Bridge; CI validates that each package
   stays inside the firmware's bounded manifest, permission, token, action, and
   scoped-storage rules.
+- **Network app catalog** - CI validates the documented HTTPS `index.json`
+  schema, and serial `app catalog fetch|status|clear|test` can refresh and
+  inspect a bounded metadata cache. Package download/install/update remains
+  future work, so the static catalog UI is still prototype-only.
+- **Contacts / detail** — unified directory with network dots; detail page
 - **Contacts / detail** - unified directory with network dots; detail page
   with Message (jumps into the bound conversation) and spec table.
 - **Settings** - airtime scheduler bar that rebalances live when the
