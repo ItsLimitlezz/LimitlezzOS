@@ -611,7 +611,7 @@ static int shots(const char *dir)
     write_bmp(path); printf("wrote %s\n", path);
 
     /* settings scrolled to the TIME group */
-    S.view = LZ_V_SETTINGS; S.focus = 10; lz_rebuild(); pump(40);
+    S.view = LZ_V_SETTINGS; S.focus = 11; lz_rebuild(); pump(40);
     snprintf(path, sizeof path, "%s/34-settings-time.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 

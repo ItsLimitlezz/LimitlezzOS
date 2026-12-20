@@ -18,8 +18,8 @@ typedef struct {
     int kind;
 } srow_t;
 
-/* focus indices 2..10 map onto this table (this is a dark-only OS — no dark
- * mode toggle; Wi-Fi opens its own setup screen) */
+/* focus indices 2..17 map onto this table (this is a dark-only OS — the Look
+ * row cycles Glass/Solid/Outdoor; Wi-Fi opens its own setup screen) */
 /* Meshtastic is fixed to US / LongFast (no Region or Modem-preset options) and
  * MeshCore to its single public profile, so neither is configurable here. */
 static const srow_t SROWS[] = {   /* unsized: never drops a row when one is added */
@@ -29,17 +29,18 @@ static const srow_t SROWS[] = {   /* unsized: never drops a row when one is adde
     { "App source",       LZ_I_STOREFRONT, ROW_VALUE  },  /* f=5  */
     { "GPS",              LZ_I_LOCATION,   ROW_TOGGLE },  /* f=6  */
     { "Brightness",       LZ_I_BRIGHTNESS, ROW_SLIDER },  /* f=7  */
-    { "Keyboard light",   LZ_I_BRIGHTNESS, ROW_VALUE  },  /* f=8  */
-    { "Sleep after",      LZ_I_SCHEDULE,   ROW_VALUE  },  /* f=9  */
-    { "Time zone",        LZ_I_PUBLIC,     ROW_VALUE  },  /* f=10 */
-    { "Set time",         LZ_I_SCHEDULE,   ROW_NAV    },  /* f=11 */
-    { "Clock format",     LZ_I_SCHEDULE,   ROW_VALUE  },  /* f=12 */
-    { "Power saving",     LZ_I_BOLT,       ROW_TOGGLE },  /* f=13 */
-    { "System & battery", LZ_I_MONITORING, ROW_NAV    },  /* f=14 */
-    { "Calibrate touch",  LZ_I_LOCATION,   ROW_NAV    },  /* f=15 */
-    { "Developer Mode",   LZ_I_TERMINAL,   ROW_TOGGLE },  /* f=16 */
+    { "Look",             LZ_I_DARK_MODE,  ROW_VALUE  },  /* f=8  */
+    { "Keyboard light",   LZ_I_BRIGHTNESS, ROW_VALUE  },  /* f=9  */
+    { "Sleep after",      LZ_I_SCHEDULE,   ROW_VALUE  },  /* f=10 */
+    { "Time zone",        LZ_I_PUBLIC,     ROW_VALUE  },  /* f=11 */
+    { "Set time",         LZ_I_SCHEDULE,   ROW_NAV    },  /* f=12 */
+    { "Clock format",     LZ_I_SCHEDULE,   ROW_VALUE  },  /* f=13 */
+    { "Power saving",     LZ_I_BOLT,       ROW_TOGGLE },  /* f=14 */
+    { "System & battery", LZ_I_MONITORING, ROW_NAV    },  /* f=15 */
+    { "Calibrate touch",  LZ_I_LOCATION,   ROW_NAV    },  /* f=16 */
+    { "Developer Mode",   LZ_I_TERMINAL,   ROW_TOGGLE },  /* f=17 */
 };
-#define SETTINGS_FOCUS_COUNT 17   /* 2 network rows + 15 SROWS */
+#define SETTINGS_FOCUS_COUNT 18   /* 2 network rows + 16 SROWS */
 
 /* Named regions people recognize. Each carries a STANDARD-time offset plus a
  * daylight rule, so the clock follows DST automatically — pick "Eastern" once
@@ -116,30 +117,32 @@ static void settings_activate(int f)
         case 5: cycle(&S.settings.app_source, LZ_APP_SOURCE_COUNT); break;
         case 6: S.settings.gps = !S.settings.gps; break;
         case 7: return;                            /* slider: left/right adjusts */
-        case 8: cycle(&S.settings.kb_light, 3); break;
-        case 9: cycle(&S.settings.timeout, 5); break;
-        case 10: lz_go(LZ_V_TZPICK); S.focus = S.settings.tz_idx; lz_rebuild(); return;
-        case 11: lz_settime_enter(); lz_go(LZ_V_SETTIME); return;
-        case 12: S.settings.clock24 = !S.settings.clock24; lz_svc_set_clock24(S.settings.clock24); break;
-        case 13: S.settings.save = !S.settings.save; break;
-        case 14: lz_go(LZ_V_SYSTEM); return;
-        case 15: S.cal_step = 0; lz_go(LZ_V_TOUCHCAL); return;
-        case 16: S.settings.developer = !S.settings.developer; break;
+        case 8: cycle(&S.settings.look, 3); lq_set_look((lq_look_t)S.settings.look); break;
+        case 9: cycle(&S.settings.kb_light, 3); break;
+        case 10: cycle(&S.settings.timeout, 5); break;
+        case 11: lz_go(LZ_V_TZPICK); S.focus = S.settings.tz_idx; lz_rebuild(); return;
+        case 12: lz_settime_enter(); lz_go(LZ_V_SETTIME); return;
+        case 13: S.settings.clock24 = !S.settings.clock24; lz_svc_set_clock24(S.settings.clock24); break;
+        case 14: S.settings.save = !S.settings.save; break;
+        case 15: lz_go(LZ_V_SYSTEM); return;
+        case 16: S.cal_step = 0; lz_go(LZ_V_TOUCHCAL); return;
+        case 17: S.settings.developer = !S.settings.developer; break;
         default: persist = false; break;
     }
     if(persist) lz_settings_save();
     lz_rebuild();
 }
 
-/* tile color for each focus index (2..16); index = focus index f */
-static const lq_tile_color_t SROW_TILE[17] = {
+/* tile color for each focus index (2..17); index = focus index f */
+static const lq_tile_color_t SROW_TILE[18] = {
     LQ_TILE_TEAL, LQ_TILE_AMBER,                 /* 0,1 networks (unused here) */
     LQ_TILE_TEAL, LQ_TILE_ORANGE,                /* 2 airtime, 3 tx power */
     LQ_TILE_BLUE, LQ_TILE_PURPLE, LQ_TILE_GREEN, /* 4 wifi, 5 app source, 6 gps */
-    LQ_TILE_AMBER, LQ_TILE_SLATE, LQ_TILE_VIOLET,/* 7 brightness, 8 kb light, 9 timeout */
-    LQ_TILE_CYAN, LQ_TILE_BLUE, LQ_TILE_SLATE,   /* 10 tz, 11 set time, 12 clock */
-    LQ_TILE_GREEN,                               /* 13 power save */
-    LQ_TILE_SLATE, LQ_TILE_PINK, LQ_TILE_RED,    /* 14 system, 15 calibrate, 16 developer */
+    LQ_TILE_AMBER, LQ_TILE_BLUE,                 /* 7 brightness, 8 look */
+    LQ_TILE_SLATE, LQ_TILE_VIOLET,               /* 9 kb light, 10 timeout */
+    LQ_TILE_CYAN, LQ_TILE_BLUE, LQ_TILE_SLATE,   /* 11 tz, 12 set time, 13 clock */
+    LQ_TILE_GREEN,                               /* 14 power save */
+    LQ_TILE_SLATE, LQ_TILE_PINK, LQ_TILE_RED,    /* 15 system, 16 calibrate, 17 developer */
 };
 
 static void value_chevron(lv_obj_t *row, const char *value) { lq_row_value(row, value); lq_row_chevron(row); }
@@ -244,8 +247,8 @@ void lz_scr_settings(lv_obj_t *root)
     /* --- grouped rows --- */
     static const struct { const char *title; int first, count; } GROUPS[6] = {
         { "RADIO",        2, 2 }, { "CONNECTIVITY", 4, 3 },
-        { "DISPLAY",      7, 3 }, { "TIME",        10, 3 },
-        { "POWER",       13, 1 }, { "DEVICE",      14, 3 },
+        { "DISPLAY",      7, 4 }, { "TIME",        11, 3 },
+        { "POWER",       14, 1 }, { "DEVICE",      15, 3 },
     };
     char bval[32];
     for(int g = 0; g < 6; g++) {
@@ -284,23 +287,30 @@ void lz_scr_settings(lv_obj_t *root)
                     lz_settings_brightness_refresh();
                     break;
                 }
-                case 8: value_chevron(row, KBLIGHT[S.settings.kb_light]); break;
-                case 9: value_chevron(row, TIMEOUTS[S.settings.timeout]); break;
-                case 10: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
+                case 8: {
+                    static const char *LOOKS[3] = { "Glass", "Solid", "Outdoor" };
+                    int l = S.settings.look;
+                    if(l < 0 || l > 2) l = 0;
+                    value_chevron(row, LOOKS[l]);
+                    break;
+                }
+                case 9: value_chevron(row, KBLIGHT[S.settings.kb_light]); break;
+                case 10: value_chevron(row, TIMEOUTS[S.settings.timeout]); break;
+                case 11: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
                                TZ[S.settings.tz_idx].name, lz_svc_tz_abbrev());
                            value_chevron(row, zb); break; }
-                case 11: { char tb[12]; value_chevron(row, lz_fmt_now(tb, sizeof tb)); break; }
-                case 12: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
-                case 13: lq_row_toggle(row, S.settings.save, false); break;
-                case 14: {
+                case 12: { char tb[12]; value_chevron(row, lz_fmt_now(tb, sizeof tb)); break; }
+                case 13: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
+                case 14: lq_row_toggle(row, S.settings.save, false); break;
+                case 15: {
                     lz_sysinfo_t si; lz_svc_sysinfo(&si);
-                    char sb[16];
+                    char sb[28];   /* worst case "2147483647% \xC2\xB7 -2147483648C" + NUL */
                     if(si.battery_pct >= 0) snprintf(sb, sizeof sb, "%d%% \xC2\xB7 %dC", si.battery_pct, si.temp_c);
                     else snprintf(sb, sizeof sb, "USB \xC2\xB7 %dC", si.temp_c);
                     value_chevron(row, sb); break;
                 }
-                case 15: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
-                case 16: lq_row_toggle(row, S.settings.developer, false); break;
+                case 16: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
+                case 17: lq_row_toggle(row, S.settings.developer, false); break;
             }
             lz_nav_track(row, f);
         }
