@@ -621,6 +621,13 @@ static int shots(const char *dir)
     snprintf(path, sizeof path, "%s/36-tz-picker.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
+    /* universal search with a live query */
+    snprintf(S.search_q, sizeof S.search_q, "ba");
+    S.view = LZ_V_SEARCH; S.focus = 0; lz_rebuild(); pump(40);
+    snprintf(path, sizeof path, "%s/38-search.bmp", dir);
+    write_bmp(path); printf("wrote %s\n", path);
+    SHOT_CHECK(S.view == LZ_V_SEARCH, "search screen builds for \"ba\"");
+
     /* Home in the Outdoor look (white, high contrast, for sunlight) */
     { int prev = S.settings.look; S.settings.look = 2; lq_set_look(LQ_LOOK_OUTDOOR);
       S.view = LZ_V_HOME; S.focus = 0; lz_rebuild(); pump(40);

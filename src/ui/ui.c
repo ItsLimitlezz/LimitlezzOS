@@ -320,6 +320,7 @@ void lz_rebuild(void)
         case LZ_V_TZPICK:     lz_scr_tzpick(g_root); break;
         case LZ_V_TOUCHCAL:   lz_scr_touchcal(g_root); break;
         case LZ_V_CONTROL:    lz_scr_control(g_root); break;
+        case LZ_V_SEARCH:     lz_scr_search(g_root); break;
         default: break;
     }
     if(g_focus_obj && g_scroll) {
@@ -556,6 +557,7 @@ void lz_ui_key(lz_key_t k, char c)
      * Wi-Fi password, onboarding name, or terminal command. */
     if(k == LZ_K_CHAR && c == '"' &&
        S.view != LZ_V_CONVO && S.view != LZ_V_ONBOARD && S.view != LZ_V_TERMINAL &&
+       S.view != LZ_V_SEARCH &&
        !(S.view == LZ_V_WIFI && S.wifi_pw_mode)) {
         lz_lock();
         return;
@@ -564,6 +566,7 @@ void lz_ui_key(lz_key_t k, char c)
     if(S.view == LZ_V_WIFI && S.wifi_pw_mode) { wifi_pw_key(k, c); return; }
     if(S.view == LZ_V_SETTIME) { lz_settime_key(k, c); return; }
     if(S.view == LZ_V_TERMINAL) { lz_term_key(k, c); return; }
+    if(S.view == LZ_V_SEARCH && lz_search_key(k, c)) return;
     switch(k) {
         case LZ_K_UP: case LZ_K_DOWN: case LZ_K_LEFT: case LZ_K_RIGHT:
             move(k);
@@ -590,6 +593,13 @@ void lz_ui_key(lz_key_t k, char c)
             lz_back();
             return;
         case LZ_K_CHAR:
+            /* type anywhere on Home: a letter starts a search query */
+            if(S.view == LZ_V_HOME && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
+                S.search_q[0] = c;
+                S.search_q[1] = 0;
+                lz_go(LZ_V_SEARCH);
+                return;
+            }
             if(c == ' ' && S.view == LZ_V_HOME) { lz_go(LZ_V_CONTROL); return; }
             if(c == ' ' && S.view == LZ_V_CONTROL) { activate(); return; }
             if(S.view == LZ_V_MESSAGES) {                  /* 1/2/3 network filter */
