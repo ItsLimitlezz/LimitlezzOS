@@ -2206,6 +2206,18 @@ static int codec_selftest(void)
         CHECK(lz_search_selftest(serr, sizeof serr), "search: scoring selftest");
     }
 
+    /* 15. sdk tile palette: color names map to liquid tile colors */
+    {
+        extern int lz_app_color_hue(const char *name);
+        CHECK(lq_tile_for_hue(lz_app_color_hue("orange")) == LQ_TILE_ORANGE && lq_tile_for_hue(lz_app_color_hue("Teal")) == LQ_TILE_TEAL &&
+              lq_tile_for_hue(lz_app_color_hue("pink")) == LQ_TILE_PINK && lq_tile_for_hue(lz_app_color_hue("violet")) == LQ_TILE_VIOLET &&
+              lq_tile_for_hue(lz_app_color_hue("purple")) == LQ_TILE_PURPLE && lq_tile_for_hue(lz_app_color_hue("blue")) == LQ_TILE_BLUE &&
+              lq_tile_for_hue(lz_app_color_hue("cyan")) == LQ_TILE_CYAN && lq_tile_for_hue(lz_app_color_hue("green")) == LQ_TILE_GREEN &&
+              lq_tile_for_hue(lz_app_color_hue("amber")) == LQ_TILE_AMBER && lq_tile_for_hue(lz_app_color_hue("red")) == LQ_TILE_RED &&
+              lq_tile_for_hue(lz_app_color_hue("slate")) == LQ_TILE_SLATE && lz_app_color_hue("nope") == -2,
+              "sdk: tile palette color names map to tiles");
+    }
+
     #undef CHECK
     printf(fails ? "\nCODEC SELFTEST: %d FAILURE(S)\n" : "\nCODEC SELFTEST: all passed\n", fails);
     return fails;

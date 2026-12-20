@@ -118,9 +118,44 @@ Optional fields:
 - `icon`: token such as `calculate`, `note`, `weather`, `map`, `game`,
   `terminal`, `folder`, or `description`
 - `hue`: tile color hint; unsupported values fall back to neutral styling
+- `color`: tile color from the palette below; overrides `hue`
+- `glyph`: alias of `icon`
 
 Unsupported SDK versions and unknown permissions reject the package before it
 appears on Home.
+
+## Tile Palette
+
+Tiles are generated from `color` + `glyph`: the color name selects the tile
+gradient, and the glyph token selects the icon drawn on it.
+
+| Color    | Use                        |
+| -------- | -------------------------- |
+| `teal`   | Meshtastic features only   |
+| `amber`  | MeshCore features only     |
+| `cyan`   | general apps               |
+| `blue`   | general apps               |
+| `purple` | general apps               |
+| `violet` | general apps               |
+| `pink`   | general apps               |
+| `red`    | general apps               |
+| `orange` | general apps               |
+| `green`  | general apps               |
+| `slate`  | neutral/system tools       |
+| `glass`  | neutral/system tools       |
+
+Glyph tokens supported by `lz_app_icon_glyph()`: `description`, `calculate`,
+`calculator`, `note`, `notes`, `satellite`, `aprs`, `thermostat`, `weather`,
+`dns`, `bbs`, `graphic_eq`, `scope`, `gamepad`, `game`, `map`, `maps`,
+`terminal`, `folder`, `store`, `storefront`, `chat`, `message`, `wifi`,
+`location`, `gps`, `sensors`, `route`, `monitoring`, `chart`, `star`, `key`,
+`schedule`, `clock`, `public`, `globe`, `bolt`, `power`, `camera`, `campaign`.
+
+Minimal example manifest:
+
+```json
+{"id":"weather.mesh","name":"Weather Mesh","entry":"main.lua","color":"orange","glyph":"weather"}
+```
 
 ## Permissions
 

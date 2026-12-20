@@ -1369,6 +1369,30 @@ static bool app_session_fail(lz_local_app_session_t *out, const lz_local_app_t *
     return false;
 }
 
+/* palette color name -> canonical hue for lq_tile_for_hue(); -1 = neutral (slate/glass), -2 = unknown name */
+int lz_app_color_hue(const char *name)
+{
+    static const struct { const char *name; int hue; } palette[] = {
+        { "teal", 170 },  { "cyan", 200 },   { "blue", 230 },  { "purple", 270 },
+        { "violet", 310 }, { "pink", 340 },  { "red", 0 },     { "orange", 30 },
+        { "amber", 60 },  { "green", 120 },
+        { "slate", -1 },  { "glass", -1 },
+    };
+    if(!name) return -2;
+    for(size_t i = 0; i < sizeof palette / sizeof palette[0]; i++) {
+        const char *a = name, *b = palette[i].name;
+        while(*a && *b) {
+            char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+            char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+            if(ca != cb) break;
+            a++;
+            b++;
+        }
+        if(!*a && !*b) return palette[i].hue;
+    }
+    return -2;
+}
+
 static bool load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
                               char *reason, size_t reason_cap)
 {
@@ -1405,6 +1429,14 @@ static bool load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
         json_get_string(json, "description", app->summary, sizeof app->summary);
     json_get_string(json, "icon", app->icon, sizeof app->icon);
     json_get_int(json, "hue", &app->hue);
+    char color[12];
+    if(json_get_string(json, "color", color, sizeof color)) {
+        int h = lz_app_color_hue(color);
+        if(h != -2) app->hue = h;          /* "color" wins over "hue" */
+    }
+    char glyph[20];
+    if(json_get_string(json, "glyph", glyph, sizeof glyph))
+        snprintf(app->icon, sizeof app->icon, "%s", glyph);   /* "glyph" is an alias of "icon" */
 
     const char *perms = json_value_for(json, "permissions");
     if(perms && !json_parse_permissions_value(perms, &app->permissions))

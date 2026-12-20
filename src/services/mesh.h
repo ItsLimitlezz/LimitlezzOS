@@ -223,6 +223,9 @@ typedef struct {
     int  hue;                    /* tile hue, -1 = neutral */
 } lz_local_app_t;
 
+/* palette color name -> canonical hue for lq_tile_for_hue(); -1 = neutral (slate/glass), -2 = unknown name */
+int  lz_app_color_hue(const char *name);
+
 typedef struct {
     char package[32];            /* folder name, safe for diagnostics only */
     char reason[48];             /* short plain-language rejection reason */
