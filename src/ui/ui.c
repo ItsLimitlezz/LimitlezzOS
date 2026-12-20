@@ -198,6 +198,19 @@ static void settings_apply_runtime(void)
 
 /* ================= engine ================= */
 
+/* idea 05: watch the radio counters and flash the status pill on TX/RX */
+static void radio_watch_cb(lv_timer_t *t)
+{
+    (void)t;
+    static uint32_t last_tx, last_rx; static bool primed;
+    lz_radio_stats_t st; lz_svc_radio_stats(&st);
+    if(primed) {
+        if(st.tx_count != last_tx) lq_status_pill_pulse(true);
+        else if(st.rx_count != last_rx) lq_status_pill_pulse(false);
+    }
+    last_tx = st.tx_count; last_rx = st.rx_count; primed = true;
+}
+
 void lz_ui_init(lv_obj_t *root)
 {
     memset(&S, 0, sizeof(S));
@@ -212,6 +225,7 @@ void lz_ui_init(lv_obj_t *root)
     lz_note_activity();
     lz_apply_brightness();
     lz_rebuild();
+    lv_timer_create(radio_watch_cb, 100, NULL);
 }
 
 void lz_nav_set(int cols, int count, void (*activate)(int idx))
@@ -305,6 +319,7 @@ void lz_rebuild(void)
         case LZ_V_SETTIME:    lz_scr_settime(g_root); break;
         case LZ_V_TZPICK:     lz_scr_tzpick(g_root); break;
         case LZ_V_TOUCHCAL:   lz_scr_touchcal(g_root); break;
+        case LZ_V_CONTROL:    lz_scr_control(g_root); break;
         default: break;
     }
     if(g_focus_obj && g_scroll) {
@@ -575,6 +590,8 @@ void lz_ui_key(lz_key_t k, char c)
             lz_back();
             return;
         case LZ_K_CHAR:
+            if(c == ' ' && S.view == LZ_V_HOME) { lz_go(LZ_V_CONTROL); return; }
+            if(c == ' ' && S.view == LZ_V_CONTROL) { activate(); return; }
             if(S.view == LZ_V_MESSAGES) {                  /* 1/2/3 network filter */
                 lz_filter_t f = S.msg_filter;
                 if(c == '1') f = LZ_FILT_ALL;
