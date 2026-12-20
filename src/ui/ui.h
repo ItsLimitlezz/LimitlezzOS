@@ -125,6 +125,7 @@ bool lz_home_page_key(lz_key_t dir);
 void lz_scr_messages(lv_obj_t *root);
 void lz_scr_convo(lv_obj_t *root);
 bool lz_convo_draft_refresh(void);       /* update compose text without a full rebuild */
+void lz_quick_fill(int i);
 void lz_scr_meshtastic(lv_obj_t *root);
 void lz_scr_meshcore(lv_obj_t *root);
 void lz_scr_appstore(lv_obj_t *root);

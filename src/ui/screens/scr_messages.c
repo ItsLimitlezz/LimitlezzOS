@@ -8,7 +8,9 @@
 static lz_thread_rt *vis_threads[LZ_MAX_THREADS];
 static int vis_thread_count;
 static lv_obj_t *g_draft_label;
+static lv_obj_t *g_left_label;
 static lz_thread_rt *g_draft_thread;
+static const char *const QUICK[3] = { "Copy", "On my way", "Share position" };
 
 static bool net_on(lz_net_t n) { return n == LZ_NET_MT ? S.net_mt : S.net_mc; }
 
@@ -22,19 +24,27 @@ static void draft_label_text(const lz_thread_rt *t, char *out, size_t cap, bool 
     }
 
     snprintf(out, cap, "%s", S.draft);
-    int maxw = LZ_W - 80;                    /* usable px inside the pill */
+    int maxw = 180;                       /* usable px inside the pill */
     lv_point_t sz;
-    lv_txt_get_size(&sz, S.draft, LZ_F_SMALL, 0, 0, LV_COORD_MAX, 0);
+    lv_txt_get_size(&sz, S.draft, LQ_F_BODY, 0, 0, LV_COORD_MAX, 0);
     if(sz.x <= maxw) return;
 
     int start = 0;
     while(S.draft[start]) {
-        lv_txt_get_size(&sz, S.draft + start, LZ_F_SMALL, 0, 0, LV_COORD_MAX, 0);
+        lv_txt_get_size(&sz, S.draft + start, LQ_F_BODY, 0, 0, LV_COORD_MAX, 0);
         if(sz.x <= maxw - 12) break;          /* leave room for the ellipsis */
         start++;
     }
     snprintf(out, cap, "...%s", S.draft + start);
 }
+
+void lz_quick_fill(int i)
+{
+    if(i < 0 || i > 2 || S.draft[0]) return;
+    snprintf(S.draft, LZ_DRAFT_MAX, "%s", QUICK[i]);
+    if(!lz_convo_draft_refresh()) lz_rebuild();
+}
+static void quick_cb(lv_event_t *e) { lz_quick_fill((int)(intptr_t)lv_event_get_user_data(e)); }
 
 bool lz_convo_draft_refresh(void)
 {
@@ -43,8 +53,10 @@ bool lz_convo_draft_refresh(void)
     bool has_draft = false;
     draft_label_text(g_draft_thread, shown, sizeof shown, &has_draft);
     lv_label_set_text(g_draft_label, shown);
-    lv_obj_set_style_text_color(g_draft_label,
-                                has_draft ? LZ_TEXT : lv_color_hex(0x6B727B), 0);
+    lq_ink_t ink = has_draft ? LQ_INK_PRIMARY : LQ_INK_MUTED;
+    lv_obj_set_style_text_color(g_draft_label, lq_ink(ink), 0);
+    lv_obj_set_style_text_opa(g_draft_label, lq_ink_opa(ink), 0);
+    if(g_left_label) lv_label_set_text_fmt(g_left_label, "%d left", (int)(LZ_DRAFT_MAX - 1 - strlen(S.draft)));
     return true;
 }
 
@@ -224,6 +236,7 @@ void lz_scr_messages(lv_obj_t *root)
 void lz_scr_convo(lv_obj_t *root)
 {
     g_draft_label = NULL;
+    g_left_label = NULL;
     g_draft_thread = NULL;
     lz_thread_rt *t = S.convo;
     if(!t) t = lz_svc_thread_at(0);
@@ -235,7 +248,8 @@ void lz_scr_convo(lv_obj_t *root)
                        ? lz_svc_node_by_num(t->node_num) : NULL;
 
     /* thread */
-    lv_obj_t *body = lq_body(root, t->messageable);
+    lv_obj_t *body = lq_body(root, true);
+    if(t->messageable) lv_obj_set_style_pad_bottom(body, lv_obj_get_style_pad_bottom(body, 0) + 22, 0);
 
     char cap[64];
     snprintf(cap, sizeof cap, "Encrypted \xC2\xB7 %s \xC2\xB7 %s", lz_net_name(t->net), t->addr);
@@ -318,71 +332,42 @@ void lz_scr_convo(lv_obj_t *root)
 
     /* read-only thread (MeshCore in Stage 1, infrastructure): no composer */
     if(!t->messageable) {
-        lv_obj_t *ro = lz_box(root);
-        lv_obj_set_size(ro, LZ_W, 35);
-        lv_obj_align(ro, LV_ALIGN_BOTTOM_MID, 0, 0);
-        lv_obj_set_style_bg_color(ro, lv_color_hex(0x0F141B), 0);
-        lv_obj_set_style_bg_opa(ro, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_side(ro, LV_BORDER_SIDE_TOP, 0);
-        lv_obj_set_style_border_width(ro, 1, 0);
-        lv_obj_set_style_border_color(ro, lv_color_hex(0x1A212A), 0);
+        lv_obj_t *ro = lq_glass(root, LQ_GLASS_DARKER, LQ_R_CAPSULE);
+        lv_obj_set_size(ro, 308, 33);
+        lv_obj_set_pos(ro, 6, 240 - 7 - 33);
         const char *msg = t->net == LZ_NET_MC
             ? "MeshCore replies arrive in a later update"
             : "This node can be observed, not messaged";
-        lv_obj_t *rl = lz_text(ro, msg, LZ_F_SMALL, lv_color_hex(0x6B727B));
+        lv_obj_t *rl = lq_label(ro, msg, LQ_F_META, LQ_INK_MUTED);
         lv_obj_center(rl);
         lz_nav_set(1, 0, NULL);
         return;
     }
 
-    /* compose bar: a single iMessage-style pill with the send button inside it */
-    lv_obj_t *compose = lz_box(root);
-    lv_obj_set_size(compose, LZ_W, 42);
-    lv_obj_align(compose, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(compose, lv_color_hex(0x0F141B), 0);
-    lv_obj_set_style_bg_opa(compose, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_side(compose, LV_BORDER_SIDE_TOP, 0);
-    lv_obj_set_style_border_width(compose, 1, 0);
-    lv_obj_set_style_border_color(compose, lv_color_hex(0x1A212A), 0);
+    /* quick replies: three chips above the composer, keys 1/2/3 */
+    lv_obj_t *qr = lv_obj_create(root);
+    lv_obj_remove_style_all(qr);
+    lv_obj_clear_flag(qr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(qr, 308, LQ_CHIP_H);
+    lv_obj_set_pos(qr, 6, 240 - 7 - 33 - 5 - LQ_CHIP_H);
+    lv_obj_set_flex_flow(qr, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(qr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(qr, 5, 0);
+    static const char *const KEYS[3] = { "1", "2", "3" };
+    for(int i = 0; i < 3; i++) {
+        lv_obj_t *ch = lq_chip(qr, QUICK[i], false, LQ_NET_NONE, KEYS[i]);
+        lv_obj_add_flag(ch, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(ch, quick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
 
-    /* the rounded text pill fills the bar with a small side margin */
-    lv_obj_t *input = lz_box(compose);
-    lv_obj_set_size(input, LZ_W - 16, 32);
-    lv_obj_center(input);
-    lv_obj_set_style_radius(input, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(input, lv_color_hex(0x191D24), 0);
-    lv_obj_set_style_bg_opa(input, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(input, 1, 0);
-    lv_obj_set_style_border_color(input, lv_color_hex(0x2A2F37), 0);
-
+    /* glass composer: '+', draft text, bytes-left pill, send */
+    lv_obj_t *comp = lq_composer(root, NULL, "", (int)(LZ_DRAFT_MAX - 1 - strlen(S.draft)));
     g_draft_thread = t;
-    g_draft_label = lz_text(input, "", LZ_F_SMALL, LZ_TEXT);
+    g_draft_label = lv_obj_get_child(comp, 1);
     lv_label_set_long_mode(g_draft_label, LV_LABEL_LONG_CLIP);
-    lv_obj_set_width(g_draft_label, LZ_W - 16 - 44);   /* leave room for the send button */
-    lv_obj_align(g_draft_label, LV_ALIGN_LEFT_MID, 13, 0);
+    g_left_label = lv_obj_get_child(lv_obj_get_child(comp, 2), 0);
+    lz_on_click(lv_obj_get_child(comp, 3), tap_send);
     lz_convo_draft_refresh();
-
-    /* send: a circular button INSIDE the pill at the right edge, with an up-arrow.
-     * (The icon font has no up-arrow glyph, so draw it from two white lines.) */
-    lv_obj_t *send = lz_box(input);
-    lv_obj_set_size(send, 26, 26);
-    lv_obj_set_style_radius(send, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(send, t->net == LZ_NET_MT ? LZ_SEND_MT : LZ_SEND_MC, 0);
-    lv_obj_set_style_bg_opa(send, LV_OPA_COVER, 0);
-    lv_obj_align(send, LV_ALIGN_RIGHT_MID, -3, 0);
-    static lv_point_t arr_shaft[] = {{13, 19}, {13, 8}};         /* vertical stroke */
-    static lv_point_t arr_head[]  = {{8, 13}, {13, 8}, {18, 13}}; /* chevron head   */
-    lv_obj_t *shaft = lv_line_create(send);
-    lv_line_set_points(shaft, arr_shaft, 2);
-    lv_obj_set_style_line_width(shaft, 2, 0);
-    lv_obj_set_style_line_color(shaft, lv_color_white(), 0);
-    lv_obj_set_style_line_rounded(shaft, true, 0);
-    lv_obj_t *head = lv_line_create(send);
-    lv_line_set_points(head, arr_head, 3);
-    lv_obj_set_style_line_width(head, 2, 0);
-    lv_obj_set_style_line_color(head, lv_color_white(), 0);
-    lv_obj_set_style_line_rounded(head, true, 0);
-    lz_on_click(send, tap_send);
 
     lz_nav_set(1, 0, NULL);  /* no focusables: up/down scroll, Enter sends */
 }
