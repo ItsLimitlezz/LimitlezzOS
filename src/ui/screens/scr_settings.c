@@ -454,32 +454,28 @@ static void tzpick_activate(int idx)
 
 void lz_scr_tzpick(lv_obj_t *root)
 {
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, "Time zone", NULL);
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 5, 0);
-    lv_obj_set_style_pad_hor(body, 7, 0);
-    lv_obj_set_style_pad_bottom(body, 8, 0);
-    lv_obj_set_style_pad_row(body, 3, 0);
-    lz_nav_set_scroll(body);
+    lv_obj_t *body = lq_body(root, false);
+    lv_obj_t *g = lq_group(body);
 
     for(int i = 0; i < TZ_COUNT; i++) {
-        bool sel = (i == S.settings.tz_idx);
-        lv_obj_t *row = lz_row(body, i == S.focus);
-        lv_obj_set_style_radius(row, 10, 0);
-        lv_obj_t *nm = lz_text(row, TZ[i].name, LZ_F_BODY, sel ? LZ_MINT : LZ_TEXT);
-        lv_obj_set_flex_grow(nm, 1);
+        lv_obj_t *row = lq_row(g, TZ[i].name, NULL, i == S.focus, false);
         int off = TZ[i].off_min;
-        char ob[24];
+        char ob[32];
         int oh = off / 60, om = (off < 0 ? -off : off) % 60;
-        if(off == 0) snprintf(ob, sizeof ob, "UTC%s", TZ[i].rule != LZ_DST_NONE ? " +DST" : "");
-        else snprintf(ob, sizeof ob, "UTC%+d:%02d%s", oh, om,
-                      TZ[i].rule != LZ_DST_NONE ? " +DST" : "");
-        lz_text(row, ob, LZ_F_SMALL, LZ_TEXT_VALUE);
-        if(sel) lz_dot(row, 7, LZ_MINT);   /* current selection marker */
+        const char *dst = TZ[i].rule != LZ_DST_NONE ? " \xC2\xB7 DST" : "";
+        if(off == 0) snprintf(ob, sizeof ob, "UTC%s", dst);
+        else snprintf(ob, sizeof ob, "UTC%+d:%02d%s", oh, om, dst);
+        lq_row_value(row, ob);
+        if(i == S.settings.tz_idx) lq_label(row, LQ_G_CHECK, LQ_I_ROW, LQ_INK_MESH);
         lz_nav_track(row, i);
     }
+
+    /* header last so it draws over the scrolling body */
+    char sub[64];
+    snprintf(sub, sizeof sub, "%s (%s)", TZ[S.settings.tz_idx].name, lz_svc_tz_abbrev());
+    lv_obj_t *hdr = lq_header(root, "Time zone", sub, true);
+    lq_circle_btn(lq_header_right(hdr), LQ_G_SEARCH, false);
+
     lz_nav_set(1, TZ_COUNT, tzpick_activate);
 }
 
@@ -524,43 +520,37 @@ void lz_settime_key(lz_key_t k, char c)
 
 void lz_scr_settime(lv_obj_t *root)
 {
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, "Set time", NULL);
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_top(body, 14, 0);
-    lv_obj_set_style_pad_row(body, 12, 0);
-
-    lz_text(body, "Trackball: up/down change - left/right move - click to save",
-            LZ_F_SMALL, LZ_TEXT_3);
+    lv_obj_t *body = lq_body(root, false);
+    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(body, 9, 0);
+    lv_obj_set_style_pad_top(body, 60, 0);
 
     /* HH : MM */
-    lv_obj_t *time_row = lz_box(body);
+    lv_obj_t *time_row = lv_obj_create(body);
+    lv_obj_remove_style_all(time_row);
+    lv_obj_clear_flag(time_row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(time_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(time_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(time_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(time_row, 6, 0);
+    lv_obj_set_style_pad_column(time_row, 8, 0);
     int tvals[2] = { st_h, st_mi };
     for(int f = 0; f < 2; f++) {
-        if(f == 1) lz_text(time_row, ":", LZ_F_BIG, LZ_TEXT);
+        if(f == 1) lq_label(time_row, ":", LQ_F_HERO, LQ_INK_MUTED);
+        int field = (f == 0) ? 3 : 4;
+        bool focused = (st_field == field);
         char v[4]; snprintf(v, sizeof v, "%02d", tvals[f]);
-        lv_obj_t *cell = lz_box(time_row);
-        lv_obj_set_size(cell, 56, 46);
-        lv_obj_set_style_radius(cell, 9, 0);
-        lv_obj_set_style_bg_color(cell, st_field == (f == 0 ? 3 : 4) ? LZ_ROW_FOCUS_BG : LZ_ROW_BG, 0);
-        lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
-        if(st_field == (f == 0 ? 3 : 4)) {
-            lv_obj_set_style_border_width(cell, 2, 0);
-            lv_obj_set_style_border_color(cell, LZ_FOCUS, 0);
-        }
-        lv_obj_t *t = lz_text(cell, v, LZ_F_BIG, LZ_TEXT);
+        lv_obj_t *cell = lq_glass(time_row, focused ? LQ_GLASS_LIGHT : LQ_GLASS_DARK, LQ_R_CARD);
+        lv_obj_set_size(cell, 54, 48);
+        lv_obj_t *t = lq_label(cell, v, LQ_F_HERO, LQ_INK_PRIMARY);
         lv_obj_center(t);
+        if(focused) lq_lens_target(cell, LQ_R_CARD);
     }
 
-    /* date Y - M - D */
+    /* date Mo - D - Y */
     static const char *MON[12] = { "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec" };
-    lv_obj_t *date_row = lz_box(body);
+    lv_obj_t *date_row = lv_obj_create(body);
+    lv_obj_remove_style_all(date_row);
+    lv_obj_clear_flag(date_row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(date_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(date_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(date_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -569,19 +559,26 @@ void lz_scr_settime(lv_obj_t *root)
     const char *dvals[3] = { MON[(st_mo - 1) % 12], db, yb };
     int dfields[3] = { 1, 2, 0 };
     for(int i = 0; i < 3; i++) {
-        lv_obj_t *cell = lz_box(date_row);
-        lv_obj_set_size(cell, 50, 30);
-        lv_obj_set_style_radius(cell, 8, 0);
-        lv_obj_set_style_bg_color(cell, st_field == dfields[i] ? LZ_ROW_FOCUS_BG : LZ_ROW_BG, 0);
-        lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
-        if(st_field == dfields[i]) {
-            lv_obj_set_style_border_width(cell, 2, 0);
-            lv_obj_set_style_border_color(cell, LZ_FOCUS, 0);
-        }
-        lv_obj_t *t = lz_text(cell, dvals[i], LZ_F_BODY, LZ_TEXT);
+        bool focused = (st_field == dfields[i]);
+        lv_obj_t *cell = lq_glass(date_row, focused ? LQ_GLASS_LIGHT : LQ_GLASS_DARK, LQ_R_CAPSULE);
+        lv_obj_set_size(cell, 56, 25);
+        lv_obj_t *t = lq_label(cell, dvals[i], LQ_F_BODY, LQ_INK_PRIMARY);
         lv_obj_center(t);
+        if(focused) lq_lens_target(cell, LQ_R_CAPSULE);
     }
 
-    lz_text(body, "Or connect Wi-Fi to set the time automatically", LZ_F_SMALL, LZ_TEXT_3);
+    lq_label(body, "Or turn on Set from Wi-Fi to set it automatically", LQ_F_META, LQ_INK_MUTED);
+
+    /* header last so it draws over the body */
+    lq_header(root, "Set time", "Manual", true);
+
+    /* hint bar on top of everything, created last */
+    static const lq_hint_t HINTS[3] = {
+        { "Ball", "Roll to change" },
+        { "L/R", "Move" },
+        { "Click", "Save" },
+    };
+    lq_hintbar(root, HINTS, 3);
+
     lz_nav_set(1, 0, NULL);   /* keys handled by lz_settime_key */
 }

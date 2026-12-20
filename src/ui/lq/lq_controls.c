@@ -178,7 +178,7 @@ lv_obj_t *lq_row(lv_obj_t *group, const char *title, const char *subtitle, bool 
     lv_obj_set_size(row, lv_pct(100), subtitle ? LQ_ROW_H2 : LQ_ROW_H1);
     lv_obj_set_style_radius(row, LQ_R_ROW, 0);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_left(row, 6, 0);
     lv_obj_set_style_pad_right(row, 7, 0);
     lv_obj_set_style_pad_column(row, 7, 0);
