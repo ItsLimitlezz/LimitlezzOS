@@ -2,6 +2,7 @@
  * Terminal, Files */
 #include "../ui.h"
 #include "../vlist.h"
+#include "../lq/lq.h"
 #include "../../services/app_permissions.h"
 #include <dirent.h>
 #include <stdio.h>
@@ -755,8 +756,7 @@ static int contact_n;
 static char contact_trace_id[16];
 static char contact_trace_note[112];
 
-#define CONTACT_ROW_H 46
-#define CONTACT_STRIDE 49
+#define CONTACT_STRIDE 32   /* LQ_ROW_H2: rows sit flush inside one glass group */
 
 static void contact_trace_clear(void)
 {
@@ -796,45 +796,40 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
 {
     (void)ctx;
     lz_node_rt *n = contact_list[index];
-    char ago[8], snrs[8];
-    lz_fmt_ago(n->last_heard, ago, sizeof ago);
-    snprintf(snrs, sizeof snrs, "%+.1f", (double)n->snr);
+    bool locked = contact_locked(index);
 
-    lv_obj_t *row = lz_row(content, focused);
-    lv_obj_set_height(row, CONTACT_ROW_H);
-    lv_obj_set_y(row, y);
-    lv_obj_set_style_radius(row, 10, 0);
-    if(!LZ_MESHCORE_ENABLED && n->net == LZ_NET_MC)
-        lv_obj_set_style_opa(row, LV_OPA_50, 0);   /* MeshCore locked: Stage 2 */
+    char meta[64];
+    if(locked)   /* MeshCore locked: Stage 2 */
+        snprintf(meta, sizeof meta, "MeshCore \xC2\xB7 %s \xC2\xB7 waits for MeshCore", n->id);
+    else
+        snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", n->id, n->role);
 
-    lv_obj_t *avwrap = lz_box(row);
-    lv_obj_set_size(avwrap, 32, 32);
-    lv_obj_t *av = lz_dot(avwrap, 31, lz_av_color(n->net));
-    lv_obj_t *sc = lz_text(av, n->shortcode, LZ_F_SMALL, lv_color_white());
-    lv_obj_center(sc);
-    lv_obj_t *ring = lz_dot(avwrap, 11, LZ_SCREEN_BG);
-    lv_obj_align(ring, LV_ALIGN_BOTTOM_RIGHT, 1, 1);
-    lv_obj_t *nd = lz_dot(ring, 7, lz_net_color(n->net));
-    lv_obj_center(nd);
+    lv_obj_t *row = lq_row(content, n->name, meta, focused, locked);
+    lv_obj_set_y(row, y + 2);
+    lv_obj_set_x(row, 2);
+    lv_obj_set_width(row, lv_obj_get_width(content) - 4);
 
-    lv_obj_t *cl = lz_box(row);
-    lv_obj_set_flex_grow(cl, 1);
-    lv_obj_set_height(cl, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(cl, 1, 0);
-    lz_text(cl, n->name, LZ_F_BODY, LZ_TEXT);
-    char meta[40]; snprintf(meta, sizeof meta, "%s - %s", n->id, n->role);
-    lz_text(cl, meta, LZ_F_SMALL, lv_color_hex(0x838A93));
+    lq_row_lead_avatar(row, n->shortcode, n->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
 
-    lv_obj_t *r = lz_box(row);
+    /* right side: SNR / distance on top, last-heard (or "MeshCore") below */
+    lv_obj_t *r = lv_obj_create(row);
+    lv_obj_remove_style_all(r);
+    lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(r, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lz_text(r, ago, LZ_F_SMALL, LZ_TEXT_META);
-    if(n->net == LZ_NET_MT)
-        lz_text(r, snrs, LZ_F_SMALL, lz_snr_color(n->snr));
-    else
-        lz_text(r, n->dist, LZ_F_SMALL, LZ_TEXT_3);
+    lv_obj_set_style_pad_row(r, 0, 0);
+    if(n->net == LZ_NET_MT) {
+        char snr[16];
+        snprintf(snr, sizeof snr, "%+.1f SNR", (double)n->snr);
+        lq_label(r, snr, LQ_F_ROW, LQ_INK_PRIMARY);
+        char ago[8];
+        lz_fmt_ago(n->last_heard, ago, sizeof ago);
+        lq_label(r, ago, LQ_F_META, LQ_INK_MUTED);
+    } else {
+        lq_label(r, n->dist, LQ_F_ROW, LQ_INK_PRIMARY);
+        lq_label(r, "MeshCore", LQ_F_META, LQ_INK_MUTED);
+    }
 
     lz_nav_track(row, index);
     return row;
@@ -842,35 +837,51 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
 
 void lz_scr_contacts(lv_obj_t *root)
 {
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, "Contacts", NULL);
-
     const lz_node_rt *nodes;
     int nn = lz_svc_nodes(&nodes);
     contact_n = 0;
     for(int i = 0; i < nn; i++)
         if(nodes[i].contact) contact_list[contact_n++] = (lz_node_rt *)&nodes[i];
 
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 5, 0);
-    lv_obj_set_style_pad_hor(body, 7, 0);
-    lv_obj_set_style_pad_bottom(body, 8, 0);
-    lv_obj_set_style_pad_row(body, 3, 0);
+    char sub[48];
+    snprintf(sub, sizeof sub, "%d saved \xC2\xB7 %d heard", contact_n, nn);
+
+    lv_obj_t *body = lq_body(root, false);
 
     if(contact_n == 0) {
-        lv_obj_t *empty = lz_text(body,
+        lv_obj_t *empty = lq_label(body,
             "No contacts yet.\nOpen a node in Meshtastic or MeshCore\nand tap Add contact.",
-            LZ_F_SMALL, LZ_TEXT_3);
+            LQ_F_META, LQ_INK_MUTED);
         lv_obj_set_width(empty, lv_pct(100));
         lv_obj_set_style_text_align(empty, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_pad_top(empty, 60, 0);
         lz_nav_set(1, 0, NULL);
+
+        lv_obj_t *hdr = lq_header(root, "Contacts", sub, true);
+        lv_obj_t *hr = lq_header_right(hdr);
+        lq_circle_btn(hr, LQ_G_SEARCH, false);
+        lq_circle_btn(hr, LQ_G_ADD, true);
         return;
     }
 
-    lz_vlist(body, 0, contact_n, CONTACT_STRIDE, 0, contact_row_cb, NULL);
+    lv_obj_t *content = lz_vlist(body, 0, contact_n, CONTACT_STRIDE, 0, contact_row_cb, NULL);
+
+    /* one glass panel behind the rows */
+    lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, 12);
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(panel, 0, 0);
+    lv_obj_set_size(panel, lv_pct(100), contact_n * CONTACT_STRIDE + 4);
+    lv_obj_move_background(panel);
+
     lz_nav_set(1, contact_n, contacts_activate);
     lz_nav_set_skip(contact_locked);
+
+    /* header last so it draws on top of the body */
+    lv_obj_t *hdr = lq_header(root, "Contacts", sub, true);
+    lv_obj_t *hr = lq_header_right(hdr);
+    lq_circle_btn(hr, LQ_G_SEARCH, false);
+    lq_circle_btn(hr, LQ_G_ADD, true);
 }
 
 /* ===== Contact detail ===== */
