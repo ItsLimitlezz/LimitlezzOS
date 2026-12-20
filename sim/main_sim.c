@@ -620,6 +620,13 @@ static int shots(const char *dir)
     snprintf(path, sizeof path, "%s/36-tz-picker.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
+    /* Home in the Outdoor look (white, high contrast, for sunlight) */
+    { int prev = S.settings.look; S.settings.look = 2; lq_set_look(LQ_LOOK_OUTDOOR);
+      S.view = LZ_V_HOME; S.focus = 0; lz_rebuild(); pump(40);
+      snprintf(path, sizeof path, "%s/39-home-outdoor.bmp", dir); write_bmp(path);
+      printf("wrote %s\n", path);
+      S.settings.look = prev; lq_set_look((lq_look_t)prev); lz_rebuild(); pump(10); }
+
     /* contact detail (Add button icon) */
     { lz_node_rt *a = lz_svc_node_by_name("Base-01");
       if(a) { S.contact_sel = a; S.view = LZ_V_CONTACT; S.focus = 0; lz_rebuild(); pump(40);

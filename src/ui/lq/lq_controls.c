@@ -110,8 +110,18 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
         lv_obj_remove_style_all(cap);
         lv_obj_clear_flag(cap, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_size(cap, LV_SIZE_CONTENT, 10);
-        lv_obj_set_style_bg_color(cap, lq_ink(LQ_INK_CORE), 0);
-        lv_obj_set_style_bg_opa(cap, 200, 0);
+        if (lq_look() == LQ_LOOK_OUTDOOR) {
+            /* Outdoor: light-yellow capsule + black border (the amber fill on a
+             * white tile would wash out); label stays black (LQ_INK_PRIMARY). */
+            lv_obj_set_style_bg_color(cap, lv_color_hex(0xFFE7B0), 0);
+            lv_obj_set_style_bg_opa(cap, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_color(cap, LQ_C_OUT_TEXT, 0);
+            lv_obj_set_style_border_width(cap, 1, 0);
+            lv_obj_set_style_border_opa(cap, LV_OPA_COVER, 0);
+        } else {
+            lv_obj_set_style_bg_color(cap, lq_ink(LQ_INK_CORE), 0);
+            lv_obj_set_style_bg_opa(cap, 200, 0);
+        }
         lv_obj_set_style_radius(cap, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_pad_left(cap, 4, 0);
         lv_obj_set_style_pad_right(cap, 4, 0);

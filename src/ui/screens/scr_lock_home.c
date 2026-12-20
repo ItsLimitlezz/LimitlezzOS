@@ -298,6 +298,10 @@ static void home_widgets(lv_obj_t *root)
     lv_obj_set_style_pad_row(w2, 1, 0);
     lv_obj_set_style_pad_top(w2, 5, 0);
     lv_obj_set_style_pad_bottom(w2, 3, 0);
+    if(lq_look() == LQ_LOOK_OUTDOOR) {          /* Outdoor: yellow highlight card */
+        lv_obj_set_style_bg_color(w2, lv_color_hex(0xFFE27A), 0);
+        lv_obj_set_style_bg_opa(w2, LV_OPA_COVER, 0);
+    }
     lz_thread_rt *t = lz_svc_top_unread();
     char head[40];
     if(t) snprintf(head, sizeof head, "%s%s", t->is_channel ? "# " : "", t->name);
