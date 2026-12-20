@@ -125,6 +125,18 @@ const char *lz_app_icon_glyph(const char *token)
     if(strcmp(token, "terminal") == 0) return LZ_I_TERMINAL;
     if(strcmp(token, "folder") == 0) return LZ_I_FOLDER;
     if(strcmp(token, "store") == 0 || strcmp(token, "storefront") == 0) return LZ_I_STOREFRONT;
+    if(strcmp(token, "chat") == 0 || strcmp(token, "message") == 0) return LZ_I_CHAT;
+    if(strcmp(token, "wifi") == 0) return LZ_I_WIFI;
+    if(strcmp(token, "location") == 0 || strcmp(token, "gps") == 0) return LZ_I_LOCATION;
+    if(strcmp(token, "sensors") == 0) return LZ_I_SENSORS;
+    if(strcmp(token, "route") == 0) return LZ_I_ROUTE;
+    if(strcmp(token, "monitoring") == 0 || strcmp(token, "chart") == 0) return LZ_I_MONITORING;
+    if(strcmp(token, "star") == 0) return LZ_I_STAR;
+    if(strcmp(token, "key") == 0) return LZ_I_KEY;
+    if(strcmp(token, "schedule") == 0 || strcmp(token, "clock") == 0) return LZ_I_SCHEDULE;
+    if(strcmp(token, "public") == 0 || strcmp(token, "globe") == 0) return LZ_I_PUBLIC;
+    if(strcmp(token, "bolt") == 0 || strcmp(token, "power") == 0) return LZ_I_BOLT;
+    if(strcmp(token, "campaign") == 0) return LZ_I_CAMPAIGN;
     return LZ_I_DESCRIPTION;
 }
 
