@@ -1236,60 +1236,55 @@ void lz_scr_terminal(lv_obj_t *root)
 {
     if(!g_term_seeded) term_seed();
 
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_bg_color(root, LZ_TERM_BG, 0);
+    lv_obj_t *body = lq_body(root, false);
+    lv_obj_set_style_pad_bottom(body, lv_obj_get_style_pad_bottom(body, 0) + 22, 0);
 
-    lv_obj_t *bar = lz_box(root);
-    lv_obj_set_size(bar, LZ_W, LZ_NAVBAR_H);
-    lv_obj_set_style_bg_color(bar, LZ_TERM_BAR, 0);
-    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_width(bar, 1, 0);
-    lv_obj_set_style_border_color(bar, lv_color_hex(0x0C0F14), 0);
-    lv_obj_t *chev = lz_icon(bar, LZ_I_CHEV_L, &lz_icons_18, lv_color_hex(0xCFD4DA));
-    lv_obj_align(chev, LV_ALIGN_LEFT_MID, 5, 0);
-    lv_obj_t *backhit = lz_box(bar);
-    lv_obj_set_size(backhit, 64, LZ_NAVBAR_H);
-    lv_obj_set_pos(backhit, 0, 0);
-    lz_on_click(backhit, lz_back);
-    lv_obj_t *t = lz_text(bar, "Terminal", LZ_F_HEAD, lv_color_hex(0xCFD4DA));
-    lv_obj_align(t, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_t *baud = lz_text(bar, "115200", LZ_F_MONO, lv_color_hex(0x5F6A5F));
-    lv_obj_align(baud, LV_ALIGN_RIGHT_MID, -8, 0);
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_all(body, 8, 0);
-    lv_obj_set_style_pad_row(body, 3, 0);
-    lz_nav_set_scroll(body);
+    /* glass card holding the whole scrollback + live input line */
+    lv_obj_t *card = lq_glass(body, LQ_GLASS_DARK, LQ_R_CARD);
+    lv_obj_set_width(card, lv_pct(100));
+    lv_obj_set_height(card, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(card, 8, 0);
+    lv_obj_set_style_pad_row(card, 2, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
 
     for(int i = 0; i < g_term_n; i++) {
-        lv_color_t c = g_term_kind[i] == 0 ? LZ_TERM_DIM
-                     : g_term_kind[i] == 1 ? LZ_TERM_CMD
-                     : g_term_kind[i] == 3 ? LZ_SNR_BAD : LZ_TERM_GREEN;
-        lv_obj_t *ln = lz_text(body, g_term[i], LZ_F_MONO, c);
+        lq_ink_t ink = g_term_kind[i] == 0 ? LQ_INK_MUTED
+                     : g_term_kind[i] == 1 ? LQ_INK_MESH
+                     : g_term_kind[i] == 3 ? LQ_INK_DANGER : LQ_INK_PRIMARY;
+        lv_obj_t *ln = lq_label(card, g_term[i], LZ_F_MONO, ink);
         lv_label_set_long_mode(ln, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(ln, lv_pct(100));
     }
 
     /* live input line: prompt + typed text + blinking block cursor */
-    lv_obj_t *prompt = lz_box(body);
+    lv_obj_t *prompt = lv_obj_create(card);
+    lv_obj_remove_style_all(prompt);
+    lv_obj_clear_flag(prompt, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_width(prompt, lv_pct(100));
     lv_obj_set_height(prompt, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(prompt, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(prompt, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(prompt, 1, 0);
-    lz_text(prompt, "limitlezz:~$", LZ_F_MONO, LZ_TERM_GREEN);
-    if(g_term_in[0]) lz_text(prompt, g_term_in, LZ_F_MONO, lv_color_hex(0xCFD4DA));
-    lv_obj_t *cur = lz_box(prompt);
+    lq_label(prompt, "limitlezz:~$", LZ_F_MONO, LQ_INK_MESH);
+    if(g_term_in[0]) lq_label(prompt, g_term_in, LZ_F_MONO, LQ_INK_PRIMARY);
+    lv_obj_t *cur = lv_obj_create(prompt);
+    lv_obj_remove_style_all(cur);
     lv_obj_set_size(cur, 6, 12);
-    lv_obj_set_style_bg_color(cur, LZ_TERM_GREEN, 0);
+    lv_obj_set_style_bg_color(cur, lq_ink(LQ_INK_MESH), 0);
     lv_obj_set_style_bg_opa(cur, LV_OPA_COVER, 0);
     lv_timer_t *tm = lv_timer_create(blink_cb, 530, cur);
     lv_obj_add_event_cb(cur, blink_del_cb, LV_EVENT_DELETE, tm);
 #if LZ_MESHCORE_ENABLED
     lv_timer_t *pt = lv_timer_create(term_poll_cb, 500, NULL);
-    lv_obj_add_event_cb(bar, blink_del_cb, LV_EVENT_DELETE, pt);   /* root is reused across rebuilds; bar is not */
+    lv_obj_add_event_cb(card, blink_del_cb, LV_EVENT_DELETE, pt);   /* root is reused across rebuilds; card is not */
 #endif
+
+    /* header after the body so it draws on top */
+    lv_obj_t *hdr = lq_header(root, "Terminal", "Serial \xC2\xB7 115200 baud", true);
+    lq_chip(lq_header_right(hdr), "115200", false, LQ_NET_NONE, NULL);
+
+    static const lq_hint_t HINTS[3] = { { "Enter", "Run" }, { "Del", "Erase" }, { "Esc", "Close" } };
+    lq_hintbar(root, HINTS, 3);
 
     lz_nav_set(1, 0, NULL);  /* typing handled by lz_term_key; up/down scroll */
 }
@@ -1511,62 +1506,81 @@ static void files_activate(int idx)
 
 void lz_scr_files(lv_obj_t *root)
 {
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, "Files", NULL);
-
     const char *root_path = files_prepare_root();
     bool have_root = root_path != NULL;
     bool opened = have_root && files_load();
 
-    lv_obj_t *path = lz_box(root);
-    lv_obj_set_size(path, LZ_W, 19);
-    lv_obj_set_style_border_side(path, LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_width(path, 1, 0);
-    lv_obj_set_style_border_color(path, lv_color_hex(0x171B21), 0);
-    const char *path_label = !have_root ? "/sd unavailable"
-                           : files_at_storage_picker() ? "Storage"
-                           : file_path;
-    lv_obj_t *pl = lz_text(path, path_label,
-                           LZ_F_MONO, lv_color_hex(0x7F868F));
-    lv_obj_set_width(pl, LZ_W - 22);
-    lv_label_set_long_mode(pl, LV_LABEL_LONG_DOT);
-    lv_obj_align(pl, LV_ALIGN_LEFT_MID, 11, 0);
+    lv_obj_t *body = lq_body(root, false);
 
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 5, 0);
-    lv_obj_set_style_pad_hor(body, 7, 0);
-    lv_obj_set_style_pad_bottom(body, 8, 0);
-    lv_obj_set_style_pad_row(body, 2, 0);
-    lz_nav_set_scroll(body);
+    char volsub[24];
+    snprintf(volsub, sizeof volsub, "%d volumes", file_root_n);
+    const char *sub = !have_root ? "No storage"
+                    : files_at_storage_picker() ? volsub
+                    : file_path;
+
+    /* header right after the body so it draws on top */
+    lv_obj_t *hdr = lq_header(root, "Files", sub, true);
+    lq_circle_btn(lq_header_right(hdr), LQ_G_SEARCH, false);
 
     if(!have_root || !opened || file_n == 0) {
         const char *msg = !have_root ? "No SD/appfs mounted.\nFiles is read-only once storage is available."
                         : !opened    ? "Cannot read this folder."
                                      : "Folder is empty.";
-        lv_obj_t *empty = lz_text(body, msg, LZ_F_SMALL, LZ_TEXT_3);
+        lv_obj_t *empty = lq_label(body, msg, LQ_F_META, LQ_INK_MUTED);
         lv_obj_set_width(empty, lv_pct(100));
         lv_obj_set_style_text_align(empty, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_pad_top(empty, 60, 0);
+        lv_obj_set_style_pad_top(empty, 50, 0);
         lz_nav_set(1, 0, NULL);
         return;
     }
 
+    if(files_at_storage_picker()) {
+        /* two volume cards side by side */
+        lv_obj_t *cards = lv_obj_create(body);
+        lv_obj_remove_style_all(cards);
+        lv_obj_clear_flag(cards, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_width(cards, lv_pct(100));
+        lv_obj_set_height(cards, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(cards, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(cards, 7, 0);
+        for(int i = 0; i < file_n; i++) {
+            lv_obj_t *c = lq_glass(cards, LQ_GLASS_DARK, LQ_R_CARD);
+            lv_obj_set_flex_grow(c, 1);
+            lv_obj_set_height(c, 64);
+            lv_obj_set_style_pad_all(c, 8, 0);
+            lv_obj_set_style_pad_row(c, 3, 0);
+            lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+            lv_obj_t *top = lv_obj_create(c);
+            lv_obj_remove_style_all(top);
+            lv_obj_clear_flag(top, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_size(top, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+            lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_column(top, 6, 0);
+            lq_tile(top, 24, strstr(file_rows[i].path, "appfs") ? LZ_I_DESCRIPTION : LZ_I_FOLDER,
+                    strstr(file_rows[i].path, "appfs") ? LQ_TILE_SLATE : LQ_TILE_BLUE, NULL, false, 0, false);
+            lq_label(top, file_rows[i].name, LQ_F_HEAD, LQ_INK_PRIMARY);
+            lq_label(c, file_rows[i].path, LZ_F_MONO, LQ_INK_MUTED);
+            if(i == S.focus) lq_lens_target(c, LQ_R_CARD);
+            lz_nav_track(c, i);
+        }
+        lz_nav_set(2, file_n, files_activate);
+        return;
+    }
+
+    /* folder listing */
+    lv_obj_t *g = lq_group(body);
     for(int i = 0; i < file_n; i++) {
         file_row_t *f = &file_rows[i];
-        lv_obj_t *row = lz_row(body, i == S.focus);
-        lz_icon(row, f->dir ? LZ_I_FOLDER : LZ_I_DESCRIPTION, &lz_icons_18,
-                f->dir ? LZ_FILE_FOLDER : lv_color_hex(0x8B939C));
-        lv_obj_t *name = lz_text(row, f->name, LZ_F_BODY, LZ_TEXT_SETTING);
-        lv_obj_set_flex_grow(name, 1);
-        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-        lz_text(row, f->meta, LZ_F_MONO, LZ_TEXT_META);
+        lv_obj_t *row = lq_row(g, f->name, NULL, i == S.focus, false);
+        lq_row_lead_tile(row, f->dir ? LZ_I_FOLDER : LZ_I_DESCRIPTION,
+                         f->parent ? LQ_TILE_GLASS : f->dir ? LQ_TILE_BLUE : LQ_TILE_ORANGE);
+        lq_row_value(row, f->meta);
         lz_nav_track(row, i);
     }
 
-    if(file_more) {
-        lv_obj_t *more = lz_text(body, "Showing first 24 entries", LZ_F_SMALL, LZ_TEXT_3);
-        lv_obj_set_style_pad_top(more, 3, 0);
-    }
+    if(file_more)
+        lq_label(body, "Showing first 24 entries", LQ_F_META, LQ_INK_MUTED);
 
     lz_nav_set(1, file_n, files_activate);
 }
