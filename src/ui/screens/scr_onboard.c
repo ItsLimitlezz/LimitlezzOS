@@ -1,8 +1,10 @@
 /* First-boot onboarding (master spec §5): three screens, under a minute, zero
  * jargon. Screen 1 captures the Meshtastic long name, screen 2 the short tag,
  * screen 3 the networks — then it drops into the unified inbox. The name is
- * used on both networks; on hardware it's broadcast as the node's User info. */
+ * used on both networks; on hardware it's broadcast as the node's User info.
+ * Painted with the liquid-glass kit (lq.h). */
 #include "../ui.h"
+#include "../lq/lq.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -25,138 +27,222 @@ static void onboard_net_activate(int idx)
     else step_continue();
 }
 
-/* a labeled text field showing the current draft + a block cursor */
-static void text_field(lv_obj_t *parent, const char *value, const char *placeholder, int maxw)
+static void onboard_back_tap(void) { lz_ui_key(LZ_K_BACK, 0); }
+
+/* transparent, size-content flex row; the kit's building block */
+static lv_obj_t *plain_row(lv_obj_t *parent)
 {
-    lv_obj_t *field = lz_box(parent);
-    lv_obj_set_size(field, maxw, 34);
-    lv_obj_set_style_radius(field, 9, 0);
-    lv_obj_set_style_bg_color(field, lv_color_hex(0x191D24), 0);
-    lv_obj_set_style_bg_opa(field, LV_OPA_COVER, 0);
+    lv_obj_t *r = lv_obj_create(parent);
+    lv_obj_remove_style_all(r);
+    lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(r, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(r, 7, 0);
+    return r;
+}
+
+/* progress dots: wide pill = current, mesh dot = done, faint dot = upcoming */
+static void onboard_dots(lv_obj_t *col)
+{
+    lv_obj_t *dots = plain_row(col);
+    lv_obj_set_style_pad_column(dots, 4, 0);
+    for(int i = 0; i < 4; i++) {
+        lv_obj_t *d = lv_obj_create(dots);
+        lv_obj_remove_style_all(d);
+        lv_obj_clear_flag(d, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+        if(i == S.ob_step) {
+            lv_obj_set_size(d, 14, 4);
+            lv_obj_set_style_bg_color(d, lq_ink(LQ_INK_PRIMARY), 0);
+            lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+        } else {
+            lv_obj_set_size(d, 4, 4);
+            lv_obj_set_style_bg_color(d, i < S.ob_step ? lq_ink(LQ_INK_MESH) : lq_ink(LQ_INK_MUTED), 0);
+            lv_obj_set_style_bg_opa(d, i < S.ob_step ? LV_OPA_COVER : 90, 0);
+        }
+    }
+}
+
+static void onboard_title(lv_obj_t *col, const char *txt)
+{
+    lq_label(col, txt, LQ_F_TITLE, LQ_INK_PRIMARY);
+}
+
+static void onboard_sub(lv_obj_t *col, const char *txt)
+{
+    lv_obj_t *l = lq_label(col, txt, LQ_F_META, LQ_INK_MUTED);
+    lv_obj_set_width(l, lv_pct(100));
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+}
+
+/* a glass capsule text field: draft (or placeholder) + mesh caret when filled */
+static void text_field(lv_obj_t *parent, const char *value, const char *placeholder, int w)
+{
+    lv_obj_t *field = lq_glass(parent, LQ_GLASS_DARKER, LQ_R_CAPSULE);
+    lv_obj_set_size(field, w, 30);
     lv_obj_set_style_border_width(field, 2, 0);
-    lv_obj_set_style_border_color(field, LZ_MINT, 0);
+    lv_obj_set_style_border_color(field, lq_ink(LQ_INK_MESH), 0);
+    lv_obj_set_style_border_opa(field, LV_OPA_COVER, 0);
     lv_obj_set_flex_flow(field, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(field, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(field, 2, 0);
     bool empty = !value[0];
-    lv_obj_t *t = lz_text(field, empty ? placeholder : value, LZ_F_TITLE,
-                          empty ? lv_color_hex(0x5E656E) : LZ_TEXT);
-    (void)t;
+    lq_label(field, empty ? placeholder : value, LQ_F_HEAD,
+             empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
     if(!empty) {
-        lv_obj_t *cur = lz_box(field);
-        lv_obj_set_size(cur, 2, 18);
-        lv_obj_set_style_bg_color(cur, LZ_MINT, 0);
-        lv_obj_set_style_bg_opa(cur, LV_OPA_COVER, 0);
+        lv_obj_t *caret = lv_obj_create(field);
+        lv_obj_remove_style_all(caret);
+        lv_obj_clear_flag(caret, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(caret, 2, 18);
+        lv_obj_set_style_bg_color(caret, lq_ink(LQ_INK_MESH), 0);
+        lv_obj_set_style_bg_opa(caret, LV_OPA_COVER, 0);
     }
-}
-
-static void hint(lv_obj_t *parent, const char *txt)
-{
-    lv_obj_t *h = lz_text(parent, txt, LZ_F_SMALL, lv_color_hex(0x6F7882));
-    lv_obj_set_width(h, lv_pct(100));
-    lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, 0);
-}
-
-static void continue_button(lv_obj_t *parent, const char *label, bool focused)
-{
-    lv_obj_t *btn = lz_box(parent);
-    lv_obj_set_size(btn, 150, 30);
-    lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(btn, LZ_TILE_165, 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    if(focused) {
-        lv_obj_set_style_outline_width(btn, 2, 0);
-        lv_obj_set_style_outline_color(btn, LZ_FOCUS, 0);
-    }
-    lv_obj_t *l = lz_text(btn, label, LZ_F_BODY, LZ_ON_MINT);
-    lv_obj_center(l);
-    lz_on_click(btn, step_continue);
 }
 
 void lz_scr_onboard(lv_obj_t *root)
 {
-    lv_obj_set_style_bg_color(root, lv_color_hex(0x0B0E13), 0);
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(root, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_hor(root, 22, 0);
-    lv_obj_set_style_pad_row(root, 9, 0);
-
-    /* step dots */
-    lv_obj_t *dots = lz_box(root);
-    lv_obj_set_size(dots, LV_SIZE_CONTENT, 8);
-    lv_obj_set_flex_flow(dots, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(dots, 5, 0);
-    for(int i = 0; i < 4; i++)
-        lz_dot(dots, 6, i <= S.ob_step ? LZ_MINT : lv_color_hex(0x2A2F37));
+    /* root is shared with other screens (the hint bar aligns to its bottom),
+     * so all step content goes in its own centered column here. */
+    lv_obj_t *col = lv_obj_create(root);
+    lv_obj_remove_style_all(col);
+    lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(col, 320, 214);
+    lv_obj_set_pos(col, 0, 0);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(col, 16, 0);
+    lv_obj_set_style_pad_row(col, 7, 0);
 
     if(S.ob_step == 0) {
-        lz_text(root, "What should people call you?", LZ_F_TITLE, LZ_TEXT);
-        hint(root, "Your name on the mesh - shown to everyone nearby.");
-        text_field(root, S.draft, "Type your name", 220);
-        hint(root, "Type a name, then press Enter");
+        static const lq_hint_t HINTS[2] = { { "Enter", "Next" }, { "Esc", "Back" } };
+        onboard_dots(col);
+        onboard_title(col, "What should people call you?");
+        onboard_sub(col, "Your name on the mesh, shown to everyone nearby.");
+        text_field(col, S.draft, "Type your name", 190);
+        lv_obj_t *b = lq_button(col, "Continue", true, NULL, "Enter");
+        lz_on_click(b, step_continue);
+        lq_hintbar(root, HINTS, 2);
         lz_nav_set(1, 0, NULL);
     } else if(S.ob_step == 1) {
-        lz_text(root, "Pick a short tag", LZ_F_TITLE, LZ_TEXT);
-        hint(root, "Up to 4 letters - your callsign on the map.");
-        text_field(root, S.draft, "TAG", 120);
-        char sub[40]; snprintf(sub, sizeof sub, "for %s", S.ob_long);
-        hint(root, sub);
+        static const lq_hint_t HINTS[2] = { { "Enter", "Next" }, { "Esc", "Back" } };
+        onboard_dots(col);
+        onboard_title(col, "Pick a short tag");
+        onboard_sub(col, "Up to 4 letters. Your callsign on the map.");
+
+        lv_obj_t *r = plain_row(col);
+        text_field(r, S.draft, "TAG", 100);
+        /* identity pill: avatar + how the name will appear on the mesh */
+        lv_obj_t *p = lq_glass(r, LQ_GLASS_LIGHT, LQ_R_CAPSULE);
+        lv_obj_set_size(p, LV_SIZE_CONTENT, 30);
+        lv_obj_set_flex_flow(p, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(p, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_left(p, 4, 0);
+        lv_obj_set_style_pad_right(p, 10, 0);
+        lv_obj_set_style_pad_column(p, 5, 0);
+        lq_avatar(p, S.draft[0] ? S.draft : "?", LQ_NET_MT, 22);
+        lv_obj_t *c = lv_obj_create(p);
+        lv_obj_remove_style_all(c);
+        lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_width(c, LV_SIZE_CONTENT);
+        lv_obj_set_height(c, LV_SIZE_CONTENT);
+        lq_label(c, S.ob_long, LQ_F_ROW, LQ_INK_PRIMARY);
+        lq_label(c, "How you appear", LQ_F_META, LQ_INK_MUTED);
+
+        lv_obj_t *btns = plain_row(col);
+        lv_obj_t *back = lq_button(btns, "Back", false, NULL, NULL);
+        lz_on_click(back, onboard_back_tap);
+        lv_obj_t *cont = lq_button(btns, "Continue", true, NULL, "Enter");
+        lz_on_click(cont, step_continue);
+
+        lq_hintbar(root, HINTS, 2);
         lz_nav_set(1, 0, NULL);
     } else if(S.ob_step == 2) {
-        lz_text(root, "Which networks?", LZ_F_TITLE, LZ_TEXT);
-        hint(root, "Leave both on unless you know otherwise.");
+        static const lq_hint_t HINTS[2] = { { "Enter", "Select" }, { "Esc", "Back" } };
+        onboard_dots(col);
+        onboard_title(col, "Which networks?");
+        onboard_sub(col, "Leave both on unless you know otherwise.");
 
-        struct { const char *name; bool on; void (*tap)(void); lv_color_t col; const char *icon; } rows[2] = {
-            { "Meshtastic", S.net_mt, net_toggle_mt, LZ_IDTILE_MT, LZ_I_HUB },
-            { "MeshCore",   S.net_mc, net_toggle_mc, LZ_IDTILE_MC, LZ_I_LAN },
-        };
-        for(int i = 0; i < 2; i++) {
-            bool locked = (i == 1) && !LZ_MESHCORE_ENABLED;   /* MeshCore: Stage 2 */
-            lv_obj_t *row = lz_row(root, S.focus == i);
-            lv_obj_set_width(row, 240);
-            if(locked) lv_obj_set_style_opa(row, LV_OPA_50, 0);
-            lv_obj_t *tile = lz_box(row);
-            lv_obj_set_size(tile, 26, 26);
-            lv_obj_set_style_radius(tile, 7, 0);
-            lv_obj_set_style_bg_color(tile, rows[i].col, 0);
-            lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-            lv_obj_t *ic = lz_icon(tile, rows[i].icon, &lz_icons_16f,
-                                   i == 0 ? LZ_ON_CYAN : LZ_ON_AMBER);
-            lv_obj_center(ic);
-            lv_obj_t *nm = lz_text(row, rows[i].name, LZ_F_BODY, LZ_TEXT);
-            lv_obj_set_flex_grow(nm, 1);
-            if(locked) {
-                lv_obj_t *chip = lz_box(row);
-                lv_obj_set_size(chip, LV_SIZE_CONTENT, 16);
-                lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE, 0);
-                lv_obj_set_style_bg_color(chip, lv_color_hex(0x252A31), 0);
-                lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
-                lv_obj_set_style_pad_hor(chip, 7, 0);
-                lv_obj_t *cl = lz_text(chip, "Soon", LZ_F_SMALL, lv_color_hex(0x868F99));
-                lv_obj_center(cl);
-            } else {
-                lz_toggle(row, rows[i].on, i == 0 ? LZ_TRACK_MT : LZ_TRACK_MC);
-            }
-            lz_nav_track(row, i);
-        }
+        lv_obj_t *g = lq_group(col);
+        lv_obj_set_width(g, 250);
+        lv_obj_t *row = lq_row(g, "Meshtastic", "US \xC2\xB7 LongFast \xC2\xB7 ready", S.focus == 0, false);
+        lq_row_lead_tile(row, LZ_I_HUB, LQ_TILE_TEAL);
+        lq_row_toggle(row, S.net_mt, false);
+        lz_nav_track(row, 0);
 
-        lv_obj_t *cont = lz_row(root, S.focus == 2);
-        lv_obj_set_width(cont, 240);
-        lv_obj_set_style_bg_color(cont, LZ_TILE_165, 0);
-        lv_obj_set_flex_align(cont, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lz_text(cont, "Continue", LZ_F_BODY, LZ_ON_MINT);
-        lz_nav_track(cont, 2);
+        bool locked = !LZ_MESHCORE_ENABLED;
+        row = lq_row(g, "MeshCore", locked ? "Coming soon" : "Ready", S.focus == 1, locked);
+        lq_row_lead_tile(row, LZ_I_LAN, LQ_TILE_AMBER);
+        lq_row_toggle(row, S.net_mc, locked);
+        lz_nav_track(row, 1);
 
+        lv_obj_t *b = lq_button(col, "Continue", true, NULL, "Enter");
+        lz_on_click(b, step_continue);
+        lz_nav_track(b, 2);
+        if(S.focus == 2) lq_lens_target(b, LQ_R_CAPSULE);
+
+        lq_hintbar(root, HINTS, 2);
         lz_nav_set(1, 3, onboard_net_activate);
     } else {
-        lz_text(root, "You're on the mesh.", LZ_F_TITLE, LZ_MINT);
-        char who[48]; snprintf(who, sizeof who, "%s  -  %s", S.ob_long, S.ob_short);
-        lz_text(root, who, LZ_F_BODY, LZ_TEXT);
+        static const lq_hint_t HINTS[2] = { { "Enter", "Start" }, { "Esc", "Back" } };
+        onboard_dots(col);
+
+        /* radar: concentric mesh rings, bright hub, three nearby-node blips */
+        lv_obj_t *radar = lv_obj_create(col);
+        lv_obj_remove_style_all(radar);
+        lv_obj_clear_flag(radar, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(radar, 64, 64);
+        static const lv_coord_t ring[3] = { 64, 42, 20 };
+        for(int i = 0; i < 3; i++) {
+            lv_obj_t *c = lv_obj_create(radar);
+            lv_obj_remove_style_all(c);
+            lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_size(c, ring[i], ring[i]);
+            lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_opa(c, 0, 0);
+            lv_obj_set_style_border_width(c, 1, 0);
+            lv_obj_set_style_border_color(c, lq_ink(LQ_INK_MESH), 0);
+            lv_obj_set_style_border_opa(c, 70, 0);
+            lv_obj_center(c);
+        }
+        lv_obj_t *hub = lv_obj_create(radar);
+        lv_obj_remove_style_all(hub);
+        lv_obj_clear_flag(hub, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(hub, 6, 6);
+        lv_obj_set_style_radius(hub, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(hub, lq_ink(LQ_INK_PRIMARY), 0);
+        lv_obj_set_style_bg_opa(hub, LV_OPA_COVER, 0);
+        lv_obj_center(hub);
+        static const lv_coord_t blip[3][2] = { { 8, 14 }, { 50, 20 }, { 40, 52 } };
+        for(int i = 0; i < 3; i++) {
+            lv_obj_t *d = lv_obj_create(radar);
+            lv_obj_remove_style_all(d);
+            lv_obj_clear_flag(d, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_size(d, 4, 4);
+            lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(d, lq_ink(LQ_INK_MESH), 0);
+            lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+            lv_obj_set_pos(d, blip[i][0], blip[i][1]);
+        }
+
+        onboard_title(col, "You're on the mesh.");
+        char who[48]; snprintf(who, sizeof who, "%s \xC2\xB7 %s", S.ob_long, S.ob_short);
+        lv_obj_t *r = plain_row(col);
+        lq_label(r, who, LQ_F_BODY, LQ_INK_MUTED);
         int peers = lz_svc_node_count(LZ_NET_MT) + lz_svc_node_count(LZ_NET_MC);
-        char near[40]; snprintf(near, sizeof near, "%d node%s already nearby",
-                                peers, peers == 1 ? "" : "s");
-        hint(root, peers > 0 ? near : "Listening for nearby nodes...");
-        continue_button(root, "Start messaging", true);
+        if(peers > 0) {
+            char near[40]; snprintf(near, sizeof near, "%d node%s nearby",
+                                    peers, peers == 1 ? "" : "s");
+            lq_chip(r, near, false, LQ_NET_MT, NULL);
+        } else {
+            lq_label(r, "Listening for nearby nodes...", LQ_F_META, LQ_INK_MUTED);
+        }
+
+        lv_obj_t *b = lq_button(col, "Start messaging", true, LZ_I_CHAT, "Enter");
+        lz_on_click(b, step_continue);
+
+        lq_hintbar(root, HINTS, 2);
         lz_nav_set(1, 0, NULL);   /* Enter handled by onboard_key -> advance/finish */
     }
 }
