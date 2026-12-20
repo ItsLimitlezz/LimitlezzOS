@@ -25,6 +25,7 @@ typedef enum {
     LZ_V_LOCALAPP, LZ_V_LOCALAPP_RUN, LZ_V_CONTACTS, LZ_V_CONTACT, LZ_V_SETTINGS,
     LZ_V_SYSTEM, LZ_V_TERMINAL, LZ_V_FILES, LZ_V_WIFI, LZ_V_SETTIME, LZ_V_TZPICK,
     LZ_V_TOUCHCAL,
+    LZ_V_CONTROL,
     LZ_V_COUNT
 } lz_view_t;
 
@@ -149,6 +150,7 @@ const char *lz_tz_name(int idx);
 int  lz_tz_find(const char *s);         /* by region name or abbrev; -1 if none */
 void lz_scr_tzpick(lv_obj_t *root);     /* timezone picker list */
 void lz_scr_touchcal(lv_obj_t *root);   /* 3-tap touch calibration */
+void lz_scr_control(lv_obj_t *root);    /* Control Center: quick toggles + airtime */
 #define LZ_CAL_MARGIN 26                 /* target inset from the screen edges */
 void lz_settime_enter(void);            /* load current clock into the editor */
 void lz_settime_key(lz_key_t k, char c);

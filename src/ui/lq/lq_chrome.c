@@ -362,7 +362,7 @@ void lq_status_pill_pulse(bool tx)
 
 static void lq_pill_open_cc(void)
 {
-    /* TODO: open Control Center (phase 4) */
+    if(S.view != LZ_V_CONTROL) lz_go(LZ_V_CONTROL);
 }
 
 /* ================================================================

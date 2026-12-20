@@ -327,6 +327,7 @@ static int shots(const char *dir)
         { LZ_V_CONTACT, "09-contact" },     { LZ_V_SETTINGS, "10-settings" },
         { LZ_V_SYSTEM, "11-system" },       { LZ_V_TERMINAL, "12-terminal" },
         { LZ_V_FILES, "13-files" },
+        { LZ_V_CONTROL, "37-control" },
     };
     char path[512];
     sim_mkdirs(dir);
