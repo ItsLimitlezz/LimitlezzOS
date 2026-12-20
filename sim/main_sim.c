@@ -2191,6 +2191,13 @@ static int codec_selftest(void)
         CHECK(mc_parse(frame, fl, &dp2) && !mc_dm_decode(&dp2, sh, &dm2), "MeshCore DM MAC rejects tampering");
     }
 
+    /* 14. universal search: pure-logic match scoring over the result kinds */
+    {
+        extern bool lz_search_selftest(char *err, int err_cap);
+        char serr[96];
+        CHECK(lz_search_selftest(serr, sizeof serr), "search: scoring selftest");
+    }
+
     #undef CHECK
     printf(fails ? "\nCODEC SELFTEST: %d FAILURE(S)\n" : "\nCODEC SELFTEST: all passed\n", fails);
     return fails;
