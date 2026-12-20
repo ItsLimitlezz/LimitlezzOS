@@ -925,111 +925,80 @@ void lz_scr_contact(lv_obj_t *root)
     char ago[8], snrs[8];
     lz_fmt_ago(n->last_heard, ago, sizeof ago);
     snprintf(snrs, sizeof snrs, "%+.1f", (double)n->snr);
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, NULL, "Back");
 
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 10, 0);
-    lv_obj_set_style_pad_hor(body, 12, 0);
-    lv_obj_set_style_pad_bottom(body, 10, 0);
-    lv_obj_set_style_pad_row(body, 0, 0);
-    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
-    lz_nav_set_scroll(body);
+    lv_obj_t *body = lq_body(root, false);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_column(body, 8, 0);
 
-    lv_obj_t *av = lz_dot(body, 54, lz_av_color(n->net));
-    lv_obj_t *sc = lz_text(av, n->shortcode, LZ_F_TITLE, lv_color_white());
-    lv_obj_center(sc);
+    /* ---- LEFT: avatar, name, tag, the two focusable buttons ---- */
+    lv_obj_t *left = lv_obj_create(body);
+    lv_obj_remove_style_all(left);
+    lv_obj_clear_flag(left, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(left, 116, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(left, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(left, 4, 0);
+    lv_obj_set_style_pad_top(left, 4, 0);
 
-    lv_obj_t *name = lz_text(body, n->name, LZ_F_TITLE, LZ_TEXT);
+    lq_avatar(left, n->shortcode, n->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT, 50);
+
+    lv_obj_t *name = lq_label(left, n->name, LQ_F_HEAD, LQ_INK_PRIMARY);
     lv_obj_set_width(name, lv_pct(100));
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_pad_top(name, 7, 0);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
 
-    lv_obj_t *tag = lz_box(body);
+    char tagbuf[48];
+    snprintf(tagbuf, sizeof tagbuf, "%s \xC2\xB7 %s", lz_net_name(n->net), n->role);
+    lv_obj_t *tag = lq_label(left, tagbuf, LQ_F_META,
+                             n->net == LZ_NET_MC ? LQ_INK_CORE : LQ_INK_MESH_SOFT);
     lv_obj_set_width(tag, lv_pct(100));
-    lv_obj_set_height(tag, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(tag, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(tag, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(tag, 5, 0);
-    lv_obj_set_style_pad_top(tag, 3, 0);
-    lz_dot(tag, 6, lz_net_color(n->net));
-    lz_text(tag, lz_net_name(n->net), LZ_F_SMALL, lz_net_color(n->net));
-    char role[24]; snprintf(role, sizeof role, "- %s", n->role);
-    lz_text(tag, role, LZ_F_SMALL, LZ_TEXT_META);
+    lv_obj_set_style_text_align(tag, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(tag, LV_LABEL_LONG_DOT);
 
-    /* actions row. Messageable people get a Message button + Add/Saved;
+    /* Messageable people get a Message button + Add/Saved;
      * infrastructure (Router/Repeater/Sensor/Room) gets Add/Saved + Trace,
      * never a Message button. */
-    lv_obj_t *actions = lz_box(body);
-    lv_obj_set_width(actions, lv_pct(100));
-    lv_obj_set_height(actions, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(actions, 7, 0);
-    lv_obj_set_style_pad_ver(actions, 12, 0);
-
-    bool f0 = S.focus == 0, f1 = S.focus == 1;
-
-    /* shared button builder */
-    #define LZ_BTN(var, grow, w, bg, focused) \
-        lv_obj_t *var = lz_box(actions); \
-        if(grow) lv_obj_set_flex_grow(var, 1); else lv_obj_set_width(var, w); \
-        lv_obj_set_height(var, 31); \
-        lv_obj_set_style_radius(var, 10, 0); \
-        lv_obj_set_style_bg_color(var, bg, 0); \
-        lv_obj_set_style_bg_opa(var, LV_OPA_COVER, 0); \
-        lv_obj_set_flex_flow(var, LV_FLEX_FLOW_ROW); \
-        lv_obj_set_flex_align(var, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); \
-        lv_obj_set_style_pad_column(var, 5, 0); \
-        if(focused) { lv_obj_set_style_outline_width(var, 2, 0); \
-                      lv_obj_set_style_outline_color(var, LZ_FOCUS, 0); }
-
+    lv_obj_t *b0, *b1;
     if(messageable) {
-        LZ_BTN(msg, true, 0, LZ_TILE_165, f0);
-        lz_icon(msg, LZ_I_CHAT, &lz_icons_16f, LZ_ON_MINT);
-        lz_text(msg, "Message", LZ_F_BODY, LZ_ON_MINT);
-        lz_nav_track(msg, 0);
-
-        LZ_BTN(add, false, 96, n->contact ? lv_color_hex(0x1A2520) : lv_color_hex(0x20242B), f1);
-        lv_obj_set_style_border_width(add, 1, 0);
-        lv_obj_set_style_border_color(add, n->contact ? LZ_GREEN_BG : lv_color_hex(0x2D323A), 0);
-        lz_icon(add, LZ_I_PERSON, &lz_icons_16f, n->contact ? LZ_GREEN_TXT : lv_color_hex(0xCFD4DA));
-        lz_text(add, n->contact ? "Saved" : "Add", LZ_F_SMALL,
-                n->contact ? LZ_GREEN_TXT : lv_color_hex(0xCFD4DA));
-        lz_nav_track(add, 1);
+        b0 = lq_button(left, "Message", true, LZ_I_CHAT, NULL);
+        b1 = lq_button(left, n->contact ? "Saved" : "Add", false,
+                       n->contact ? LQ_G_CHECK : LZ_I_PERSON, NULL);
     } else {
-        LZ_BTN(add, true, 0, n->contact ? lv_color_hex(0x1A2520) : LZ_TILE_242, f0);
-        if(n->contact) {
-            lv_obj_set_style_border_width(add, 1, 0);
-            lv_obj_set_style_border_color(add, LZ_GREEN_BG, 0);
-        }
-        lz_icon(add, LZ_I_PERSON, &lz_icons_16f, n->contact ? LZ_GREEN_TXT : lv_color_white());
-        lz_text(add, n->contact ? "Contact saved" : "Add contact", LZ_F_BODY,
-                n->contact ? LZ_GREEN_TXT : lv_color_white());
-        lz_nav_track(add, 0);
-
-        LZ_BTN(trace, false, 41, lv_color_hex(0x20242B), f1);
-        lv_obj_set_style_border_width(trace, 1, 0);
-        lv_obj_set_style_border_color(trace, lv_color_hex(0x2D323A), 0);
-        lz_icon(trace, LZ_I_ROUTE, &lz_icons_16f, lv_color_hex(0xCFD4DA));
-        lz_nav_track(trace, 1);
+        b0 = lq_button(left, n->contact ? "Contact saved" : "Add contact", true,
+                       n->contact ? LQ_G_CHECK : LZ_I_PERSON, NULL);
+        b1 = lq_button(left, "Trace route", false, LZ_I_ROUTE, NULL);
     }
-    #undef LZ_BTN
+    lv_obj_set_width(b0, lv_pct(100));
+    lv_obj_set_width(b1, lv_pct(100));
+    lv_obj_set_style_pad_top(b0, 6, 0);
+    lz_nav_track(b0, 0);
+    lz_nav_track(b1, 1);
+    if(S.focus == 0) lq_lens_target(b0, 13);
+    if(S.focus == 1) lq_lens_target(b1, 13);
+
+    /* ---- RIGHT: trace note card + spec table ---- */
+    lv_obj_t *right = lv_obj_create(body);
+    lv_obj_remove_style_all(right);
+    lv_obj_clear_flag(right, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_grow(right, 1);
+    lv_obj_set_height(right, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(right, 5, 0);
 
     const char *trace_note = contact_trace_for(n);
     if(trace_note) {
-        lv_obj_t *trace_card = lz_card(body);
-        lv_obj_set_height(trace_card, LV_SIZE_CONTENT);
-        lv_obj_set_style_pad_hor(trace_card, 11, 0);
-        lv_obj_set_style_pad_ver(trace_card, 8, 0);
-        lv_obj_t *tl = lz_text(trace_card, trace_note, LZ_F_SMALL, LZ_TEXT_VALUE);
+        lv_obj_t *card = lq_glass(right, LQ_GLASS_DARK, LQ_R_CARD);
+        lv_obj_set_width(card, lv_pct(100));
+        lv_obj_set_height(card, LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_hor(card, 9, 0);
+        lv_obj_set_style_pad_ver(card, 6, 0);
+        lv_obj_t *tl = lq_label(card, trace_note, LQ_F_META, LQ_INK_PRIMARY);
         lv_obj_set_width(tl, lv_pct(100));
         lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
     }
 
     /* spec table */
-    lv_obj_t *card = lz_card(body);
-    lv_obj_set_height(card, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     char batt[8];
     if(n->batt >= 0) snprintf(batt, sizeof batt, "%d%%", n->batt);
     else snprintf(batt, sizeof batt, "-");
@@ -1040,22 +1009,21 @@ void lz_scr_contact(lv_obj_t *root)
     const char *ks[8] = { "Node ID", "Hardware", "Location", "Altitude",
                           "SNR", "Battery", "Telemetry", "Last heard" };
     const char *vs[8] = { n->id, n->hw, loc, alt, snrs, batt, telem, ago };
+    static const char *const ICON[8] = { LZ_I_TAG, LZ_I_ROUTER, LZ_I_LOCATION,
+                                         LZ_I_LOCATION, LZ_I_MONITORING, LZ_I_BOLT,
+                                         LZ_I_MONITORING, LZ_I_SCHEDULE };
+    static const lq_tile_color_t TILE[8] = { LQ_TILE_SLATE, LQ_TILE_SLATE, LQ_TILE_BLUE,
+                                             LQ_TILE_CYAN, LQ_TILE_GREEN, LQ_TILE_AMBER,
+                                             LQ_TILE_TEAL, LQ_TILE_BLUE };
+    lv_obj_t *grp = lq_group(right);
     for(int i = 0; i < 8; i++) {
-        lv_obj_t *r = lz_box(card);
-        lv_obj_set_width(r, lv_pct(100));
-        lv_obj_set_height(r, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_hor(r, 11, 0);
-        lv_obj_set_style_pad_ver(r, 7, 0);
-        if(i < 7) {
-            lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
-            lv_obj_set_style_border_width(r, 1, 0);
-            lv_obj_set_style_border_color(r, lv_color_hex(0x21262D), 0);
-        }
-        lz_text(r, ks[i], LZ_F_SMALL, lv_color_hex(0x8B939C));
-        lz_text(r, vs[i], LZ_F_SMALL, LZ_TEXT_STRONG);
+        lv_obj_t *r = lq_row(grp, ks[i], NULL, false, false);
+        lq_row_lead_tile(r, ICON[i], TILE[i]);
+        lq_row_value(r, vs[i]);
     }
+
+    /* header last so it draws on top of the body */
+    lq_header(root, n->name, "Contact", true);
 
     lz_nav_set(2, 2, contact_activate);
 }
