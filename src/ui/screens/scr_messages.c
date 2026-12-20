@@ -228,57 +228,18 @@ void lz_scr_convo(lv_obj_t *root)
     lz_thread_rt *t = S.convo;
     if(!t) t = lz_svc_thread_at(0);
     if(!t) return;
-    lv_color_t net = lz_net_color(t->net);
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-
-    /* nav bar: name + network tag */
-    lv_obj_t *bar = lz_box(root);
-    lv_obj_set_size(bar, LZ_W, LZ_NAVBAR_H);
-    lv_obj_set_style_bg_color(bar, LZ_NAVBAR_BG, 0);
-    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_width(bar, 1, 0);
-    lv_obj_set_style_border_color(bar, LZ_HAIRLINE, 0);
-    lv_obj_t *chev = lz_icon(bar, LZ_I_CHEV_L, &lz_icons_18, LZ_TEXT_NAV);
-    lv_obj_align(chev, LV_ALIGN_LEFT_MID, 5, 0);
-    lv_obj_t *backhit = lz_box(bar);
-    lv_obj_set_size(backhit, 64, LZ_NAVBAR_H);
-    lv_obj_set_pos(backhit, 0, 0);
-    lz_on_click(backhit, lz_back);
-    lv_obj_t *name = lz_text(bar, t->name, LZ_F_BODY, lv_color_hex(0xF2F4F6));
-    lv_obj_align(name, LV_ALIGN_TOP_MID, 0, 3);
-    lv_obj_t *sub = lz_box(bar);
-    lv_obj_set_size(sub, LV_SIZE_CONTENT, 10);
-    lv_obj_set_flex_flow(sub, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(sub, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(sub, 4, 0);
-    lz_dot(sub, 5, net);
-    lz_text(sub, lz_net_name(t->net), LZ_F_SMALL, net);
-    char pathb[24]; snprintf(pathb, sizeof pathb, "- %s", t->path);
-    lz_text(sub, pathb, LZ_F_SMALL, LZ_TEXT_META);
-    lv_obj_align(sub, LV_ALIGN_BOTTOM_MID, 0, -1);
 
     /* DM header is tappable -> the contact's profile (Message / Add contact).
      * Channels have no single peer, so only wire it for direct threads. */
     lz_node_rt *peer = (!t->is_channel && t->node_num != LZ_BROADCAST)
                        ? lz_svc_node_by_num(t->node_num) : NULL;
-    if(peer) {
-        lv_obj_t *hit = lz_box(bar);          /* transparent tap target over the name */
-        lv_obj_set_size(hit, 184, LZ_NAVBAR_H);
-        lv_obj_align(hit, LV_ALIGN_TOP_MID, 0, 0);
-        lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(hit, convo_header_cb, LV_EVENT_CLICKED, peer);
-    }
 
     /* thread */
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_all(body, 9, 0);
-    lv_obj_set_style_pad_row(body, 6, 0);
-    lz_nav_set_scroll(body);
+    lv_obj_t *body = lq_body(root, t->messageable);
 
     char cap[64];
-    snprintf(cap, sizeof cap, "Encrypted - %s - %s", lz_net_name(t->net), t->addr);
-    lv_obj_t *caption = lz_text(body, cap, LZ_F_SMALL, lv_color_hex(0x5E656E));
+    snprintf(cap, sizeof cap, "Encrypted \xC2\xB7 %s \xC2\xB7 %s", lz_net_name(t->net), t->addr);
+    lv_obj_t *caption = lq_label(body, cap, LQ_F_META, LQ_INK_MUTED);
     lv_obj_set_width(caption, lv_pct(100));
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
 
@@ -288,55 +249,51 @@ void lz_scr_convo(lv_obj_t *root)
         bool self = msgs[i].self;
         const char *txt = msgs[i].text;
 
-        /* row spanning the width; justify the bubble cluster right for self
-         * (outgoing) and left for incoming — the standard messenger layout */
-        lv_obj_t *line = lz_box(body);
-        lv_obj_set_width(line, lv_pct(100));
-        lv_obj_set_height(line, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(line, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(line, self ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START,
-                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-
-        lv_obj_t *col = lz_box(line);
-        lv_obj_set_width(col, LV_SIZE_CONTENT);
-        lv_obj_set_height(col, LV_SIZE_CONTENT);
-        lv_obj_set_style_max_width(col, (LZ_W * 74) / 100, 0);
-        lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START,
-                              self ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START,
-                              LV_FLEX_ALIGN_START);
-        lv_obj_set_style_pad_row(col, 2, 0);
-
-        lv_obj_t *bub = lz_box(col);
-        lv_obj_set_height(bub, LV_SIZE_CONTENT);
-        lv_obj_set_width(bub, LV_SIZE_CONTENT);
-        lv_obj_set_style_max_width(bub, (LZ_W * 74) / 100, 0);
-        lv_obj_set_style_radius(bub, 13, 0);
-        /* delivery status colors a sent DM bubble: green=sending, blue=delivered,
-         * red=failed; channel/historical sent stay the default teal */
-        lv_color_t bg = self ? LZ_SELF_BUBBLE : LZ_BUBBLE_IN;
-        bool status_color = false;
+        /* meta under the bubble: time + delivery status, or the hop path for
+         * incoming DMs */
+        char ts[16]; lz_fmt_hm(msgs[i].ts, ts, sizeof ts);
+        char stbuf[24];
+        const char *st = "";
         if(self) switch(msgs[i].status) {
-            case LZ_MSG_SENDING:   bg = lv_color_hex(0x2E8B43); status_color = true; break;  /* green */
-            case LZ_MSG_DELIVERED: bg = lv_color_hex(0x1E6FD0); status_color = true; break;  /* blue */
-            case LZ_MSG_FAILED:    bg = lv_color_hex(0xC9402F); status_color = true; break;  /* red */
+            case LZ_MSG_SENDING:
+                if(msgs[i].retries) {
+                    snprintf(stbuf, sizeof stbuf, "retrying %u/%u",
+                             (unsigned)msgs[i].retries,
+                             (unsigned)LZ_MSG_RETRY_MAX);
+                    st = stbuf;
+                } else {
+                    st = "sending";
+                }
+                break;
+            case LZ_MSG_DELIVERED: st = "delivered"; break;
+            case LZ_MSG_FAILED:
+                st = msgs[i].retries >= LZ_MSG_RETRY_MAX
+                   ? "failed - retry limit"
+                   : msgs[i].fail_reason == LZ_FAIL_RADIO_SEND
+                   ? "failed - radio send"
+                   : msgs[i].fail_reason == LZ_FAIL_ACK_TIMEOUT
+                   ? "failed - ack timeout"
+                   : "failed - hold to resend";
+                break;
             default: break;
         }
-        lv_obj_set_style_bg_color(bub, bg, 0);
-        lv_obj_set_style_bg_opa(bub, LV_OPA_COVER, 0);
-        lv_obj_set_style_pad_hor(bub, 9, 0);
-        lv_obj_set_style_pad_ver(bub, 6, 0);
-        lv_obj_t *bl = lz_text(bub, txt, LZ_F_BODY,
-                               (self && status_color) ? lv_color_white()
-                               : self ? LZ_ON_MINT : lv_color_hex(0xE3E7EC));
-        /* LVGL 8 labels only wrap at a fixed width: measure, clamp, wrap */
-        lv_point_t tsz;
-        lv_txt_get_size(&tsz, txt, LZ_F_BODY, 0, 0, LV_COORD_MAX, 0);
-        int maxw = (LZ_W * 74) / 100 - 18;
-        if(tsz.x > maxw) {
-            lv_label_set_long_mode(bl, LV_LABEL_LONG_WRAP);
-            lv_obj_set_width(bl, maxw);
+        char meta[56];
+        if(!self && !t->is_channel) snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", ts, t->path);
+        else if(st[0])              snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", ts, st);
+        else                        snprintf(meta, sizeof meta, "%s", ts);
+
+        /* delivery tick on sent DM bubbles */
+        lq_tick_t tick = LQ_TICK_NONE;
+        if(self) switch(msgs[i].status) {
+            case LZ_MSG_SENDING:   tick = LQ_TICK_SENT;   break;
+            case LZ_MSG_DELIVERED: tick = LQ_TICK_ACKED;  break;
+            case LZ_MSG_FAILED:    tick = LQ_TICK_FAILED; break;
+            default: break;
         }
+
+        lv_obj_t *w = lq_bubble(body, txt, self, NULL, meta, tick);
+        lv_obj_t *bub = lv_obj_get_child(w, 0);   /* the bubble (no sender label since sender is NULL) */
+
         /* in a channel, long-press an incoming message to DM that person */
         if(t->is_channel && !self) {
             lv_obj_add_flag(bub, LV_OBJ_FLAG_CLICKABLE);
@@ -348,42 +305,22 @@ void lz_scr_convo(lv_obj_t *root)
             lv_obj_add_flag(bub, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(bub, resend_cb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
         }
+    }
 
-        /* status line under a sent DM bubble */
-        char ts[16]; lz_fmt_hm(msgs[i].ts, ts, sizeof ts);
-        char stbuf[24];
-        const char *st = "";
-        if(self) switch(msgs[i].status) {
-            case LZ_MSG_SENDING:
-                if(msgs[i].retries) {
-                    snprintf(stbuf, sizeof stbuf, "  retrying %u/%u",
-                             (unsigned)msgs[i].retries,
-                             (unsigned)LZ_MSG_RETRY_MAX);
-                    st = stbuf;
-                } else {
-                    st = "  sending";
-                }
-                break;
-            case LZ_MSG_DELIVERED: st = "  delivered"; break;
-            case LZ_MSG_FAILED:
-                st = msgs[i].retries >= LZ_MSG_RETRY_MAX
-                   ? "  failed - retry limit"
-                   : msgs[i].fail_reason == LZ_FAIL_RADIO_SEND
-                   ? "  failed - radio send"
-                   : msgs[i].fail_reason == LZ_FAIL_ACK_TIMEOUT
-                   ? "  failed - ack timeout"
-                   : "  failed - hold to resend";
-                break;
-            default: break;
-        }
-        char tl[40]; snprintf(tl, sizeof tl, "%s%s", ts, st);
-        lz_text(col, tl, LZ_F_SMALL, lv_color_hex(0x6B727B));
+    /* glass header over the body: title + net · path */
+    char sub[40]; snprintf(sub, sizeof sub, "%s \xC2\xB7 %s", lz_net_name(t->net), t->path);
+    lv_obj_t *hdr = lq_header(root, t->name, sub, true);
+    if(peer) {
+        lq_avatar(lq_header_lead(hdr), peer->shortcode, t->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT, 22);
+        lv_obj_t *info = lq_circle_btn(lq_header_right(hdr), "\xEE\xA2\x8E", false);   /* info glyph U+E88E */
+        lv_obj_add_event_cb(info, convo_header_cb, LV_EVENT_CLICKED, peer);
     }
 
     /* read-only thread (MeshCore in Stage 1, infrastructure): no composer */
     if(!t->messageable) {
         lv_obj_t *ro = lz_box(root);
         lv_obj_set_size(ro, LZ_W, 35);
+        lv_obj_align(ro, LV_ALIGN_BOTTOM_MID, 0, 0);
         lv_obj_set_style_bg_color(ro, lv_color_hex(0x0F141B), 0);
         lv_obj_set_style_bg_opa(ro, LV_OPA_COVER, 0);
         lv_obj_set_style_border_side(ro, LV_BORDER_SIDE_TOP, 0);
@@ -401,6 +338,7 @@ void lz_scr_convo(lv_obj_t *root)
     /* compose bar: a single iMessage-style pill with the send button inside it */
     lv_obj_t *compose = lz_box(root);
     lv_obj_set_size(compose, LZ_W, 42);
+    lv_obj_align(compose, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_bg_color(compose, lv_color_hex(0x0F141B), 0);
     lv_obj_set_style_bg_opa(compose, LV_OPA_COVER, 0);
     lv_obj_set_style_border_side(compose, LV_BORDER_SIDE_TOP, 0);
