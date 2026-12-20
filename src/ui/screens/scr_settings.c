@@ -541,7 +541,7 @@ void lz_scr_settime(lv_obj_t *root)
         char v[4]; snprintf(v, sizeof v, "%02d", tvals[f]);
         lv_obj_t *cell = lq_glass(time_row, focused ? LQ_GLASS_LIGHT : LQ_GLASS_DARK, LQ_R_CARD);
         lv_obj_set_size(cell, 54, 48);
-        lv_obj_t *t = lq_label(cell, v, LQ_F_CLOCK, LQ_INK_PRIMARY);
+        lv_obj_t *t = lq_label(cell, v, LQ_F_HERO, LQ_INK_PRIMARY);
         lv_obj_center(t);
         if(focused) lq_lens_target(cell, LQ_R_CARD);
     }
@@ -574,9 +574,9 @@ void lz_scr_settime(lv_obj_t *root)
 
     /* hint bar on top of everything, created last */
     static const lq_hint_t HINTS[3] = {
-        { "\xE2\x97\x8F", "Roll to change" },
-        { "\xE2\x97\x80\xE2\x96\xB6", "Move" },
-        { "CLICK", "Save" },
+        { "Ball", "Roll to change" },
+        { "L/R", "Move" },
+        { "Click", "Save" },
     };
     lq_hintbar(root, HINTS, 3);
 
