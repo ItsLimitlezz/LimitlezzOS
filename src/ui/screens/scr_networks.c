@@ -1,14 +1,15 @@
 /* Network stack managers: Meshtastic (cyan) and MeshCore (amber) */
 #include "../ui.h"
+#include "../lq/lq.h"
 #include "../vlist.h"
 #include <stdio.h>
 #include <string.h>
 
 /* node list row metrics (fixed, for virtualization) */
 #define MT_HEADER_ROWS 2
-#define MT_HEADER_H (MT_HEADER_ROWS * 50)   /* USB/BLE companion toggle rows */
-#define MT_ROW_H    44
-#define MT_STRIDE   48
+#define MT_HEADER_H    74   /* companion identity card + "NODES" section label */
+#define MT_ROW_H       40
+#define MT_STRIDE      40   /* flush rows inside one glass panel */
 
 static lz_node_rt *vis_nodes[LZ_MAX_NODES];
 static int vis_count;
@@ -113,161 +114,101 @@ static lv_obj_t *mt_node_row_cb(lv_obj_t *content, int index, int y, bool focuse
 {
     (void)ctx;
     lz_node_rt *n = vis_nodes[index];
-    char ago[8], snrs[8];
+    char ago[8], meta[64], snrs[16];
     lz_fmt_ago(n->last_heard, ago, sizeof ago);
-    snprintf(snrs, sizeof snrs, "%+.1f", (double)n->snr);
-    lv_obj_t *row = lz_row(content, focused);
+    snprintf(meta, sizeof meta, "%s \xC2\xB7 %s \xC2\xB7 %s", n->role,
+             n->hw[0] ? n->hw : "-", ago);
+    snprintf(snrs, sizeof snrs, "%+.1f SNR", (double)n->snr);
+
+    lv_obj_t *row = lq_row(content, n->name, meta, focused, false);
     lv_obj_set_height(row, MT_ROW_H);
-    lv_obj_set_y(row, y);
-    lv_obj_set_style_radius(row, 10, 0);
-    lv_obj_set_style_pad_column(row, 8, 0);
+    lv_obj_set_y(row, y + 2);
+    lq_row_lead_avatar(row, n->shortcode, LQ_NET_MT);
 
-    lv_obj_t *sc = lz_box(row);
-    lv_obj_set_size(sc, 30, 30);
-    lv_obj_set_style_radius(sc, 8, 0);
-    lv_obj_set_style_bg_color(sc, lv_color_hex(0x161B22), 0);
-    lv_obj_set_style_bg_opa(sc, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(sc, 1, 0);
-    lv_obj_set_style_border_color(sc, lv_color_hex(0x262B33), 0);
-    lv_obj_t *scl = lz_text(sc, n->shortcode, LZ_F_SMALL, LZ_MT_BADGE_TXT);
-    lv_obj_center(scl);
+    lv_obj_t *right = lv_obj_create(row);
+    lv_obj_remove_style_all(right);
+    lv_obj_clear_flag(right, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(right, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lq_label(right, snrs, LQ_F_ROW, LQ_INK_PRIMARY);
+    lq_label(right, n->dist, LQ_F_META, LQ_INK_MUTED);
 
-    lv_obj_t *cl = lz_box(row);
-    lv_obj_set_flex_grow(cl, 1);
-    lv_obj_set_height(cl, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(cl, 1, 0);
-    lv_obj_t *top = lz_box(cl);
-    lv_obj_set_size(top, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(top, 5, 0);
-    lz_text(top, n->name, LZ_F_BODY, LZ_TEXT);
-    role_badge(top, n->role, lv_color_hex(0x8B939C));
-    char meta[56];
-    snprintf(meta, sizeof meta, "%s - %s - %s",
-             n->id, (n->pos_flags & LZ_NODE_POS_VALID) ? "GPS" : n->dist, ago);
-    lz_text(cl, meta, LZ_F_SMALL, lv_color_hex(0x838A93));
-
-    lv_obj_t *r = lz_box(row);
-    lv_obj_set_size(r, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lz_text(r, snrs, LZ_F_SMALL, lz_snr_color(n->snr));
-    lz_text(r, "SNR", LZ_F_SMALL, LZ_TEXT_3);
+    lq_row_chevron(row);
     lz_nav_track(row, index + MT_HEADER_ROWS);   /* focus 0/1 are the companion toggles */
     return row;
 }
 
-/* companion-mode toggles, drawn into the vlist content panel at the top */
+/* companion-mode header, drawn into the vlist content panel at the top:
+ * focus 0 = USB serial companion, focus 1 = BLE companion, then the "NODES"
+ * section label above the heard-node list */
 static void mt_companion_header(lv_obj_t *content)
 {
-    lv_obj_t *crow = lz_row(content, 0 == S.focus);
-    lv_obj_set_height(crow, 46);
-    lv_obj_set_y(crow, 0);
-    lv_obj_set_style_radius(crow, 10, 0);
-    lv_obj_set_style_pad_column(crow, 8, 0);
-    lz_icon(crow, LZ_I_LAN, &lz_icons_16f, LZ_CYAN);
-    lv_obj_t *cc = lz_box(crow);
-    lv_obj_set_flex_grow(cc, 1);
-    lv_obj_set_height(cc, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(cc, LV_FLEX_FLOW_COLUMN);
-    lz_text(cc, "Companion mode", LZ_F_BODY, LZ_TEXT);
-    lz_text(cc, lz_mtc_active() ? "USB is driving the Meshtastic app"
-                                : "Pair with the Meshtastic app over USB",
-            LZ_F_SMALL, lv_color_hex(0x838A93));
-    lz_toggle(crow, lz_mtc_active(), LZ_TOGGLE_ON);
-    lz_nav_track(crow, 0);
+    const lz_identity_t *me = lz_svc_identity();
 
-    lv_obj_t *brow = lz_row(content, 1 == S.focus);
-    lv_obj_set_height(brow, 46);
-    lv_obj_set_y(brow, 50);
-    lv_obj_set_style_radius(brow, 10, 0);
-    lv_obj_set_style_pad_column(brow, 8, 0);
-    lz_icon(brow, LZ_I_WIFI, &lz_icons_16f, LZ_CYAN);
-    lv_obj_t *bc = lz_box(brow);
-    lv_obj_set_flex_grow(bc, 1);
-    lv_obj_set_height(bc, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(bc, LV_FLEX_FLOW_COLUMN);
-    lz_text(bc, "BLE companion", LZ_F_BODY, LZ_TEXT);
-    lz_text(bc, lz_mtc_ble_connected() ? "Phone connected wirelessly"
-                                       : lz_mtc_ble_enabled() ? "Advertising to the Meshtastic app"
-                                                              : "Wireless app link is off",
-            LZ_F_SMALL, lv_color_hex(0x838A93));
-    lz_toggle(brow, lz_mtc_ble_enabled(), LZ_TOGGLE_ON);
-    lz_nav_track(brow, 1);
+    /* identity glass card: avatar + name line + USB/BLE toggle capsules */
+    lv_obj_t *card = lq_glass(content, LQ_GLASS_DARK, LQ_R_CARD);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_set_pos(card, 0, 0);
+    lv_obj_set_width(card, lv_pct(100));
+    lv_obj_set_height(card, 46);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(card, 8, 0);
+    lv_obj_set_style_pad_column(card, 6, 0);
+
+    lq_avatar(card, me->short_name, LQ_NET_MT, 30);
+
+    lv_obj_t *col = lv_obj_create(card);
+    lv_obj_remove_style_all(col);
+    lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_grow(col, 1);
+    lv_obj_set_height(col, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    char nm[56];
+    snprintf(nm, sizeof nm, "%s \xC2\xB7 %s", me->long_name, me->short_name);
+    lq_label(col, nm, LQ_F_ROW, LQ_INK_PRIMARY);
+    char idline[48];
+    snprintf(idline, sizeof idline, "%s \xC2\xB7 US \xC2\xB7 LongFast", me->id);
+    lq_label(col, idline, LQ_F_META, LQ_INK_MUTED);
+
+    /* two small glass capsules: companion toggles (focus 0 = USB, 1 = BLE) */
+    lv_obj_t *usb = lq_glass(card, LQ_GLASS_DARKER, 13);
+    lv_obj_set_size(usb, LV_SIZE_CONTENT, 24);
+    lv_obj_set_flex_flow(usb, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(usb, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(usb, 6, 0);
+    lv_obj_set_style_pad_column(usb, 4, 0);
+    lq_label(usb, "USB", LQ_F_META, LQ_INK_PRIMARY);
+    lq_toggle(usb, lz_mtc_active(), false);
+    lz_nav_track(usb, 0);
+
+    lv_obj_t *ble = lq_glass(card, LQ_GLASS_DARKER, 13);
+    lv_obj_set_size(ble, LV_SIZE_CONTENT, 24);
+    lv_obj_set_flex_flow(ble, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(ble, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(ble, 6, 0);
+    lv_obj_set_style_pad_column(ble, 4, 0);
+    lq_label(ble, "BLE", LQ_F_META, LQ_INK_PRIMARY);
+    lq_toggle(ble, lz_mtc_ble_enabled(), false);
+    lz_nav_track(ble, 1);
+
+    if(S.focus == 0) lq_lens_target(usb, 13);
+    if(S.focus == 1) lq_lens_target(ble, 13);
+
+    /* section label above the heard-node list */
+    char heard_str[16];
+    snprintf(heard_str, sizeof heard_str, "%d HEARD", vis_count);
+    lv_obj_t *sec = lq_section(content, "NODES", heard_str, LQ_INK_MUTED);
+    lv_obj_add_flag(sec, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_set_pos(sec, 0, 52);
 }
 
 /* ===== Meshtastic ===== */
 
 void lz_scr_meshtastic(lv_obj_t *root)
 {
-    lv_color_t cyan_lt = LZ_MT_BADGE_TXT;
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_bg_color(root, lv_color_hex(0x0B0E12), 0);
-
-    colored_navbar(root, "Meshtastic", LZ_NAV_MT, lv_color_hex(0x06242B), S.net_mt);
-
-    /* identity — the real onboarded name + MAC node id, not a placeholder */
-    const lz_identity_t *me = lz_svc_identity();
-    lv_obj_t *id = identity_card(root, lv_color_hex(0x0F1822), lv_color_hex(0x18222C));
-    lv_obj_t *tile = lz_box(id);
-    lv_obj_set_size(tile, 34, 34);
-    lv_obj_set_style_radius(tile, 10, 0);
-    lv_obj_set_style_bg_color(tile, LZ_IDTILE_MT, 0);
-    lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-    lv_obj_t *jes = lz_text(tile, me->short_name, LZ_F_BODY, LZ_ON_CYAN);
-    lv_obj_center(jes);
-
-    lv_obj_t *colm = lz_box(id);
-    lv_obj_set_flex_grow(colm, 1);
-    lv_obj_set_height(colm, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(colm, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(colm, 1, 0);
-    lv_obj_t *nrow = lz_box(colm);
-    lv_obj_set_size(nrow, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(nrow, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(nrow, 4, 0);
-    char nm[28]; snprintf(nm, sizeof nm, "%s -", me->long_name);
-    lz_text(nrow, nm, LZ_F_BODY, LZ_TEXT);
-    lz_text(nrow, me->short_name, LZ_F_BODY, cyan_lt);
-    char idline[40]; snprintf(idline, sizeof idline, "%s - Region US - LongFast", me->id);
-    lz_text(colm, idline, LZ_F_SMALL, LZ_TEXT_2);
-
-    lv_obj_t *right = lz_box(id);
-    lv_obj_set_size(right, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lz_text(right, "nodes", LZ_F_SMALL, LZ_TEXT_3);
-    char mtn[6]; snprintf(mtn, sizeof mtn, "%d", lz_svc_node_count(LZ_NET_MT));
-    lz_text(right, mtn, LZ_F_TITLE, cyan_lt);
-
-    /* tabs */
-    lv_obj_t *tabs = lz_box(root);
-    lv_obj_set_size(tabs, LZ_W, 24);
-    lv_obj_set_style_border_side(tabs, LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_width(tabs, 1, 0);
-    lv_obj_set_style_border_color(tabs, lv_color_hex(0x1B2026), 0);
-    const char *names[2] = { "Nodes", "Channels" };
-    void (*mt_taps[2])(void) = { tap_mt_nodes, tap_mt_channels };
-    for(int i = 0; i < 2; i++) {
-        bool act = (S.mt_tab == i);
-        lv_obj_t *tb = lz_box(tabs);
-        lv_obj_set_size(tb, LZ_W / 2 - 8, 24);
-        lv_obj_set_pos(tb, 8 + i * (LZ_W / 2 - 8), 0);
-        lv_obj_set_style_border_side(tb, LV_BORDER_SIDE_BOTTOM, 0);
-        lv_obj_set_style_border_width(tb, 2, 0);
-        lv_obj_set_style_border_color(tb, act ? LZ_CYAN : lv_color_hex(0x0B0E12), 0);
-        lv_obj_t *lbl = lz_text(tb, names[i], LZ_F_BODY, act ? LZ_TEXT_BRIGHT : LZ_TEXT_META);
-        lv_obj_align(lbl, LV_ALIGN_CENTER, 0, -1);
-        lz_on_click(tb, mt_taps[i]);
-    }
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 5, 0);
-    lv_obj_set_style_pad_hor(body, 7, 0);
-    lv_obj_set_style_pad_bottom(body, 8, 0);
-    lv_obj_set_style_pad_row(body, 3, 0);
+    lv_obj_t *body = lq_body(root, false);
 
     if(S.mt_tab == 0) {
         const lz_node_rt *nodes;
@@ -283,42 +224,44 @@ void lz_scr_meshtastic(lv_obj_t *root)
          * large mesh can't exhaust the object pool. focus 0/1 = companion rows. */
         lv_obj_t *content = lz_vlist(body, MT_HEADER_H, vis_count, MT_STRIDE,
                                      MT_HEADER_ROWS, mt_node_row_cb, NULL);
+
+        /* glass panel behind the node rows (rows are already built: send it back) */
+        if(vis_count > 0) {
+            lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, LQ_R_CARD);
+            lv_obj_add_flag(panel, LV_OBJ_FLAG_IGNORE_LAYOUT);
+            lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_pos(panel, 0, MT_HEADER_H);
+            lv_obj_set_width(panel, lv_pct(100));
+            lv_obj_set_height(panel, vis_count * MT_STRIDE + 4);
+            lv_obj_move_background(panel);
+        }
+
         mt_companion_header(content);
         lz_nav_set(1, vis_count + MT_HEADER_ROWS, mt_nodes_activate);
     } else {
-        lz_nav_set_scroll(body);
         /* LongFast (Primary) is the live broadcast channel — tap to open it
          * and message everyone nearby. Emergency is shown but not yet wired. */
-        const char *names[2] = { "LongFast", "Emergency" };
-        const char *subs[2]  = { "Primary - broadcast to everyone", "Encrypted - 12 nodes" };
-        for(int i = 0; i < 2; i++) {
-            bool primary = (i == 0);
-            lv_obj_t *row = lz_row(body, primary && S.focus == 0);
-            lv_obj_set_style_radius(row, 10, 0);
-            lv_obj_set_style_pad_column(row, 8, 0);
-            if(!primary) lv_obj_set_style_opa(row, LV_OPA_50, 0);
-            lz_icon(row, primary ? LZ_I_TAG : LZ_I_CAMPAIGN, &lz_icons_18, cyan_lt);
-            lv_obj_t *cl = lz_box(row);
-            lv_obj_set_flex_grow(cl, 1);
-            lv_obj_set_height(cl, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_style_pad_row(cl, 1, 0);
-            lz_text(cl, names[i], LZ_F_BODY, LZ_TEXT);
-            lz_text(cl, subs[i], LZ_F_SMALL, lv_color_hex(0x838A93));
-            if(primary) {
-                lv_obj_t *b = lz_box(row);
-                lv_obj_set_size(b, LV_SIZE_CONTENT, 15);
-                lv_obj_set_style_radius(b, 5, 0);
-                lv_obj_set_style_bg_color(b, LZ_MT_BADGE_BG, 0);
-                lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-                lv_obj_set_style_pad_hor(b, 6, 0);
-                lv_obj_t *bl = lz_text(b, "PRIMARY", LZ_F_SMALL, cyan_lt);
-                lv_obj_center(bl);
-                lz_nav_track(row, 0);
-            }
-        }
+        lv_obj_t *grp = lq_group(body);
+        lv_obj_t *row = lq_row(grp, "LongFast", "Primary - broadcast to everyone",
+                               S.focus == 0, false);
+        lq_row_lead_tile(row, LZ_I_TAG, LQ_TILE_TEAL);
+        lq_row_pill(row, "PRIMARY", LQ_INK_MESH);
+        lz_nav_track(row, 0);
+        row = lq_row(grp, "Emergency", "Encrypted - 12 nodes", false, true);
+        lq_row_lead_tile(row, LZ_I_CAMPAIGN, LQ_TILE_SLATE);
         lz_nav_set(1, 1, open_longfast);   /* only the primary channel is openable */
     }
+
+    /* header last so it draws over the scrolling body */
+    int mt_n = (S.mt_tab == 0) ? vis_count : lz_svc_node_count(LZ_NET_MT);
+    char sub[32];
+    snprintf(sub, sizeof sub, "%s \xC2\xB7 %d nodes", S.net_mt ? "Online" : "Off", mt_n);
+    lv_obj_t *hdr = lq_header(root, "Meshtastic", sub, true);
+    lv_obj_t *hr = lq_header_right(hdr);
+    static const char *const tabs[2] = { "Nodes", "Channels" };
+    lv_obj_t *seg = lq_segmented(hr, tabs, 2, S.mt_tab, NULL);
+    lz_on_click(lv_obj_get_child(seg, 0), tap_mt_nodes);   /* segments are seg's children */
+    lz_on_click(lv_obj_get_child(seg, 1), tap_mt_channels);
 }
 
 /* ===== MeshCore ===== */
