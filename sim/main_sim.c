@@ -650,6 +650,12 @@ static int shots(const char *dir)
     printf("wrote %s\n", path);
     S.hints = false; lz_rebuild(); pump(10);
 
+    /* Settings in hint mode ('?'): keycap badges on shortcut rows */
+    S.hints = true; S.view = LZ_V_SETTINGS; S.focus = 4; lz_rebuild(); pump(40);
+    snprintf(path, sizeof path, "%s/43-settings-hints.bmp", dir); write_bmp(path);
+    printf("wrote %s\n", path);
+    S.hints = false; lz_rebuild(); pump(10);
+
     #undef SHOT_CHECK
     return fails;
 }
