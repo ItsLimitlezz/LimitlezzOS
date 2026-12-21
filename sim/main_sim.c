@@ -650,6 +650,15 @@ static int shots(const char *dir)
     printf("wrote %s\n", path);
     S.hints = false; lz_rebuild(); pump(10);
 
+    /* Meshtastic + Contacts in hint mode ('?'): tab keycaps / row number badges */
+    S.hints = true; S.view = LZ_V_MESHTASTIC; S.mt_tab = 0; S.focus = 0; lz_rebuild(); pump(40);
+    snprintf(path, sizeof path, "%s/41-meshtastic-hints.bmp", dir); write_bmp(path);
+    printf("wrote %s\n", path);
+    S.view = LZ_V_CONTACTS; S.focus = 0; lz_rebuild(); pump(40);
+    snprintf(path, sizeof path, "%s/42-contacts-hints.bmp", dir); write_bmp(path);
+    printf("wrote %s\n", path);
+    S.hints = false; lz_rebuild(); pump(10);
+
     #undef SHOT_CHECK
     return fails;
 }

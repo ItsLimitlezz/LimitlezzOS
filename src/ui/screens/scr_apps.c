@@ -792,9 +792,15 @@ static void contacts_activate(int idx)
     }
 }
 
+bool lz_contacts_key(char c)
+{
+    if(c >= '1' && c <= '9') { contacts_activate(c - '1'); return true; }
+    return false;
+}
+
 static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focused, void *ctx)
 {
-    (void)ctx;
+    lv_obj_t **rows = ctx;   /* captures row pointers for the hint badges */
     lz_node_rt *n = contact_list[index];
     bool locked = contact_locked(index);
 
@@ -832,6 +838,7 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
     }
 
     lz_nav_track(row, index);
+    if(rows && index >= 0 && index < 9) rows[index] = row;
     return row;
 }
 
@@ -864,7 +871,8 @@ void lz_scr_contacts(lv_obj_t *root)
         return;
     }
 
-    lv_obj_t *content = lz_vlist(body, 0, contact_n, CONTACT_STRIDE, 0, contact_row_cb, NULL);
+    lv_obj_t *rows[9] = { NULL };
+    lv_obj_t *content = lz_vlist(body, 0, contact_n, CONTACT_STRIDE, 0, contact_row_cb, rows);
 
     /* one glass panel behind the rows */
     lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, 12);
@@ -875,6 +883,7 @@ void lz_scr_contacts(lv_obj_t *root)
     lv_obj_move_background(panel);
 
     lz_nav_set(1, contact_n, contacts_activate);
+    if(S.hints) for(int i = 0; i < contact_n && i < 9; i++) if(rows[i]) { char key[2] = { (char)('1' + i), 0 }; lq_hint_badge(rows[i], key, LV_ALIGN_LEFT_MID); }
     lz_nav_set_skip(contact_locked);
 
     /* header last so it draws on top of the body */

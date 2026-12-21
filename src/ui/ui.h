@@ -130,6 +130,8 @@ void lz_scr_home(lv_obj_t *root);
 bool lz_home_page_key(lz_key_t dir);
 void lz_scr_messages(lv_obj_t *root);
 bool lz_messages_key(char c);             /* single-key shortcuts on Messages */
+bool lz_networks_key(char c);             /* Meshtastic/MeshCore tab keys */
+bool lz_contacts_key(char c);             /* Contacts: 1-9 open a contact */
 void lz_scr_convo(lv_obj_t *root);
 bool lz_convo_draft_refresh(void);       /* update compose text without a full rebuild */
 void lz_quick_fill(int i);
