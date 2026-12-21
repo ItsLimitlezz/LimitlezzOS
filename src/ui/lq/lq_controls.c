@@ -572,7 +572,7 @@ lv_obj_t *lq_hint_badge(lv_obj_t *target, const char *key, lv_align_t align)
             lv_obj_set_style_text_color(ch, lv_color_hex(0x06201C), 0);
     }
     if(inside) {
-        lv_obj_align(k, align, 3, 0);
+        lv_obj_align(k, LV_ALIGN_TOP_LEFT, 1, 1);   /* corner tag on the lead icon */
     } else {
         lv_obj_update_layout(lv_obj_get_screen(target));
         lv_area_t a; lv_obj_get_coords(target, &a);

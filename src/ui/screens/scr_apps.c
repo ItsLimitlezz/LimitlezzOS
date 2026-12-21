@@ -800,7 +800,7 @@ bool lz_contacts_key(char c)
 
 static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focused, void *ctx)
 {
-    lv_obj_t **rows = ctx;   /* captures row pointers for the hint badges */
+    (void)ctx;
     lz_node_rt *n = contact_list[index];
     bool locked = contact_locked(index);
 
@@ -838,7 +838,10 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
     }
 
     lz_nav_track(row, index);
-    if(rows && index >= 0 && index < 9) rows[index] = row;
+    if(S.hints && index >= 0 && index < 9) {   /* '?' mode: 1-9 badge (also on rows built while scrolling) */
+        char key[2] = { (char)('1' + index), 0 };
+        lq_hint_badge(row, key, LV_ALIGN_LEFT_MID);
+    }
     return row;
 }
 
@@ -871,8 +874,7 @@ void lz_scr_contacts(lv_obj_t *root)
         return;
     }
 
-    lv_obj_t *rows[9] = { NULL };
-    lv_obj_t *content = lz_vlist(body, 0, contact_n, CONTACT_STRIDE, 0, contact_row_cb, rows);
+    lv_obj_t *content = lz_vlist(body, 0, contact_n, CONTACT_STRIDE, 0, contact_row_cb, NULL);
 
     /* one glass panel behind the rows */
     lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, 12);
@@ -883,7 +885,6 @@ void lz_scr_contacts(lv_obj_t *root)
     lv_obj_move_background(panel);
 
     lz_nav_set(1, contact_n, contacts_activate);
-    if(S.hints) for(int i = 0; i < contact_n && i < 9; i++) if(rows[i]) { char key[2] = { (char)('1' + i), 0 }; lq_hint_badge(rows[i], key, LV_ALIGN_LEFT_MID); }
     lz_nav_set_skip(contact_locked);
 
     /* header last so it draws on top of the body */
