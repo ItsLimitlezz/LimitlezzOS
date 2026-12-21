@@ -479,6 +479,12 @@ void lz_backend_set_airtime(int mode);  /* choose the both-networks split */
 void lz_backend_request_nodeinfo(uint32_t to);   /* ask a node for its NodeInfo (PKI key) */
 bool lz_backend_mc_advert_now(bool flood);       /* send a MeshCore self-advert (flood/zero-hop) */
 void lz_backend_mc_addr(char *buf, int n);       /* our MeshCore address, e.g. "MC-978bbe5f" */
+int  lz_backend_mc_peers(char *buf, int n);      /* list MeshCore peers with keys; returns count */
+/* MeshCore remote admin (repeaters / room servers): log in, send CLI text, read replies */
+bool lz_backend_mc_login(const char *name, const char *password); /* ANON_REQ login; peer by name substring */
+bool lz_backend_mc_cli(const char *name, const char *command);     /* TXT_MSG with txt_type CLI_DATA */
+int  lz_backend_mc_cli_pop(char *buf, int n);   /* next remote-admin output line; 0 if none */
+int  lz_backend_mc_sessions(char *buf, int n);  /* list login sessions; returns count */
 /* companion bridge: USB serial speaks the Meshtastic app protocol when active */
 bool lz_mtc_active(void);
 void lz_mtc_set_active(bool on);

@@ -29,6 +29,9 @@ extern "C" bool lz_backend_mc_advert_now(bool flood)      __attribute__((weak));
 extern "C" bool lz_backend_mc_send_public(const char *text) __attribute__((weak));
 extern "C" bool lz_backend_mc_dm(const char *name, const char *text) __attribute__((weak));
 extern "C" int  lz_backend_mc_peers(char *buf, int n)     __attribute__((weak));
+extern "C" bool lz_backend_mc_login(const char *name, const char *password) __attribute__((weak));
+extern "C" bool lz_backend_mc_cli(const char *name, const char *command)    __attribute__((weak));
+extern "C" int  lz_backend_mc_sessions(char *buf, int n)                    __attribute__((weak));
 extern "C" int  lz_backend_mc_selftest(char *buf, int n)  __attribute__((weak));
 extern "C" int  lz_mtc_selftest(char *buf, int n)         __attribute__((weak));
 extern "C" int  lz_mtc_ble_status(char *buf, int n)       __attribute__((weak));
@@ -68,6 +71,9 @@ static void cmd_help(void)
         "  mc send <text>       send a message on the MeshCore Public channel\n"
         "  mc dm <name> <text>  send a MeshCore direct message (encrypted)\n"
         "  mc peers             list heard MeshCore peers (dm targets)\n"
+        "  mc login <name> <pw> log in to a MeshCore repeater/room (remote admin)\n"
+        "  mc cmd <name> <cli>  send a CLI command to a logged-in repeater\n"
+        "  mc sessions          list remote-admin logins\n"
         "  mc test              build+verify our advert (proves nodes will accept it)\n"
         "  companion on|off     USB acts as a Meshtastic-app companion radio\n"
         "  companion ble on|off|test  BLE Meshtastic-app companion advertising\n"
@@ -243,6 +249,31 @@ static void cmd_mc(char *args)
     if(args && strcmp(args, "peers") == 0) {
         if(lz_backend_mc_peers) { char b[700]; lz_backend_mc_peers(b, sizeof b); Serial.print(b); }
         else Serial.println("[--] MeshCore peers not present");
+        return;
+    }
+    if(args && strncmp(args, "login ", 6) == 0) {           /* mc login <peer> <pw> */
+        char *p = args + 6; char *sp = strchr(p, ' ');
+        if(!sp) { Serial.println("usage: mc login <peer-name> <password>"); return; }
+        *sp = 0;
+        if(lz_backend_mc_login && lz_backend_mc_login(p, sp + 1))
+            Serial.printf("[ok] login sent to %s (watch for '[mc] <peer>> login OK')\n", p);
+        else
+            Serial.println("[err] login not sent (unknown peer? try 'mc peers')");
+        return;
+    }
+    if(args && strncmp(args, "cmd ", 4) == 0) {             /* mc cmd <peer> <command> */
+        char *p = args + 4; char *sp = strchr(p, ' ');
+        if(!sp) { Serial.println("usage: mc cmd <peer-name> <command>"); return; }
+        *sp = 0;
+        if(lz_backend_mc_cli && lz_backend_mc_cli(p, sp + 1))
+            Serial.printf("[ok] command sent to %s\n", p);
+        else
+            Serial.println("[err] command not sent (not logged in? try 'mc login', or 'mc sessions')");
+        return;
+    }
+    if(args && strcmp(args, "sessions") == 0) {
+        if(lz_backend_mc_sessions) { char b[300]; lz_backend_mc_sessions(b, sizeof b); Serial.print(b); }
+        else Serial.println("[--] not present");
         return;
     }
     if(lz_backend_mc_id) {

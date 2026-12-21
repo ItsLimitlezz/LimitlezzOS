@@ -1094,10 +1094,68 @@ static void term_seed(void)
     g_term_seeded = true;
 }
 
+#if LZ_MESHCORE_ENABLED
+static void term_put_lines(const char *b)        /* put each '\n'-separated line */
+{
+    char l[64]; int k = 0;
+    for(const char *p = b; ; p++) {
+        if(*p == '\n' || *p == 0) {
+            l[k] = 0;
+            if(k) term_put(2, l);
+            k = 0;
+            if(*p == 0) break;
+        } else if(k < (int)sizeof l - 1) {
+            l[k++] = *p;
+        }
+    }
+}
+
+static void term_mc(const char *args)
+{
+    char a[TERM_COLS + 8];
+    snprintf(a, sizeof a, "%s", args);
+    char *sp = strchr(a, ' ');
+    char *rest = NULL;
+    if(sp) { *sp = 0; rest = sp + 1; }
+    if(strcmp(a, "peers") == 0) {
+        char b[700]; lz_backend_mc_peers(b, sizeof b); term_put_lines(b);
+    } else if(strcmp(a, "sessions") == 0) {
+        char b[300]; lz_backend_mc_sessions(b, sizeof b); term_put_lines(b);
+    } else if(strcmp(a, "login") == 0 || strcmp(a, "cmd") == 0) {
+        char *sp2 = rest ? strchr(rest, ' ') : NULL;
+        if(!sp2 || !sp2[1]) {
+            term_put(3, a[0] == 'l' ? "usage: mc login <peer> <password>" : "usage: mc cmd <peer> <command>");
+            return;
+        }
+        *sp2 = 0;
+        if(a[0] == 'l') {
+            if(lz_backend_mc_login(rest, sp2 + 1)) term_put(2, "login sent, waiting for reply...");
+            else term_put(3, "login not sent (unknown peer? try 'mc peers')");
+        } else {
+            if(lz_backend_mc_cli(rest, sp2 + 1)) term_put(2, "sent");
+            else term_put(3, "not sent (log in first: mc login)");
+        }
+    } else {
+        term_put(3, "mc: peers | sessions | login | cmd");
+    }
+}
+#endif
+
 static void term_run(const char *cmd)
 {
     char echo[64];
-    snprintf(echo, sizeof echo, "limitlezz:~$ %s", cmd);
+    if(strncmp(cmd, "mc login ", 9) == 0) {
+        char *sp = strchr(cmd + 9, ' ');
+        if(sp) {
+            int n = (int)(sp - cmd);
+            if(n >= (int)sizeof echo - 10) n = sizeof echo - 11;
+            snprintf(echo, sizeof echo, "limitlezz:~$ %.*s ****", n, cmd);
+        } else {
+            snprintf(echo, sizeof echo, "limitlezz:~$ %s", cmd);
+        }
+    } else {
+        snprintf(echo, sizeof echo, "limitlezz:~$ %s", cmd);
+    }
     term_put(1, echo);
 
     /* trim leading spaces */
@@ -1111,6 +1169,11 @@ static void term_run(const char *cmd)
         term_put(2, "  nodes    heard nodes + SNR");
         term_put(2, "  airtime  tx / rx / utilization");
         term_put(2, "  whoami   this node's identity");
+#if LZ_MESHCORE_ENABLED
+        term_put(2, "  mc peers | mc sessions");
+        term_put(2, "  mc login <peer> <password>");
+        term_put(2, "  mc cmd <peer> <command>");
+#endif
         term_put(2, "  clear    wipe the screen");
     } else if(strcmp(cmd, "info") == 0 || strcmp(cmd, "mesh --info") == 0) {
         const lz_identity_t *id = lz_svc_identity();
@@ -1150,6 +1213,10 @@ static void term_run(const char *cmd)
         term_put(2, l);
     } else if(strcmp(cmd, "clear") == 0) {
         g_term_n = 0;
+#if LZ_MESHCORE_ENABLED
+    } else if(strncmp(cmd, "mc ", 3) == 0) {
+        term_mc(cmd + 3);
+#endif
     } else {
         char l[64];
         snprintf(l, sizeof l, "%s: command not found (try 'help')", cmd);
@@ -1175,6 +1242,16 @@ void lz_term_key(lz_key_t k, char c)
         lz_ui_key(k, 0);   /* let the engine scroll the scrollback */
     }
 }
+
+#if LZ_MESHCORE_ENABLED
+static void term_poll_cb(lv_timer_t *t)
+{
+    (void)t;
+    char l[64]; bool got = false;
+    while(lz_backend_mc_cli_pop(l, sizeof l) > 0) { term_put(2, l); got = true; }
+    if(got) lz_rebuild();   /* deletes the screen (and this timer): touch nothing after */
+}
+#endif
 
 void lz_scr_terminal(lv_obj_t *root)
 {
@@ -1230,6 +1307,10 @@ void lz_scr_terminal(lv_obj_t *root)
     lv_obj_set_style_bg_opa(cur, LV_OPA_COVER, 0);
     lv_timer_t *tm = lv_timer_create(blink_cb, 530, cur);
     lv_obj_add_event_cb(cur, blink_del_cb, LV_EVENT_DELETE, tm);
+#if LZ_MESHCORE_ENABLED
+    lv_timer_t *pt = lv_timer_create(term_poll_cb, 500, NULL);
+    lv_obj_add_event_cb(bar, blink_del_cb, LV_EVENT_DELETE, pt);   /* root is reused across rebuilds; bar is not */
+#endif
 
     lz_nav_set(1, 0, NULL);  /* typing handled by lz_term_key; up/down scroll */
 }

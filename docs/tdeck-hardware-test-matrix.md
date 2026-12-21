@@ -117,3 +117,7 @@ Do not ship a release candidate when any of these are true:
 
 Rows that are not yet implemented, such as OTA rollback before OTA support
 lands, must be marked `not implemented` instead of silently skipped.
+
+## MeshCore
+
+For the MeshCore v1.19 protocol checks, run [`docs/tdeck-meshcore-hardware-test.md`](tdeck-meshcore-hardware-test.md).

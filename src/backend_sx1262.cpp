@@ -469,6 +469,7 @@ static uint8_t g_mc_prv[32], g_mc_pub[32];
 static void handle_mc_dm(const mc_pkt_t *p, float snr);               /* fwd */
 static void handle_mc_ack(const uint8_t *ack4);                       /* fwd */
 static void handle_mc_path(const mc_pkt_t *p);                        /* fwd */
+static void handle_mc_response(const mc_pkt_t *p);                    /* fwd */
 
 /* advert replay guard (BaseChatMesh::onAdvertRecv): ignore an advert whose
  * timestamp is not newer than the last one we accepted from that key. Also
@@ -551,6 +552,9 @@ static void handle_rx_mc(void)
     } else if(p.payload_type == MC_PAYLOAD_PATH) {
         /* a flood DM is ACKed via a PATH packet carrying the ack as 'extra' */
         handle_mc_path(&p);
+    } else if(p.payload_type == MC_PAYLOAD_RESPONSE) {
+        if(mc_seen_before(p.payload, p.payload_len)) return;       /* dup reflood */
+        handle_mc_response(&p);
     } else {
         Serial.printf("[mc] %s (encrypted, snr %.1f)\n", mc_type_name(p.payload_type), snr);
     }
@@ -784,6 +788,88 @@ static void send_mc_ack(const uint8_t ack4[4])
     tx_frame(frame, fl);
 }
 
+/* ---- remote admin: login sessions (RAM) + a ring of output lines for the Terminal ---- */
+#define MC_ADMIN_N   4
+#define MC_CLIQ_N    12
+#define MC_CLIQ_W    64
+static const uint32_t MC_LOGIN_TIMEOUT_MS = 20000;
+static const uint32_t ADMIN_DWELL_MC = 2500;   /* server replies after ~0.5-1s + airtime */
+static struct { uint8_t pub[32]; char name[24]; bool used, pending, ok, admin; uint32_t t_ms; } g_mc_admin[MC_ADMIN_N];
+static char g_mc_cliq[MC_CLIQ_N][MC_CLIQ_W];
+static int  g_mc_cliq_head, g_mc_cliq_count;
+
+static void mc_cliq_push(const char *s)
+{
+    if(g_mc_cliq_count == MC_CLIQ_N) {                 /* full: drop the oldest */
+        g_mc_cliq_head = (g_mc_cliq_head + 1) % MC_CLIQ_N;
+        g_mc_cliq_count--;
+    }
+    int idx = (g_mc_cliq_head + g_mc_cliq_count) % MC_CLIQ_N;
+    snprintf(g_mc_cliq[idx], MC_CLIQ_W, "%s", s);
+    g_mc_cliq_count++;
+}
+
+/* log a server line to serial, and queue it for the Terminal in <=56-byte, UTF-8-safe pieces */
+static void mc_cli_output(const char *peer, const char *text)
+{
+    Serial.printf("[mc] %s> %s\n", peer, text);
+    bool first = true;
+    const char *p = text;
+    while(*p) {
+        if(*p == '\n' || *p == '\r') { p++; continue; }
+        int line = 0;
+        while(p[line] && p[line] != '\n' && p[line] != '\r') line++;
+        int take = line > 56 ? mc_utf8_prefix_len(p, 56) : line;
+        if(take <= 0) take = 1;
+        char l[MC_CLIQ_W];
+        if(first) snprintf(l, sizeof l, "%.12s> %.*s", peer, take, p);
+        else      snprintf(l, sizeof l, "  %.*s", take, p);
+        mc_cliq_push(l);
+        first = false;
+        p += take;
+    }
+    if(first) { char l[MC_CLIQ_W]; snprintf(l, sizeof l, "%.12s> (empty)", peer); mc_cliq_push(l); }
+}
+
+static int mc_admin_find(const uint8_t pub[32])
+{
+    for(int i = 0; i < MC_ADMIN_N; i++)
+        if(g_mc_admin[i].used && memcmp(g_mc_admin[i].pub, pub, 32) == 0) return i;
+    return -1;
+}
+
+/* a RESPONSE from a peer; data = bytes after the 4-byte tag. Only answers to a login we sent count. */
+static void mc_on_response(const uint8_t pub[32], const char *pname, const uint8_t *data, int len)
+{
+    int s = mc_admin_find(pub);
+    if(s < 0 || !g_mc_admin[s].pending) return;        /* unsolicited */
+    bool adm; uint8_t perms;
+    g_mc_admin[s].pending = false;
+    if(mc_login_reply_ok(data, len, &adm, &perms)) {
+        g_mc_admin[s].ok = true;
+        g_mc_admin[s].admin = adm;
+        mc_cli_output(pname, adm ? "login OK (admin)" : "login OK (guest)");
+    } else {
+        g_mc_admin[s].ok = false;
+        mc_cli_output(pname, "login rejected");
+    }
+}
+
+/* find a keyed MeshCore peer by name substring (same rule as `mc dm`) */
+static bool mc_find_peer(const char *name, uint8_t pub[32], char *pname, int pn, bool *room)
+{
+    const lz_node_rt *nodes; int nn = lz_svc_nodes(&nodes);
+    for(int i = 0; i < nn; i++)
+        if(nodes[i].net == LZ_NET_MC && nodes[i].has_key && nodes[i].name[0] &&
+           !mc_is_zeroes(nodes[i].pubkey, 32) && strstr(nodes[i].name, name)) {
+            memcpy(pub, nodes[i].pubkey, 32);
+            snprintf(pname, pn, "%s", nodes[i].name);
+            if(room) *room = strcmp(nodes[i].role, "Room") == 0;
+            return true;
+        }
+    return false;
+}
+
 static void handle_mc_dm(const mc_pkt_t *p, float snr)
 {
     if(p->payload_len < 6) return;
@@ -808,7 +894,12 @@ static void handle_mc_dm(const mc_pkt_t *p, float snr)
         Serial.printf("[mc] DM to us from %02x: undecodable (peer key unknown?)\n", src_hash);
         return;
     }
-    if(dm.txt_type == MC_TXT_TYPE_CLI_DATA || dm.txt_type == MC_TXT_TYPE_CLI_COMMAND) return;   /* CLI command, not chat, no ack */
+    if(dm.txt_type == MC_TXT_TYPE_CLI_COMMAND) return;   /* we never execute remote commands */
+    if(dm.txt_type == MC_TXT_TYPE_CLI_DATA) {            /* reply to our CLI command: only from a server we logged in to */
+        int s = mc_admin_find(ppub);
+        if(s >= 0 && g_mc_admin[s].ok) mc_cli_output(pname[0] ? pname : "?", dm.text);
+        return;                                          /* never chat, never ack */
+    }
     Serial.printf("[mc] DM from %s: %s  (snr %.1f)\n", pname[0] ? pname : "?", dm.text, snr);
     lz_core_on_mc_dm(ppub, pname, dm.text, snr);      /* -> Messages app */
 
@@ -847,9 +938,116 @@ static void handle_mc_path(const mc_pkt_t *p)
         if(mc_path_decode(p, shared, &pm)) {
             Serial.printf("[mc] PATH from %s: %d hop(s)\n", nodes[i].name, pm.path_len & 63);
             if(pm.extra_type == MC_PAYLOAD_ACK && pm.extra_len >= 4) handle_mc_ack(pm.extra);
+            else if(pm.extra_type == MC_PAYLOAD_RESPONSE && pm.extra_len > 4)
+                mc_on_response(nodes[i].pubkey, nodes[i].name, pm.extra + 4, pm.extra_len - 4);
             return;
         }
     }
+}
+
+/* a RESPONSE addressed to us (login reply): try each peer whose key starts with src */
+static void handle_mc_response(const mc_pkt_t *p)
+{
+    if(p->payload_len < 20) return;                    /* 4B header + one 16B block */
+    if(p->payload[0] != g_mc_pub[0]) return;
+    uint8_t src = p->payload[1];
+    const lz_node_rt *nodes; int nn = lz_svc_nodes(&nodes);
+    mc_response_t r;
+    for(int i = 0; i < nn; i++) {
+        if(nodes[i].net != LZ_NET_MC || !nodes[i].has_key || nodes[i].pubkey[0] != src || mc_is_zeroes(nodes[i].pubkey, 32)) continue;
+        uint8_t shared[32];
+        mc_ed25519_dh(shared, nodes[i].pubkey, g_mc_prv);
+        if(mc_response_decode(p, shared, &r)) {
+            mc_on_response(nodes[i].pubkey, nodes[i].name, r.data, r.data_len);
+            return;
+        }
+    }
+}
+
+/* remote admin: log in to a repeater / room server (ANON_REQ). The reply shows up
+ * as a Terminal line via lz_backend_mc_cli_pop. */
+extern "C" bool lz_backend_mc_login(const char *name, const char *password)
+{
+    if(!g_ok || !g_net_mc || !name || !name[0] || !password) return false;
+    uint8_t ppub[32]; char pname[24]; bool room = false;
+    if(!mc_find_peer(name, ppub, pname, sizeof pname, &room)) return false;
+
+    retune_guarded(PROF_MC, millis());
+    uint8_t shared[32];
+    mc_ed25519_dh(shared, ppub, g_mc_prv);
+    uint8_t frame[200];
+    int n = mc_login_encode(frame, sizeof frame, shared, ppub[0], g_mc_pub,
+                            lz_svc_epoch(), room, 0, password);
+    if(n <= 0) return false;
+    bool sent = tx_frame(frame, n);
+    if(sent) {
+        int s = mc_admin_find(ppub);
+        if(s < 0) for(int i = 0; i < MC_ADMIN_N; i++) if(!g_mc_admin[i].used) { s = i; break; }
+        if(s < 0) s = 0;                               /* table full: reuse the first */
+        memcpy(g_mc_admin[s].pub, ppub, 32);
+        snprintf(g_mc_admin[s].name, sizeof g_mc_admin[s].name, "%s", pname);
+        g_mc_admin[s].used = true;  g_mc_admin[s].pending = true;
+        g_mc_admin[s].ok = false;   g_mc_admin[s].admin = false;
+        g_mc_admin[s].t_ms = millis();
+        Serial.printf("[mc] login sent to %s%s\n", pname, room ? " (room)" : "");
+        if(g_net_mt && g_net_mc) g_ack_dwell_until = millis() + ADMIN_DWELL_MC;
+    }
+    return sent;
+}
+
+/* remote admin: send one CLI command (needs a successful login first) */
+extern "C" bool lz_backend_mc_cli(const char *name, const char *command)
+{
+    if(!g_ok || !g_net_mc || !name || !name[0] || !command || !command[0]) return false;
+    uint8_t ppub[32]; char pname[24];
+    if(!mc_find_peer(name, ppub, pname, sizeof pname, NULL)) return false;
+    int s = mc_admin_find(ppub);
+    if(s < 0 || !g_mc_admin[s].ok) return false;       /* not logged in: server would ignore it */
+
+    retune_guarded(PROF_MC, millis());
+    uint8_t shared[32];
+    mc_ed25519_dh(shared, ppub, g_mc_prv);
+    uint8_t frame[200], ack4[4];
+    int n = mc_dm_encode(frame, sizeof frame, shared, ppub[0], g_mc_pub[0], lz_svc_epoch(),
+                         MC_TXT_TYPE_CLI_DATA, 0, command, g_mc_pub, ack4);
+    if(n <= 0) return false;
+    bool sent = tx_frame(frame, n);                    /* no ACK for CLI text; the reply is the receipt */
+    if(sent) {
+        Serial.printf("[mc] cli -> %s: %s\n", pname, command);
+        if(g_net_mt && g_net_mc) g_ack_dwell_until = millis() + ADMIN_DWELL_MC;
+    }
+    return sent;
+}
+
+extern "C" int lz_backend_mc_cli_pop(char *buf, int n)
+{
+    if(!buf || n <= 0) return 0;
+    uint32_t now = millis();
+    for(int i = 0; i < MC_ADMIN_N; i++)
+        if(g_mc_admin[i].used && g_mc_admin[i].pending && now - g_mc_admin[i].t_ms > MC_LOGIN_TIMEOUT_MS) {
+            g_mc_admin[i].pending = false;
+            mc_cli_output(g_mc_admin[i].name, "login: no reply (wrong password or out of range)");
+        }
+    if(g_mc_cliq_count == 0) { buf[0] = 0; return 0; }
+    snprintf(buf, n, "%s", g_mc_cliq[g_mc_cliq_head]);
+    g_mc_cliq_head = (g_mc_cliq_head + 1) % MC_CLIQ_N;
+    g_mc_cliq_count--;
+    return (int)strlen(buf) > 0 ? (int)strlen(buf) : 1;
+}
+
+extern "C" int lz_backend_mc_sessions(char *buf, int n)
+{
+    if(!buf || n <= 0) return 0;
+    int k = 0, count = 0;
+    buf[0] = 0;
+    for(int i = 0; i < MC_ADMIN_N; i++) if(g_mc_admin[i].used) {
+        const char *st = g_mc_admin[i].pending ? "waiting" : !g_mc_admin[i].ok ? "failed"
+                       : g_mc_admin[i].admin ? "admin" : "guest";
+        count++;
+        if(k < n - 1) k += snprintf(buf + k, n - k, "  %s  %s\n", g_mc_admin[i].name, st);
+    }
+    if(count == 0) snprintf(buf, n, "no MeshCore logins\n");
+    return count;
 }
 
 /* send a direct message to a known MeshCore peer (matched by node-name substring). */

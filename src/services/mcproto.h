@@ -166,6 +166,41 @@ bool mc_utf8_text_valid(const uint8_t *data, int len);
 /* true if all n bytes are zero (an all-zero pubkey/secret is a null-key sink) */
 bool mc_is_zeroes(const uint8_t *buf, int n);
 
+/* ---- remote admin: log in to a repeater / room server, then send CLI text ----
+ * Login is an ANON_REQ (the server doesn't know us yet, so our full pubkey
+ * travels in clear):  [dest_hash:1][sender_pub:32][mac:2][ciphertext]
+ * plaintext = [ts:4 LE] (room only: [sync_since:4 LE]) [password, <=15 bytes],
+ * zero-padded to 16. The server answers with a RESPONSE (or a PATH whose extra
+ * is a RESPONSE):  [dest_hash:1][src_hash:1][mac:2][ciphertext], plaintext =
+ * [tag:4 LE][data...]. A login reply's data = [code][keepalive][is_admin][perms]...
+ * Commands go as a TXT_MSG with txt_type CLI_DATA; the reply comes back the same way. */
+#define MC_RESP_SERVER_LOGIN_OK  0
+#define MC_MAX_PASSWORD          15
+
+typedef struct {
+    uint8_t  dest_hash;
+    uint8_t  src_hash;
+    uint32_t tag;               /* first 4 plaintext bytes (server timestamp / request tag) */
+    uint8_t  data[176];         /* plaintext after the tag, zero padding included */
+    int      data_len;
+} mc_response_t;
+
+/* build an ANON_REQ login frame (FLOOD route, path_len 0). password is cut to
+ * 15 bytes. Returns frame length or -1. */
+int  mc_login_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
+                     uint8_t dest_hash, const uint8_t sender_pub[32], uint32_t ts,
+                     bool room, uint32_t sync_since, const char *password);
+/* build a RESPONSE frame (FLOOD route, path_len 0) — used by tests/sim. Returns length or -1. */
+int  mc_response_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
+                        uint8_t dest_hash, uint8_t src_hash, uint32_t tag,
+                        const uint8_t *data, int data_len);
+/* decode a RESPONSE payload: MAC check, then decrypt. false if not a RESPONSE,
+ * ciphertext not a non-zero multiple of 16 or > 176 bytes, or MAC mismatch. */
+bool mc_response_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_response_t *out);
+/* data = response bytes AFTER the 4-byte tag. true if it is a login success;
+ * fills is_admin / perms when given (false / 0 if the reply is too short). */
+bool mc_login_reply_ok(const uint8_t *data, int len, bool *is_admin, uint8_t *perms);
+
 /* human label for a payload type (for diagnostics) */
 const char *mc_type_name(uint8_t payload_type);
 

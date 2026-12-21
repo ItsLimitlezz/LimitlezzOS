@@ -406,3 +406,108 @@ bool mc_path_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_path_msg_t
     }
     return true;
 }
+
+/* ANON_REQ login frame: [dest_hash:1][sender_pub:32][mac:2][ct] */
+int mc_login_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
+                    uint8_t dest_hash, const uint8_t sender_pub[32], uint32_t ts,
+                    bool room, uint32_t sync_since, const char *password)
+{
+    uint8_t pt[256]; int pl = 0;
+    memcpy(pt + pl, &ts, 4); pl += 4;
+    if(room) { memcpy(pt + pl, &sync_since, 4); pl += 4; }
+    if(password) {
+        int plen = (int)strlen(password);
+        if(plen > MC_MAX_PASSWORD) plen = MC_MAX_PASSWORD;
+        memcpy(pt + pl, password, plen); pl += plen;
+    }
+    int padded = (pl + 15) & ~15;
+    if(padded > (int)sizeof pt) return -1;
+    memset(pt + pl, 0, padded - pl);
+
+    uint8_t ct[256];
+    lz_aes128_ecb_encrypt(shared32, pt, ct, padded / 16);
+    uint8_t mac[32]; lz_hmac_sha256(shared32, 32, ct, padded, mac);
+
+    int need = 2 + 1 + 32 + 2 + padded;
+    if(need > cap) return -1;
+    int fl = 0;
+    frame[fl++] = (MC_PAYLOAD_ANON_REQ << MC_TYPE_SHIFT) | MC_ROUTE_FLOOD;
+    frame[fl++] = 0;
+    frame[fl++] = dest_hash;
+    memcpy(frame + fl, sender_pub, 32); fl += 32;
+    frame[fl++] = mac[0];
+    frame[fl++] = mac[1];
+    memcpy(frame + fl, ct, padded); fl += padded;
+    return fl;
+}
+
+/* RESPONSE frame: [dest_hash:1][src_hash:1][mac:2][ct] */
+int mc_response_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
+                       uint8_t dest_hash, uint8_t src_hash, uint32_t tag,
+                       const uint8_t *data, int data_len)
+{
+    if(data_len < 0 || 4 + data_len > 176) return -1;
+
+    uint8_t pt[176]; int pl = 0;
+    memcpy(pt + pl, &tag, 4); pl += 4;
+    memcpy(pt + pl, data, data_len); pl += data_len;
+    int padded = (pl + 15) & ~15;
+    memset(pt + pl, 0, padded - pl);
+
+    uint8_t ct[176];
+    lz_aes128_ecb_encrypt(shared32, pt, ct, padded / 16);
+    uint8_t mac[32]; lz_hmac_sha256(shared32, 32, ct, padded, mac);
+
+    int need = 2 + 1 + 1 + 2 + padded;
+    if(need > cap) return -1;
+    int fl = 0;
+    frame[fl++] = (MC_PAYLOAD_RESPONSE << MC_TYPE_SHIFT) | MC_ROUTE_FLOOD;
+    frame[fl++] = 0;
+    frame[fl++] = dest_hash;
+    frame[fl++] = src_hash;
+    frame[fl++] = mac[0];
+    frame[fl++] = mac[1];
+    memcpy(frame + fl, ct, padded); fl += padded;
+    return fl;
+}
+
+/* decode a RESPONSE payload: [dest_hash][src_hash][mac:2][ct...] */
+bool mc_response_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_response_t *out)
+{
+    if(p->payload_type != MC_PAYLOAD_RESPONSE) return false;
+    int ctlen = p->payload_len - 4;
+    if(ctlen <= 0 || ctlen % 16 != 0 || ctlen > 176) return false;
+
+    const uint8_t *payload = p->payload;
+    uint8_t dest_hash = payload[0];
+    uint8_t src_hash  = payload[1];
+    const uint8_t *mac = payload + 2;
+    const uint8_t *ct  = payload + 4;
+
+    uint8_t full[32];
+    lz_hmac_sha256(shared32, 32, ct, ctlen, full);
+    if(full[0] != mac[0] || full[1] != mac[1]) return false;
+
+    uint8_t pt[176];
+    lz_aes128_ecb_decrypt(shared32, ct, pt, ctlen / 16);
+
+    memset(out, 0, sizeof *out);
+    out->dest_hash = dest_hash;
+    out->src_hash  = src_hash;
+    memcpy(&out->tag, pt, 4);
+    out->data_len = ctlen - 4;
+    if(out->data_len > (int)sizeof out->data) out->data_len = sizeof out->data;
+    memcpy(out->data, pt + 4, out->data_len);
+    return true;
+}
+
+/* data = response bytes AFTER the 4-byte tag */
+bool mc_login_reply_ok(const uint8_t *data, int len, bool *is_admin, uint8_t *perms)
+{
+    if(is_admin) *is_admin = false;
+    if(perms) *perms = 0;
+    if(!data || len < 1 || data[0] != MC_RESP_SERVER_LOGIN_OK) return false;
+    if(len >= 3 && is_admin) *is_admin = (data[2] != 0);
+    if(len >= 4 && perms) *perms = data[3];
+    return true;
+}
