@@ -152,6 +152,14 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
   testing. **Wi-Fi and BLE are mutually exclusive** on this RAM-tight ESP32-S3 -
   enabling one frees the other.
 
+### 🔭 Later
+- **MeshCore companion bridge** — V0 USB foundation is in progress:
+  `companion mc ...` covers console smoke, and `companion mc usb on` enters
+  formal MC0 mode for identity/status/node/thread snapshots, send boundaries,
+  revision counters, and event controls. BLE transport remains planned, and it
+  is not official MeshCore app compatible unless the real MeshCore app protocol
+  is confirmed.
+- **Roll the iPhone look everywhere** — grouped cards / dividers across Messages, Nodes, Contacts.
 ### In progress
 
 - **0.45** — responsiveness pass in progress: conversation typing/backspace now
@@ -169,6 +177,14 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Local app platform** - scan local app manifests from `/sd/limitlezz/apps`,
   `/sd/apps`, `/appfs/apps`, and simulator data dirs, then show accepted apps
   across paged Home launcher screens and App Store detail shells. Home can open
+  accepted apps in a safe SDK 0.1 foreground shell with bounded actions,
+  permission-gated `{time}` / `{battery}` tokens, scoped storage, notification
+  effects, rejected-package diagnostics, and a 704-byte resident runtime budget.
+  The network catalog path now validates the documented `index.json` schema and
+  can refresh a bounded metadata cache with `app catalog fetch`; script
+  execution, richer API injection, package downloads, installs, and updates are
+  still TODO.
+- **App flash (`appfs`)** - T-Deck builds mount the FAT `appfs` partition at
   accepted apps in a safe SDK 0.1 foreground shell that reads bounded display
   metadata plus up to two bounded foreground actions from the entry file and
   terminates on exit. Storage-enabled actions can increment a safe counter in
@@ -211,7 +227,7 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - [`docs/tdeck-firmware-audit.md`](docs/tdeck-firmware-audit.md) - current firmware audit and risk list.
 - [`docs/tdeck-feature-inventory.md`](docs/tdeck-feature-inventory.md) - feature-by-feature implementation inventory.
 - [`docs/tdeck-firmware-roadmap.md`](docs/tdeck-firmware-roadmap.md) - roadmap to a complete T-Deck firmware.
-- [`docs/tdeck-meshcore-companion-protocol.md`](docs/tdeck-meshcore-companion-protocol.md) - draft Phase 5/V0.8 MeshCore companion line protocol.
+- [`docs/tdeck-meshcore-companion-protocol.md`](docs/tdeck-meshcore-companion-protocol.md) - Phase 5/V0.8 MeshCore companion V0 protocol.
 - [`docs/tdeck-hardware-dogfood-checklist.md`](docs/tdeck-hardware-dogfood-checklist.md) - stock-device hardware proof checklist.
 - [`docs/tdeck-release-checklist.md`](docs/tdeck-release-checklist.md) - slow-host Actions artifact and COM8 release evidence checklist.
 - [`docs/tdeck-troubleshooting.md`](docs/tdeck-troubleshooting.md) - build, flash, boot, radio, storage, Wi-Fi, and companion troubleshooting.
@@ -436,6 +452,11 @@ for local apps and read-only inspection when present.
   Signal Scope, LoRa Chess, and APRS Bridge; CI validates that each package
   stays inside the firmware's bounded manifest, permission, token, action, and
   scoped-storage rules.
+- **Network app catalog** - CI validates the documented HTTPS `index.json`
+  schema, and serial `app catalog fetch|status|clear|test` can refresh and
+  inspect a bounded metadata cache. Package download/install/update remains
+  future work, so the static catalog UI is still prototype-only.
+- **Contacts / detail** — unified directory with network dots; detail page
 - **Contacts / detail** - unified directory with network dots; detail page
   with Message (jumps into the bound conversation) and spec table.
 - **Settings** - airtime scheduler bar that rebalances live when the

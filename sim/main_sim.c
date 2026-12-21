@@ -1553,7 +1553,7 @@ static int codec_selftest(void)
     /* 10. app catalog fetch transport: native keeps this as a deterministic
      *     no-network stub; T-Deck provides the Wi-Fi HTTP implementation. */
     {
-        char body[96];
+        static char body[LZ_APP_CATALOG_FETCH_MAX + 1];
         char err[48];
         int body_len = 7;
         CHECK(!lz_app_catalog_fetch("ftp://example.invalid/index.json", body, sizeof body,
@@ -1570,6 +1570,10 @@ static int codec_selftest(void)
                                     &body_len, err, sizeof err) &&
                   body_len == 0 && strcmp(err, "fetch unavailable") == 0,
               "app catalog fetch native stub is explicit");
+        CHECK(lz_app_catalog_fetch("https://example.invalid/limitlezz/app-catalog-valid.json",
+                                   body, sizeof body, &body_len, err, sizeof err) &&
+                  body_len > 0 && strstr(body, "limitlezz.app.catalog.v1") != NULL,
+              "app catalog fetch native fixture returns bounded JSON");
     }
     /* 10. OTA boot policy: fail closed while a new image is pending verify. */
     {
@@ -1894,30 +1898,36 @@ static int codec_selftest(void)
      *     before fetch/download/install code trusts them. */
     {
         static const char valid_catalog[] =
-            "{\"schema\":\"limitlezz.app_catalog.v1\",\"updated\":\"2026-06-18T00:00:00Z\","
+            "{\"schema\":\"limitlezz.app.catalog.v1\",\"generated_at\":\"2026-06-18T00:00:00Z\","
             "\"apps\":["
             "{\"id\":\"weather.mesh\",\"name\":\"Weather Mesh\",\"version\":\"0.1.0\","
             "\"author\":\"Limitless\",\"description\":\"Local weather reports\","
             "\"icon\":\"weather\",\"hue\":48,\"api_version\":\"0.1\","
-            "\"compatibility\":\"tdeck\",\"permissions\":[\"display\",\"network_wifi\"],"
-            "\"download_url\":\"https://apps.example.invalid/weather.mesh.zip\","
-            "\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
-            "\"size\":32768,\"screenshots\":[\"https://apps.example.invalid/weather.bmp\"]},"
+            "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\",\"sim\"]},"
+            "\"permissions\":[\"display\",\"network_wifi\"],"
+            "\"package_url\":\"https://apps.example.invalid/weather.mesh.zip\","
+            "\"package_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
+            "\"package_bytes\":32768,"
+            "\"screenshots\":[{\"url\":\"https://apps.example.invalid/weather.bmp\","
+            "\"width\":320,\"height\":240,"
+            "\"sha256\":\"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\"}]},"
             "{\"id\":\"notes.local\",\"name\":\"Field Notes\",\"version\":\"0.1.0\","
             "\"author\":\"Limitless\",\"description\":\"Simple local notes\","
-            "\"icon\":\"notes\",\"api_version\":\"0.1\",\"compatibility\":\"tdeck\","
+            "\"icon\":\"notes\",\"api_version\":\"0.1\","
+            "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\"]},"
             "\"permissions\":[\"display\",\"input\",\"storage\"],"
-            "\"download_url\":\"https://apps.example.invalid/notes.local.zip\","
-            "\"sha256\":\"abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd\","
-            "\"size\":49152}]}";
+            "\"package_url\":\"https://apps.example.invalid/notes.local.zip\","
+            "\"package_sha256\":\"abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd\","
+            "\"package_bytes\":49152}]}";
         static const char bad_catalog[] =
-            "{\"schema\":\"limitlezz.app_catalog.v1\",\"apps\":["
+            "{\"schema\":\"limitlezz.app.catalog.v1\",\"apps\":["
             "{\"id\":\"weather.mesh\",\"name\":\"Weather Mesh\",\"version\":\"0.1.0\","
             "\"author\":\"Limitless\",\"description\":\"Bad catalog\",\"icon\":\"weather\","
-            "\"api_version\":\"0.1\",\"compatibility\":\"tdeck\","
+            "\"api_version\":\"0.1\","
+            "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\"]},"
             "\"permissions\":[\"display\",\"raw_radio\"],"
-            "\"download_url\":\"file:///sd/apps/weather.zip\","
-            "\"sha256\":\"bad\",\"size\":0}]}";
+            "\"package_url\":\"file:///sd/apps/weather.zip\","
+            "\"package_sha256\":\"bad\",\"package_bytes\":0}]}";
 
         lz_app_catalog_report_t report;
         CHECK(lz_svc_validate_app_catalog_json(valid_catalog, &report) &&
@@ -1942,6 +1952,17 @@ static int codec_selftest(void)
         lz_svc_app_catalog_diag(diag, sizeof diag);
         CHECK(strstr(diag, "ready apps=2") != NULL,
               "app catalog diagnostics report cached index");
+        lz_app_catalog_report_t fetched;
+        char fetch_err[64];
+        CHECK(lz_svc_fetch_app_catalog("https://example.invalid/limitlezz/app-catalog-valid.json",
+                                       &fetched, fetch_err, sizeof fetch_err) &&
+                  fetched.ok && fetched.app_count == 1,
+              "app catalog service fetch validates and caches index");
+        lz_svc_app_catalog_diag(diag, sizeof diag);
+        CHECK(strstr(diag, "app catalog cache: ready apps=1") != NULL,
+              "app catalog diagnostics prefer refreshed cache");
+        CHECK(lz_svc_clear_app_catalog_cache(fetch_err, sizeof fetch_err),
+              "app catalog service clears refreshed cache");
         lz_store_init(NULL);
         sim_reset_dir("lzdata_catalog");
     }
@@ -2132,29 +2153,54 @@ static int codec_selftest(void)
         char mc0[900], proto[120];
         bool mc0_exit = false;
         lz_svc_mc_companion_handle_line("MC0 1 HELLO proto=0 app=selftest", mc0, sizeof mc0, &mc0_exit);
-        CHECK(strstr(mc0, "MC0 1 OK proto=0") != NULL && strstr(mc0, "caps=") != NULL,
+        const char *nodes_rev_s = strstr(mc0, "nodes_rev=");
+        const char *messages_rev_s = strstr(mc0, "messages_rev=");
+        CHECK(strstr(mc0, "MC0 1 OK proto=0") != NULL && strstr(mc0, "caps=") != NULL &&
+              nodes_rev_s != NULL && messages_rev_s != NULL,
               "MeshCore MC0 HELLO reports protocol capabilities");
         lz_svc_mc_companion_handle_line("MC0 2 STATUS", mc0, sizeof mc0, &mc0_exit);
         CHECK(strstr(mc0, "MC0 2 OK") != NULL && strstr(mc0, "nodes=1") != NULL &&
-              strstr(mc0, "threads=2") != NULL,
-              "MeshCore MC0 STATUS counts snapshots");
+              strstr(mc0, "threads=2") != NULL && strstr(mc0, "events=off") != NULL,
+              "MeshCore MC0 STATUS counts snapshots and event state");
         lz_svc_mc_companion_handle_line("MC0 3 NODES since=0 limit=5", mc0, sizeof mc0, &mc0_exit);
         CHECK(strstr(mc0, "MC0 3 BEGIN type=nodes") != NULL &&
+              strstr(mc0, "rev=") != NULL &&
               strstr(mc0, "name=CompanionPeer") != NULL &&
               strstr(mc0, "MC0 3 END type=nodes") != NULL,
-              "MeshCore MC0 NODES snapshot lists peer");
-        lz_svc_mc_companion_handle_line("MC0 4 THREADS", mc0, sizeof mc0, &mc0_exit);
-        CHECK(strstr(mc0, "MC0 4 BEGIN type=threads") != NULL &&
+              "MeshCore MC0 NODES snapshot lists peer with revision");
+        lz_svc_mc_companion_handle_line("MC0 4 NODES since=999999 limit=5", mc0, sizeof mc0, &mc0_exit);
+        CHECK(strstr(mc0, "count=0") != NULL && strstr(mc0, "rev=") != NULL,
+              "MeshCore MC0 NODES since current revision returns empty snapshot");
+        lz_svc_mc_companion_handle_line("MC0 5 THREADS", mc0, sizeof mc0, &mc0_exit);
+        CHECK(strstr(mc0, "MC0 5 BEGIN type=threads") != NULL &&
               strstr(mc0, "text=CompanionPeer%3A%20public%20hello") != NULL &&
               strstr(mc0, "text=dm%20hello") != NULL,
               "MeshCore MC0 THREADS snapshot lists encoded thread text");
-        lz_svc_mc_companion_handle_line("MC0 5 SEND_PUBLIC text=mc0%20public", mc0, sizeof mc0, &mc0_exit);
-        CHECK(strstr(mc0, "MC0 5 OK accepted=1") != NULL,
+        lz_svc_mc_companion_handle_line("MC0 6 EVENTS mode=on types=nodes,messages,tx", mc0, sizeof mc0, &mc0_exit);
+        CHECK(strstr(mc0, "MC0 6 OK events=on") != NULL &&
+              strstr(mc0, "types=nodes,messages,tx") != NULL,
+              "MeshCore MC0 EVENTS enables typed streaming");
+        lz_core_on_mc_channel_text("CompanionPeer", "event hello", -7.5f);
+        char ev[360];
+        lz_svc_mc_companion_drain_events(ev, sizeof ev);
+        CHECK(strstr(ev, "MC0 EVT") != NULL && strstr(ev, "rx_public") != NULL &&
+              strstr(ev, "event%20hello") != NULL,
+              "MeshCore MC0 event drain emits enabled message events");
+        lz_svc_mc_companion_handle_line("MC0 7 SEND_PUBLIC text=mc0%20public client_mid=pc-1", mc0, sizeof mc0, &mc0_exit);
+        CHECK(strstr(mc0, "MC0 7 OK accepted=1") != NULL &&
+              strstr(mc0, "event_seq=") != NULL &&
+              strstr(mc0, "client_mid=pc-1") != NULL,
               "MeshCore MC0 SEND_PUBLIC uses service boundary");
-        lz_svc_mc_companion_handle_line("MC0 6 SEND_DM to_name=companionpeer text=mc0%20dm", mc0, sizeof mc0, &mc0_exit);
-        CHECK(strstr(mc0, "MC0 6 OK accepted=1") != NULL,
+        lz_svc_mc_companion_drain_events(ev, sizeof ev);
+        CHECK(strstr(ev, "tx_status") != NULL && strstr(ev, "client_mid=pc-1") != NULL,
+              "MeshCore MC0 SEND_PUBLIC emits queued tx_status event");
+        lz_svc_mc_companion_handle_line("MC0 8 SEND_DM to_name=companionpeer text=mc0%20dm", mc0, sizeof mc0, &mc0_exit);
+        CHECK(strstr(mc0, "MC0 8 OK accepted=1") != NULL,
               "MeshCore MC0 SEND_DM uses service boundary");
-        lz_svc_mc_companion_handle_line("MC0 7 EXIT", mc0, sizeof mc0, &mc0_exit);
+        lz_svc_mc_companion_handle_line("MC0 9 EVENTS mode=off", mc0, sizeof mc0, &mc0_exit);
+        CHECK(strstr(mc0, "MC0 9 OK events=off") != NULL,
+              "MeshCore MC0 EVENTS disables streaming");
+        lz_svc_mc_companion_handle_line("MC0 10 EXIT", mc0, sizeof mc0, &mc0_exit);
         CHECK(mc0_exit && strstr(mc0, "state=detached") != NULL,
               "MeshCore MC0 EXIT returns to console");
         lz_svc_mc_companion_selftest(proto, sizeof proto);

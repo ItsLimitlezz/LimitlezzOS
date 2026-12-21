@@ -310,6 +310,8 @@ bool lz_svc_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
 bool lz_svc_save_app_catalog_cache(const char *json, int len, char *err, int err_cap);
 bool lz_svc_load_app_catalog_cache(char *out, int cap, int *out_len, char *err, int err_cap);
 bool lz_svc_clear_app_catalog_cache(char *err, int err_cap);
+bool lz_svc_fetch_app_catalog(const char *url, lz_app_catalog_report_t *out,
+                              char *err, int err_cap);
 bool lz_svc_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out);
 bool lz_svc_local_app_action(lz_local_app_session_t *session, int idx);
 void lz_svc_stop_local_app(lz_local_app_session_t *session);
@@ -385,6 +387,7 @@ int  lz_svc_mc_companion_threads(char *buf, int n);
 bool lz_svc_mc_companion_send_public(const char *text);
 bool lz_svc_mc_companion_send_dm(const char *name, const char *text);
 int  lz_svc_mc_companion_handle_line(const char *line, char *buf, int n, bool *exit_mode);
+int  lz_svc_mc_companion_drain_events(char *buf, int n);
 int  lz_svc_mc_companion_selftest(char *buf, int n);
 
 /* ---- radio stats (airtime accounting) ---- */

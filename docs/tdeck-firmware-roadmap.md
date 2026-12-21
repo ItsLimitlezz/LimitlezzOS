@@ -50,7 +50,7 @@ These maintainer-provided beta labels are the canonical near-term sequence. The 
 | V0.6 | MeshCore public chat and split airtime config | 🚧 Public chat send/receive hardware-verified; **split airtime may not be working — needs re-verification**; config UI still TODO |
 | V0.6 | MeshCore public chat and split airtime config | In progress - public chat send/receive hardware-verified; split-airtime serial dwell/switch smoke passed on COM8; packet-loss, latency, and real dual-network traffic soak still open |
 | V0.7 | MeshCore DMs and private chats | ✅ Encrypted DMs (X25519 ECDH + AES) send/receive hardware-verified against a real MeshCore peer |
-| V0.8 | MeshCore USB companion and MeshCore BLE companion | 🚧 Protocol foundation drafted; USB/BLE implementation still planned and not external-app compatible yet |
+| V0.8 | MeshCore USB companion and MeshCore BLE companion | In progress - USB MC0 mode now covers identity/status/node/thread snapshots, send boundaries, revision counters, event controls, and COM8 smoke hooks; BLE and external-app compatibility are still planned |
 | V0.9 | Code review, optimization, and emoji polish | ⬜ Not started |
 | V0.95 | Basic app SDK and infrastructure; Home UI supports adding apps and multiple home screens | 🚧 Local manifest scanner, Home paging, and detail shell started; runtime/catalog still TODO |
 | V0.96 | Upgraded Wi-Fi password storage | ✅ Implemented on T-Deck hardware: credentials use ESP32 NVS, legacy `wifi.cfg` migrates/removes, and diagnostics do not print passwords |
@@ -192,17 +192,22 @@ Exit criteria:
 
 Goal: expose MeshCore companion functionality only after native MeshCore messaging is stable.
 
-**Status:** protocol foundation in progress with an initial USB serial-console
-smoke surface. `companion mc hello|status|nodes|threads|send|dm|test` now
-exercises the firmware-owned MeshCore snapshots and send boundaries for COM8
-validation, while the formal `MC0` bridge, BLE transport, events, and real
-external MeshCore app compatibility are still planned work.
+**Status:** USB-first protocol foundation in progress. `companion mc
+hello|status|nodes|threads|send|dm|test` still exercises the firmware-owned
+MeshCore snapshots and send boundaries for COM8 validation, and formal
+`companion mc usb on` MC0 mode now handles `HELLO`, `IDENTITY`, `STATUS`,
+`NODES`, `THREADS`, `SEND_PUBLIC`, `SEND_DM`, `EVENTS`, and `EXIT` with
+snapshot revisions plus a bounded event drain. BLE transport and real external
+MeshCore app compatibility are still planned work.
 
 Deliverables:
 
 - Define the MeshCore companion protocol surface for node DB, public chat, private chats, and send/receive forwarding. Drafted as `docs/tdeck-meshcore-companion-protocol.md`.
 - Add a USB serial-console smoke surface that reports MeshCore companion status, nodes, threads, Public send, DM send, and self-test.
-- Implement MeshCore USB companion mode.
+- Implement MeshCore USB companion mode. In progress: MC0 USB request/response
+  mode is implemented for identity, status, node/thread snapshots, send
+  boundaries, event controls, and reconnect/resync counters; deeper event
+  coverage and external protocol mapping remain.
 - Implement MeshCore BLE companion mode.
 - Add UI and serial commands that distinguish Meshtastic companion from MeshCore companion.
 - Decide whether one companion session or one network can own the external-app bridge at a time.
@@ -367,16 +372,18 @@ Goal: let users install and update apps from a repository.
 
 Deliverables:
 
-- Define catalog `index.json` schema: app id, name, version, author, description, icon id/color, permissions, download URL, SHA256, size, compatibility, screenshots if desired. Implemented: a bounded `limitlezz.app_catalog.v1` validator rejects unsafe IDs, unsupported permissions/SDK versions, non-HTTP package URLs, bad SHA256 values, oversize packages, and malformed optional screenshots; serial `app catalog status|test` exposes the result without requiring Wi-Fi.
-- Define catalog `index.json` schema: app id, name, version, author, description, icon id/color, permissions, download URL, SHA256, size, compatibility, screenshots if desired. Implemented in `docs/tdeck-network-app-catalog.md` with `docs/examples/app-catalog-index.json`, `scripts/validate_app_catalog.py`, and a Firmware CI validation step.
-- Fetch catalog over Wi-Fi.
-- Cache catalog for offline browsing. Initial implementation: bounded atomic
-  catalog JSON cache save/load/clear service APIs with native simulator coverage.
-- Define catalog `index.json` schema: app id, name, version, author, description, icon id/color, permissions, download URL, SHA256, size, compatibility, screenshots if desired.
+- Define catalog `index.json` schema: app id, name, version, author,
+  description, icon id/color, permissions, package URL, SHA256, size,
+  compatibility, screenshots if desired. Implemented in
+  `docs/tdeck-network-app-catalog.md` with `docs/examples/app-catalog-index.json`,
+  `scripts/validate_app_catalog.py`, Firmware CI validation, and matching
+  firmware validation for `limitlezz.app.catalog.v1`.
 - Fetch catalog over Wi-Fi. Initial implementation: bounded T-Deck HTTP/HTTPS
-  catalog fetch transport gated on connected Wi-Fi, with native simulator stub
-  coverage for URL/buffer errors.
-- Cache catalog for offline browsing.
+  catalog fetch transport gated on connected Wi-Fi, plus serial
+  `app catalog fetch <url>` / `refresh <url>`.
+- Cache catalog for offline browsing. Implemented: validated refresh writes a
+  bounded atomic metadata cache, `app catalog status` validates that refreshed
+  cache first, and `app catalog clear` removes it.
 - Download app zip/package.
 - Verify SHA256 before install. Initial foundation: reusable package-file SHA256
   hashing and expected-hash verification helpers with native simulator coverage.
