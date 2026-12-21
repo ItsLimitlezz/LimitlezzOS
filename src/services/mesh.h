@@ -369,6 +369,8 @@ lz_thread_rt *lz_svc_thread_for_node(lz_node_rt *n);    /* find or create */
 lz_thread_rt *lz_svc_channel_thread(void);              /* LongFast broadcast channel */
 void lz_svc_open_thread(lz_thread_rt *t);               /* load tail, clear unread */
 int  lz_svc_tail(const lz_msg_rt **out);                /* tail of the open thread */
+int  lz_svc_heard_count(const lz_thread_rt *t);   /* relays heard for our last MT send in t; -1 = none tracked */
+int  lz_svc_heard_selftest(char *buf, int n);     /* 0 = ok */
 bool lz_svc_send_text(lz_thread_rt *t, const char *text);
 bool lz_svc_resend(int tail_idx);     /* retry a failed sent DM (long-press) */
 const char *lz_svc_delivery_fail_label(uint8_t reason);
@@ -516,6 +518,7 @@ void lz_core_on_position(uint32_t from, int32_t lat_i, int32_t lon_i,
                          uint8_t precision_bits, float snr);
 void lz_core_on_telemetry(uint32_t from, const lz_node_telemetry_t *telem, float snr);
 void lz_core_on_ack(uint32_t request_id);
+void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node);   /* a neighbour rebroadcast our packet */
 /* MeshCore: learn a node from a (signed, unencrypted) ADVERT.
  * adv_type: 1=Chat 2=Repeater 3=Room 4=Sensor */
 void lz_core_on_mc_node(const uint8_t *pubkey, const char *name, int adv_type, float snr);

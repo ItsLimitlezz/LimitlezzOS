@@ -197,8 +197,8 @@ static void mt_rx_frame(const uint8_t *buf, int len, float snr)
 {
     mt_frame_t f;
     if(!mt_header_read(buf, len, &f)) return;
+    if(f.from == SIM_SELF_NUM) { lz_core_on_echo(f.id, f.relay_node); return; }   /* our own echo */
     if(seen_before(f.from, f.id)) return;          /* dup: drop (as on hardware) */
-    if(f.from == SIM_SELF_NUM) return;             /* our own echo: drop */
 
     lz_core_on_heard(f.from, snr);
     g_stats.rx_count++;
