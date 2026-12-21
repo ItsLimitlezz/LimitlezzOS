@@ -976,8 +976,10 @@ extern "C" bool lz_backend_mc_login(const char *name, const char *password)
     uint8_t shared[32];
     mc_ed25519_dh(shared, ppub, g_mc_prv);
     uint8_t frame[200];
+    uint32_t now_s = lz_svc_epoch();
+    uint32_t sync_since = room ? (now_s ? now_s : 0xFFFFFFFFu) : 0;   /* admin session: no backlog replay */
     int n = mc_login_encode(frame, sizeof frame, shared, ppub[0], g_mc_pub,
-                            lz_svc_epoch(), room, 0, password);
+                            now_s, room, sync_since, password);
     if(n <= 0) return false;
     bool sent = tx_frame(frame, n);
     if(sent) {
@@ -1019,15 +1021,20 @@ extern "C" bool lz_backend_mc_cli(const char *name, const char *command)
     return sent;
 }
 
-extern "C" int lz_backend_mc_cli_pop(char *buf, int n)
+static void mc_admin_expire(uint32_t now)
 {
-    if(!buf || n <= 0) return 0;
-    uint32_t now = millis();
     for(int i = 0; i < MC_ADMIN_N; i++)
         if(g_mc_admin[i].used && g_mc_admin[i].pending && now - g_mc_admin[i].t_ms > MC_LOGIN_TIMEOUT_MS) {
             g_mc_admin[i].pending = false;
+            Serial.printf("[mc] login to %s: no reply\n", g_mc_admin[i].name);
             mc_cli_output(g_mc_admin[i].name, "login: no reply (wrong password or out of range)");
         }
+}
+
+extern "C" int lz_backend_mc_cli_pop(char *buf, int n)
+{
+    if(!buf || n <= 0) return 0;
+    mc_admin_expire(millis());
     if(g_mc_cliq_count == 0) { buf[0] = 0; return 0; }
     snprintf(buf, n, "%s", g_mc_cliq[g_mc_cliq_head]);
     g_mc_cliq_head = (g_mc_cliq_head + 1) % MC_CLIQ_N;
@@ -1141,6 +1148,8 @@ void lz_backend_set_tx_power(int dbm)
 void lz_backend_loop(void)
 {
     if(!g_ok) return;
+
+    mc_admin_expire(millis());
 
     uint32_t now = millis();
 

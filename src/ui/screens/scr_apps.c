@@ -1130,9 +1130,28 @@ static void term_mc(const char *args)
 }
 #endif
 
+/* "mc login <peer> <password>": copy in -> out with every password character as '*' */
+void lz_term_mask_login(const char *in, char *out, size_t cap)
+{
+    size_t n = strlen(in);
+    if(n >= cap) n = cap - 1;
+    memcpy(out, in, n);
+    out[n] = '\0';
+
+    size_t lead = strspn(in, " ");                     /* term_run trims these too */
+    if(n > lead + 9 && strncmp(in + lead, "mc login ", 9) == 0) {
+        const char *sp = memchr(in + lead + 9, ' ', n - lead - 9);   /* space after the peer name */
+        if(sp) {
+            size_t start = (size_t)(sp - in) + 1;
+            for(size_t i = start; i < n; i++) out[i] = '*';
+        }
+    }
+}
+
 static void term_run(const char *cmd)
 {
     char echo[64];
+    while(*cmd == ' ') cmd++;   /* trim leading spaces first, so the login mask below always applies */
     if(strncmp(cmd, "mc login ", 9) == 0) {
         char *sp = strchr(cmd + 9, ' ');
         if(sp) {
@@ -1146,9 +1165,6 @@ static void term_run(const char *cmd)
         snprintf(echo, sizeof echo, "limitlezz:~$ %s", cmd);
     }
     term_put(1, echo);
-
-    /* trim leading spaces */
-    while(*cmd == ' ') cmd++;
 
     if(cmd[0] == 0) {
         /* blank line */
@@ -1276,7 +1292,7 @@ void lz_scr_terminal(lv_obj_t *root)
     lv_obj_set_flex_align(prompt, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(prompt, 1, 0);
     lq_label(prompt, "limitlezz:~$", LZ_F_MONO, LQ_INK_MESH);
-    if(g_term_in[0]) lq_label(prompt, g_term_in, LZ_F_MONO, LQ_INK_PRIMARY);
+    if(g_term_in[0]) { char shown[TERM_COLS]; lz_term_mask_login(g_term_in, shown, sizeof shown); lq_label(prompt, shown, LZ_F_MONO, LQ_INK_PRIMARY); }
     lv_obj_t *cur = lv_obj_create(prompt);
     lv_obj_remove_style_all(cur);
     lv_obj_set_size(cur, 6, 12);

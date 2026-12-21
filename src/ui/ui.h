@@ -175,6 +175,9 @@ void lz_lock(void);
 /* interactive serial console (Terminal app) keyboard handling */
 void lz_term_key(lz_key_t k, char c);
 
+/* "mc login <peer> <password>": copy in -> out with every password character as '*' */
+void lz_term_mask_login(const char *in, char *out, size_t cap);
+
 /* screen-timeout ("Sleep after"): the platform loop calls lz_idle_tick()
  * each frame; any input calls lz_note_activity(). On timeout the screen
  * dims (via the backlight cb) and the OS returns to the lock screen. */
