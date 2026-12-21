@@ -346,6 +346,7 @@ void lz_rebuild(void)
 void lz_go(lz_view_t v)
 {
     lz_settings_flush();
+    S.hints = false;
     if(S.nav_depth < (int)(sizeof(S.nav_stack)/sizeof(S.nav_stack[0])))
         S.nav_stack[S.nav_depth++] = S.view;
     if(v == LZ_V_CONVO) convo_scroll_reset();
@@ -358,6 +359,7 @@ void lz_go(lz_view_t v)
 void lz_back(void)
 {
     lz_settings_flush();
+    S.hints = false;
     if(S.view == LZ_V_LOCALAPP_RUN) lz_stop_local_app();
     lz_view_t v = LZ_V_HOME;
     if(S.nav_depth > 0) v = S.nav_stack[--S.nav_depth];
@@ -562,6 +564,11 @@ void lz_ui_key(lz_key_t k, char c)
         lz_lock();
         return;
     }
+    /* '?' toggles keyboard shortcut hint badges (except where it's typed) */
+    if(k == LZ_K_CHAR && c == '?' && S.view != LZ_V_CONVO && S.view != LZ_V_ONBOARD &&
+       S.view != LZ_V_TERMINAL && S.view != LZ_V_SEARCH && S.view != LZ_V_SETTIME &&
+       !(S.view == LZ_V_WIFI && S.wifi_pw_mode)) { S.hints = !S.hints; lz_rebuild(); return; }
+    if(k == LZ_K_BACK && S.hints) { S.hints = false; lz_rebuild(); return; }
     if(S.view == LZ_V_ONBOARD) { onboard_key(k, c); return; }
     if(S.view == LZ_V_WIFI && S.wifi_pw_mode) { wifi_pw_key(k, c); return; }
     if(S.view == LZ_V_SETTIME) { lz_settime_key(k, c); return; }
@@ -602,14 +609,7 @@ void lz_ui_key(lz_key_t k, char c)
             }
             if(c == ' ' && S.view == LZ_V_HOME) { lz_go(LZ_V_CONTROL); return; }
             if(c == ' ' && S.view == LZ_V_CONTROL) { activate(); return; }
-            if(S.view == LZ_V_MESSAGES) {                  /* 1/2/3 network filter */
-                lz_filter_t f = S.msg_filter;
-                if(c == '1') f = LZ_FILT_ALL;
-                else if(c == '2') f = LZ_FILT_MT;
-                else if(c == '3' && LZ_MESHCORE_ENABLED) f = LZ_FILT_MC;
-                if(f != S.msg_filter) { S.msg_filter = f; S.focus = 0; lz_rebuild(); }
-                return;
-            }
+            if(S.view == LZ_V_MESSAGES) { lz_messages_key(c); return; }
             if(S.view == LZ_V_CONVO && c >= 32 && c < 127) {
                 if(!S.draft[0] && c >= '1' && c <= '3') { lz_quick_fill(c - '1'); return; }
                 size_t len = strlen(S.draft);

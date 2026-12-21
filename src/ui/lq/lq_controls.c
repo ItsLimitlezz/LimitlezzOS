@@ -544,6 +544,27 @@ lv_obj_t *lq_keycap(lv_obj_t *parent, const char *key)
 }
 
 /* ================================================================
+ * lq_hint_badge
+ * ================================================================ */
+lv_obj_t *lq_hint_badge(lv_obj_t *target, const char *key, lv_align_t align)
+{
+    lv_obj_t *k = lq_keycap(target, key);
+    lv_obj_add_flag(k, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
+    lv_obj_clear_flag(k, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(k, lv_color_hex(0x3FE6C8), 0);
+    lv_obj_set_style_bg_opa(k, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_opa(k, 0, 0);
+    /* dark ink on teal: recolor the keycap's label */
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(k); i++) {
+        lv_obj_t *ch = lv_obj_get_child(k, i);
+        if(lv_obj_check_type(ch, &lv_label_class))
+            lv_obj_set_style_text_color(ch, lv_color_hex(0x06201C), 0);
+    }
+    lv_obj_align(k, align, align == LV_ALIGN_LEFT_MID ? 3 : 0, 0);
+    return k;
+}
+
+/* ================================================================
  * lq_button
  * ================================================================ */
 lv_obj_t *lq_button(lv_obj_t *parent, const char *label, bool primary,

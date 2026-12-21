@@ -89,6 +89,33 @@ static void tap_filter_mc(void)    { S.msg_filter = LZ_FILT_MC;  S.focus = 0; lz
 static void tap_compose(void)      { lz_go(LZ_V_CONTACTS); }
 static void tap_send(void)         { lz_ui_key(LZ_K_ENTER, 0); }
 
+/* single-key shortcuts on Messages (shown as badges in '?' hint mode).
+ * Returns true if the key was handled. */
+bool lz_messages_key(char c)
+{
+    switch(c) {
+        case 'd': tap_tab_dms();      return true;
+        case 'c': tap_tab_channels(); return true;
+        case 'a': tap_filter_all();   return true;
+        case 't': tap_filter_mt();    return true;
+        case 'k': if(LZ_MESHCORE_ENABLED) tap_filter_mc(); return true;
+        case 'n': tap_compose();      return true;
+        case 'r': messages_activate(S.focus); return true;
+        case 'm':
+            if(S.focus >= 0 && S.focus < vis_thread_count) {
+                lz_svc_toggle_mute(vis_threads[S.focus]); lz_rebuild();
+            }
+            return true;
+        default: break;
+    }
+    if(c >= '1' && c <= '9') {
+        int i = c - '1';
+        if(i < vis_thread_count) messages_activate(i);
+        return true;
+    }
+    return false;
+}
+
 /* open a node's profile (contact detail) — from there you can Message or
  * Add to contacts. Deferred so we don't navigate inside an LVGL event. */
 static void open_profile_async(void *p)
@@ -187,8 +214,10 @@ void lz_scr_messages(lv_obj_t *root)
     lv_obj_t *gap = lz_box(strip);
     lv_obj_set_size(gap, 1, 1);
     lv_obj_set_flex_grow(gap, 1);
-    lz_on_click(lq_chip(strip, "All", S.msg_filter == LZ_FILT_ALL, LQ_NET_NONE, NULL), tap_filter_all);
-    lz_on_click(lq_chip(strip, "Meshtastic", S.msg_filter == LZ_FILT_MT, LQ_NET_MT, NULL), tap_filter_mt);
+    lv_obj_t *all_chip = lq_chip(strip, "All", S.msg_filter == LZ_FILT_ALL, LQ_NET_NONE, NULL);
+    lz_on_click(all_chip, tap_filter_all);
+    lv_obj_t *mt_chip = lq_chip(strip, "Meshtastic", S.msg_filter == LZ_FILT_MT, LQ_NET_MT, NULL);
+    lz_on_click(mt_chip, tap_filter_mt);
     lv_obj_t *mc_chip = lq_chip(strip, "MeshCore", S.msg_filter == LZ_FILT_MC, LQ_NET_MC, NULL);
     if(LZ_MESHCORE_ENABLED) lz_on_click(mc_chip, tap_filter_mc);
     else lv_obj_set_style_opa(mc_chip, LV_OPA_70, 0);   /* locked, but still legible */
@@ -203,6 +232,7 @@ void lz_scr_messages(lv_obj_t *root)
     }
 
     lv_obj_t *grp = vis_thread_count > 0 ? lq_group(body) : NULL;
+    lv_obj_t *rows[LZ_MAX_THREADS] = { NULL };
     for(int i = 0; i < vis_thread_count; i++) {
         lz_thread_rt *t = vis_threads[i];
         char ago[8]; lz_fmt_ago(t->last_ts, ago, sizeof ago);
@@ -220,6 +250,7 @@ void lz_scr_messages(lv_obj_t *root)
         lq_row_time_badge(row, t->last_ts ? ago : "", t->muted ? 0 : t->unread);
         lv_obj_add_event_cb(row, mute_longpress_cb, LV_EVENT_LONG_PRESSED, t); /* hold = silence */
         lz_nav_track(row, i);
+        rows[i] = row;
     }
     if(dms) net_note(body);
     lz_nav_set(1, vis_thread_count, messages_activate);
@@ -228,7 +259,24 @@ void lz_scr_messages(lv_obj_t *root)
     lv_obj_t *hdr = lq_header(root, "Messages", NULL, true);
     lv_obj_t *hr = lq_header_right(hdr);
     lq_circle_btn(hr, LQ_G_SEARCH, false);
-    lz_on_click(lq_circle_btn(hr, LZ_I_EDIT, true), tap_compose);
+    lv_obj_t *compose_btn = lq_circle_btn(hr, LZ_I_EDIT, true);
+    lz_on_click(compose_btn, tap_compose);
+
+    /* hint mode ('?'): keycap badges on every shortcut target + hint bar */
+    if(S.hints) {
+        lq_hint_badge(lv_obj_get_child(seg, 0), "D", LV_ALIGN_CENTER);
+        lq_hint_badge(lv_obj_get_child(seg, 1), "C", LV_ALIGN_CENTER);
+        lq_hint_badge(all_chip, "A", LV_ALIGN_CENTER);
+        lq_hint_badge(mt_chip, "T", LV_ALIGN_CENTER);
+        if(LZ_MESHCORE_ENABLED) lq_hint_badge(mc_chip, "K", LV_ALIGN_CENTER);
+        lq_hint_badge(compose_btn, "N", LV_ALIGN_CENTER);
+        for(int i = 0; i < vis_thread_count && i < 9; i++) {
+            char key[2] = { (char)('1' + i), 0 };
+            lq_hint_badge(rows[i], key, LV_ALIGN_LEFT_MID);
+        }
+        static const lq_hint_t H[3] = { {"R","Reply"}, {"M","Mute"}, {"?","Hide"} };
+        lq_hintbar(root, H, 3);
+    }
 }
 
 /* ===== Conversation ===== */

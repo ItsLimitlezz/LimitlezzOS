@@ -52,6 +52,7 @@ typedef struct {
 
     lz_msg_tab_t msg_tab;
     lz_filter_t  msg_filter;
+    bool hints;                           /* '?' shows shortcut badges */
 
     lz_thread_rt *convo;                      /* open conversation (service-owned) */
     char draft[LZ_DRAFT_MAX];
@@ -128,6 +129,7 @@ void lz_scr_lock(lv_obj_t *root);
 void lz_scr_home(lv_obj_t *root);
 bool lz_home_page_key(lz_key_t dir);
 void lz_scr_messages(lv_obj_t *root);
+bool lz_messages_key(char c);             /* single-key shortcuts on Messages */
 void lz_scr_convo(lv_obj_t *root);
 bool lz_convo_draft_refresh(void);       /* update compose text without a full rebuild */
 void lz_quick_fill(int i);
