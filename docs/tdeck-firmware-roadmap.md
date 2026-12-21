@@ -228,7 +228,7 @@ Deliverables:
 - Full code review of the hardware, radio, service, storage, and UI boundaries.
 - Optimize slow screens, keyboard input latency, radio loop timing, and memory hot spots.
 - Add size and memory budgets to CI/release notes. Implemented: Firmware CI now
-  checks `firmware.bin` against a 2,200,000-byte budget and static RAM against a
+  checks `firmware.bin` against a 2,600,000-byte budget (raised from 2,200,000 for the Liquid UI) and static RAM against a
   307,200-byte budget, records the result in the artifact manifest, and uploads
   the detailed budget report with the flash bundle.
 - Add screenshot and deterministic scenario coverage to CI. Implemented:
