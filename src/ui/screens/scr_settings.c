@@ -133,6 +133,22 @@ static void settings_activate(int f)
     lz_rebuild();
 }
 
+/* letter shortcuts (hint mode): focus index of each shortcut target */
+static const struct { char key; int f; } SKEYS[] = { {'w',4},{'b',7},{'l',8},{'k',9},{'z',11},{'t',12},{'p',14},{'s',15} };
+
+bool lz_settings_key(char c)
+{
+    for(size_t i = 0; i < sizeof SKEYS / sizeof SKEYS[0]; i++) {
+        if(SKEYS[i].key != c) continue;
+        if(settings_disabled(SKEYS[i].f)) return true;
+        S.focus = SKEYS[i].f;
+        settings_activate(SKEYS[i].f);   /* jump there and act (cycle value / toggle / open) */
+        if(S.view == LZ_V_SETTINGS) lz_rebuild();
+        return true;
+    }
+    return false;
+}
+
 /* tile color for each focus index (2..17); index = focus index f */
 static const lq_tile_color_t SROW_TILE[18] = {
     LQ_TILE_TEAL, LQ_TILE_AMBER,                 /* 0,1 networks (unused here) */
@@ -259,6 +275,8 @@ void lz_scr_settings(lv_obj_t *root)
             const srow_t *r = &SROWS[f - 2];
             lv_obj_t *row = lq_row(card, r->label, NULL, S.focus == f, false);
             lq_row_lead_tile(row, r->icon, SROW_TILE[f]);
+            if(S.hints) for(size_t q = 0; q < sizeof SKEYS / sizeof SKEYS[0]; q++)
+                if(SKEYS[q].f == f) { char key[2] = { (char)(SKEYS[q].key - 32), 0 }; lq_hint_badge(row, key, LV_ALIGN_LEFT_MID); }
             switch(f) {
                 case 2:
                     snprintf(bval, sizeof bval, "%s %d/%d",
