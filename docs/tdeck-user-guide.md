@@ -27,6 +27,11 @@ roadmap are the authority for current release status.
 - Enter: send or confirm when the composer/action expects it.
 - Backspace or Escape in the simulator: go back.
 - `sym + L`: lock the device from most screens.
+- Space on Home: open Control Center. You can also tap the status pill at the
+  top right.
+- Type any letter on Home: start a search.
+- `?`: show or hide shortcut badges on the current screen, not while typing.
+  Esc also hides them.
 
 The interface is designed so every common workflow can be completed with the
 trackball and keyboard.
@@ -55,6 +60,28 @@ message notifications.
 Home uses a paged launcher grid. Built-in apps and accepted local apps appear as
 tiles. Terminal is hidden until Developer Mode is enabled.
 
+## Control Center
+
+Control Center has six tiles: Meshtastic, MeshCore, Wi-Fi, GPS, Key light, and
+Power save. While MeshCore is locked, its tile shows "Coming soon".
+
+Move with the trackball. Space or Enter toggles the focused tile. Esc closes it.
+
+The right column shows live values:
+
+- airtime: the RX and TX share of the radio's airtime
+- Brightness: Enter steps 25, 50, 75, 100 percent
+- Look: Enter cycles Glass, Solid, Outdoor
+
+## Search
+
+Type on Home to search people (nodes), chats, apps, and settings at once. The
+best match is shown as TOP HIT, the rest under MORE, with the matching letters
+highlighted.
+
+Move with the trackball. Enter opens a result. Backspace edits the query; on an
+empty query it closes search. Esc goes back.
+
 ## Messages
 
 Messages is the main inbox.
@@ -69,6 +96,21 @@ Messages is the main inbox.
 Muted conversations keep history but do not contribute to the lock-screen or
 Home unread badges.
 
+Keyboard shortcuts:
+
+- `d`: Direct tab
+- `c`: Channels tab
+- `a`: All
+- `t`: Meshtastic
+- `k`: MeshCore (when available)
+- `n`: new message
+- `r`: open the selected chat
+- `m`: mute or unmute the selected chat
+- `1`-`9`: open the chat in that position
+
+Press `?` to see them as badges on the screen. The old 1/2/3 network filter
+keys are replaced by `a`, `t`, and `k`.
+
 ## Sending A Channel Message
 
 1. Open Messages.
@@ -78,6 +120,11 @@ Home unread badges.
 
 If sending fails, the message state and diagnostics should make the failure
 visible instead of silently losing the message.
+
+Under your last sent message you see "sent", and once nearby nodes rebroadcast
+it, "heard by N nodes". The count is the number of different nodes that
+relayed it. The count is kept until the device restarts. This is Meshtastic
+only.
 
 ## Sending A Direct Message
 
@@ -97,6 +144,10 @@ Contacts are people you deliberately add, not every node ever heard.
 
 Use Contacts when you want a stable person-centric list. Use Meshtastic Nodes
 when you are inspecting live mesh presence and diagnostics.
+
+On Contacts, 1-9 open the contact in that position. On the Meshtastic screen,
+`n` shows Nodes and `c` shows Channels. On MeshCore, `c` shows Contacts and
+`r` shows Rooms.
 
 ## Wi-Fi
 
@@ -126,6 +177,16 @@ Settings includes common device preferences:
 
 Sleep is two-step: the first input wakes the screen while staying locked, and a
 second input unlocks. This helps prevent accidental pocket interaction.
+
+Look: Glass is the default and is translucent. Solid has no transparency, is
+easier to read, and is lighter on the processor. Outdoor uses white with black
+text and high contrast for sunlight. Change it in Settings > Display > Look or
+from Control Center.
+
+Settings shortcuts: in Settings, `w` is Wi-Fi, `b` Brightness, `l` Look, `k`
+Keyboard light, `z` Time zone, `t` Set time, `p` Power saving, and `s` System
+& battery. Each jumps to that row and acts on it: cycles the value, toggles it,
+or opens it.
 
 ## Files And Storage
 
