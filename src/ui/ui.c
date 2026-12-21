@@ -611,6 +611,8 @@ void lz_ui_key(lz_key_t k, char c)
             if(c == ' ' && S.view == LZ_V_CONTROL) { activate(); return; }
             if(S.view == LZ_V_MESSAGES) { lz_messages_key(c); return; }
             if(S.view == LZ_V_SETTINGS && lz_settings_key(c)) return;
+            if((S.view == LZ_V_MESHTASTIC || S.view == LZ_V_MESHCORE) && lz_networks_key(c)) return;
+            if(S.view == LZ_V_CONTACTS && lz_contacts_key(c)) return;
             if(S.view == LZ_V_CONVO && c >= 32 && c < 127) {
                 if(!S.draft[0] && c >= '1' && c <= '3') { lz_quick_fill(c - '1'); return; }
                 size_t len = strlen(S.draft);

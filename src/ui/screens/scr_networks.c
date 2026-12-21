@@ -58,6 +58,18 @@ static void tap_mt_channels(void) { if(S.mt_tab != 1) { S.mt_tab = 1; S.focus = 
 static void tap_mc_contacts(void) { if(S.mc_tab != 0) { S.mc_tab = 0; S.focus = 0; lz_rebuild(); } }
 static void tap_mc_rooms(void)    { if(S.mc_tab != 1) { S.mc_tab = 1; S.focus = 0; lz_rebuild(); } }
 
+bool lz_networks_key(char c)
+{
+    if(S.view == LZ_V_MESHTASTIC) {
+        if(c == 'n') { tap_mt_nodes(); return true; }
+        if(c == 'c') { tap_mt_channels(); return true; }
+    } else if(S.view == LZ_V_MESHCORE) {
+        if(c == 'c') { tap_mc_contacts(); return true; }
+        if(c == 'r') { tap_mc_rooms(); return true; }
+    }
+    return false;
+}
+
 /* one virtualized node row (built on demand by lz_vlist as it scrolls) */
 static lv_obj_t *mt_node_row_cb(lv_obj_t *content, int index, int y, bool focused, void *ctx)
 {
@@ -211,6 +223,8 @@ void lz_scr_meshtastic(lv_obj_t *root)
     lv_obj_t *seg = lq_segmented(hr, tabs, 2, S.mt_tab, NULL);
     lz_on_click(lv_obj_get_child(seg, 0), tap_mt_nodes);   /* segments are seg's children */
     lz_on_click(lv_obj_get_child(seg, 1), tap_mt_channels);
+
+    if(S.hints) { lq_hint_badge(lv_obj_get_child(seg, 0), "N", LV_ALIGN_CENTER); lq_hint_badge(lv_obj_get_child(seg, 1), "C", LV_ALIGN_CENTER); }
 }
 
 /* ===== MeshCore ===== */
@@ -338,6 +352,8 @@ void lz_scr_meshcore(lv_obj_t *root)
     lv_obj_t *seg = lq_segmented(hr, tabs, 2, S.mc_tab, NULL);
     lz_on_click(lv_obj_get_child(seg, 0), tap_mc_contacts);   /* segments are seg's children */
     lz_on_click(lv_obj_get_child(seg, 1), tap_mc_rooms);
+
+    if(S.hints) { lq_hint_badge(lv_obj_get_child(seg, 0), "C", LV_ALIGN_CENTER); lq_hint_badge(lv_obj_get_child(seg, 1), "R", LV_ALIGN_CENTER); }
 
     lz_nav_set(1, vis_count + adv, mc_activate);
 }

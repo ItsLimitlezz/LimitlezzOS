@@ -792,6 +792,12 @@ static void contacts_activate(int idx)
     }
 }
 
+bool lz_contacts_key(char c)
+{
+    if(c >= '1' && c <= '9') { contacts_activate(c - '1'); return true; }
+    return false;
+}
+
 static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focused, void *ctx)
 {
     (void)ctx;
@@ -832,6 +838,10 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
     }
 
     lz_nav_track(row, index);
+    if(S.hints && index >= 0 && index < 9) {   /* '?' mode: 1-9 badge (also on rows built while scrolling) */
+        char key[2] = { (char)('1' + index), 0 };
+        lq_hint_badge(row, key, LV_ALIGN_LEFT_MID);
+    }
     return row;
 }
 
