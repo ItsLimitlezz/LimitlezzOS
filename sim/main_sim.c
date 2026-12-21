@@ -8,7 +8,10 @@
  *   Enter       keyboard Enter (select / send)
  *   Esc         back; Backspace edits draft then back
  *   Mouse       touchscreen (tap rows, tabs, chips, back, send; drag scrolls)
- *   1 / 2 / 3   Messages network filter
+ *   1 - 9       Messages: open the Nth chat
+ *   a / t / k   Messages filter (All / Meshtastic / MeshCore)
+ *   d / c / n / r / m   Messages tabs, compose, reply, mute
+ *   ?           toggle keyboard shortcut hint badges
  *   typing      conversation composer
  *
  * Simulated-radio controls (Ctrl + key, so they don't collide with the
@@ -490,12 +493,12 @@ static int shots(const char *dir)
     write_bmp(path); printf("wrote %s\n", path);
     S.net_mc = true;
 
-    /* filter to Meshtastic via key '2' (the active-filter pill should move) */
-    lz_ui_key(LZ_K_CHAR, '2');
+    /* filter to Meshtastic via key 't' (the active-filter pill should move) */
+    lz_ui_key(LZ_K_CHAR, 't');
     pump(60);
     snprintf(path, sizeof path, "%s/16-messages-filter-mt.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
-    lz_ui_key(LZ_K_CHAR, '1');   /* back to All */
+    lz_ui_key(LZ_K_CHAR, 'a');   /* back to All */
 
     /* type a draft and send it through the service */
     S.msg_filter = LZ_FILT_ALL; S.msg_tab = LZ_TAB_DMS;
@@ -640,6 +643,12 @@ static int shots(const char *dir)
       if(a) { S.contact_sel = a; S.view = LZ_V_CONTACT; S.focus = 0; lz_rebuild(); pump(40);
               snprintf(path, sizeof path, "%s/35-contact-add.bmp", dir);
               write_bmp(path); printf("wrote %s\n", path); } }
+
+    /* Messages in hint mode ('?'): keycap badges on tabs/chips/rows + hint bar */
+    S.hints = true; S.view = LZ_V_MESSAGES; S.focus = 0; lz_rebuild(); pump(40);
+    snprintf(path, sizeof path, "%s/40-messages-hints.bmp", dir); write_bmp(path);
+    printf("wrote %s\n", path);
+    S.hints = false; lz_rebuild(); pump(10);
 
     #undef SHOT_CHECK
     return fails;

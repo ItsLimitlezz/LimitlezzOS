@@ -173,6 +173,11 @@ lv_obj_t *lq_chip(lv_obj_t *parent, const char *label, bool active, lq_net_t net
 /* keycap: min 10x10, radius 3, white 18%, 1px border, darker bottom edge */
 lv_obj_t *lq_keycap(lv_obj_t *parent, const char *key);
 
+/* shortcut hint badge: floating teal keycap on `target`, aligned per `align`
+ * (LV_ALIGN_LEFT_MID gets a 3px inset). Appended last, so the target's
+ * existing child indexes don't change. Returns the badge. */
+lv_obj_t *lq_hint_badge(lv_obj_t *target, const char *key, lv_align_t align);
+
 /* button h25 capsule: primary = action gradient, else glass LIGHT. glyph/key optional. */
 lv_obj_t *lq_button(lv_obj_t *parent, const char *label, bool primary, const char *glyph,
                     const char *key);

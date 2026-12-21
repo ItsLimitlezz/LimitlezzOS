@@ -544,6 +544,50 @@ lv_obj_t *lq_keycap(lv_obj_t *parent, const char *key)
 }
 
 /* ================================================================
+ * lq_hint_badge
+ * ================================================================ */
+static void hint_badge_owner_deleted(lv_event_t *e)
+{
+    lv_obj_t *badge = (lv_obj_t *)lv_event_get_user_data(e);
+    if(badge) lv_obj_del_async(badge);
+}
+
+lv_obj_t *lq_hint_badge(lv_obj_t *target, const char *key, lv_align_t align)
+{
+    /* rows (LEFT_MID): badge lives inside the row over its lead, so it scrolls
+     * with the list. Everything else (tabs, chips, buttons): badge sits on the
+     * target's top-right corner on the top layer, so it neither covers the
+     * label nor gets clipped by a small target; it dies with the target. */
+    bool inside = (align == LV_ALIGN_LEFT_MID);
+    lv_obj_t *k = lq_keycap(inside ? target : lv_layer_top(), key);
+    lv_obj_add_flag(k, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
+    lv_obj_clear_flag(k, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(k, lv_color_hex(0x3FE6C8), 0);
+    lv_obj_set_style_bg_opa(k, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_opa(k, 0, 0);
+    /* dark ink on teal: recolor the keycap's label */
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(k); i++) {
+        lv_obj_t *ch = lv_obj_get_child(k, i);
+        if(lv_obj_check_type(ch, &lv_label_class))
+            lv_obj_set_style_text_color(ch, lv_color_hex(0x06201C), 0);
+    }
+    if(inside) {
+        lv_obj_align(k, align, 3, 0);
+    } else {
+        lv_obj_update_layout(lv_obj_get_screen(target));
+        lv_area_t a; lv_obj_get_coords(target, &a);
+        lv_obj_update_layout(k);
+        lv_coord_t w = lv_obj_get_width(k), h = lv_obj_get_height(k);
+        lv_coord_t x = a.x2 - w + 3, y = a.y1 - h / 2;
+        if(x > LV_HOR_RES - w) x = LV_HOR_RES - w;
+        if(y < 0) y = 0;
+        lv_obj_set_pos(k, x, y);
+        lv_obj_add_event_cb(target, hint_badge_owner_deleted, LV_EVENT_DELETE, k);
+    }
+    return k;
+}
+
+/* ================================================================
  * lq_button
  * ================================================================ */
 lv_obj_t *lq_button(lv_obj_t *parent, const char *label, bool primary,
