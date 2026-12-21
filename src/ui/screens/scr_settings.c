@@ -143,7 +143,7 @@ bool lz_settings_key(char c)
         if(settings_disabled(SKEYS[i].f)) return true;
         S.focus = SKEYS[i].f;
         settings_activate(SKEYS[i].f);   /* jump there and act (cycle value / toggle / open) */
-        if(S.view == LZ_V_SETTINGS) lz_rebuild();
+        if(SKEYS[i].f == 7) lz_rebuild(); /* slider row: activate does nothing, just show focus */
         return true;
     }
     return false;
