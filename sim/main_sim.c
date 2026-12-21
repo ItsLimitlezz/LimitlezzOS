@@ -8,7 +8,7 @@
  *   Enter       keyboard Enter (select / send)
  *   Esc         back; Backspace edits draft then back
  *   Mouse       touchscreen (tap rows, tabs, chips, back, send; drag scrolls)
- *   1 / 2 / 3   Messages network filter
+ *   1 - 9       Messages: open the Nth chat
  *   a / t / k   Messages filter (All / Meshtastic / MeshCore)
  *   d / c / n / r / m   Messages tabs, compose, reply, mute
  *   ?           toggle keyboard shortcut hint badges
