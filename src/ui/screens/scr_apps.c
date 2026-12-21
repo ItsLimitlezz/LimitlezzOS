@@ -9,9 +9,6 @@
 #include <string.h>
 #include <sys/stat.h>
 
-/* fixed-size snprintf buffers throughout: truncation is deliberate, not a bug */
-#pragma GCC diagnostic ignored "-Wformat-truncation"
-
 static void fmt_location(const lz_node_rt *n, char *out, size_t cap)
 {
     if(n && (n->pos_flags & LZ_NODE_POS_VALID)) {
