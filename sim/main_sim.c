@@ -2299,7 +2299,8 @@ static int codec_selftest(void)
       lz_term_mask_login("mc login base secret", m, sizeof m); bool ok1 = strcmp(m, "mc login base ******") == 0;
       lz_term_mask_login("mc login base", m, sizeof m);        bool ok2 = strcmp(m, "mc login base") == 0;
       lz_term_mask_login("nodes", m, sizeof m);                bool ok3 = strcmp(m, "nodes") == 0;
-      CHECK(ok1 && ok2 && ok3, "terminal: login password masked while typing"); }
+      lz_term_mask_login("  mc login base pw", m, sizeof m);   bool ok4 = strcmp(m, "  mc login base **") == 0;
+      CHECK(ok1 && ok2 && ok3 && ok4, "terminal: login password masked while typing"); }
 
     #undef CHECK
     printf(fails ? "\nCODEC SELFTEST: %d FAILURE(S)\n" : "\nCODEC SELFTEST: all passed\n", fails);

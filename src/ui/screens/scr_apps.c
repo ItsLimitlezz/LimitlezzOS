@@ -1138,8 +1138,9 @@ void lz_term_mask_login(const char *in, char *out, size_t cap)
     memcpy(out, in, n);
     out[n] = '\0';
 
-    if(n > 9 && strncmp(in, "mc login ", 9) == 0) {
-        const char *sp = memchr(in + 9, ' ', n - 9);   /* space after the peer name */
+    size_t lead = strspn(in, " ");                     /* term_run trims these too */
+    if(n > lead + 9 && strncmp(in + lead, "mc login ", 9) == 0) {
+        const char *sp = memchr(in + lead + 9, ' ', n - lead - 9);   /* space after the peer name */
         if(sp) {
             size_t start = (size_t)(sp - in) + 1;
             for(size_t i = start; i < n; i++) out[i] = '*';
@@ -1150,6 +1151,7 @@ void lz_term_mask_login(const char *in, char *out, size_t cap)
 static void term_run(const char *cmd)
 {
     char echo[64];
+    while(*cmd == ' ') cmd++;   /* trim leading spaces first, so the login mask below always applies */
     if(strncmp(cmd, "mc login ", 9) == 0) {
         char *sp = strchr(cmd + 9, ' ');
         if(sp) {
@@ -1163,9 +1165,6 @@ static void term_run(const char *cmd)
         snprintf(echo, sizeof echo, "limitlezz:~$ %s", cmd);
     }
     term_put(1, echo);
-
-    /* trim leading spaces */
-    while(*cmd == ' ') cmd++;
 
     if(cmd[0] == 0) {
         /* blank line */
