@@ -68,7 +68,7 @@ static void hl_title(lv_obj_t *row, const lz_search_result_t *r)
     for(int i = at + len; i < tl; i++)       { rest[n++] = r->title[i] == '#' ? ' ' : r->title[i]; }
     rest[n] = 0;
 
-    char out[128];
+    char out[144];
     snprintf(out, sizeof out, "%s#3FE6C8 %s#%s", pre, mid, rest);
     lv_label_set_recolor(label, true);
     lv_label_set_text(label, out);
