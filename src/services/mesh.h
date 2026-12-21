@@ -223,6 +223,9 @@ typedef struct {
     int  hue;                    /* tile hue, -1 = neutral */
 } lz_local_app_t;
 
+/* palette color name -> canonical hue for lq_tile_for_hue(); -1 = neutral (slate/glass), -2 = unknown name */
+int  lz_app_color_hue(const char *name);
+
 typedef struct {
     char package[32];            /* folder name, safe for diagnostics only */
     char reason[48];             /* short plain-language rejection reason */
@@ -368,6 +371,8 @@ lz_thread_rt *lz_svc_thread_for_node(lz_node_rt *n);    /* find or create */
 lz_thread_rt *lz_svc_channel_thread(void);              /* LongFast broadcast channel */
 void lz_svc_open_thread(lz_thread_rt *t);               /* load tail, clear unread */
 int  lz_svc_tail(const lz_msg_rt **out);                /* tail of the open thread */
+int  lz_svc_heard_count(const lz_thread_rt *t);   /* relays heard for our last MT send in t; -1 = none tracked */
+int  lz_svc_heard_selftest(char *buf, int n);     /* 0 = ok */
 bool lz_svc_send_text(lz_thread_rt *t, const char *text);
 bool lz_svc_resend(int tail_idx);     /* retry a failed sent DM (long-press) */
 const char *lz_svc_delivery_fail_label(uint8_t reason);
@@ -397,7 +402,7 @@ void lz_svc_set_identity(const char *long_name, const char *short_name);
 void lz_svc_set_node_num(uint32_t num);                   /* real node id (from MAC); call before init */
 
 /* ---- persisted user settings ---- */
-#define LZ_SETTINGS_SCHEMA_VERSION 4   /* v4 adds app_source; loads v1-v3 */
+#define LZ_SETTINGS_SCHEMA_VERSION 5   /* v5 adds look; v4 app_source; loads v1-v4 */
 
 typedef struct {
     bool net_mt, net_mc;
@@ -412,6 +417,7 @@ typedef struct {
     bool save;
     bool developer;
     int  app_source;
+    int  look;                   /* 0 Glass, 1 Solid, 2 Outdoor (lq_look_t) */
 } lz_user_settings_t;
 
 void lz_store_save_settings(const lz_user_settings_t *s);
@@ -515,6 +521,7 @@ void lz_core_on_position(uint32_t from, int32_t lat_i, int32_t lon_i,
                          uint8_t precision_bits, float snr);
 void lz_core_on_telemetry(uint32_t from, const lz_node_telemetry_t *telem, float snr);
 void lz_core_on_ack(uint32_t request_id);
+void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node);   /* a neighbour rebroadcast our packet */
 /* MeshCore: learn a node from a (signed, unencrypted) ADVERT.
  * adv_type: 1=Chat 2=Repeater 3=Room 4=Sensor */
 void lz_core_on_mc_node(const uint8_t *pubkey, const char *name, int adv_type, float snr);

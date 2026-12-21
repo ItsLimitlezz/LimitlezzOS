@@ -1461,6 +1461,30 @@ static bool app_session_fail(lz_local_app_session_t *out, const lz_local_app_t *
     return false;
 }
 
+/* palette color name -> canonical hue for lq_tile_for_hue(); -1 = neutral (slate/glass), -2 = unknown name */
+int lz_app_color_hue(const char *name)
+{
+    static const struct { const char *name; int hue; } palette[] = {
+        { "teal", 170 },  { "cyan", 200 },   { "blue", 230 },  { "purple", 270 },
+        { "violet", 310 }, { "pink", 340 },  { "red", 0 },     { "orange", 30 },
+        { "amber", 60 },  { "green", 120 },
+        { "slate", -1 },  { "glass", -1 },
+    };
+    if(!name) return -2;
+    for(size_t i = 0; i < sizeof palette / sizeof palette[0]; i++) {
+        const char *a = name, *b = palette[i].name;
+        while(*a && *b) {
+            char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+            char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+            if(ca != cb) break;
+            a++;
+            b++;
+        }
+        if(!*a && !*b) return palette[i].hue;
+    }
+    return -2;
+}
+
 static bool load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
                               char *reason, size_t reason_cap)
 {
@@ -1497,6 +1521,14 @@ static bool load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
         json_get_string(json, "description", app->summary, sizeof app->summary);
     json_get_string(json, "icon", app->icon, sizeof app->icon);
     json_get_int(json, "hue", &app->hue);
+    char color[12];
+    if(json_get_string(json, "color", color, sizeof color)) {
+        int h = lz_app_color_hue(color);
+        if(h != -2) app->hue = h;          /* "color" wins over "hue" */
+    }
+    char glyph[20];
+    if(json_get_string(json, "glyph", glyph, sizeof glyph))
+        snprintf(app->icon, sizeof app->icon, "%s", glyph);   /* "glyph" is an alias of "icon" */
 
     const char *perms = json_value_for(json, "permissions");
     if(perms && !json_parse_permissions_value(perms, &app->permissions))
@@ -2804,13 +2836,14 @@ void lz_store_save_settings(const lz_user_settings_t *s)
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "w");
     if(!f) return;
-    fprintf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+    fprintf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
             LZ_SETTINGS_SCHEMA_VERSION,
             s->net_mt ? 1 : 0, s->net_mc ? 1 : 0, lz_airtime_mode_clamp(s->airtime),
             s->tx, s->gps ? 1 : 0,
             s->bright, s->timeout, s->kb_light, s->tz_idx,
             s->clock24 ? 1 : 0, s->save ? 1 : 0, s->developer ? 1 : 0,
-            lz_app_source_clamp(s->app_source));
+            lz_app_source_clamp(s->app_source),
+            (s->look >= 0 && s->look <= 2) ? s->look : 0);
     fclose(f);
     remove(path);
     rename(tmp, path);
@@ -2822,8 +2855,13 @@ static bool settings_parse_line(const char *line, lz_user_settings_t *s)
     int ver = 0;
     if(sscanf(line, "%d", &ver) != 1) return false;
     int mt, mc, airtime = LZ_AIRTIME_DEFAULT, tx, gps, bright, timeout, kb, tz, clock24, save;
-    int developer = 0, app_source = LZ_APP_SOURCE_OFFICIAL;
+    int developer = 0, app_source = LZ_APP_SOURCE_OFFICIAL, look = 0;
     if(ver == LZ_SETTINGS_SCHEMA_VERSION) {
+        int got = sscanf(line, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+                         &ver, &mt, &mc, &airtime, &tx, &gps, &bright, &timeout, &kb, &tz,
+                         &clock24, &save, &developer, &app_source, &look);
+        if(got != 15) return false;
+    } else if(ver == 4) {
         int got = sscanf(line, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d",
                          &ver, &mt, &mc, &airtime, &tx, &gps, &bright, &timeout, &kb, &tz,
                          &clock24, &save, &developer, &app_source);
@@ -2854,6 +2892,7 @@ static bool settings_parse_line(const char *line, lz_user_settings_t *s)
     s->save = save != 0;
     s->developer = ver >= 2 && developer != 0;
     s->app_source = lz_app_source_clamp(app_source);
+    s->look = (look >= 0 && look <= 2) ? look : 0;
     return true;
 }
 
@@ -2924,7 +2963,18 @@ bool lz_store_settings_selftest(char *err, int err_cap)
                             err, err_cap, "v4 parse failed"))
         return false;
 
-    if(!settings_test_check(!settings_parse_line("5 1 1 0 3 0 74 1 0 0 0 0 0 0", &s),
+    memset(&s, 0, sizeof s);
+    if(!settings_test_check(settings_parse_line("5 1 0 2 1 1 42 0 2 9 1 0 1 1 2", &s) &&
+                            s.net_mt && s.tz_idx == 9 &&
+                            s.app_source == LZ_APP_SOURCE_COMMUNITY && s.look == 2,
+                            err, err_cap, "v5 parse failed"))
+        return false;
+    memset(&s, 0, sizeof s);
+    if(!settings_test_check(settings_parse_line("4 1 0 2 1 1 42 0 2 9 1 0 1 1", &s) && s.look == 0,
+                            err, err_cap, "v4 look default failed"))
+        return false;
+
+    if(!settings_test_check(!settings_parse_line("6 1 1 0 3 0 74 1 0 0 0 0 0 0 0", &s),
                             err, err_cap, "future version accepted"))
         return false;
     if(!settings_test_check(!settings_parse_line("3 1 1", &s),

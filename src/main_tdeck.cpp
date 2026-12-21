@@ -17,6 +17,16 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <SPI.h>
+
+/* Display speed (Liquid UI 60 FPS work). LZ_DISP_FAST=1: SPI 80 MHz, partial
+ * refresh, DMA flush. LZ_DISP_FAST=0: the proven 40 MHz full-frame path.
+ * Override with -D LZ_DISP_FAST=0 if a panel is unstable at 80 MHz. */
+#ifndef LZ_DISP_FAST
+#define LZ_DISP_FAST 1
+#endif
+#ifndef LZ_DISP_SPI_HZ
+#define LZ_DISP_SPI_HZ (LZ_DISP_FAST ? 80000000 : 40000000)
+#endif
 #include <SD.h>
 #include <FFat.h>
 #define LGFX_USE_V1
@@ -126,7 +136,7 @@ public:
         { auto c = _bus.config();
           c.spi_host    = SPI2_HOST;     /* FSPI */
           c.spi_mode    = 0;
-          c.freq_write  = 40000000;
+          c.freq_write  = LZ_DISP_SPI_HZ;
           c.freq_read   = 16000000;
           c.spi_3wire   = false;
           c.use_lock    = true;
@@ -161,6 +171,38 @@ public:
 static LGFX lcd;
 static lv_color_t draw_buf_mem[LZ_W * 40];   /* internal-RAM fallback */
 
+/* ---- render/flush timing for the `perf` serial command (LVGL monitor_cb) ---- */
+static uint32_t g_perf_frames, g_perf_ms, g_perf_px, g_perf_t0, g_perf_max_ms;
+static void monitor_cb(lv_disp_drv_t *drv, uint32_t time_ms, uint32_t px)
+{
+    (void)drv;
+    if(!g_perf_t0) g_perf_t0 = millis();
+    g_perf_frames++;
+    g_perf_ms += time_ms;
+    g_perf_px += px;
+    if(time_ms > g_perf_max_ms) g_perf_max_ms = time_ms;
+}
+
+/* report and reset: frames/s over the window, average render+flush time and
+ * pixels per refresh. `perf` on the serial console. */
+extern "C" int lz_disp_perf(char *buf, int n)
+{
+    uint32_t win = g_perf_t0 ? millis() - g_perf_t0 : 0;
+    uint32_t f = g_perf_frames;
+    int k = snprintf(buf, n,
+        "display: %s, SPI %u MHz\n"
+        "refreshes %u in %u ms (%.1f/s while drawing)\n"
+        "avg %.1f ms per refresh (max %u), avg %u px (full frame = %u)\n",
+        LZ_DISP_FAST ? "partial + DMA" : "full-frame",
+        (unsigned)(LZ_DISP_SPI_HZ / 1000000), (unsigned)f, (unsigned)win,
+        f && g_perf_ms ? 1000.0 * f / g_perf_ms : 0.0,
+        f ? (double)g_perf_ms / f : 0.0, (unsigned)g_perf_max_ms,
+        (unsigned)(f ? g_perf_px / f : 0), (unsigned)(LZ_W * LZ_H));
+    g_perf_frames = g_perf_ms = g_perf_px = g_perf_max_ms = 0;
+    g_perf_t0 = 0;
+    return k;
+}
+
 extern "C" uint32_t lz_tick_ms(void) { return millis(); }
 
 void lz_cli_begin(void);                 /* serial console (serial_cli.cpp) */
@@ -175,11 +217,28 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 {
     uint32_t w = area->x2 - area->x1 + 1;
     uint32_t h = area->y2 - area->y1 + 1;
+#if LZ_DISP_FAST
+    /* DMA: start the transfer and return, so LVGL renders the next area into
+     * the other buffer meanwhile. The bus stays held until lz_disp_release()
+     * (end of each loop) so SD/LoRa never cut into a transfer. */
+    if(lcd.getStartCount() == 0) lcd.startWrite();
+    lcd.waitDMA();                          /* the other buffer's transfer must be done */
+    lcd.pushImageDMA(area->x1, area->y1, w, h, (lgfx::rgb565_t *)px);
+#else
     lcd.startWrite();
     lcd.setAddrWindow(area->x1, area->y1, w, h);
     lcd.writePixels((lgfx::rgb565_t *)px, w * h);
     lcd.endWrite();
+#endif
     lv_disp_flush_ready(drv);
+}
+
+/* finish any display DMA and free the shared SPI bus (SD, LoRa) */
+static void lz_disp_release(void)
+{
+#if LZ_DISP_FAST
+    if(lcd.getStartCount() > 0) { lcd.waitDMA(); lcd.endWrite(); }
+#endif
 }
 
 /* trackball edges counted in ISRs, consumed in loop() */
@@ -377,7 +436,9 @@ void setup()
     lv_color_t *b2 = (lv_color_t *)heap_caps_malloc(fb_px * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
     if(b1 && b2) {
         lv_disp_draw_buf_init(&draw_buf, b1, b2, fb_px);
-        disp_drv.full_refresh = 1;
+        /* fast mode: redraw and send only the changed areas (a focus-lens move
+         * is ~25 KB instead of 153 KB). A full-screen change is still one area. */
+        disp_drv.full_refresh = LZ_DISP_FAST ? 0 : 1;
         Serial.println("[ok] LVGL double full-frame buffers in PSRAM (tear-free)");
     } else {
         if(b1) heap_caps_free(b1);
@@ -388,6 +449,7 @@ void setup()
     disp_drv.hor_res = LZ_W;
     disp_drv.ver_res = LZ_H;
     disp_drv.flush_cb = flush_cb;
+    disp_drv.monitor_cb = monitor_cb;
     disp_drv.draw_buf = &draw_buf;
     lv_disp_drv_register(&disp_drv);
 
@@ -601,7 +663,8 @@ void loop()
 
     lz_idle_tick();                      /* sleep-after: dim + lock when idle */
     lv_timer_handler();
-    delay(5);
+    lz_disp_release();                   /* finish display DMA before radio/SD use the bus */
+    delay(LZ_DISP_FAST ? 1 : 5);
 }
 
 #endif /* LZ_TARGET_TDECK */

@@ -8,7 +8,10 @@
  *   Enter       keyboard Enter (select / send)
  *   Esc         back; Backspace edits draft then back
  *   Mouse       touchscreen (tap rows, tabs, chips, back, send; drag scrolls)
- *   1 / 2 / 3   Messages network filter
+ *   1 - 9       Messages: open the Nth chat
+ *   a / t / k   Messages filter (All / Meshtastic / MeshCore)
+ *   d / c / n / r / m   Messages tabs, compose, reply, mute
+ *   ?           toggle keyboard shortcut hint badges
  *   typing      conversation composer
  *
  * Simulated-radio controls (Ctrl + key, so they don't collide with the
@@ -23,6 +26,7 @@
  *   Ctrl+A   toggle ambient auto-traffic on/off
  *
  * `--shots <dir>` renders every screen headless and dumps BMPs.
+ * `--gallery <dir>` renders the Liquid UI component gallery in all three looks.
  * `--simtest`    runs a deterministic radio scenario and asserts the resulting
  *                inbox state (threads/decode/dedup/self-echo/ACK/TDM), then
  *                exits non-zero on any failure. CI regression value.
@@ -30,6 +34,7 @@
  */
 #include "lvgl.h"
 #include "ui/ui.h"
+#include "ui/lq/lq.h"
 #include "services/app_permissions.h"
 #include "services/mesh.h"
 #include "services/feedback.h"
@@ -325,6 +330,7 @@ static int shots(const char *dir)
         { LZ_V_CONTACT, "09-contact" },     { LZ_V_SETTINGS, "10-settings" },
         { LZ_V_SYSTEM, "11-system" },       { LZ_V_TERMINAL, "12-terminal" },
         { LZ_V_FILES, "13-files" },
+        { LZ_V_CONTROL, "37-control" },
     };
     char path[512];
     sim_mkdirs(dir);
@@ -444,15 +450,19 @@ static int shots(const char *dir)
     /* input regression: the Home grid is the launcher users hit most with the
      * trackball. Assert state transitions so the CI screenshot pass also fails
      * on focus/page regressions instead of only producing changed bitmaps. */
-    S.view = LZ_V_HOME; S.home_page = 0; S.focus = 0; lz_rebuild(); pump(30);
+    /* page 1 grid: MeshCore (disabled), App Store, Files, first local app;
+     * the fixed dock (Messages, Meshtastic, Contacts, Settings) is 4..7 */
+    S.view = LZ_V_HOME; S.home_page = 0; S.focus = 1; lz_rebuild(); pump(30);
     lz_ui_key(LZ_K_UP, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 0,
-               "INPUT: Home up clamps at first tile");
+    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 1,
+               "INPUT: Home up clamps at the top row");
 
-    S.focus = 1; lz_rebuild(); pump(30);
-    lz_ui_key(LZ_K_RIGHT, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 3,
-               "INPUT: Home right skips disabled MeshCore tile");
+    S.focus = 0; lz_rebuild(); pump(30);
+    SHOT_CHECK(S.focus == 4, "INPUT: Home focus never rests on disabled MeshCore");
+
+    S.focus = 5; lz_rebuild(); pump(30);
+    lz_ui_key(LZ_K_UP, 0); pump(30);
+    SHOT_CHECK(S.view == LZ_V_HOME && S.focus == 1, "INPUT: Home up from dock enters the grid");
 
     S.focus = 3; lz_rebuild(); pump(30);
     lz_ui_key(LZ_K_RIGHT, 0); pump(30);
@@ -462,8 +472,10 @@ static int shots(const char *dir)
     SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 3,
                "INPUT: Home left pages back from first column");
 
+    lz_ui_key(LZ_K_DOWN, 0); pump(30);
+    SHOT_CHECK(S.view == LZ_V_HOME && S.focus == 7, "INPUT: Home down from grid enters the dock");
     lz_ui_key(LZ_K_ENTER, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_CONTACTS,
+    SHOT_CHECK(S.view == LZ_V_SETTINGS,
                "INPUT: Home Enter opens the focused tile");
     lz_ui_key(LZ_K_BACK, 0); pump(30);
 
@@ -481,12 +493,12 @@ static int shots(const char *dir)
     write_bmp(path); printf("wrote %s\n", path);
     S.net_mc = true;
 
-    /* filter to Meshtastic via key '2' (the active-filter pill should move) */
-    lz_ui_key(LZ_K_CHAR, '2');
+    /* filter to Meshtastic via key 't' (the active-filter pill should move) */
+    lz_ui_key(LZ_K_CHAR, 't');
     pump(60);
     snprintf(path, sizeof path, "%s/16-messages-filter-mt.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
-    lz_ui_key(LZ_K_CHAR, '1');   /* back to All */
+    lz_ui_key(LZ_K_CHAR, 'a');   /* back to All */
 
     /* type a draft and send it through the service */
     S.msg_filter = LZ_FILT_ALL; S.msg_tab = LZ_TAB_DMS;
@@ -603,7 +615,7 @@ static int shots(const char *dir)
     write_bmp(path); printf("wrote %s\n", path);
 
     /* settings scrolled to the TIME group */
-    S.view = LZ_V_SETTINGS; S.focus = 10; lz_rebuild(); pump(40);
+    S.view = LZ_V_SETTINGS; S.focus = 11; lz_rebuild(); pump(40);
     snprintf(path, sizeof path, "%s/34-settings-time.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
@@ -612,11 +624,44 @@ static int shots(const char *dir)
     snprintf(path, sizeof path, "%s/36-tz-picker.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
+    /* universal search with a live query */
+    snprintf(S.search_q, sizeof S.search_q, "ba");
+    S.view = LZ_V_SEARCH; S.focus = 0; lz_rebuild(); pump(40);
+    snprintf(path, sizeof path, "%s/38-search.bmp", dir);
+    write_bmp(path); printf("wrote %s\n", path);
+    SHOT_CHECK(S.view == LZ_V_SEARCH, "search screen builds for \"ba\"");
+
+    /* Home in the Outdoor look (white, high contrast, for sunlight) */
+    { int prev = S.settings.look; S.settings.look = 2; lq_set_look(LQ_LOOK_OUTDOOR);
+      S.view = LZ_V_HOME; S.focus = 0; lz_rebuild(); pump(40);
+      snprintf(path, sizeof path, "%s/39-home-outdoor.bmp", dir); write_bmp(path);
+      printf("wrote %s\n", path);
+      S.settings.look = prev; lq_set_look((lq_look_t)prev); lz_rebuild(); pump(10); }
+
     /* contact detail (Add button icon) */
     { lz_node_rt *a = lz_svc_node_by_name("Base-01");
       if(a) { S.contact_sel = a; S.view = LZ_V_CONTACT; S.focus = 0; lz_rebuild(); pump(40);
               snprintf(path, sizeof path, "%s/35-contact-add.bmp", dir);
               write_bmp(path); printf("wrote %s\n", path); } }
+
+    /* Messages in hint mode ('?'): keycap badges on tabs/chips/rows + hint bar */
+    S.hints = true; S.view = LZ_V_MESSAGES; S.focus = 0; lz_rebuild(); pump(40);
+    snprintf(path, sizeof path, "%s/40-messages-hints.bmp", dir); write_bmp(path);
+    printf("wrote %s\n", path);
+    S.hints = false; lz_rebuild(); pump(10);
+
+    /* Settings in hint mode ('?'): keycap badges on shortcut rows */
+    S.hints = true; S.view = LZ_V_SETTINGS; S.focus = 4; lz_rebuild(); pump(40);
+    snprintf(path, sizeof path, "%s/43-settings-hints.bmp", dir); write_bmp(path);
+    printf("wrote %s\n", path);
+    /* Meshtastic + Contacts in hint mode ('?'): tab keycaps / row number badges */
+    S.hints = true; S.view = LZ_V_MESHTASTIC; S.mt_tab = 0; S.focus = 0; lz_rebuild(); pump(40);
+    snprintf(path, sizeof path, "%s/41-meshtastic-hints.bmp", dir); write_bmp(path);
+    printf("wrote %s\n", path);
+    S.view = LZ_V_CONTACTS; S.focus = 0; lz_rebuild(); pump(40);
+    snprintf(path, sizeof path, "%s/42-contacts-hints.bmp", dir); write_bmp(path);
+    printf("wrote %s\n", path);
+    S.hints = false; lz_rebuild(); pump(10);
 
     #undef SHOT_CHECK
     return fails;
@@ -1107,6 +1152,7 @@ static int codec_selftest(void)
             true, false, LZ_AIRTIME_MC_FIRST, 1, true, 63, 3, 2, 6,
             true, true, true,
         };
+        saved.look = 2;                                 /* Outdoor */
         lz_store_save_settings(&saved);
         lz_user_settings_t loaded;
         memset(&loaded, 0, sizeof loaded);
@@ -1116,8 +1162,8 @@ static int codec_selftest(void)
                   loaded.tx == 1 && loaded.gps && loaded.bright == 63 &&
                   loaded.timeout == 3 && loaded.kb_light == 2 &&
                   loaded.tz_idx == 6 && loaded.clock24 && loaded.save &&
-                  loaded.developer,
-              "store: settings v3 round-trip");
+                  loaded.developer && loaded.look == 2,
+              "store: settings round-trip (incl. look)");
         char node_err[64];
         CHECK(lz_store_nodes_selftest(node_err, sizeof node_err),
               "store: node DB schema migration selftest");
@@ -1299,8 +1345,8 @@ static int codec_selftest(void)
         char line[160] = {0};
         bool line_ok = sf && fgets(line, sizeof line, sf) != NULL;
         if(sf) fclose(sf);
-        CHECK(line_ok && strncmp(line, "4 ", 2) == 0,
-              "store: settings save writes schema v4");
+        CHECK(line_ok && strncmp(line, "5 ", 2) == 0,
+              "store: settings save writes schema v5");
 
         sf = fopen("./settings.cfg", "wb");
         if(sf) { fputs("1 1 0 2 1 66 3 2 4 1 1\n", sf); fclose(sf); }
@@ -2228,6 +2274,27 @@ static int codec_selftest(void)
         CHECK(mc_parse(frame, fl, &dp2) && !mc_dm_decode(&dp2, sh, &dm2), "MeshCore DM MAC rejects tampering");
     }
 
+    /* 14. universal search: pure-logic match scoring over the result kinds */
+    {
+        extern bool lz_search_selftest(char *err, int err_cap);
+        char serr[96];
+        CHECK(lz_search_selftest(serr, sizeof serr), "search: scoring selftest");
+    }
+
+    /* 15. sdk tile palette: color names map to liquid tile colors */
+    {
+        extern int lz_app_color_hue(const char *name);
+        CHECK(lq_tile_for_hue(lz_app_color_hue("orange")) == LQ_TILE_ORANGE && lq_tile_for_hue(lz_app_color_hue("Teal")) == LQ_TILE_TEAL &&
+              lq_tile_for_hue(lz_app_color_hue("pink")) == LQ_TILE_PINK && lq_tile_for_hue(lz_app_color_hue("violet")) == LQ_TILE_VIOLET &&
+              lq_tile_for_hue(lz_app_color_hue("purple")) == LQ_TILE_PURPLE && lq_tile_for_hue(lz_app_color_hue("blue")) == LQ_TILE_BLUE &&
+              lq_tile_for_hue(lz_app_color_hue("cyan")) == LQ_TILE_CYAN && lq_tile_for_hue(lz_app_color_hue("green")) == LQ_TILE_GREEN &&
+              lq_tile_for_hue(lz_app_color_hue("amber")) == LQ_TILE_AMBER && lq_tile_for_hue(lz_app_color_hue("red")) == LQ_TILE_RED &&
+              lq_tile_for_hue(lz_app_color_hue("slate")) == LQ_TILE_SLATE && lz_app_color_hue("nope") == -2,
+              "sdk: tile palette color names map to tiles");
+    }
+
+    { char herr[64] = ""; CHECK(lz_svc_heard_selftest(herr, sizeof herr) == 0, "mesh: heard-by relay counting"); }
+
     #undef CHECK
     printf(fails ? "\nCODEC SELFTEST: %d FAILURE(S)\n" : "\nCODEC SELFTEST: all passed\n", fails);
     return fails;
@@ -2238,8 +2305,10 @@ int main(int argc, char **argv)
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0) return codec_selftest();
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
 
-    bool headless = argc >= 3 && strcmp(argv[1], "--shots") == 0;
+    bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
+    bool headless = argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery);
     g_headless = headless;
+    if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
 
     SDL_Init(headless ? 0 : SDL_INIT_VIDEO);
     lv_init();
@@ -2290,6 +2359,10 @@ int main(int argc, char **argv)
     lz_wifi_init();
     lz_ui_init(lv_scr_act());
 
+    if(gallery) {
+        extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));
+        return lq_gallery_shots(argv[2], write_bmp);
+    }
     if(headless) {
         return shots(argv[2]);
     }

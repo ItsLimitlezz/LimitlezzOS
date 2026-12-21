@@ -2,6 +2,7 @@
  * above/below) exist as LVGL objects; the rest of the scroll height is held by
  * a tall, empty content panel so scrolling and momentum feel normal. */
 #include "vlist.h"
+#include "lq/lq.h"
 #include "ui.h"
 #include "theme.h"
 #include <string.h>
@@ -72,6 +73,7 @@ static void reconcile(int nf, int nl)
     for(int i = nf; i <= nl; i++) build_row(i);
     VL.win_first = nf;
     VL.win_last  = nl;
+    lq_lens_flush();   /* the focused row may have been rebuilt */
 }
 
 /* Reconcile runs deferred (lv_async_call): doing it inside the scroll event

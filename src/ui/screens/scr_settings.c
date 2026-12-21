@@ -1,6 +1,7 @@
 /* Settings (airtime scheduler, first-class network toggles, grouped rows)
  * + System (battery ring & stats, opened via Settings -> Device) */
 #include "../ui.h"
+#include "../lq/lq.h"
 #include <stdio.h>
 
 static const char *TXPOW[]    = { "Low", "Medium", "High", "Max" };
@@ -17,8 +18,8 @@ typedef struct {
     int kind;
 } srow_t;
 
-/* focus indices 2..10 map onto this table (this is a dark-only OS — no dark
- * mode toggle; Wi-Fi opens its own setup screen) */
+/* focus indices 2..17 map onto this table (this is a dark-only OS — the Look
+ * row cycles Glass/Solid/Outdoor; Wi-Fi opens its own setup screen) */
 /* Meshtastic is fixed to US / LongFast (no Region or Modem-preset options) and
  * MeshCore to its single public profile, so neither is configurable here. */
 static const srow_t SROWS[] = {   /* unsized: never drops a row when one is added */
@@ -28,17 +29,18 @@ static const srow_t SROWS[] = {   /* unsized: never drops a row when one is adde
     { "App source",       LZ_I_STOREFRONT, ROW_VALUE  },  /* f=5  */
     { "GPS",              LZ_I_LOCATION,   ROW_TOGGLE },  /* f=6  */
     { "Brightness",       LZ_I_BRIGHTNESS, ROW_SLIDER },  /* f=7  */
-    { "Keyboard light",   LZ_I_BRIGHTNESS, ROW_VALUE  },  /* f=8  */
-    { "Sleep after",      LZ_I_SCHEDULE,   ROW_VALUE  },  /* f=9  */
-    { "Time zone",        LZ_I_PUBLIC,     ROW_VALUE  },  /* f=10 */
-    { "Set time",         LZ_I_SCHEDULE,   ROW_NAV    },  /* f=11 */
-    { "Clock format",     LZ_I_SCHEDULE,   ROW_VALUE  },  /* f=12 */
-    { "Power saving",     LZ_I_BOLT,       ROW_TOGGLE },  /* f=13 */
-    { "System & battery", LZ_I_MONITORING, ROW_NAV    },  /* f=14 */
-    { "Calibrate touch",  LZ_I_LOCATION,   ROW_NAV    },  /* f=15 */
-    { "Developer Mode",   LZ_I_TERMINAL,   ROW_TOGGLE },  /* f=16 */
+    { "Look",             LZ_I_DARK_MODE,  ROW_VALUE  },  /* f=8  */
+    { "Keyboard light",   LZ_I_BRIGHTNESS, ROW_VALUE  },  /* f=9  */
+    { "Sleep after",      LZ_I_SCHEDULE,   ROW_VALUE  },  /* f=10 */
+    { "Time zone",        LZ_I_PUBLIC,     ROW_VALUE  },  /* f=11 */
+    { "Set time",         LZ_I_SCHEDULE,   ROW_NAV    },  /* f=12 */
+    { "Clock format",     LZ_I_SCHEDULE,   ROW_VALUE  },  /* f=13 */
+    { "Power saving",     LZ_I_BOLT,       ROW_TOGGLE },  /* f=14 */
+    { "System & battery", LZ_I_MONITORING, ROW_NAV    },  /* f=15 */
+    { "Calibrate touch",  LZ_I_LOCATION,   ROW_NAV    },  /* f=16 */
+    { "Developer Mode",   LZ_I_TERMINAL,   ROW_TOGGLE },  /* f=17 */
 };
-#define SETTINGS_FOCUS_COUNT 17   /* 2 network rows + 15 SROWS */
+#define SETTINGS_FOCUS_COUNT 18   /* 2 network rows + 16 SROWS */
 
 /* Named regions people recognize. Each carries a STANDARD-time offset plus a
  * daylight rule, so the clock follows DST automatically — pick "Eastern" once
@@ -115,75 +117,51 @@ static void settings_activate(int f)
         case 5: cycle(&S.settings.app_source, LZ_APP_SOURCE_COUNT); break;
         case 6: S.settings.gps = !S.settings.gps; break;
         case 7: return;                            /* slider: left/right adjusts */
-        case 8: cycle(&S.settings.kb_light, 3); break;
-        case 9: cycle(&S.settings.timeout, 5); break;
-        case 10: lz_go(LZ_V_TZPICK); S.focus = S.settings.tz_idx; lz_rebuild(); return;
-        case 11: lz_settime_enter(); lz_go(LZ_V_SETTIME); return;
-        case 12: S.settings.clock24 = !S.settings.clock24; lz_svc_set_clock24(S.settings.clock24); break;
-        case 13: S.settings.save = !S.settings.save; break;
-        case 14: lz_go(LZ_V_SYSTEM); return;
-        case 15: S.cal_step = 0; lz_go(LZ_V_TOUCHCAL); return;
-        case 16: S.settings.developer = !S.settings.developer; break;
+        case 8: cycle(&S.settings.look, 3); lq_set_look((lq_look_t)S.settings.look); break;
+        case 9: cycle(&S.settings.kb_light, 3); break;
+        case 10: cycle(&S.settings.timeout, 5); break;
+        case 11: lz_go(LZ_V_TZPICK); S.focus = S.settings.tz_idx; lz_rebuild(); return;
+        case 12: lz_settime_enter(); lz_go(LZ_V_SETTIME); return;
+        case 13: S.settings.clock24 = !S.settings.clock24; lz_svc_set_clock24(S.settings.clock24); break;
+        case 14: S.settings.save = !S.settings.save; break;
+        case 15: lz_go(LZ_V_SYSTEM); return;
+        case 16: S.cal_step = 0; lz_go(LZ_V_TOUCHCAL); return;
+        case 17: S.settings.developer = !S.settings.developer; break;
         default: persist = false; break;
     }
     if(persist) lz_settings_save();
     lz_rebuild();
 }
 
-/* iPhone-style grouped list: a gray rounded card with the rows laid inside it,
- * separated by light-gray hairline dividers. Colors are local to Settings so we
- * can dial in the iOS look here before rolling it across the rest of the OS. */
-#define LZ_IOS_GROUP_BG  lv_color_hex(0x1A1E25)   /* gray menu-group fill        */
-#define LZ_IOS_DIVIDER   lv_color_hex(0x2C313A)   /* light-gray hairline divider */
-#define LZ_IOS_ROW_SEL   lv_color_hex(0x272D38)   /* highlighted (focused) row   */
+/* letter shortcuts (hint mode): focus index of each shortcut target */
+static const struct { char key; int f; } SKEYS[] = { {'w',4},{'b',7},{'l',8},{'k',9},{'z',11},{'t',12},{'p',14},{'s',15} };
 
-static lv_obj_t *group_card(lv_obj_t *body, const char *title)
+bool lz_settings_key(char c)
 {
-    if(title) {
-        lv_obj_t *hd = lz_text(body, title, LZ_F_SMALL, LZ_TEXT_3);
-        lv_obj_set_style_pad_left(hd, 6, 0);
-        lv_obj_set_style_pad_top(hd, 4, 0);
+    for(size_t i = 0; i < sizeof SKEYS / sizeof SKEYS[0]; i++) {
+        if(SKEYS[i].key != c) continue;
+        if(settings_disabled(SKEYS[i].f)) return true;
+        S.focus = SKEYS[i].f;
+        settings_activate(SKEYS[i].f);   /* jump there and act (cycle value / toggle / open) */
+        if(SKEYS[i].f == 7) lz_rebuild(); /* slider row: activate does nothing, just show focus */
+        return true;
     }
-    lv_obj_t *card = lz_box(body);
-    lv_obj_set_width(card, lv_pct(100));
-    lv_obj_set_height(card, LV_SIZE_CONTENT);
-    lv_obj_set_style_radius(card, 12, 0);
-    lv_obj_set_style_bg_color(card, LZ_IOS_GROUP_BG, 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_clip_corner(card, true, 0);   /* rows stay inside the radius */
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    return card;
+    return false;
 }
 
-static lv_obj_t *setting_row_base(lv_obj_t *card, bool focused, bool last)
-{
-    lv_obj_t *row = lz_box(card);
-    lv_obj_set_width(row, lv_pct(100));
-    lv_obj_set_height(row, LV_SIZE_CONTENT);
-    if(focused) {
-        lv_obj_set_style_bg_color(row, LZ_IOS_ROW_SEL, 0);
-        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(row, 2, 0);
-        lv_obj_set_style_border_color(row, LZ_FOCUS, 0);
-    } else if(!last) {
-        /* transparent over the group gray, with a light hairline divider */
-        lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
-        lv_obj_set_style_border_width(row, 1, 0);
-        lv_obj_set_style_border_color(row, LZ_IOS_DIVIDER, 0);
-    }
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_hor(row, 12, 0);
-    lv_obj_set_style_pad_ver(row, 9, 0);
-    lv_obj_set_style_pad_column(row, 11, 0);
-    return row;
-}
+/* tile color for each focus index (2..17); index = focus index f */
+static const lq_tile_color_t SROW_TILE[18] = {
+    LQ_TILE_TEAL, LQ_TILE_AMBER,                 /* 0,1 networks (unused here) */
+    LQ_TILE_TEAL, LQ_TILE_ORANGE,                /* 2 airtime, 3 tx power */
+    LQ_TILE_BLUE, LQ_TILE_PURPLE, LQ_TILE_GREEN, /* 4 wifi, 5 app source, 6 gps */
+    LQ_TILE_AMBER, LQ_TILE_BLUE,                 /* 7 brightness, 8 look */
+    LQ_TILE_SLATE, LQ_TILE_VIOLET,               /* 9 kb light, 10 timeout */
+    LQ_TILE_CYAN, LQ_TILE_BLUE, LQ_TILE_SLATE,   /* 11 tz, 12 set time, 13 clock */
+    LQ_TILE_GREEN,                               /* 14 power save */
+    LQ_TILE_SLATE, LQ_TILE_PINK, LQ_TILE_RED,    /* 15 system, 16 calibrate, 17 developer */
+};
 
-static void value_chevron(lv_obj_t *row, const char *value)
-{
-    lz_text(row, value, LZ_F_SMALL, LZ_TEXT_VALUE);
-    lz_icon(row, LZ_I_CHEV_R, &lz_icons_14, LZ_TEXT_3);
-}
+static void value_chevron(lv_obj_t *row, const char *value) { lq_row_value(row, value); lq_row_chevron(row); }
 
 bool lz_settings_brightness_refresh(void)
 {
@@ -199,20 +177,13 @@ void lz_scr_settings(lv_obj_t *root)
     g_bright_fill = NULL;
     g_bright_knob = NULL;
     bool mt = S.net_mt, mc = S.net_mc && LZ_MESHCORE_ENABLED, both = mt && mc;
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, "Settings", NULL);
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 8, 0);
-    lv_obj_set_style_pad_hor(body, 9, 0);
-    lv_obj_set_style_pad_bottom(body, 10, 0);
-    lv_obj_set_style_pad_row(body, 5, 0);
-    lz_nav_set_scroll(body);
+    lv_obj_t *body = lq_body(root, false);
 
     /* --- airtime scheduler card --- */
     int pref_mt, pref_mc;
     lz_airtime_split_pct(S.settings.airtime, &pref_mt, &pref_mc);
-    lv_obj_t *air = lz_card(body);
+    lv_obj_t *air = lq_glass(body, LQ_GLASS_DARK, LQ_R_CARD);
+    lv_obj_set_width(air, lv_pct(100));
     lv_obj_set_height(air, LV_SIZE_CONTENT);
     lv_obj_set_style_pad_all(air, 9, 0);
     lv_obj_set_flex_flow(air, LV_FLEX_FLOW_COLUMN);
@@ -223,19 +194,20 @@ void lz_scr_settings(lv_obj_t *root)
     lv_obj_set_height(ahead, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(ahead, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(ahead, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lz_text(ahead, "AIRTIME SCHEDULER", LZ_F_SMALL, lv_color_hex(0x7F868F));
+    lq_label(ahead, "AIRTIME SCHEDULER", LQ_F_LABEL, LQ_INK_MUTED);
     char split_label[36];
-    snprintf(split_label, sizeof split_label, "Split %d / %d", pref_mt, pref_mc);
-    const char *alabel = both ? split_label : mt ? "Meshtastic 100%"
-                       : mc ? "MeshCore 100%" : "Idle";
-    lz_text(ahead, alabel, LZ_F_SMALL, LZ_TEXT_VALUE);
+    snprintf(split_label, sizeof split_label, "SPLIT %d / %d", pref_mt, pref_mc);
+    const char *alabel = both ? split_label : mt ? "MESHTASTIC 100%"
+                       : mc ? "MESHCORE 100%" : "IDLE";
+    lq_ink_t ink = (both || mt) ? LQ_INK_MESH : mc ? LQ_INK_CORE : LQ_INK_MUTED;
+    lq_label(ahead, alabel, LQ_F_LABEL, ink);
 
     lv_obj_t *abar = lz_box(air);
     lv_obj_set_width(abar, lv_pct(100));
-    lv_obj_set_height(abar, 7);
-    lv_obj_set_style_radius(abar, 4, 0);
-    lv_obj_set_style_bg_color(abar, LZ_INSET_BG, 0);
-    lv_obj_set_style_bg_opa(abar, LV_OPA_COVER, 0);
+    lv_obj_set_height(abar, 6);
+    lv_obj_set_style_radius(abar, 3, 0);
+    lv_obj_set_style_bg_color(abar, LQ_C_WHITE, 0);
+    lv_obj_set_style_bg_opa(abar, 36, 0);
     lv_obj_set_style_clip_corner(abar, true, 0);
     lv_obj_set_flex_flow(abar, LV_FLEX_FLOW_ROW);
     int mt_pct = mt ? (both ? pref_mt : 100) : 0;
@@ -243,13 +215,13 @@ void lz_scr_settings(lv_obj_t *root)
     if(mt_pct) {
         lv_obj_t *seg = lz_box(abar);
         lv_obj_set_size(seg, lv_pct(mt_pct), lv_pct(100));
-        lv_obj_set_style_bg_color(seg, LZ_AIRTIME_MT, 0);
+        lv_obj_set_style_bg_color(seg, LQ_C_MESH, 0);
         lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
     }
     if(mc_pct) {
         lv_obj_t *seg = lz_box(abar);
         lv_obj_set_size(seg, lv_pct(mc_pct), lv_pct(100));
-        lv_obj_set_style_bg_color(seg, LZ_AIRTIME_MC, 0);
+        lv_obj_set_style_bg_color(seg, LQ_C_CORE, 0);
         lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
     }
 
@@ -262,73 +234,49 @@ void lz_scr_settings(lv_obj_t *root)
     else
         snprintf(note, sizeof note, "Both networks disabled. Enable one to start receiving.");
     const char *anote = note;
-    lv_obj_t *noteL = lz_text(air, anote, LZ_F_SMALL, lv_color_hex(0x7F868F));
+    lv_obj_t *noteL = lq_label(air, anote, LQ_F_META, LQ_INK_MUTED);
     lv_label_set_long_mode(noteL, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(noteL, lv_pct(100));
 
     /* --- NETWORKS: first-class toggles; flipping these drives the radio's
      *     time-division schedule (both = split, one = 100%) --- */
-    lv_obj_t *nets = group_card(body, "NETWORKS");
+    lq_section(body, "NETWORKS", NULL, LQ_INK_MUTED);
+    lv_obj_t *nets = lq_group(body);
     for(int i = 0; i < 2; i++) {
         bool is_mt = i == 0;
         bool on = is_mt ? mt : mc;
         bool locked = !is_mt && !LZ_MESHCORE_ENABLED;
-        lv_obj_t *row = setting_row_base(nets, S.focus == i, i == 1);
-        if(locked) lv_obj_set_style_opa(row, LV_OPA_50, 0);
-        lv_obj_t *tile = lz_box(row);
-        lv_obj_set_size(tile, 28, 28);
-        lv_obj_set_style_radius(tile, 8, 0);
-        lv_obj_set_style_bg_color(tile, is_mt ? LZ_IDTILE_MT : LZ_IDTILE_MC, 0);
-        lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-        lv_obj_t *ic = lz_icon(tile, is_mt ? LZ_I_HUB : LZ_I_LAN, &lz_icons_16f,
-                               is_mt ? LZ_ON_CYAN : LZ_ON_AMBER);
-        lv_obj_center(ic);
-        lv_obj_t *cl = lz_box(row);
-        lv_obj_set_flex_grow(cl, 1);
-        lv_obj_set_height(cl, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(cl, 1, 0);
-        lz_text(cl, is_mt ? "Meshtastic" : "MeshCore", LZ_F_BODY, LZ_TEXT);
         char mtsub[40], mcsub[48];
-        snprintf(mtsub, sizeof mtsub, "Node %s - US - LongFast", lz_svc_identity()->short_name);
+        snprintf(mtsub, sizeof mtsub, "Node %s \xC2\xB7 US \xC2\xB7 LongFast", lz_svc_identity()->short_name);
         int mcn = lz_svc_node_count(LZ_NET_MC);   /* real heard-node count */
         if(mcn > 0) snprintf(mcsub, sizeof mcsub, "%d node%s heard", mcn, mcn == 1 ? "" : "s");
         else        snprintf(mcsub, sizeof mcsub, "Listening for nodes");
         const char *sub = is_mt
-            ? (mt ? mtsub : "Disabled - history kept")
-            : (locked ? "Coming soon" : (mc ? mcsub : "Disabled - history kept"));
-        lz_text(cl, sub, LZ_F_SMALL, is_mt ? LZ_TEXT_2 : lv_color_hex(0x988E7C));
-        if(locked) {
-            lv_obj_t *chip = lz_box(row);
-            lv_obj_set_size(chip, LV_SIZE_CONTENT, 16);
-            lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(chip, lv_color_hex(0x252A31), 0);
-            lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
-            lv_obj_set_style_pad_hor(chip, 7, 0);
-            lv_obj_t *cl2 = lz_text(chip, "Soon", LZ_F_SMALL, lv_color_hex(0x868F99));
-            lv_obj_center(cl2);
-        } else {
-            lz_toggle(row, on, is_mt ? LZ_TRACK_MT : LZ_TRACK_MC);
-        }
+            ? (mt ? mtsub : "Disabled \xC2\xB7 history kept")
+            : (locked ? "Coming soon" : (mc ? mcsub : "Disabled \xC2\xB7 history kept"));
+        lv_obj_t *row = lq_row(nets, is_mt ? "Meshtastic" : "MeshCore", sub, S.focus == i, locked);
+        lq_row_lead_tile(row, is_mt ? LZ_I_HUB : LZ_I_LAN, is_mt ? LQ_TILE_CYAN : LQ_TILE_AMBER);
+        lq_row_toggle(row, locked ? false : on, locked);
         lz_nav_track(row, i);   /* make the toggle respond to touch, not just the trackball */
     }
 
     /* --- grouped rows --- */
     static const struct { const char *title; int first, count; } GROUPS[6] = {
         { "RADIO",        2, 2 }, { "CONNECTIVITY", 4, 3 },
-        { "DISPLAY",      7, 3 }, { "TIME",        10, 3 },
-        { "POWER",       13, 1 }, { "DEVICE",      14, 3 },
+        { "DISPLAY",      7, 4 }, { "TIME",        11, 3 },
+        { "POWER",       14, 1 }, { "DEVICE",      15, 3 },
     };
     char bval[32];
     for(int g = 0; g < 6; g++) {
-        lv_obj_t *card = group_card(body, GROUPS[g].title);
+        lq_section(body, GROUPS[g].title, NULL, LQ_INK_MUTED);
+        lv_obj_t *card = lq_group(body);
         for(int k = 0; k < GROUPS[g].count; k++) {
             int f = GROUPS[g].first + k;
             const srow_t *r = &SROWS[f - 2];
-            lv_obj_t *row = setting_row_base(card, S.focus == f, k == GROUPS[g].count - 1);
-            lz_icon(row, r->icon, &lz_icons_18, lv_color_hex(0xAAB0B9));
-            lv_obj_t *lbl = lz_text(row, r->label, LZ_F_BODY, LZ_TEXT_SETTING);
-            lv_obj_set_flex_grow(lbl, 1);
+            lv_obj_t *row = lq_row(card, r->label, NULL, S.focus == f, false);
+            lq_row_lead_tile(row, r->icon, SROW_TILE[f]);
+            if(S.hints) for(size_t q = 0; q < sizeof SKEYS / sizeof SKEYS[0]; q++)
+                if(SKEYS[q].f == f) { char key[2] = { (char)(SKEYS[q].key - 32), 0 }; lq_hint_badge(row, key, LV_ALIGN_LEFT_MID); }
             switch(f) {
                 case 2:
                     snprintf(bval, sizeof bval, "%s %d/%d",
@@ -339,64 +287,65 @@ void lz_scr_settings(lv_obj_t *root)
                 case 4: value_chevron(row, lz_wifi_connected() ? lz_wifi_connected()
                                           : (lz_wifi_enabled() ? "On" : "Off")); break;
                 case 5: value_chevron(row, lz_app_source_label(S.settings.app_source)); break;
-                case 6: lz_toggle(row, S.settings.gps, LZ_TOGGLE_ON); break;
+                case 6: lq_row_toggle(row, S.settings.gps, false); break;
                 case 7: {
                     /* brightness slider (left/right adjusts while focused) */
                     lv_obj_t *track = lz_box(row);
-                    lv_obj_set_size(track, 96, 5);
-                    lv_obj_set_style_radius(track, 3, 0);
-                    lv_obj_set_style_bg_color(track, lv_color_hex(0x22272F), 0);
-                    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+                    lv_obj_set_size(track, 96, 4);
+                    lv_obj_set_style_radius(track, 2, 0);
+                    lv_obj_set_style_bg_color(track, LQ_C_WHITE, 0);
+                    lv_obj_set_style_bg_opa(track, 36, 0);
+                    lv_obj_add_flag(track, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
                     g_bright_fill = lz_box(track);
-                    lv_obj_set_size(g_bright_fill, lv_pct(S.settings.bright), 5);
-                    lv_obj_set_style_radius(g_bright_fill, 3, 0);
-                    lv_obj_set_style_bg_color(g_bright_fill, LZ_SLIDER_HI, 0);
+                    lv_obj_set_size(g_bright_fill, lv_pct(S.settings.bright), 4);
+                    lv_obj_set_style_radius(g_bright_fill, 2, 0);
+                    lv_obj_set_style_bg_color(g_bright_fill, LQ_C_MESH, 0);
                     lv_obj_set_style_bg_opa(g_bright_fill, LV_OPA_COVER, 0);
-                    g_bright_knob = lz_dot(track, 11, LZ_KNOB);
+                    g_bright_knob = lz_dot(track, 11, LQ_C_WHITE);
                     lz_settings_brightness_refresh();
                     break;
                 }
-                case 8: value_chevron(row, KBLIGHT[S.settings.kb_light]); break;
-                case 9: value_chevron(row, TIMEOUTS[S.settings.timeout]); break;
-                case 10: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
+                case 8: {
+                    static const char *LOOKS[3] = { "Glass", "Solid", "Outdoor" };
+                    int l = S.settings.look;
+                    if(l < 0 || l > 2) l = 0;
+                    value_chevron(row, LOOKS[l]);
+                    break;
+                }
+                case 9: value_chevron(row, KBLIGHT[S.settings.kb_light]); break;
+                case 10: value_chevron(row, TIMEOUTS[S.settings.timeout]); break;
+                case 11: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
                                TZ[S.settings.tz_idx].name, lz_svc_tz_abbrev());
                            value_chevron(row, zb); break; }
-                case 11: { char tb[12]; value_chevron(row, lz_fmt_now(tb, sizeof tb)); break; }
-                case 12: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
-                case 13: lz_toggle(row, S.settings.save, LZ_TOGGLE_ON); break;
-                case 14: {
+                case 12: { char tb[12]; value_chevron(row, lz_fmt_now(tb, sizeof tb)); break; }
+                case 13: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
+                case 14: lq_row_toggle(row, S.settings.save, false); break;
+                case 15: {
                     lz_sysinfo_t si; lz_svc_sysinfo(&si);
-                    char sb[16];
-                    if(si.battery_pct >= 0) snprintf(sb, sizeof sb, "%d%% - %dC", si.battery_pct, si.temp_c);
-                    else snprintf(sb, sizeof sb, "USB - %dC", si.temp_c);
+                    char sb[28];   /* worst case "2147483647% \xC2\xB7 -2147483648C" + NUL */
+                    if(si.battery_pct >= 0) snprintf(sb, sizeof sb, "%d%% \xC2\xB7 %dC", si.battery_pct, si.temp_c);
+                    else snprintf(sb, sizeof sb, "USB \xC2\xB7 %dC", si.temp_c);
                     value_chevron(row, sb); break;
                 }
-                case 15: value_chevron(row, ""); break;   /* Calibrate touch (NAV) */
-                case 16: lz_toggle(row, S.settings.developer, LZ_TOGGLE_ON); break;
+                case 16: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
+                case 17: lq_row_toggle(row, S.settings.developer, false); break;
             }
             lz_nav_track(row, f);
         }
     }
     /* --- ABOUT (static) --- */
-    lv_obj_t *about = group_card(body, "ABOUT");
+    lq_section(body, "ABOUT", NULL, LQ_INK_MUTED);
+    lv_obj_t *about = lq_group(body);
     const char *ks[2] = { "Device", "Firmware" };
     const char *vs[2] = { "LilyGo T-Deck", "LimitlezzOS Beta 0.6" };
     for(int i = 0; i < 2; i++) {
-        lv_obj_t *r = lz_box(about);
-        lv_obj_set_width(r, lv_pct(100));
-        lv_obj_set_height(r, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_hor(r, 12, 0);
-        lv_obj_set_style_pad_ver(r, 9, 0);
-        if(i == 0) {
-            lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
-            lv_obj_set_style_border_width(r, 1, 0);
-            lv_obj_set_style_border_color(r, LZ_IOS_DIVIDER, 0);
-        }
-        lz_text(r, ks[i], LZ_F_SMALL, lv_color_hex(0x8B939C));
-        lz_text(r, vs[i], LZ_F_SMALL, LZ_TEXT_STRONG);
+        lv_obj_t *r = lq_row(about, ks[i], NULL, false, false);
+        lq_row_value(r, vs[i]);
     }
+
+    /* header last so it draws over the scrolling body */
+    lv_obj_t *hdr = lq_header(root, "Settings", NULL, true);
+    lq_circle_btn(lq_header_right(hdr), LQ_G_SEARCH, false);
 
     lz_nav_set(1, SETTINGS_FOCUS_COUNT, settings_activate);
     lz_nav_set_skip(settings_disabled);
@@ -422,183 +371,86 @@ static void system_timer_del_cb(lv_event_t *e) { lv_timer_del((lv_timer_t *)lv_e
 
 void lz_scr_system(lv_obj_t *root)
 {
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, NULL, "Settings");
+    lv_obj_t *body = lq_body(root, false);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_column(body, 8, 0);
 
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 10, 0);
-    lv_obj_set_style_pad_hor(body, 11, 0);
-    lv_obj_set_style_pad_bottom(body, 10, 0);
-    lv_obj_set_style_pad_row(body, 8, 0);
-    lz_nav_set_scroll(body);
-
-    /* battery ring + summary */
-    lv_obj_t *hero = lz_box(body);
-    lv_obj_set_width(hero, lv_pct(100));
-    lv_obj_set_height(hero, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(hero, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(hero, 13, 0);
-
-    lv_obj_t *ring = lv_arc_create(hero);
-    lv_obj_remove_style_all(ring);
-    lv_obj_set_size(ring, 58, 58);
-    lv_arc_set_rotation(ring, 270);
-    lv_arc_set_bg_angles(ring, 0, 360);
-    lv_arc_set_range(ring, 0, 100);
-    lv_obj_remove_style(ring, NULL, LV_PART_KNOB);
-    lv_obj_clear_flag(ring, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_arc_width(ring, 6, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(ring, lv_color_hex(0x20252D), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(ring, 6, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(ring, LZ_GREEN_BRIGHT, LV_PART_INDICATOR);
+    /* ---- LEFT: battery ring + power summary ---- */
+    lv_obj_t *left = lv_obj_create(body);
+    lv_obj_remove_style_all(left);
+    lv_obj_clear_flag(left, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(left, 120, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(left, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(left, 4, 0);
 
     /* real values from the platform (sim shows demo numbers) */
     lz_sysinfo_t si; lz_svc_sysinfo(&si);
     bool have_batt = si.battery_pct >= 0;
-    lv_arc_set_value(ring, have_batt ? si.battery_pct : 0);
+    lv_obj_t *ring = lq_ring(left, 72, have_batt ? si.battery_pct : 0, 7);
     char rpb[8]; snprintf(rpb, sizeof rpb, have_batt ? "%d%%" : "USB", si.battery_pct);
-    lv_obj_t *rp = lz_text(ring, rpb, LZ_F_HEAD, LZ_TEXT);
-    lv_obj_align(rp, LV_ALIGN_CENTER, 0, -4);
-    char rvb[10]; snprintf(rvb, sizeof rvb, "%.2fV", (double)si.battery_v);
-    lv_obj_t *rv = lz_text(ring, rvb, LZ_F_SMALL, lv_color_hex(0x7F868F));
-    lv_obj_align(rv, LV_ALIGN_CENTER, 0, 12);
+    lv_obj_t *rp = lq_label(ring, rpb, LQ_F_HERO, LQ_INK_PRIMARY);
+    lv_obj_align(rp, LV_ALIGN_CENTER, 0, -5);
+    char rvb[10]; snprintf(rvb, sizeof rvb, "%.2f V", (double)si.battery_v);
+    lv_obj_t *rv = lq_label(ring, rvb, LQ_F_META, LQ_INK_MUTED);
+    lv_obj_align(rv, LV_ALIGN_CENTER, 0, 14);
 
-    lv_obj_t *hc = lz_box(hero);
-    lv_obj_set_flex_grow(hc, 1);
-    lv_obj_set_height(hc, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(hc, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(hc, 2, 0);
-    lz_text(hc, si.usb ? "On USB power" : (have_batt ? "On battery" : "Powered"), LZ_F_HEAD, LZ_TEXT);
-    char vline[24]; snprintf(vline, sizeof vline, "%.2f V", (double)si.battery_v);
-    lz_text(hc, vline, LZ_F_SMALL, LZ_TEXT_2);
-    lv_obj_t *chip = lz_box(hc);
-    lv_obj_set_size(chip, LV_SIZE_CONTENT, 16);
-    lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(chip, LZ_GREEN_BG, 0);
-    lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_hor(chip, 7, 0);
-    lv_obj_set_flex_flow(chip, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(chip, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(chip, 4, 0);
+    lq_label(left, si.usb ? "On USB power" : (have_batt ? "On battery" : "Powered"),
+             LQ_F_HEAD, LQ_INK_PRIMARY);
+
     /* health baseline from resting voltage: a healthy LiPo sits ~3.7-4.2V under
      * light load; sustained low voltage means it needs service/charging */
-    const char *health; lv_color_t hcol, hdot;
-    if(si.usb)                  { health = "Powered over USB"; hcol = LZ_GREEN_TXT; hdot = LZ_GREEN_BRIGHT; }
-    else if(si.battery_v >= 3.7f){ health = "Battery healthy";  hcol = LZ_GREEN_TXT; hdot = LZ_GREEN_BRIGHT; }
-    else if(si.battery_v >= 3.4f){ health = "Battery OK";       hcol = LZ_GREEN_TXT; hdot = LZ_GREEN_BRIGHT; }
-    else if(si.battery_v >= 3.2f){ health = "Battery low";      hcol = LZ_SNR_MID;   hdot = LZ_SNR_MID; }
-    else                         { health = "Service battery";  hcol = LZ_SNR_BAD;   hdot = LZ_SNR_BAD; }
-    lv_obj_set_style_bg_color(chip, lv_color_hex(0x1A2520), 0);
-    lz_dot(chip, 5, hdot);
-    lz_text(chip, health, LZ_F_SMALL, hcol);
+    const char *health;
+    if(si.usb)                    { health = "Charging over USB"; }
+    else if(si.battery_v >= 3.7f) { health = "Battery healthy"; }
+    else if(si.battery_v >= 3.4f) { health = "Battery OK"; }
+    else if(si.battery_v >= 3.2f) { health = "Battery low"; }
+    else                          { health = "Service battery"; }
+    lq_chip(left, health, false, LQ_NET_NONE, NULL);
 
-    /* live stat rows */
-    char cpuv[16], ramv[24], flashv[24], tempv[12], upv[20];
+    /* ---- RIGHT: live stat card ---- */
+    lv_obj_t *card = lq_glass(body, LQ_GLASS_DARK, LQ_R_CARD);
+    lv_obj_set_flex_grow(card, 1);
+    lv_obj_set_height(card, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(card, 9, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(card, 6, 0);
+
+    char cpuv[16], ramv[24], flashv[24], tempv[12], upv[20], utilv[12];
     snprintf(cpuv, sizeof cpuv, "%d MHz", si.cpu_mhz);
     snprintf(ramv, sizeof ramv, "%d / %d KB", si.ram_used_kb, si.ram_total_kb);
     snprintf(flashv, sizeof flashv, "%.1f / %.1f MB", si.flash_used_kb / 1024.0, si.flash_total_kb / 1024.0);
-    snprintf(tempv, sizeof tempv, "%d C", si.temp_c);
-    uint32_t up = si.uptime_s;
-    if(up >= 86400) snprintf(upv, sizeof upv, "%ud %02u:%02u", up/86400, (up%86400)/3600, (up%3600)/60);
-    else            snprintf(upv, sizeof upv, "%02u:%02u:%02u", up/3600, (up%3600)/60, up%60);
-    struct { const char *label, *value; int pct; bool bar; } rows[5] = {
+    snprintf(tempv, sizeof tempv, "%d \xC2\xB0""C", si.temp_c);
+    fmt_uptime(si.uptime_s, upv, sizeof upv);
+    lz_radio_stats_t rs; lz_svc_radio_stats(&rs);
+    snprintf(utilv, sizeof utilv, "%.1f%%", (double)rs.util_pct);
+    struct { const char *label, *value; int pct; bool bar; } rows[6] = {
         { "CPU",           cpuv,   0,  false },
         { "RAM",           ramv,   si.ram_total_kb ? si.ram_used_kb * 100 / si.ram_total_kb : 0, true },
-        { "Flash storage", flashv, si.flash_total_kb ? si.flash_used_kb * 100 / si.flash_total_kb : 0, true },
-        { "Temperature",   tempv,  si.temp_c > 0 ? (si.temp_c * 100 / 90) : 0, true },
+        { "Flash",         flashv, si.flash_total_kb ? si.flash_used_kb * 100 / si.flash_total_kb : 0, true },
+        { "Temperature",   tempv,  0,  false },
         { "Uptime",        upv,    0,  false },
+        { "Air utilization", utilv, (int)rs.util_pct, true },
     };
-    const lv_color_t bar_colors[5] = { LZ_BAR_CYAN, LZ_BAR_CYAN, LZ_BAR_MINT,
-                                       LZ_BAR_GREEN, LZ_BAR_PURPLE };
-    for(int i = 0; i < 5; i++) {
-        lv_obj_t *st = lz_box(body);
+    for(int i = 0; i < 6; i++) {
+        lv_obj_t *st = lv_obj_create(card);
+        lv_obj_remove_style_all(st);
+        lv_obj_clear_flag(st, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_width(st, lv_pct(100));
         lv_obj_set_height(st, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(st, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(st, 3, 0);
-        lv_obj_t *hd = lz_box(st);
-        lv_obj_set_width(hd, lv_pct(100));
-        lv_obj_set_height(hd, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(hd, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(hd, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lz_text(hd, rows[i].label, LZ_F_SMALL, LZ_TEXT_VALUE);
-        lv_obj_t *vlbl = lz_text(hd, rows[i].value, LZ_F_SMALL, LZ_TEXT_STRONG);
+        lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(st, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lq_label(st, rows[i].label, LQ_F_ROW, LQ_INK_PRIMARY);
+        lv_obj_t *vlbl = lq_label(st, rows[i].value, LQ_F_ROW, LQ_INK_MUTED);
         if(i == 4) g_uptime_lbl = vlbl;   /* the per-second live tick target */
         if(!rows[i].bar) continue;
         int p = rows[i].pct; if(p < 0) p = 0; if(p > 100) p = 100;
-        lv_obj_t *track = lz_box(st);
-        lv_obj_set_size(track, lv_pct(100), 5);
-        lv_obj_set_style_radius(track, 3, 0);
-        lv_obj_set_style_bg_color(track, LZ_INSET_BG, 0);
-        lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
-        lv_obj_t *fillb = lz_box(track);
-        lv_obj_set_size(fillb, lv_pct(p), 5);
-        lv_obj_set_style_radius(fillb, 3, 0);
-        lv_obj_set_style_bg_color(fillb, bar_colors[i], 0);
-        lv_obj_set_style_bg_opa(fillb, LV_OPA_COVER, 0);
+        lq_progress(card, lv_pct(100), p);   /* full-width bar under the row */
     }
 
-    /* radio cards — live TX/RX + airtime */
-    lz_radio_stats_t rs; lz_svc_radio_stats(&rs);
-    char txrx[20], util[12];
-    snprintf(txrx, sizeof txrx, "%u / %u", (unsigned)rs.tx_count, (unsigned)rs.rx_count);
-    snprintf(util, sizeof util, "%.1f%%", (double)rs.util_pct);
-    lv_obj_t *cards = lz_box(body);
-    lv_obj_set_width(cards, lv_pct(100));
-    lv_obj_set_height(cards, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(cards, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(cards, 7, 0);
-    const char *cl[2] = { "LoRa TX / RX", "Air utilization" };
-    const char *cv[2] = { txrx, util };
-    for(int i = 0; i < 2; i++) {
-        lv_obj_t *c = lz_box(cards);
-        lv_obj_set_flex_grow(c, 1);
-        lv_obj_set_height(c, LV_SIZE_CONTENT);
-        lv_obj_set_style_radius(c, 9, 0);
-        lv_obj_set_style_bg_color(c, LZ_CARD_BG, 0);
-        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(c, 1, 0);
-        lv_obj_set_style_border_color(c, LZ_CARD_BORDER, 0);
-        lv_obj_set_style_pad_all(c, 8, 0);
-        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(c, 2, 0);
-        lz_text(c, cl[i], LZ_F_SMALL, lv_color_hex(0x7F868F));
-        lz_text(c, cv[i], LZ_F_BODY, LZ_TEXT_STRONG);
-    }
-
-    /* built-in controls / key bindings reference */
-    static const struct { const char *key, *act; } BINDS[] = {
-        { "Trackball",    "Roll = move - click = select" },
-        { "Enter",        "Select / send message" },
-        { "Backspace",    "Delete char - back when empty" },
-        { "Esc",          "Back" },
-        { "sym + L",      "Lock screen (from anywhere)" },
-        { "Left / Right", "Switch tabs - adjust slider" },
-        { "1 / 2 / 3",    "Messages filter: All / MT / MC" },
-        { "Long-press",   "Mute chat - resend - profile" },
-    };
-    lz_text(body, "Controls", LZ_F_SMALL, lv_color_hex(0x7F868F));
-    lv_obj_t *kb = lz_box(body);
-    lv_obj_set_width(kb, lv_pct(100));
-    lv_obj_set_height(kb, LV_SIZE_CONTENT);
-    lv_obj_set_style_radius(kb, 9, 0);
-    lv_obj_set_style_bg_color(kb, LZ_CARD_BG, 0);
-    lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(kb, 1, 0);
-    lv_obj_set_style_border_color(kb, LZ_CARD_BORDER, 0);
-    lv_obj_set_style_pad_all(kb, 8, 0);
-    lv_obj_set_flex_flow(kb, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(kb, 6, 0);
-    for(int i = 0; i < (int)(sizeof BINDS / sizeof BINDS[0]); i++) {
-        lv_obj_t *r = lz_box(kb);
-        lv_obj_set_width(r, lv_pct(100));
-        lv_obj_set_height(r, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lz_text(r, BINDS[i].key, LZ_F_SMALL, LZ_TEXT_STRONG);
-        lz_text(r, BINDS[i].act, LZ_F_SMALL, LZ_TEXT_2);
-    }
+    /* header last so it draws on top of the body */
+    lq_header(root, "System", "Settings", true);
 
     lz_nav_set(1, 0, NULL);
 
@@ -620,32 +472,28 @@ static void tzpick_activate(int idx)
 
 void lz_scr_tzpick(lv_obj_t *root)
 {
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, "Time zone", NULL);
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 5, 0);
-    lv_obj_set_style_pad_hor(body, 7, 0);
-    lv_obj_set_style_pad_bottom(body, 8, 0);
-    lv_obj_set_style_pad_row(body, 3, 0);
-    lz_nav_set_scroll(body);
+    lv_obj_t *body = lq_body(root, false);
+    lv_obj_t *g = lq_group(body);
 
     for(int i = 0; i < TZ_COUNT; i++) {
-        bool sel = (i == S.settings.tz_idx);
-        lv_obj_t *row = lz_row(body, i == S.focus);
-        lv_obj_set_style_radius(row, 10, 0);
-        lv_obj_t *nm = lz_text(row, TZ[i].name, LZ_F_BODY, sel ? LZ_MINT : LZ_TEXT);
-        lv_obj_set_flex_grow(nm, 1);
+        lv_obj_t *row = lq_row(g, TZ[i].name, NULL, i == S.focus, false);
         int off = TZ[i].off_min;
-        char ob[24];
+        char ob[32];
         int oh = off / 60, om = (off < 0 ? -off : off) % 60;
-        if(off == 0) snprintf(ob, sizeof ob, "UTC%s", TZ[i].rule != LZ_DST_NONE ? " +DST" : "");
-        else snprintf(ob, sizeof ob, "UTC%+d:%02d%s", oh, om,
-                      TZ[i].rule != LZ_DST_NONE ? " +DST" : "");
-        lz_text(row, ob, LZ_F_SMALL, LZ_TEXT_VALUE);
-        if(sel) lz_dot(row, 7, LZ_MINT);   /* current selection marker */
+        const char *dst = TZ[i].rule != LZ_DST_NONE ? " \xC2\xB7 DST" : "";
+        if(off == 0) snprintf(ob, sizeof ob, "UTC%s", dst);
+        else snprintf(ob, sizeof ob, "UTC%+d:%02d%s", oh, om, dst);
+        lq_row_value(row, ob);
+        if(i == S.settings.tz_idx) lq_label(row, LQ_G_CHECK, LQ_I_ROW, LQ_INK_MESH);
         lz_nav_track(row, i);
     }
+
+    /* header last so it draws over the scrolling body */
+    char sub[64];
+    snprintf(sub, sizeof sub, "%s (%s)", TZ[S.settings.tz_idx].name, lz_svc_tz_abbrev());
+    lv_obj_t *hdr = lq_header(root, "Time zone", sub, true);
+    lq_circle_btn(lq_header_right(hdr), LQ_G_SEARCH, false);
+
     lz_nav_set(1, TZ_COUNT, tzpick_activate);
 }
 
@@ -690,43 +538,37 @@ void lz_settime_key(lz_key_t k, char c)
 
 void lz_scr_settime(lv_obj_t *root)
 {
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, "Set time", NULL);
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_top(body, 14, 0);
-    lv_obj_set_style_pad_row(body, 12, 0);
-
-    lz_text(body, "Trackball: up/down change - left/right move - click to save",
-            LZ_F_SMALL, LZ_TEXT_3);
+    lv_obj_t *body = lq_body(root, false);
+    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(body, 9, 0);
+    lv_obj_set_style_pad_top(body, 60, 0);
 
     /* HH : MM */
-    lv_obj_t *time_row = lz_box(body);
+    lv_obj_t *time_row = lv_obj_create(body);
+    lv_obj_remove_style_all(time_row);
+    lv_obj_clear_flag(time_row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(time_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(time_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(time_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(time_row, 6, 0);
+    lv_obj_set_style_pad_column(time_row, 8, 0);
     int tvals[2] = { st_h, st_mi };
     for(int f = 0; f < 2; f++) {
-        if(f == 1) lz_text(time_row, ":", LZ_F_BIG, LZ_TEXT);
+        if(f == 1) lq_label(time_row, ":", LQ_F_HERO, LQ_INK_MUTED);
+        int field = (f == 0) ? 3 : 4;
+        bool focused = (st_field == field);
         char v[4]; snprintf(v, sizeof v, "%02d", tvals[f]);
-        lv_obj_t *cell = lz_box(time_row);
-        lv_obj_set_size(cell, 56, 46);
-        lv_obj_set_style_radius(cell, 9, 0);
-        lv_obj_set_style_bg_color(cell, st_field == (f == 0 ? 3 : 4) ? LZ_ROW_FOCUS_BG : LZ_ROW_BG, 0);
-        lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
-        if(st_field == (f == 0 ? 3 : 4)) {
-            lv_obj_set_style_border_width(cell, 2, 0);
-            lv_obj_set_style_border_color(cell, LZ_FOCUS, 0);
-        }
-        lv_obj_t *t = lz_text(cell, v, LZ_F_BIG, LZ_TEXT);
+        lv_obj_t *cell = lq_glass(time_row, focused ? LQ_GLASS_LIGHT : LQ_GLASS_DARK, LQ_R_CARD);
+        lv_obj_set_size(cell, 54, 48);
+        lv_obj_t *t = lq_label(cell, v, LQ_F_HERO, LQ_INK_PRIMARY);
         lv_obj_center(t);
+        if(focused) lq_lens_target(cell, LQ_R_CARD);
     }
 
-    /* date Y - M - D */
+    /* date Mo - D - Y */
     static const char *MON[12] = { "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec" };
-    lv_obj_t *date_row = lz_box(body);
+    lv_obj_t *date_row = lv_obj_create(body);
+    lv_obj_remove_style_all(date_row);
+    lv_obj_clear_flag(date_row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(date_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(date_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(date_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -735,19 +577,26 @@ void lz_scr_settime(lv_obj_t *root)
     const char *dvals[3] = { MON[(st_mo - 1) % 12], db, yb };
     int dfields[3] = { 1, 2, 0 };
     for(int i = 0; i < 3; i++) {
-        lv_obj_t *cell = lz_box(date_row);
-        lv_obj_set_size(cell, 50, 30);
-        lv_obj_set_style_radius(cell, 8, 0);
-        lv_obj_set_style_bg_color(cell, st_field == dfields[i] ? LZ_ROW_FOCUS_BG : LZ_ROW_BG, 0);
-        lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
-        if(st_field == dfields[i]) {
-            lv_obj_set_style_border_width(cell, 2, 0);
-            lv_obj_set_style_border_color(cell, LZ_FOCUS, 0);
-        }
-        lv_obj_t *t = lz_text(cell, dvals[i], LZ_F_BODY, LZ_TEXT);
+        bool focused = (st_field == dfields[i]);
+        lv_obj_t *cell = lq_glass(date_row, focused ? LQ_GLASS_LIGHT : LQ_GLASS_DARK, LQ_R_CAPSULE);
+        lv_obj_set_size(cell, 56, 25);
+        lv_obj_t *t = lq_label(cell, dvals[i], LQ_F_BODY, LQ_INK_PRIMARY);
         lv_obj_center(t);
+        if(focused) lq_lens_target(cell, LQ_R_CAPSULE);
     }
 
-    lz_text(body, "Or connect Wi-Fi to set the time automatically", LZ_F_SMALL, LZ_TEXT_3);
+    lq_label(body, "Or turn on Set from Wi-Fi to set it automatically", LQ_F_META, LQ_INK_MUTED);
+
+    /* header last so it draws over the body */
+    lq_header(root, "Set time", "Manual", true);
+
+    /* hint bar on top of everything, created last */
+    static const lq_hint_t HINTS[3] = {
+        { "Ball", "Roll to change" },
+        { "L/R", "Move" },
+        { "Click", "Save" },
+    };
+    lq_hintbar(root, HINTS, 3);
+
     lz_nav_set(1, 0, NULL);   /* keys handled by lz_settime_key */
 }

@@ -2,6 +2,7 @@
  * Settings > Connectivity > Wi-Fi opens this. Drives the App Store / OTA
  * connectivity later. */
 #include "../ui.h"
+#include "../lq/lq.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -19,7 +20,9 @@ static void wifi_forget_async(void *p) { (void)p; lz_wifi_forget(); lz_rebuild()
 static void wifi_forget_cb(lv_event_t *e)
 {
     lv_obj_t *row = lv_event_get_target(e);
-    lv_obj_t *lbl = lv_obj_get_child(row, 0);   /* network rows: child 0 = SSID label */
+    /* lq_row layout: child 0 = the text column, its child 0 = the SSID label */
+    lv_obj_t *col = lv_obj_get_child(row, 0);
+    lv_obj_t *lbl = col ? lv_obj_get_child(col, 0) : NULL;
     if(lbl && lz_wifi_is_saved(lv_label_get_text(lbl)))
         lv_async_call(wifi_forget_async, NULL);
 }
@@ -48,176 +51,143 @@ static void wifi_activate(int idx)
     }
 }
 
+/* signal strength bars: lit = primary ink, unlit = muted ink at 90% */
 static void signal_bars(lv_obj_t *parent, int rssi)
 {
     int strength = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
-    lv_obj_t *box = lz_box(parent);
+    lv_obj_t *box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(box, 4 * 3 + 3 * 2, 11);
     static const int hs[4] = { 4, 6, 8, 11 };
     for(int i = 0; i < 4; i++) {
-        lv_obj_t *b = lz_box(box);
+        lv_obj_t *b = lv_obj_create(box);
+        lv_obj_remove_style_all(b);
+        lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_size(b, 3, hs[i]);
         lv_obj_set_style_radius(b, 1, 0);
-        lv_obj_set_style_bg_color(b, i < strength ? lv_color_hex(0x5FE3B3) : lv_color_hex(0x3D434B), 0);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(b, i < strength ? lq_ink(LQ_INK_PRIMARY) : lq_ink(LQ_INK_MUTED), 0);
+        lv_obj_set_style_bg_opa(b, i < strength ? LV_OPA_COVER : 90, 0);
         lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, i * 5, 0);
     }
 }
 
 void lz_scr_wifi(lv_obj_t *root)
 {
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lz_navbar(root, "Wi-Fi", NULL);
-
-    /* password entry mode replaces the list */
-    if(S.wifi_pw_mode) {
-        lv_obj_t *body = lz_vflex(root);
-        lv_obj_set_style_pad_all(body, 14, 0);
-        lv_obj_set_style_pad_row(body, 9, 0);
-        lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
-
-        char title[48]; snprintf(title, sizeof title, "Join \"%s\"", S.wifi_pw_ssid);
-        lv_obj_t *t = lz_text(body, title, LZ_F_HEAD, LZ_TEXT);
-        lv_obj_set_width(t, lv_pct(100));
-        lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
-
-        /* password field (masked) */
-        lv_obj_t *field = lz_box(body);
-        lv_obj_set_size(field, 260, 34);
-        lv_obj_set_style_radius(field, 9, 0);
-        lv_obj_set_style_bg_color(field, lv_color_hex(0x191D24), 0);
-        lv_obj_set_style_bg_opa(field, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(field, 2, 0);
-        lv_obj_set_style_border_color(field, LZ_MINT, 0);
-        lv_obj_set_flex_flow(field, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(field, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(field, 2, 0);
-        char mask[40]; size_t pl = strlen(S.draft); if(pl > 32) pl = 32;
-        for(size_t i = 0; i < pl; i++) mask[i] = '*';
-        mask[pl] = 0;
-        bool empty = !S.draft[0];
-        lz_text(field, empty ? "Password" : mask, LZ_F_TITLE,
-                empty ? lv_color_hex(0x5E656E) : LZ_TEXT);
-        if(!empty) {
-            lv_obj_t *cur = lz_box(field);
-            lv_obj_set_size(cur, 2, 18);
-            lv_obj_set_style_bg_color(cur, LZ_MINT, 0);
-            lv_obj_set_style_bg_opa(cur, LV_OPA_COVER, 0);
-        }
-
-        lv_obj_t *hintl = lz_text(body, "Type the password, then press Enter",
-                                  LZ_F_SMALL, lv_color_hex(0x6F7882));
-        lv_obj_set_width(hintl, lv_pct(100));
-        lv_obj_set_style_text_align(hintl, LV_TEXT_ALIGN_CENTER, 0);
-
-        /* Connect / Cancel buttons (tappable) */
-        lv_obj_t *btns = lz_box(body);
-        lv_obj_set_width(btns, lv_pct(100));
-        lv_obj_set_height(btns, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(btns, 8, 0);
-        lv_obj_t *cancel = lz_box(btns);
-        lv_obj_set_size(cancel, 90, 30);
-        lv_obj_set_style_radius(cancel, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(cancel, lv_color_hex(0x20242B), 0);
-        lv_obj_set_style_bg_opa(cancel, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(cancel, 1, 0);
-        lv_obj_set_style_border_color(cancel, lv_color_hex(0x2D323A), 0);
-        lv_obj_t *cl = lz_text(cancel, "Cancel", LZ_F_BODY, lv_color_hex(0xCFD4DA));
-        lv_obj_center(cl);
-        lz_on_click(cancel, wifi_cancel_tap);
-        lv_obj_t *conn = lz_box(btns);
-        lv_obj_set_size(conn, 110, 30);
-        lv_obj_set_style_radius(conn, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(conn, LZ_TILE_165, 0);
-        lv_obj_set_style_bg_opa(conn, LV_OPA_COVER, 0);
-        lv_obj_t *cn = lz_text(conn, "Connect", LZ_F_BODY, LZ_ON_MINT);
-        lv_obj_center(cn);
-        lz_on_click(conn, wifi_connect_tap);
-
-        lz_nav_set(1, 0, NULL);     /* keys handled by wifi_pw_key */
-        return;
-    }
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 6, 0);
-    lv_obj_set_style_pad_hor(body, 8, 0);
-    lv_obj_set_style_pad_bottom(body, 8, 0);
-    lv_obj_set_style_pad_row(body, 4, 0);
-    lz_nav_set_scroll(body);
-
     bool on = lz_wifi_enabled();
+    bool pw = S.wifi_pw_mode;          /* while the dialog is open no row shows focus */
+    int st = lz_wifi_status();
+    const char *cur = lz_wifi_connected();
+    char sub[48];
+    if(!on) snprintf(sub, sizeof sub, "Off");
+    else if(cur) snprintf(sub, sizeof sub, "Connected \xC2\xB7 %s", cur);
+    else snprintf(sub, sizeof sub, "%s",
+                  st == LZ_WIFI_SCANNING ? "Scanning..."
+                  : st == LZ_WIFI_CONNECTING ? "Connecting..."
+                  : st == LZ_WIFI_FAILED ? "Couldn't connect"
+                  : "Select a network");
 
-    /* enable toggle row (focus 0) */
-    lv_obj_t *trow = lz_row(body, S.focus == 0);
-    lv_obj_t *ic = lz_icon(trow, LZ_I_WIFI, &lz_icons_18, on ? LZ_MINT : lv_color_hex(0x868F99));
-    (void)ic;
-    lv_obj_t *tl = lz_text(trow, "Wi-Fi", LZ_F_BODY, LZ_TEXT);
-    lv_obj_set_flex_grow(tl, 1);
-    lz_toggle(trow, on, LZ_TOGGLE_ON);
-    lz_nav_track(trow, 0);
+    lv_obj_t *body = lq_body(root, false);
+    lq_header(root, "Wi-Fi", sub, true);   /* created right after the body so it draws on top of it */
 
-    /* auto-connect toggle (focus 1) — rejoin the saved network on its own */
-    bool ac = lz_wifi_autoconnect();
-    lv_obj_t *arow = lz_row(body, S.focus == 1);
-    lz_icon(arow, LZ_I_BOLT, &lz_icons_18, ac ? LZ_MINT : lv_color_hex(0x868F99));
-    lv_obj_t *al = lz_text(arow, "Auto-connect", LZ_F_BODY, LZ_TEXT);
-    lv_obj_set_flex_grow(al, 1);
-    lz_toggle(arow, ac, LZ_TOGGLE_ON);
-    lz_nav_track(arow, 1);
+    /* --- toggles: Wi-Fi (focus 0) + auto-connect (focus 1) --- */
+    lv_obj_t *tg = lq_group(body);
+    lv_obj_t *row = lq_row(tg, "Wi-Fi", NULL, !pw && S.focus == 0, false);
+    lq_row_lead_tile(row, LZ_I_WIFI, LQ_TILE_BLUE);
+    lq_row_toggle(row, on, false);
+    lz_nav_track(row, 0);
+
+    row = lq_row(tg, "Auto-connect", NULL, !pw && S.focus == 1, false);
+    lq_row_lead_tile(row, LZ_I_BOLT, LQ_TILE_AMBER);
+    lq_row_toggle(row, lz_wifi_autoconnect(), false);
+    lz_nav_track(row, 1);
 
     if(!on) {
         const char *sv = lz_wifi_saved_ssid();
         char msg[80];
         if(sv) snprintf(msg, sizeof msg, "Saved: %s. Turn on Wi-Fi to connect.", sv);
         else   snprintf(msg, sizeof msg, "Turn on Wi-Fi to find networks.");
-        lv_obj_t *h = lz_text(body, msg, LZ_F_SMALL, LZ_TEXT_3);
-        lv_obj_set_style_pad_top(h, 10, 0);
+        lq_label(body, msg, LQ_F_META, LQ_INK_MUTED);
         lz_nav_set(1, 2, wifi_activate);
         return;
     }
 
-    /* status line */
-    int st = lz_wifi_status();
-    const char *status = st == LZ_WIFI_SCANNING   ? "Scanning..."
-                       : st == LZ_WIFI_CONNECTING  ? "Connecting..."
-                       : st == LZ_WIFI_FAILED       ? "Couldn't connect - check the password"
-                       : lz_wifi_connected()        ? NULL
-                                                     : "Select a network";
-    if(status) {
-        lv_obj_t *s = lz_text(body, status, LZ_F_SMALL,
-                              st == LZ_WIFI_FAILED ? LZ_SNR_BAD : LZ_TEXT_3);
-        lv_obj_set_style_pad_left(s, 4, 0);
-    }
-
+    /* --- scanned networks --- */
+    if(st == LZ_WIFI_FAILED)
+        lq_label(body, "Couldn't connect - check the password", LQ_F_META, LQ_INK_DANGER);
+    lq_section(body, "NETWORKS", NULL, LQ_INK_MUTED);
+    lv_obj_t *ng = lq_group(body);
     const lz_wifi_net *nets;
     int n = lz_wifi_results(&nets);
-    const char *cur = lz_wifi_connected();
     bool any_saved = false;
     for(int i = 0; i < n; i++) {
-        lv_obj_t *row = lz_row(body, S.focus == i + 2);
         bool isconn = cur && strcmp(cur, nets[i].ssid) == 0;
         bool saved  = lz_wifi_is_saved(nets[i].ssid);
-
-        lv_obj_t *nm = lz_text(row, nets[i].ssid, LZ_F_BODY, LZ_TEXT);
-        lv_obj_set_flex_grow(nm, 1);
-        lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
-
-        if(isconn)            lz_text(row, "Connected", LZ_F_SMALL, LZ_GREEN_TXT);
-        else if(saved)        lz_text(row, "Saved", LZ_F_SMALL, LZ_TEXT_3);
-        /* lock glyph lives in the 16px filled font, not the 14px set (was tofu) */
-        if(nets[i].secure) lz_icon(row, LZ_I_LOCK, &lz_icons_16f, lv_color_hex(0x868F99));
+        row = lq_row(ng, nets[i].ssid, NULL, !pw && S.focus == i + 2, false);
+        lq_row_lead_tile(row, LZ_I_WIFI, isconn ? LQ_TILE_BLUE : LQ_TILE_SLATE);
+        if(isconn)           lq_row_pill(row, "Connected", LQ_INK_MESH);
+        else if(saved)       lq_row_value(row, "Saved");
+        /* lock glyph lives in the 16px filled font, not the row tile set */
+        if(nets[i].secure) { lv_obj_t *lk = lz_icon(row, LZ_I_LOCK, &lz_icons_16f, lq_ink(LQ_INK_MUTED)); lv_obj_set_style_text_opa(lk, lq_ink_opa(LQ_INK_MUTED), 0); }
         signal_bars(row, nets[i].rssi);
         /* long-press a remembered network to forget it (then re-tap to set a new password) */
         if(saved) { lv_obj_add_event_cb(row, wifi_forget_cb, LV_EVENT_LONG_PRESSED, NULL); any_saved = true; }
         lz_nav_track(row, i + 2);
     }
+    if(any_saved) lq_label(body, "Hold a saved network to forget it.", LQ_F_META, LQ_INK_MUTED);
 
-    if(any_saved) {
-        lv_obj_t *hint = lz_text(body, "Hold a saved network to forget it.", LZ_F_SMALL, LZ_TEXT_3);
-        lv_obj_set_style_pad_top(hint, 6, 0);
-        lv_obj_set_style_pad_left(hint, 4, 0);
+    /* --- password dialog on top of the list (last, so it draws over everything) --- */
+    if(pw) {
+        lv_obj_t *card = lq_sheet(root, 240, 150);
+        lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lq_tile(card, 26, LZ_I_WIFI, LQ_TILE_BLUE, NULL, false, 0, false);
+
+        char title[48]; snprintf(title, sizeof title, "Join \"%s\"", S.wifi_pw_ssid);
+        lq_label(card, title, LQ_F_HEAD, LQ_INK_PRIMARY);
+
+        /* password field (masked) */
+        lv_obj_t *field = lq_glass(card, LQ_GLASS_DARKER, LQ_R_CAPSULE);
+        lv_obj_set_size(field, 210, 28);
+        lv_obj_set_style_border_width(field, 2, 0);
+        lv_obj_set_style_border_color(field, lq_ink(LQ_INK_MESH), 0);
+        lv_obj_set_style_border_opa(field, LV_OPA_COVER, 0);
+        lv_obj_set_flex_flow(field, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(field, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_left(field, 12, 0);
+        lv_obj_set_style_pad_column(field, 2, 0);
+        char mask[40]; size_t pl = strlen(S.draft); if(pl > 32) pl = 32;
+        for(size_t i = 0; i < pl; i++) mask[i] = '*';
+        mask[pl] = 0;
+        bool empty = !S.draft[0];
+        lq_label(field, empty ? "Password" : mask, LQ_F_BODY,
+                 empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
+        if(!empty) {
+            lv_obj_t *caret = lv_obj_create(field);
+            lv_obj_remove_style_all(caret);
+            lv_obj_clear_flag(caret, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_size(caret, 2, 16);
+            lv_obj_set_style_bg_color(caret, lq_ink(LQ_INK_MESH), 0);
+            lv_obj_set_style_bg_opa(caret, LV_OPA_COVER, 0);
+        }
+
+        lq_label(card, "Type the password, then press Enter", LQ_F_META, LQ_INK_MUTED);
+
+        /* Cancel / Join buttons (tappable) */
+        lv_obj_t *btns = lv_obj_create(card);
+        lv_obj_remove_style_all(btns);
+        lv_obj_clear_flag(btns, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_width(btns, lv_pct(100));
+        lv_obj_set_height(btns, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(btns, 8, 0);
+        lv_obj_t *cancel = lq_button(btns, "Cancel", false, NULL, "Esc");
+        lz_on_click(cancel, wifi_cancel_tap);
+        lv_obj_t *join = lq_button(btns, "Join", true, NULL, "Enter");
+        lz_on_click(join, wifi_connect_tap);
+
+        lz_nav_set(1, 0, NULL);     /* keys handled by wifi_pw_key */
+        return;
     }
 
     lz_nav_set(1, n + 2, wifi_activate);

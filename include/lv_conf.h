@@ -14,7 +14,7 @@
 #define LV_MEM_CUSTOM 0
 #define LV_MEM_SIZE (96U * 1024U)
 
-#define LV_DISP_DEF_REFR_PERIOD 30
+#define LV_DISP_DEF_REFR_PERIOD 16      /* up to ~60 refreshes/s (Liquid UI target) */
 #define LV_INDEV_DEF_READ_PERIOD 30
 
 /* Tick from the platform (millis() on T-Deck, SDL_GetTicks() in sim) */
