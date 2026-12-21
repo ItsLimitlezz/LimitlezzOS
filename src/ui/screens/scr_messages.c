@@ -259,6 +259,8 @@ void lz_scr_convo(lv_obj_t *root)
 
     const lz_msg_rt *msgs;
     int total = lz_svc_tail(&msgs);
+    int heard = lz_svc_heard_count(t); int last_self = -1;
+    for(int j = 0; j < total; j++) if(msgs[j].self) last_self = j;
     for(int i = 0; i < total; i++) {
         bool self = msgs[i].self;
         const char *txt = msgs[i].text;
@@ -291,9 +293,19 @@ void lz_scr_convo(lv_obj_t *root)
                 break;
             default: break;
         }
-        char meta[56];
+        char hbuf[32];
+        if(self && i == last_self && heard >= 0) {
+            if(heard == 0) snprintf(hbuf, sizeof hbuf, "sent");
+            else if(heard == 1) snprintf(hbuf, sizeof hbuf, "heard by 1 node");
+            else snprintf(hbuf, sizeof hbuf, "heard by %d nodes", heard);
+        } else hbuf[0] = 0;
+        char meta[80];
         if(!self && !t->is_channel) snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", ts, t->path);
-        else if(st[0])              snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", ts, st);
+        else if(st[0] && hbuf[0]) {
+            if(heard > 0) snprintf(meta, sizeof meta, "%s \xC2\xB7 %s \xC2\xB7 %s", ts, st, hbuf);
+            else          snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", ts, st);
+        }
+        else if(hbuf[0])            snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", ts, hbuf);
         else                        snprintf(meta, sizeof meta, "%s", ts);
 
         /* delivery tick on sent DM bubbles */

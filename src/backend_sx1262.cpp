@@ -362,10 +362,10 @@ static void handle_rx_mt(void)
 
     mt_frame_t f;
     if(!mt_header_read(buf, len, &f)) return;
-    if(seen_before(f.from, f.id)) return;        /* dup: ignore + don't rebroadcast */
 
     uint32_t me = lz_svc_identity()->num;
-    if(f.from == me) return;                     /* our own echo */
+    if(f.from == me) { lz_core_on_echo(f.id, f.relay_node); return; }   /* our own packet, rebroadcast by a neighbour */
+    if(seen_before(f.from, f.id)) return;        /* dup: ignore + don't rebroadcast */
 
     lz_core_on_heard(f.from, snr);
 

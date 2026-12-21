@@ -2225,6 +2225,8 @@ static int codec_selftest(void)
               "sdk: tile palette color names map to tiles");
     }
 
+    { char herr[64] = ""; CHECK(lz_svc_heard_selftest(herr, sizeof herr) == 0, "mesh: heard-by relay counting"); }
+
     #undef CHECK
     printf(fails ? "\nCODEC SELFTEST: %d FAILURE(S)\n" : "\nCODEC SELFTEST: all passed\n", fails);
     return fails;

@@ -362,6 +362,86 @@ bool lz_svc_needs_onboarding(void) { return !g_have_identity; }
 void lz_svc_set_dirty_cb(void (*cb)(void)) { g_dirty = cb; }
 static void mark_dirty(void) { if(g_dirty) g_dirty(); }
 
+/* Heard-by tracking (RAM only): when a neighbour rebroadcasts a packet we sent,
+ * the backend/sim delivers a frame whose from == our num; we count the distinct
+ * non-zero relay_node bytes per sent packet id. Ring of HEARD_N slots. */
+#define HEARD_N 8
+#define HEARD_RELAYS 16
+typedef struct {
+    uint32_t pkt_id, seq;
+    char     addr[16];
+    uint8_t  relay[HEARD_RELAYS];
+    uint8_t  n;
+    bool     used;
+} heard_slot_t;
+static heard_slot_t g_heard[HEARD_N];
+static int      g_heard_head;
+static uint32_t g_heard_seq;
+
+static void heard_track(const char *addr, uint32_t pid)   /* overwrite the oldest slot (ring) */
+{
+    heard_slot_t *s = &g_heard[g_heard_head];
+    g_heard_head = (g_heard_head + 1) % HEARD_N;
+    memset(s, 0, sizeof *s);
+    s->pkt_id = pid;
+    s->seq = ++g_heard_seq;
+    snprintf(s->addr, sizeof s->addr, "%s", addr ? addr : "");
+    s->used = true;
+}
+
+static int heard_count_addr(const char *addr)            /* n of the NEWEST used slot for addr, else -1 */
+{
+    int idx = -1;
+    for(int i = 0; addr && i < HEARD_N; i++) {
+        if(!g_heard[i].used || strcmp(g_heard[i].addr, addr) != 0) continue;
+        if(idx < 0 || g_heard[i].seq > g_heard[idx].seq) idx = i;
+    }
+    return idx < 0 ? -1 : (int)g_heard[idx].n;
+}
+
+void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node)
+{
+    if(pkt_id == 0 || relay_node == 0) return;
+    for(int i = 0; i < HEARD_N; i++) {
+        if(!g_heard[i].used || g_heard[i].pkt_id != pkt_id) continue;
+        for(uint8_t j = 0; j < g_heard[i].n; j++)
+            if(g_heard[i].relay[j] == relay_node) return;   /* already counted */
+        if(g_heard[i].n < HEARD_RELAYS) {
+            g_heard[i].relay[g_heard[i].n++] = relay_node;
+            mark_dirty();
+        }
+        return;
+    }
+}
+
+int lz_svc_heard_count(const lz_thread_rt *t)
+{
+    if(!t || t->net != LZ_NET_MT) return -1;
+    return heard_count_addr(t->addr);
+}
+
+int lz_svc_heard_selftest(char *buf, int n)
+{
+    static heard_slot_t save[HEARD_N];
+    int save_head = g_heard_head;
+    memcpy(save, g_heard, sizeof save);
+    memset(g_heard, 0, sizeof g_heard);
+
+    heard_track("!selftest", 0x1234);
+    lz_core_on_echo(0x1234, 0x11); lz_core_on_echo(0x1234, 0x11); /* dup */
+    lz_core_on_echo(0x1234, 0x22); lz_core_on_echo(0x1234, 0);    /* 0 ignored */
+    lz_core_on_echo(0x9999, 0x33);                                /* unknown id ignored */
+    int fail = 0;
+    if(heard_count_addr("!selftest") != 2 || heard_count_addr("!other") != -1) fail = 1;
+    heard_track("!selftest", 0x5678);
+    if(heard_count_addr("!selftest") != 0) fail = 1;              /* newest slot wins */
+
+    memcpy(g_heard, save, sizeof save);
+    g_heard_head = save_head;
+    if(fail) { snprintf(buf, n, "heard-by selftest: count mismatch"); return 1; }
+    return 0;
+}
+
 /* Position/telemetry/battery arrive far more often than NodeInfo and each used
  * to rewrite the whole nodes.db synchronously from the RX path (flash wear +
  * dropped packets). Coalesce those into one bounded periodic flush. */
@@ -907,7 +987,7 @@ static lz_thread_rt *find_thread_by_addr(const char *addr)
 
 static void touch_thread_meta(lz_thread_rt *t, const char *text, uint32_t ts, bool inc_unread)
 {
-    snprintf(t->last_text, sizeof t->last_text, "%s", text);
+    snprintf(t->last_text, sizeof t->last_text, "%.71s", text);
     t->last_ts = ts;
     if(inc_unread) t->unread++;
 }
@@ -1136,6 +1216,7 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
 
     if(!track) {
         bool sent = send_text_packet(t, text, pid);
+        if(sent) heard_track(t->addr, pid);
         uint8_t status = sent ? LZ_MSG_NONE : LZ_MSG_FAILED;
         uint8_t fail = sent ? LZ_FAIL_NONE : LZ_FAIL_RADIO_SEND;
         lz_msg_rt m = { .self = true, .ts = ts, .status = status,
@@ -1163,6 +1244,7 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
 
     if(track) delivery_track(t->addr, pid, 0);
     bool sent = send_text_packet(t, text, pid);
+    if(sent) heard_track(t->addr, pid);
     if(track) {
         if(!sent) {
             delivery_forget(pid);
@@ -1734,7 +1816,10 @@ void lz_core_on_text(uint32_t from, uint32_t to, const char *text, int hops_used
     if(!t) return;                       /* no thread (DM w/o node, or table full): drop, never corrupt */
     if(!broadcast) {
         if(hops_used <= 0) snprintf(t->path, sizeof t->path, "direct");
-        else snprintf(t->path, sizeof t->path, "%d hop%s", hops_used, hops_used > 1 ? "s" : "");
+        else {
+            int h = hops_used > 99 ? 99 : hops_used;   /* path[12] can't hold more anyway */
+            snprintf(t->path, sizeof t->path, "%d hop%s", h, h > 1 ? "s" : "");
+        }
     }
 
     /* in a channel, prefix the sender so you can tell who said what */
@@ -1742,7 +1827,7 @@ void lz_core_on_text(uint32_t from, uint32_t to, const char *text, int hops_used
     if(broadcast) {
         char who[12];
         if(n && n->shortcode[0])  snprintf(who, sizeof who, "%s", n->shortcode);
-        else if(n && n->name[0])  snprintf(who, sizeof who, "%s", n->name);
+        else if(n && n->name[0])  snprintf(who, sizeof who, "%.11s", n->name);
         else                      snprintf(who, sizeof who, "%04x", (unsigned)(from & 0xFFFF));
         snprintf(stored, sizeof stored, "%s: %s", who, text);
     } else          snprintf(stored, sizeof stored, "%s", text);
