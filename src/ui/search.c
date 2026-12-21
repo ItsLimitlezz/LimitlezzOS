@@ -146,7 +146,8 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
             snprintf(r->title, sizeof r->title, "%s", t->name);
             r->hl_at  = at_name;
             r->hl_len = qlen;
-            snprintf(r->sub, sizeof r->sub, "Conversation \xC2\xB7 %s", t->last_text);
+            snprintf(r->sub, sizeof r->sub, "Conversation \xC2\xB7 %.*s",
+                     (int)sizeof r->sub - 17, t->last_text);
         } else {
             int at_msg = -1;
             int s_msg = lz_search_score(t->last_text, q, &at_msg);
@@ -155,7 +156,8 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
                 r->kind  = LZ_SR_THREAD;
                 r->ival  = i;
                 r->score = s_msg - 20;
-                snprintf(r->title, sizeof r->title, "%s", t->last_text);
+                snprintf(r->title, sizeof r->title, "%.*s",
+                         (int)sizeof r->title - 1, t->last_text);
                 r->hl_at  = at_msg;
                 r->hl_len = qlen;
                 snprintf(r->sub, sizeof r->sub, "Message \xC2\xB7 %s", t->name);
@@ -166,6 +168,7 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
     /* c. built-in apps */
     for(int i = 0; i < 8 && n < LZ_SEARCH_CAND_MAX; i++) {
         if(!LZ_MESHCORE_ENABLED && strcmp(LZ_APPS[i].id, "meshcore") == 0) continue;
+        if(!S.settings.developer && strcmp(LZ_APPS[i].id, "terminal") == 0) continue;   /* developer-only, like Home */
         int at = -1;
         int score = lz_search_score(LZ_APPS[i].name, q, &at);
         if(score <= 0) continue;
@@ -294,5 +297,32 @@ bool lz_search_selftest(char *err, int err_cap)
     SC("LongFast",    "fast",  50,  4);   /* 'F' has no word break before it */
 
     #undef SC
+
+    /* Terminal app only when Developer Mode is on (matches Home) */
+    {
+        lz_search_result_t res[LZ_SEARCH_MAX];
+        bool dev_saved = S.settings.developer;
+        S.settings.developer = false;
+        int n = lz_search("term", res, LZ_SEARCH_MAX);
+        for(int k = 0; k < n; k++)
+            if(res[k].kind == LZ_SR_APP && strcmp(LZ_APPS[res[k].ival].id, "terminal") == 0) {
+                if(err && err_cap > 0)
+                    snprintf(err, err_cap, "Terminal offered with Developer Mode off");
+                S.settings.developer = dev_saved;
+                return false;
+            }
+        S.settings.developer = true;
+        n = lz_search("term", res, LZ_SEARCH_MAX);
+        bool found = false;
+        for(int k = 0; k < n; k++)
+            if(res[k].kind == LZ_SR_APP && strcmp(LZ_APPS[res[k].ival].id, "terminal") == 0)
+                found = true;
+        S.settings.developer = dev_saved;
+        if(!found) {
+            if(err && err_cap > 0)
+                snprintf(err, err_cap, "Terminal missing with Developer Mode on");
+            return false;
+        }
+    }
     return true;
 }
