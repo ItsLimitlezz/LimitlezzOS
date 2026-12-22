@@ -35,6 +35,7 @@
 #include "lvgl.h"
 #include "ui/ui.h"
 #include "ui/lq/lq.h"
+#include "ui/ui_debug.h"
 #include "services/app_permissions.h"
 #include "services/mesh.h"
 #include "services/feedback.h"
@@ -724,6 +725,19 @@ static int shots(const char *dir)
     snprintf(path, sizeof path, "%s/42-contacts-hints.bmp", dir); write_bmp(path);
     printf("wrote %s\n", path);
     S.hints = false; lz_rebuild(); pump(10);
+
+    /* on-screen HUD (dbg hud on): label + 250 ms refresh timer on lv_layer_top */
+    S.view = LZ_V_HOME;
+    S.focus = 0;
+    lz_rebuild();
+    lz_dbg_hud_set(true);
+    pump(300);
+    snprintf(path, sizeof path, "%s/44-debug-hud.bmp", dir);
+    write_bmp(path);
+    printf("wrote %s\n", path);
+    SHOT_CHECK(lz_dbg_walk_texts(NULL, NULL) > 5, "debug: HUD on, screen walk finds labels");
+    lz_dbg_hud_set(false);
+    pump(10);
 
     #undef SHOT_CHECK
     return fails;
@@ -2367,6 +2381,9 @@ static int codec_selftest(void)
     { char derr[80] = ""; CHECK(lz_dbg_selftest(derr, sizeof derr) == 0, "debug: trace ring, mask and sink"); }
     { char merr[80] = ""; int mr = lz_mirror_selftest(merr, sizeof merr); if(mr) printf("  mirror: %s\n", merr);
       CHECK(mr == 0, "debug: screen mirror encoder, tiles, pointer, timeouts"); }
+
+    CHECK(strcmp(lz_view_name(LZ_V_HOME), "Home") == 0 && strcmp(lz_key_name(LZ_K_ENTER), "enter") == 0,
+          "debug: view and key names");
 
     #undef CHECK
     printf(fails ? "\nCODEC SELFTEST: %d FAILURE(S)\n" : "\nCODEC SELFTEST: all passed\n", fails);
