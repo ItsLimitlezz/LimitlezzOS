@@ -1,0 +1,413 @@
+# One radio, two meshes: sharing the SX1262 between Meshtastic and MeshCore
+
+Research and design, December 2026. No firmware source was changed for this document.
+The numbers come from three places and each one is labelled:
+
+- **measured**: taken on the T-Deck by the project (retune step about 14 ms, blocking transmit 0.4 to 2.2 s, UI frames 10 to 100 ms).
+- **calculated**: derived from the code, the SX1262 datasheet, RadioLib 6.6.0 and the upstream Meshtastic and MeshCore sources.
+- **assumed**: a value nobody has measured yet. Section 9 says how to measure each one.
+
+The model and every table can be reproduced with `python scripts/tdm_sim.py` (`--selftest` checks the formula against the simulation).
+
+## 1. Summary
+
+**Direct answer.** One SX1262 can receive only one configuration at a time, so the two networks cannot be received at the same instant. What can be done is to switch between them faster than a packet's preamble lasts, and to stay on a network the moment a preamble is heard. Then a packet from either network is caught almost whenever the radio is not already busy with another packet. That is the practical meaning of "simultaneous" here.
+
+**A 50/50 split of time is not the right target.** With long blind slots, each network catches roughly its share of the time: about half the packets each at 50/50, whatever the cycle length above 250 ms. The gain comes from short windows plus an immediate hold on a preamble, not from the ratio. What should be equal is the chance that a packet is caught, and the windows that give equal chances are not equal in time, because a Meshtastic symbol lasts four times as long as a MeshCore symbol.
+
+**The current code is probably far below even 50 %.** Two findings from reading the code (section 2), neither checked on hardware yet:
+
+1. The "do not switch in the middle of a packet" hold reads an interrupt flag (`HEADER_VALID`) that `radio.startReceive()` never enables in RadioLib 6.6.0. If that reading is right, the hold never fires, a packet must fit entirely inside one slot, and no real Meshtastic frame does (the shortest is 436 ms, the listening window is 286 ms).
+2. Each profile change costs about 14 ms because the code recalibrates the image filter and restarts the crystal oscillator every time. About 2 ms is achievable.
+
+**Recommended scheme, in stages.** Catch rate of one isolated packet, Meshtastic / MeshCore:
+
+| Stage | Scheme | Catch rate | Basis |
+|---|---|---|---|
+| now | 500 ms cycle, 60/40, hold not working | about 0 % / 7 % | calculated, depends on finding 1 |
+| now | same, if the header hold does work | 29 % / 31 % (20 % / 40 % at 50/50) | calculated |
+| 1 | same slots at 50/50, hold on preamble detection | 54 % / 55 % | calculated |
+| 3 | sniff windows 52 ms / 44 ms, 2 ms retune, hold on preamble | 84 % / 84 % | calculated, assumes 6 symbols are needed to detect and lock |
+| 3 | same idea, if 4 symbols are enough (windows 36/52 ms) | about 100 % / 100 % | calculated |
+| 3 | same idea, if 8 symbols are needed (windows 69/36 ms) | 63 % / 64 % | calculated |
+| 4 | channel activity detection (CAD) on Meshtastic, 18 ms sniff on MeshCore | 95 % / 98 % | calculated, assumes CAD detects 95 % of preambles |
+
+Messages fare better than single packets because both protocols repeat. With the assumed loads of section 4, stage 3 with the recommended repayment delivers about 97 % of Meshtastic messages and 94.5 % of MeshCore messages, against 86 % / 77 % for stage 1.
+
+**Fairness rule.** Size the idle windows for equal catch rate. Count only the time the radio is committed to one network and deaf to the other (receiving a packet, transmitting, waiting for a reply) in a deficit counter, and repay a quarter of it with a priority window for the other network. Strict repayment (a true 50/50 of committed time) is available as a setting, but in simulation it loses more packets than it wins.
+
+**Fallback.** Stage 1 alone (a small change) is the safe mode and stays selectable at run time.
+
+## 2. What the firmware does today
+
+Verified in `src/backend_sx1262.cpp` and `src/services/mesh.h` at commit `e312d54`.
+
+- Two profiles, `PROF_MT` and `PROF_MC`, in `g_prof[]`. With both networks on, `lz_backend_loop()` alternates between them. The cycle is `SLOT_TOTAL_MS = 500`, split by `slot_ms_for()` into 300/200 ms (default, `LZ_AIRTIME_MT_FIRST`), 250/250 ms (`LZ_AIRTIME_BALANCED`) or 200/300 ms.
+- `slot_begin()` sets `g_slot_until = now + slot` and then calls `apply_profile()`. The retune (about 14 ms, measured) is inside the slot, so the listening window is the slot minus 14 ms. It also sets `g_rx_guard_until` to the slot end plus 2000 ms (Meshtastic) or 600 ms (MeshCore).
+- At slot expiry the loop calls `drain_rx()`, reads `radio.getIrqStatus()` and does not switch while `HEADER_VALID` is set without `RX_DONE` (until the guard), or while `g_ack_dwell_until` is running (700 ms after a MeshCore direct message, 2500 ms for admin requests).
+- `retune_guarded()` is used by every send. It waits for an in-flight packet (same flag) and then calls `slot_begin()` on the target profile.
+- `tx_frame()` blocks: up to six RSSI checks with 20 to 83 ms pauses, then `radio.transmit()`. `send_mc_ack()` blocks 200 ms before that, and `rebroadcast()` blocks 30 to 157 ms.
+- All of this runs inside `loop()` in `src/main_tdeck.cpp`, after the UI work and on the same SPI bus as the display and the SD card. The display holds the bus until `lz_disp_release()` at the end of each loop.
+
+### Findings
+
+These come from reading the code against RadioLib and the datasheet. They are not hardware results.
+
+**F1. The mid-packet hold is probably inert.** `radio.startReceive()` with no arguments uses `RADIOLIB_SX126X_IRQ_RX_DEFAULT`, which in RadioLib 6.6.0 is `RX_DONE | TIMEOUT | CRC_ERR | HEADER_ERR` (`SX126x.h` line 225). `HEADER_VALID` and `PREAMBLE_DETECTED` are not in it. The datasheet (13.3.2) describes the IRQ mask as the switch that masks or unmasks each interrupt source, all masked by default, and both upstream projects enable these flags explicitly for the same purpose: Meshtastic adds `PREAMBLE_DETECTED` to its receive flags, and MeshCore's `CustomSX1262::startReceive()` carries the comment "include the PREAMBLE_DETECTED irq bit in reported flags". So `rx_in_flight` is likely always false. Quick check on hardware: with both networks on and traffic present, the `holds rx` counter in the `rf` command stays at 0.
+
+Consequence if true: a packet is received only if it ends before the slot does. A Meshtastic routing ACK lasts 436 ms and a short text 559 ms, both longer than the 286 ms window, so Meshtastic reception in split mode would be close to zero. MeshCore catches about 7 % of short texts at 60/40 and 16 % at 50/50. This matches the roadmap note that split airtime "may not be working reliably".
+
+**F2. The hold is tied to the wrong event.** Even with the flag enabled, `HEADER_VALID` comes 231 ms (Meshtastic) or 91 ms (MeshCore) after the packet starts. A packet whose preamble is heard near the end of a slot is dropped. The hold should start on `PREAMBLE_DETECTED`.
+
+**F3. The retune does unnecessary work.** `apply_profile()` calls `standby()` and six setters, about 23 SPI transactions. `setFrequency()` runs an image calibration on every call, although one calibration covers the whole 902 to 928 MHz band (datasheet 9.2.1). `standby()` goes to `STDBY_RC`, which turns the TCXO off, and RadioLib programs a 5 ms TCXO start delay that is paid again on the way back to receive. That accounts for the measured 14 ms.
+
+**F4. Airtime accounting is wrong.** `airtime_ms()` uses the Meshtastic constants for every frame, including MeshCore frames, and assumes low-data-rate optimisation at SF11, which RadioLib only enables when a symbol lasts 16 ms or more (it is 8.19 ms here). A scheduler that charges airtime needs the real value per profile.
+
+## 3. The model
+
+### Profiles
+
+Meshtastic values are from `meshtastic/firmware` (`MeshRadio.h`, `RadioInterface.h`, `RadioLibInterface.h`). MeshCore values are from `meshcore-dev/MeshCore` at `0ec9083` (`RadioLibWrappers.h`, `CustomSX1262.h`, `docs/faq.md`). Both match `g_prof[]`.
+
+| | Meshtastic LongFast (US) | MeshCore (US narrow) |
+|---|---|---|
+| Frequency | 906.875 MHz | 910.525 MHz |
+| Bandwidth | 250 kHz | 62.5 kHz |
+| Spreading factor | 11 | 7 |
+| Coding rate | 4/5 | 4/5 |
+| Preamble | 16 symbols | 32 symbols (16 when SF is above 8) |
+| Sync word | 0x2B | 0x12 (RadioLib private) |
+| Symbol time | 8.192 ms | 2.048 ms |
+| Preamble duration | 131.1 ms | 65.5 ms |
+| Packet start to valid header | 231.4 ms | 90.6 ms |
+
+Airtime (calculated with the datasheet formula, equal to RadioLib `getTimeOnAir()`; frame sizes are approximate):
+
+| Meshtastic frame | Bytes | Airtime | MeshCore frame | Bytes | Airtime |
+|---|---|---|---|---|---|
+| routing ACK | 26 | 436 ms | ACK | 8 | 121 ms |
+| short text | 42 | 559 ms | short text or DM | 40 | 214 ms |
+| position, telemetry | 46 | 600 ms | advert | 122 | 459 ms |
+| NodeInfo with key | 90 | 928 ms | largest frame | 255 | 848 ms |
+| largest frame | 255 | 2157 ms | | | |
+
+Retune cost: 14 ms today (measured). The datasheet gives 62 µs from `STDBY_XOSC` to receive (table 8-2), so the cost is almost all SPI traffic and avoidable waits. With the oscillator left running, no recalibration and only the four values that differ (frequency, modulation, packet parameters, sync word), the retune is about seven SPI transactions, estimated at 1 to 2 ms (calculated). The design uses 2 ms.
+
+### Capture rule
+
+Terms: the **window** `L` is the time the receiver listens on one profile; the time **away** `A` is the rest of the cycle (the other window plus two retunes); `P` is the preamble duration and `Tsym` the symbol time.
+
+A packet is caught when both of these hold:
+
+1. The receiver starts listening while at least `n_lock` preamble symbols remain. Later than that it cannot synchronise.
+2. The receiver keeps listening until the hold takes over. That takes `need` after it starts hearing the packet: `n_det × Tsym` with a hold on preamble detection, the header time with a hold on the header, and the full airtime with no hold.
+
+For a packet that starts at a random instant:
+
+```
+P(catch) = clamp( (L - need + P - n_lock × Tsym) / (L + A), 0, 1 )
+```
+
+With the preamble hold this becomes `(L + E) / (L + A)`, where `E = P - (n_det + n_lock) × Tsym` is the **spare preamble**. Two results follow:
+
+- **Coverage is complete when the time away is no longer than the spare preamble** (`A ≤ E`), provided the window itself is at least `n_det × Tsym`.
+- The miss rate is `(A - E) / (L + A)`. With a fixed split, a shorter cycle shrinks `A` while `E` stays the same, so misses fall. This holds only while the two retunes cost less than `E`; otherwise shorter cycles make things worse, because retunes eat the windows.
+
+`n_det` and `n_lock` are not in the datasheet. Semtech's LoRaWAN stack opens receive windows for at least 6 symbols (`MinRxSymbols = 6` in LoRaMac-node), and RadioLib's documentation says 8 symbols "to reliably latch a preamble". This document uses 6 for both and shows 4, 5 and 8 (assumed; section 9 measures them).
+
+| Symbols needed (`n_det = n_lock`) | Spare preamble, Meshtastic | Spare preamble, MeshCore |
+|---|---|---|
+| 4 | 65.5 ms | 49.2 ms |
+| 5 | 49.2 ms | 45.1 ms |
+| 6 | 32.8 ms | 41.0 ms |
+| 8 | 0 ms | 32.8 ms |
+
+The binding constraint is Meshtastic's 16-symbol preamble: the receiver has to sit on Meshtastic for `n_det × 8.19 ms` to detect anything, and MeshCore must survive being away for that long.
+
+### Cycle length
+
+Equal windows, preamble hold, 6 symbols. Formula first, simulation in brackets, Meshtastic / MeshCore:
+
+| Cycle | Retune 14 ms | Retune 2 ms |
+|---|---|---|
+| 2000 ms | 51 / 51 [52 / 52] | 52 / 52 [53 / 52] |
+| 500 ms | 54 / 55 [54 / 54] | 56 / 58 [56 / 57] |
+| 250 ms | 58 / 61 [57 / 61] | 62 / 66 [62 / 65] |
+| 160 ms | 62 / 67 [62 / 68] | 69 / 74 [70 / 74] |
+| 120 ms | 0 / 73 [0 / 74] | 76 / 83 [74 / 83] |
+| 100 ms | 0 / 77 [0 / 75] | 0 / 89 [0 / 89] |
+| 60 ms | 0 / 95 [0 / 95] | 0 / 100 [0 / 100] |
+
+Reading the table:
+
+- Few long slots give each network its time share and little more. Going from 2 s to 500 ms changes almost nothing.
+- Shorter cycles help steadily, until the Meshtastic window drops below 6 symbols (49 ms) and Meshtastic falls to zero. Equal windows are therefore wrong for short cycles: Meshtastic needs the longer window.
+- With a 14 ms retune the benefit is smaller and stops earlier. The lean retune is a precondition for short cycles.
+
+The simulation agrees with the formula within 2 points in all 16 test cases (`--selftest`).
+
+## 4. Fairness: 50/50 of what
+
+Three candidates:
+
+- **Wall-clock time tuned to each network.** Easy to enforce, and what the present modes do. It does not give equal results: at 50/50 of time, Meshtastic needs 49 ms just to detect a preamble while MeshCore needs 12 ms.
+- **Packets caught.** Depends on how much traffic each network has, which the device does not control.
+- **Catch probability for a packet that arrives at a random moment.** This is what the user experiences, and it can be equalised by design.
+
+The recommendation is to split the two kinds of time differently.
+
+**Idle time is shared, not divided.** In sniff mode the radio hops between the profiles and both networks are covered at once. The windows are sized so that both have the same catch rate: `L_MT + E_MT = L_MC + E_MC`, with each window at least `n_det × Tsym`. For 6 symbols that is 52 ms and 44 ms. In wall-clock terms it is 54/46, and nobody is charged for it.
+
+**Exclusive time is counted.** Exclusive time is time the radio is committed to one network and deaf to the other: from a preamble detection to the end of that packet, a transmission including its listen-before-talk, and a reply window after a transmission. The rule is a deficit counter:
+
+```
+on exclusive time dt spent on Meshtastic:  debt += repay × dt
+on exclusive time dt spent on MeshCore:    debt -= repay × dt
+clamp |debt| to DEBT_CAP (4000 ms)                 older debt is forgiven
+when the radio becomes free and |debt| > THRESHOLD (60 ms):
+    give the creditor network one exclusive listening window of min(|debt|, BURST_CAP = 300 ms)
+    and subtract its length from |debt|
+after any exclusive episode, the other network is probed first
+```
+
+`repay` sets how strict the split is. `repay = 1` makes the long-run exclusive time exactly 50/50. Other ratios (the existing 60/40 and 40/60 modes) weight the two sides.
+
+**What strict 50/50 costs.** Simulated over 12 hours, sniff windows, 6 symbols. Packets caught and messages delivered, Meshtastic / MeshCore:
+
+| Load | Repayment | Packets | Messages | Exclusive time |
+|---|---|---|---|---|
+| balanced | none | 74.8 / 76.9 % | 98.1 / 94.9 % | 75 / 25 |
+| balanced | 25 % | 73.8 / 76.0 % | 97.2 / 94.5 % | 65 / 35 |
+| balanced | strict | 70.4 / 74.2 % | 96.6 / 94.2 % | 50 / 50 |
+| busy Meshtastic | none | 66.1 / 65.5 % | 95.6 / 86.9 % | 94 / 6 |
+| busy Meshtastic | 25 % | 63.6 / 67.6 % | 94.1 / 89.4 % | 76 / 24 |
+| busy Meshtastic | strict | 56.5 / 68.5 % | 90.1 / 91.3 % | 50 / 50 |
+
+Loads (assumed): "balanced" is one new message every 20 s on each network; "busy Meshtastic" is one every 6 s there (about 30 % channel use) and one a minute on MeshCore. Each Meshtastic message is on the air three times and each MeshCore message twice, and the device sends one message a minute on each network.
+
+Strict repayment takes listening time away from a network that has packets in the air and gives it to one that is often silent. In the busy case it costs Meshtastic 5.5 points of delivered messages (and 9.6 points of packets) to gain MeshCore 4.4 (3.0 of packets), on a network that carries ten times fewer messages, and in the balanced case both lose. A quarter repayment costs Meshtastic 1.5 points there, gains MeshCore 2.5, and still guarantees the quieter network a floor: under continuous traffic on one side, the other still gets `repay / (1 + repay)` = 20 % of the committed time. **Recommended default: `repay = 0.25`, with strict 50/50 as a user setting.**
+
+**Worst wait.** The longest time a network can go without being listened to is one exclusive episode of the other network plus one hop:
+
+- MeshCore waits at most a Meshtastic transmit (up to 2157 ms plus 50 ms listen-before-talk), its reply window (300 ms) and one reception that starts in that window (up to 2157 ms): 4.7 s in the extreme, 2.2 s with frames up to NodeInfo size.
+- Meshtastic waits at most the same chain on MeshCore (848 + 50 + 250 + 848 ms), or a 300 ms repayment window plus one MeshCore reception: 2.0 s.
+
+In the simulation the 99th percentile was 0.5 s for Meshtastic and 0.9 s for MeshCore, and the longest observed 1.3 s and 2.7 s. The simulated device sends 42-byte Meshtastic messages, for which the chain above allows 559 + 50 + 300 + 2157 ms = 3.1 s, so the observed maximum is inside the bound. These limits come from packet lengths, so a scheduler cannot shorten them. The alternation rule and the caps make sure they do not add up.
+
+## 5. Better than blind slots
+
+### Sniff and hold (recommended)
+
+Hop quickly between the profiles and stay only when a preamble is detected:
+
+1. Tune to a profile and listen for its sniff window.
+2. At the end of the window read the IRQ status once. If `PREAMBLE_DETECTED` or `HEADER_VALID` is set and `RX_DONE` is not, hold: stay until `RX_DONE`.
+3. A hold has two watchdogs. The header must become valid within the preamble plus 12.25 symbols and a margin (260 ms Meshtastic, 100 ms MeshCore); otherwise it was a false detection, so clear the flag and move on. The packet must finish within the longest airtime plus a margin (2300 ms and 900 ms).
+4. Otherwise retune to the other profile.
+
+Windows for equal coverage with a 2 ms retune, and the resulting catch rate (simulated, 0 to 3 ms scheduler lateness):
+
+| Symbols needed | Window Meshtastic / MeshCore | Cycle | Catch rate |
+|---|---|---|---|
+| 4 | 36 / 52 ms | 92 ms | 99.8 / 99.8 % |
+| 5 | 44 / 48 ms | 96 ms | 95.7 / 95.2 % |
+| 6 | 52 / 44 ms | 100 ms | 83.8 / 84.1 % |
+| 8 | 69 / 36 ms | 109 ms | 63.4 / 64.2 % |
+
+The result depends strongly on how many symbols the SX1262 really needs, which is why section 9 measures it first. If detection is quicker than lock (for example 3 symbols to raise `PREAMBLE_DETECTED`, 6 to lock), windows of 28 ms and 50 ms give full coverage of both by the formula.
+
+The chip can also time the window itself: `SetRx` with a timeout plus `StopTimerOnPreamble` (datasheet 13.1.5, 13.1.6) stops the timer when a preamble is detected. That is an alternative to step 2. The MCU-timed version is preferred because a late MCU then only lengthens the listening window, whereas with a chip timeout the radio sits in standby until the MCU reacts.
+
+### Channel activity detection
+
+CAD asks the chip whether LoRa symbols are present. RadioLib 6.6.0 fixes it at 2 symbols, and Meshtastic's slot-time code puts the duration at the symbol count plus half a symbol: about 20.5 ms on Meshtastic and 5.1 ms on MeshCore (calculated). Detecting a Meshtastic preamble then costs 20 ms instead of a 49 ms receive window.
+
+With CAD on Meshtastic and an 18 ms sniff window on MeshCore, the cycle is about 43 ms. MeshCore is away for 24.5 ms, inside its spare preamble even at 8 symbols. For Meshtastic the worst case is a packet that starts just after a scan began: the next scan ends 63 ms into the preamble, the receiver is on a millisecond later, and 67 ms remain, a little over 8 symbols. So both networks are covered on paper even when 8 symbols are needed.
+
+| Symbols needed | CAD on Meshtastic + sniff on MeshCore | CAD on both |
+|---|---|---|
+| 4 | 97.1 / 98.7 % | 99.2 / 94.5 % |
+| 6 | 94.9 / 98.1 % | 97.7 / 94.0 % |
+| 8 | 88.0 / 98.1 % | 94.6 / 92.7 % |
+
+These rows assume CAD detects 95 % of preambles with 1 % false alarms (assumed). CAD has real risks:
+
+- It is less sensitive than the receiver at 2 symbols, so weak packets that a continuous receiver would decode may go unseen.
+- It also fires on data symbols in the middle of a packet. The scheduler must then give up after about 10 symbols without a lock and ignore that profile until one scan reports a clear channel.
+- The RadioLib defaults for the detection threshold are tuned for 125 kHz, not 250 or 62.5 kHz.
+
+CAD on MeshCore is not worth it: the sniff window there is already short, and "CAD on both" does worse for MeshCore.
+
+### Timing and the SPI bus
+
+| Item | Value | Basis |
+|---|---|---|
+| PLL and mode change, `STDBY_XOSC` to receive | 62 µs | datasheet table 8-2 |
+| Image calibration | milliseconds; a full calibration is 3.5 ms | datasheet 13.1.12 |
+| TCXO start delay after `STDBY_RC` | 5 ms each time | RadioLib default `setTCXO(voltage, 5000)` |
+| Retune today | about 14 ms | measured |
+| Lean retune, 7 SPI transactions at 2 MHz | 1 to 2 ms | calculated |
+| CAD, 2 symbols | 20.5 ms / 5.1 ms | calculated |
+| Full-screen display transfer at 80 MHz | 15 ms | calculated (153.6 kB) |
+| UI frame | 10 to 100 ms | measured |
+
+Effect of scheduler lateness on the catch rate (6 symbols):
+
+| Lateness, uniform up to | Sniff 52/44 | CAD on Meshtastic + sniff |
+|---|---|---|
+| 0 ms | 83 / 85 % | 96 / 98 % |
+| 8 ms | 83 / 83 % | 94 / 98 % |
+| 16 ms | 80 / 81 % | 82 / 99 % |
+| 30 ms | 77 / 76 % | 61 / 95 % |
+| 100 ms | 67 / 67 % | 13 / 75 % |
+
+Sniff windows degrade gently, because a late switch only means more listening on the current profile. After a CAD scan the radio is in standby, so lateness there is dead time, and the CAD scheme falls apart above about 10 ms.
+
+**Does it need a dedicated task and a bus lock? Yes, from stage 3 on.** Run from `loop()`, the scheduler is 10 to 100 ms late whenever the UI draws. The sniff scheme would still beat blind slots (67 % at the 100 ms extreme), but it would not reach its design figures, and CAD would not work at all. The design is:
+
+- A FreeRTOS task `lz_radio_task`, at a higher priority than the Arduino loop task, woken by the DIO1 interrupt, a one-shot timer for the end of each window and the transmit queue. It owns every SX1262 SPI transaction.
+- One mutex for the shared SPI bus, taken by the radio task, the display flush and SD access. The display must take it per flushed area and release it when the DMA transfer ends, not hold it until `lz_disp_release()`. The radio then waits at most one transfer: 15 ms for a full screen, about 2.5 ms for a typical partial update. SD writes can take longer; they only cost coverage while they last.
+- Received frames are read from the chip inside the radio task and passed to `loop()` through a queue. `handle_rx_mt()` and `handle_rx_mc()` keep running in the main task, since they touch the store and the UI.
+
+A reception in progress is never at risk from lateness: the chip keeps receiving on its own, and the task checks the IRQ flags immediately before every retune.
+
+## 6. Transmit and ACK timing
+
+Transmit becomes a queue of frames, each with its profile, an earliest send time and an optional reply window. The radio task sends a frame when the radio is not holding a reception, the earliest time has passed, and the channel on that profile is clear (no preamble or header flag, RSSI below the threshold). It uses `startTransmit()` and returns to hopping on the `TX_DONE` interrupt. The transmit time is exclusive time on that network. Every blocking `delay()` in the send paths becomes an earliest send time.
+
+**When replies arrive (calculated from the upstream sources):**
+
+| Event | Timing |
+|---|---|
+| Meshtastic ACK from a direct neighbour | starts 0 to 196 ms after our frame ends (random 0 to 7 slots of 28 ms at low channel use), then lasts 436 ms |
+| Meshtastic rebroadcast heard as implicit ACK | client: 448 ms plus up to 7.1 s depending on SNR; router: 0 to 420 ms |
+| Meshtastic sender retry | 3 transmissions in total (`NUM_RELIABLE_RETX`), about 6.1 s plus twice the airtime apart: 7.2 s for a short text |
+| This firmware's Meshtastic DM retry | 30 s ACK timeout, up to 3 retries (`LZ_DELIVERY_ACK_TIMEOUT_MS`, `LZ_MSG_RETRY_MAX`) |
+| MeshCore ACK from a direct peer | queued 200 ms after the peer receives our message (`TXT_ACK_DELAY`), lasts 121 ms |
+| MeshCore sender timeout | flood: 500 ms + 16 × airtime (3.9 s for a short text); direct: 500 ms + (6 × airtime + 250 ms) per hop (2.0 s with no repeater). The retry itself is done by the companion app (assumed: up to 3 attempts) |
+| MeshCore repeater re-flood | random delay of 0 to 2.5 × airtime at the default factor 0.5 |
+| MeshCore channel messages | no ACK and no retry; extra copies only from repeaters |
+
+**How the schedule should stay for them:**
+
+- After a Meshtastic direct message: an exclusive reply window on Meshtastic for 300 ms, ended early by a reception. The ACK can only start in the first 200 ms.
+- After a MeshCore direct message to a zero-hop peer: nothing can arrive for 200 ms, so the radio hops normally (or repays debt) and then holds an exclusive window on MeshCore from 150 ms to 400 ms after the transmit. That replaces the present 700 ms `ACK_DWELL_MC` with 250 ms.
+- Multi-hop paths and broadcasts: no exclusive window, because the reply time is spread over seconds. The hopping receiver catches the reply with the normal catch rate.
+- Our own ACKs are queued with the protocol's delay (200 ms for MeshCore), and the radio keeps hopping during that delay.
+- Reply windows are exclusive time and enter the deficit counter.
+
+**How repeats recover misses.** If each copy is caught with probability `p` and a message is on the air `k` times, it is lost with probability `(1 - p)^k`:
+
+| Catch rate per copy | 1 copy | 2 copies | 3 copies |
+|---|---|---|---|
+| 16 % (MeshCore today at 50/50) | 84 % lost | 71 % | 59 % |
+| 54 % (stage 1) | 46 % | 21 % | 10 % |
+| 84 % (stage 3) | 16 % | 2.6 % | 0.4 % |
+| 95 % (stage 4) | 5 % | 0.25 % | 0.01 % |
+
+A Meshtastic direct message gets three tries, so stage 3 loses well under 1 % of them when the channel is quiet. A MeshCore channel message with no repeater in range has one copy and no retry. That is the case that needs the high single-packet catch rate, and it is the one to test with the second node.
+
+**Duty and airtime.** The US band has no duty-cycle rule like the EU's 10 % in 869.4 to 869.65 MHz. Meshtastic limits itself by channel use (optional traffic stops above 25 %), and MeshCore keeps a transmit budget of `1 / (1 + airtime factor)`, 50 % at the default factor 1.0. Our own traffic is far below both. The cost that matters is deafness: every second of our transmit is a second in which neither network is heard. Two consequences:
+
+- With both networks on, the device should not rebroadcast other nodes' Meshtastic packets (the behaviour of the upstream `CLIENT_MUTE` role). Each rebroadcast costs 0.4 to 2.2 s of deafness to MeshCore. This is a behaviour change for the owner to confirm.
+- Periodic frames (NodeInfo, 928 ms every 5 minutes; MeshCore flood advert, 459 ms every 4 minutes) go through the same queue and counter.
+
+## 7. The physical limit
+
+One SX1262 has one synthesiser and one demodulator. At any instant it listens on one frequency with one bandwidth and spreading factor. So:
+
+- Two packets that overlap in time, one on each network, cannot both be received. Once the radio holds one, the other is lost unless its preamble is still running when the first one ends.
+- While the device transmits it hears nothing.
+- With both networks busy, each therefore loses at least the fraction of time the other keeps the radio occupied. In the balanced load above that is about 8 % for MeshCore and 3 % for Meshtastic, before any scheduling loss. No schedule can remove it. Repeats and retries do.
+
+"Simultaneous" therefore means: both networks stay joined and visible, each packet is caught with high probability because the radio visits both profiles within every preamble, and neither network has to be switched off to use the other.
+
+**A second radio** is the only route to receiving both at the same instant. A second SX1262 on the same SPI bus with its own chip-select, BUSY and DIO1 lines gives each network a full-time receiver, and the scheduler disappears. The T-Deck has no second radio and few free pins, so this means added hardware or pairing with an external node that carries one of the networks. Even then, a transmission on one radio will desensitise the other while it lasts, because the two channels are only 3.65 MHz apart on antennas a few centimetres from each other.
+
+## 8. Recommendation and staged plan
+
+All changes are in `src/backend_sx1262.cpp` unless stated. The transmit path is being made asynchronous separately; stages 2 and 3 build on that work.
+
+### Stage 0: instrument (no behaviour change)
+
+- Call `radio.startReceive(RADIOLIB_SX126X_RX_TIMEOUT_INF, RADIOLIB_SX126X_IRQ_RX_DEFAULT | RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED | RADIOLIB_SX126X_IRQ_HEADER_VALID, <DIO1 mask>)` everywhere a receive starts (`apply_profile()`, `tx_frame()`, `handle_rx_mt()`, `handle_rx_mc()`). Map preamble, header and done to DIO1 and timestamp them with `micros()` in `on_dio1()`.
+- Extend `lz_backend_tdm_info()` (`rf`) with per-network counters: preambles detected, headers valid, packets done, CRC errors, false preambles, exclusive milliseconds, and the retune duration (average and maximum).
+- Record two histograms: header time minus detection time, which gives `n_det`, and the preamble remaining at the start of listening for packets that were caught, whose smallest values give `n_lock`.
+
+### Stage 1: make the hold work (small, low risk)
+
+- In `lz_backend_loop()` and `retune_guarded()`, define `rx_in_flight` as `(irq & (PREAMBLE_DETECTED | HEADER_VALID)) && !(irq & RX_DONE)`.
+- Add the two watchdogs: `HOLD_HDR_MS` = 260 (Meshtastic) / 100 (MeshCore) from the first sighting of a preamble flag to a valid header, after which the flags are cleared and the switch proceeds; and the existing `g_rx_guard_until`, set from the first sighting to 2300 / 900 ms.
+- Make `LZ_AIRTIME_BALANCED` the default (`LZ_AIRTIME_DEFAULT` in `src/services/mesh.h`).
+- Replace `airtime_ms()` with a per-profile calculation (finding F4).
+- Expected: about 54 % / 55 % of isolated packets, 86 % / 77 % of messages under the balanced load.
+
+### Stage 2: lean retune and the radio task
+
+- Subclass `SX1262` (as MeshCore does with `CustomSX1262`) and add `applyProfileFast(const rf_prof_t&)`: `standby(RADIOLIB_SX126X_STANDBY_XOSC)`, `setRfFrequency()`, one `setModulationParams()`, one `setPacketParams()`, the two sync-word register bytes, clear IRQ, `setRx()`. It must also update RadioLib's cached members (`bandwidthKhz`, `spreadingFactor`, `codingRate`, `preambleLengthLoRa`) so `getTimeOnAir()` stays right. Calibrate the image once in `lz_backend_init()`.
+- Add the bus mutex (`lz_spi_lock()` / `lz_spi_unlock()` in `src/main_tdeck.cpp`), take it per area in `flush_cb()`, and around SD access.
+- Move the scheduler from `lz_backend_loop()` into `lz_radio_task()`. `drain_rx()` becomes "read the frame in the task, queue it for the loop".
+- Exit check: retune 3 ms or less at the 99th percentile, no display or SD regressions.
+
+### Stage 3: sniff and hold, with the deficit counter
+
+- Replace `SLOT_TOTAL_MS` and `slot_ms_for()` with `LZ_TDM_SNIFF_MT_MS` and `LZ_TDM_SNIFF_MC_MS` (52 and 44 for 6 symbols; set them from the stage 0 measurement using the formula in section 4, or `sniff_windows()` in the script).
+- `slot_begin()` becomes `sniff_begin(profile)`. `g_slot_until` keeps its meaning (end of the current window, 0 when locked to one network).
+- New state: `g_debt_ms`, with `tdm_charge(profile, ms)` called for holds, transmits and reply windows, and `tdm_repay()` called whenever the radio becomes free. Constants `LZ_TDM_REPAY_PCT = 25`, `LZ_TDM_BURST_MS = 300`, `LZ_TDM_DEBT_CAP_MS = 4000`, `LZ_TDM_DEBT_MIN_MS = 60`.
+- The three airtime modes keep their names and become the weights of the counter (50/50, 60/40, 40/60). A fourth setting, strict, sets the repayment to 100 %.
+- Replace `g_ack_dwell_until` with a reply window per queued frame (`reply_after_ms`, `reply_ms`): 0/300 for Meshtastic DMs, 150/250 for MeshCore DMs to a zero-hop peer, none otherwise. Admin requests keep a longer window.
+- With both networks on, skip `rebroadcast()` (subject to the owner's decision in section 6).
+- Expected: about 84 % / 84 % of isolated packets if 6 symbols are needed, 97 % / 94.5 % of messages under the balanced load.
+
+### Stage 4: CAD on the Meshtastic side (only if needed)
+
+- Do this if stage 3 measures below about 90 % for Meshtastic, which the model predicts when 6 or more symbols are needed.
+- Add `cadStart()` to the subclass: `SetCadParams` for 2 symbols with the peak threshold for SF11, exit to standby, started from `STDBY_XOSC`. On `CAD_DETECTED` go to receive for up to 10 symbols with the preamble hold. On a fruitless hit, ignore Meshtastic until one scan is clear.
+- Constants `LZ_TDM_CAD_SYMS = 2`, `LZ_TDM_SNIFF_MC_MS = 18`.
+- Expected: about 95 % / 98 %, if CAD detects 95 % of preambles and scheduler lateness stays under 8 ms.
+
+## 9. Measuring success on hardware
+
+`scripts/tdm_airtime_smoke.py` checks only that the dwell report and the switch counter look right. It stays as the smoke test and needs new expected values once the slots are replaced. The catch rate needs a controlled sender:
+
+1. **Confirm finding F1** before anything else: both networks on, traffic present, `rf` twice a minute apart. `holds rx 0` with packets arriving confirms the hold is inert.
+2. **Baseline.** MeshCore only on the T-Deck. From the second MeshCore node ("Limitlezz"), send 300 numbered channel messages at random intervals of 5 to 15 s, with no repeater in range so each message is one packet. Count the sequence numbers that arrive (`rxlog` or the debug trace). This measures the link, and should be close to 100 %.
+3. **Dual mode.** Same run with both networks on. The catch rate is the received fraction divided by the baseline. With 300 packets the 95 % uncertainty is about ±5 points, enough to tell 16 %, 55 % and 84 % apart; use 1000 for stage 3 against stage 4.
+4. **Direct messages.** 100 DMs each way with ACKs: delivered fraction, retries used, time to ACK.
+5. **Meshtastic side.** Without a second Meshtastic node, alternate ten-minute blocks of Meshtastic-only and dual mode on live traffic and compare the received-packet rate per block over at least two hours. With a second node, repeat step 2 on Meshtastic.
+6. **Timing.** From the stage 0 counters: `n_det`, `n_lock`, retune duration, lateness of window ends, false preamble rate. Feed the measured values into `scripts/tdm_sim.py` and compare its prediction with steps 3 and 5. Agreement within the test uncertainty means the model can be trusted for choosing windows.
+7. **Fairness.** Over an hour of mixed traffic, the exclusive milliseconds per network and the longest gap without listening per network, both from `rf`, against the limits in section 4.
+
+Pass marks: stage 1 at 45 % or more per network in step 3; stage 3 at 75 % or more; stage 4 at 90 % or more; no stage may lower the single-network baseline.
+
+## 10. Fallback
+
+- Stage 1 (blind 500 ms slots with a working preamble hold) stays in the firmware as a run-time mode. If the radio task or the bus lock causes instability, or sniffing measures worse than slots, the device goes back to it without a reflash.
+- If dual mode is still not good enough for a user, the existing single-network modes give that network the whole radio.
+- If the SX1262 needs 8 symbols and CAD proves unreliable at these bandwidths, the ceiling with one radio is about 63 % per packet (stage 3 at 8 symbols). At that point the options are relying on protocol repeats (95 % of messages with three copies), favouring one network, or a second radio.
+
+## 11. Sources
+
+- This repository: `src/backend_sx1262.cpp`, `src/services/mesh.h`, `src/services/mesh_core.c`, `src/main_tdeck.cpp`, `scripts/tdm_airtime_smoke.py`.
+- RadioLib 6.6.0: `src/modules/SX126x/SX126x.h`, `SX126x.cpp`, `SX1262.cpp`, `src/Module.cpp`.
+- Semtech SX1261/2 datasheet rev 1.2: sections 6.1.4, 8.3.1 (table 8-2), 8.5, 9.2.1, 13.1.5 to 13.1.8, 13.1.12, 13.3.2, 13.3.6, 13.4.7, 13.4.9.
+- `meshtastic/firmware` master (`6d41e27`): `MeshRadio.h`, `RadioInterface.h`, `RadioInterface.cpp`, `RadioLibInterface.h`, `RadioLibInterface.cpp`, `SX126xInterface.cpp`, `NextHopRouter.h`, `NextHopRouter.cpp`, `airtime.h`.
+- `meshcore-dev/MeshCore` main (`0ec9083`): `src/helpers/radiolib/RadioLibWrappers.h`, `RadioLibWrappers.cpp`, `CustomSX1262.h`, `src/Dispatcher.cpp`, `src/Mesh.cpp`, `src/helpers/BaseChatMesh.cpp`, `examples/companion_radio/MyMesh.cpp`, `docs/faq.md`.
+- `Lora-net/LoRaMac-node`: `src/mac/LoRaMac.c` (`MinRxSymbols = 6`).
+
+### What is measured, calculated or assumed
+
+| Value | Status |
+|---|---|
+| Retune about 14 ms, blocking transmit 0.4 to 2.2 s, UI frames 10 to 100 ms | measured (by the project) |
+| Profile settings, symbol times, preamble and header times, airtimes | calculated from upstream sources and the datasheet formula |
+| Reply and retry timings | calculated from upstream sources |
+| Hold inert because the flag is masked (F1) | inferred from code and datasheet; one `rf` reading confirms or refutes it |
+| Lean retune 1 to 2 ms | calculated; measure in stage 2 |
+| CAD duration (symbols + 0.5) | calculated from Meshtastic's slot-time code; measure in stage 4 |
+| 6 symbols to detect and to lock | assumed (LoRaMac-node default; RadioLib says 8); measure in stage 0 |
+| CAD detects 95 % with 1 % false alarms | assumed; measure in stage 4 |
+| Scheduler lateness 0 to 3 ms with a dedicated task, 0 to 30 ms in `loop()` | assumed; measure in stages 0 and 2 |
+| Traffic loads, copies per message, frame-size mix | assumed, for illustration |
+| MeshCore app retries a DM up to 3 times | assumed (app behaviour, not in the firmware source) |
+| All catch rates and delivery rates | calculated by formula and simulation from the values above; none measured on hardware |
