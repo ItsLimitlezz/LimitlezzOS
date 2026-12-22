@@ -37,6 +37,15 @@
 #include "services/wifi.h"
 #include "services/debug_trace.h"
 
+/* device debug hooks (debug_device_tdeck.cpp) */
+extern "C" void lz_dbg_device_begin(void);
+extern "C" void lz_dbg_crash_dump(void);
+extern "C" void lz_dbg_frame_done(void);
+extern "C" int  lz_dbg_fps(void);
+extern "C" int  lz_dbg_free_heap_kb(void);
+extern "C" void lz_dbg_device_tick(uint32_t loop_ms, uint32_t svc_ms, uint32_t lvgl_ms);
+extern "C" void lz_dbg_describe_point(int x, int y, char *out, size_t cap) __attribute__((weak));
+
 /* All pins verified against LilyGO T-Deck (Xinyuan-LilyGO/T-Deck utilities.h)
  * and meshtastic/firmware variants/esp32s3/t-deck/variant.h. */
 #define BOARD_POWERON      10    /* master peripheral power rail — HIGH first  */
@@ -179,6 +188,7 @@ static void monitor_cb(lv_disp_drv_t *drv, uint32_t time_ms, uint32_t px)
     (void)drv;
     if(!g_perf_t0) g_perf_t0 = millis();
     g_perf_frames++;
+    lz_dbg_frame_done();
     g_perf_ms += time_ms;
     g_perf_px += px;
     if(time_ms > g_perf_max_ms) g_perf_max_ms = time_ms;
@@ -323,6 +333,18 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             if(cal && !g_touch_down && !g_cal_pending) {
                 g_cal_px = tx; g_cal_py = ty; g_cal_pending = true;
             }
+            if(!g_touch_down) {                  /* press edge */
+                lz_dbg_set_input_src("touch");
+                if(lz_dbg_on(LZ_DBG_INPUT)) {
+                    if(lz_is_dimmed()) {
+                        lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d (wake)", sx, sy);
+                    } else {
+                        char desc[40] = "?";
+                        if(lz_dbg_describe_point) lz_dbg_describe_point(sx, sy, desc, sizeof desc);
+                        lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d -> %s", sx, sy, desc);
+                    }
+                }
+            }
             g_touch_down = true;
             /* tap-to-wake: if the screen is asleep, swallow this ENTIRE gesture
              * (until the finger lifts), not just the first frame — otherwise the
@@ -341,6 +363,11 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             }
         }
     } else {
+        if(g_touch_down && lz_dbg_on(LZ_DBG_INPUT)) {  /* release edge */
+            char desc[40] = "?";
+            if(lz_dbg_describe_point) lz_dbg_describe_point(g_touch_map_x, g_touch_map_y, desc, sizeof desc);
+            lz_dbg_log(LZ_DBG_INPUT, "TCH ", "release %d,%d -> %s", g_touch_map_x, g_touch_map_y, desc);
+        }
         g_touch_down = false;                    /* finger lifted */
         g_ignore_touch = false;                  /* clear the post-cal swallow */
     }
@@ -391,6 +418,7 @@ void setup()
 {
     Serial.begin(115200);
     lz_dbg_init(dbg_serial_sink, dbg_millis);
+    lz_dbg_device_begin();
     lz_dbg_log(LZ_DBG_SYS, NULL, "boot: LimitlezzOS starting");
     /* native USB CDC: give the host a moment to enumerate so the early boot
      * lines aren't lost (don't block forever if running headless on battery) */
@@ -594,22 +622,23 @@ void loop()
     /* vertical is responsive; horizontal has a bigger deadzone so left/right
      * (tab switch / back / column move) isn't twitchy */
     static const int STEP_V = 2, STEP_H = 3;
+    uint32_t t0 = millis();
     bool input = false;
-    if(tb_up >= STEP_V)    { tb_up = 0;    lz_ui_key(LZ_K_UP, 0);    input = true; }
-    if(tb_down >= STEP_V)  { tb_down = 0;  lz_ui_key(LZ_K_DOWN, 0);  input = true; }
-    if(tb_left >= STEP_H)  { tb_left = 0;  lz_ui_key(LZ_K_LEFT, 0);  input = true; }
-    if(tb_right >= STEP_H) { tb_right = 0; lz_ui_key(LZ_K_RIGHT, 0); input = true; }
+    if(tb_up >= STEP_V)    { tb_up = 0;    lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
+    if(tb_down >= STEP_V)  { tb_down = 0;  lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_DOWN, 0);  input = true; }
+    if(tb_left >= STEP_H)  { tb_left = 0;  lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_LEFT, 0);  input = true; }
+    if(tb_right >= STEP_H) { tb_right = 0; lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_RIGHT, 0); input = true; }
 
     static bool click_was = false;
     bool click = digitalRead(TRACKBALL_CLICK) == LOW;
-    if(click && !click_was) { lz_ui_key(LZ_K_ENTER, 0); input = true; }
+    if(click && !click_was) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_ENTER, 0); input = true; }
     click_was = click;
 
     static uint32_t last_kb = 0;
     if(millis() - last_kb > 40) {
         last_kb = millis();
         char c = read_kb();
-        if(c) input = true;
+        if(c) { input = true; lz_dbg_set_input_src("keyboard"); }
         if(c == '\r' || c == '\n') lz_ui_key(LZ_K_ENTER, 0);
         else if(c == 8 || c == 127) lz_ui_key(LZ_K_DEL, 0);   /* backspace = delete char / back */
         else if(c) lz_ui_key(LZ_K_CHAR, c);
@@ -621,7 +650,9 @@ void loop()
     if(lz_mcc_usb_active()) lz_mcc_usb_poll(); /* MeshCore companion mode: USB speaks MC0 text */
     else if(lz_mtc_active()) lz_mtc_poll();    /* Meshtastic companion mode: USB speaks Stream API */
     else lz_cli_poll();                        /* otherwise: the text command console */
+    uint32_t t1 = millis();
     lz_svc_loop();
+    uint32_t t2 = millis();
     static int last_wifi = -1;
     lz_wifi_loop();
     if(lz_wifi_status() != last_wifi) {
@@ -668,8 +699,11 @@ void loop()
     if(g_cal_pending) { g_cal_pending = false; touchcal_register(g_cal_px, g_cal_py); }
 
     lz_idle_tick();                      /* sleep-after: dim + lock when idle */
+    uint32_t t3 = millis();
     lv_timer_handler();
+    uint32_t t4 = millis();
     lz_disp_release();                   /* finish display DMA before radio/SD use the bus */
+    lz_dbg_device_tick(t4 - t0, t2 - t1, t4 - t3);
     delay(LZ_DISP_FAST ? 1 : 5);
 }
 
