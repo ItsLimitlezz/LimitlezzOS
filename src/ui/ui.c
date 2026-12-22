@@ -3,6 +3,7 @@
 #include "ui_debug.h"
 #include "lq/lq.h"
 #include "../services/debug_trace.h"
+#include "../services/debug_mirror.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -356,8 +357,8 @@ void lz_rebuild(void)
     lq_lens_commit();        /* glide the focus lens to this build's lq_lens_target(), or hide it */
     uint32_t ms = lz_tick_ms() - t0;
     lz_dbg_log(LZ_DBG_UI, NULL, "show %s focus %d/%d (%u ms)",
-               lz_view_name(S.view), S.focus, g_count, ms);
-    if(ms > 50) lz_dbg_log(LZ_DBG_PERF, NULL, "slow rebuild %s %u ms", lz_view_name(S.view), ms);
+               lz_view_name(S.view), S.focus, g_count, (unsigned)ms);
+    if(ms > 50) lz_dbg_log(LZ_DBG_PERF, NULL, "slow rebuild %s %u ms", lz_view_name(S.view), (unsigned)ms);
 }
 
 void lz_go(lz_view_t v)
@@ -587,6 +588,8 @@ void lz_ui_key(lz_key_t k, char c)
         snprintf(note, sizeof note, "%s %s", lz_dbg_input_src(), what);
         lz_dbg_note_input(note);
     }
+    if(!was_asleep)
+        lz_mirror_note_key(lz_key_name(k), k != LZ_K_CHAR ? 0 : lz_dbg_typing() ? '*' : c, lz_dbg_input_src());
     lz_note_activity();                  /* any input wakes the screen + resets idle */
     /* tap/key to wake, then tap/key to act: the first input after sleep only
      * lights the screen (so a pocket bump can't unlock or trigger anything) */
