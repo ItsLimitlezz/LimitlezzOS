@@ -1,6 +1,8 @@
 #include "ui.h"
 #include "vlist.h"
+#include "ui_debug.h"
 #include "lq/lq.h"
+#include "../services/debug_trace.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -40,6 +42,7 @@ void lz_note_activity(void)
 {
     g_last_activity = lz_tick_ms();
     if(g_dimmed) {                       /* woke from sleep: restore brightness */
+        lz_dbg_log(LZ_DBG_UI, NULL, "wake on %s", lz_view_name(S.view));
         g_dimmed = false;
         if(g_backlight_cb) g_backlight_cb(S.settings.bright);
     }
@@ -51,6 +54,7 @@ void lz_idle_tick(void)
     uint32_t to = TIMEOUT_MS[S.settings.timeout < 5 ? S.settings.timeout : 1];
     if(to == 0 || g_dimmed) return;               /* "Never" or already asleep */
     if(lz_tick_ms() - g_last_activity < to) return;
+    lz_dbg_log(LZ_DBG_UI, NULL, "sleep (idle) on %s", lz_view_name(S.view));
     g_dimmed = true;
     if(g_backlight_cb) g_backlight_cb(0);          /* screen off */
     if(S.view != LZ_V_LOCK) {                      /* lock so a key wakes to lock */
@@ -182,6 +186,8 @@ void lz_settings_save(void)
     };
     lz_store_save_settings(&p);
     g_bright_dirty = false;      /* any full save also commits brightness */
+    lz_dbg_log(LZ_DBG_SYS, NULL, "settings saved: mt %d mc %d airtime %d tx %d bright %d",
+               (int)S.net_mt, (int)S.net_mc, S.settings.airtime, S.settings.tx, S.settings.bright);
 }
 
 /* Commit a pending brightness change (deferred during slider drags so a
@@ -257,6 +263,7 @@ static void tap_item_async(void *p)
 {
     int idx = (int)(intptr_t)p;
     if(idx < 0 || idx >= g_count) return;
+    lz_dbg_log(LZ_DBG_UI, NULL, "tap item %d on %s", idx, lz_view_name(S.view));
     S.focus = idx;
     if(g_activate) g_activate(idx);
     else lz_rebuild();          /* no action: focus just follows the tap */
@@ -292,6 +299,7 @@ void lz_nav_track(lv_obj_t *obj, int idx)
 
 void lz_rebuild(void)
 {
+    uint32_t t0 = lz_tick_ms();
     convo_scroll_capture();
     g_cols = 1; g_count = 0; g_activate = NULL; g_scroll = NULL; g_focus_obj = NULL; g_skip = NULL;
     lz_vlist_invalidate();   /* body about to be deleted; drop vlist's pointers */
@@ -346,6 +354,10 @@ void lz_rebuild(void)
         lv_obj_scroll_to_y(g_scroll, LV_COORD_MAX, LV_ANIM_OFF);
     }
     lq_lens_commit();        /* glide the focus lens to this build's lq_lens_target(), or hide it */
+    uint32_t ms = lz_tick_ms() - t0;
+    lz_dbg_log(LZ_DBG_UI, NULL, "show %s focus %d/%d (%u ms)",
+               lz_view_name(S.view), S.focus, g_count, ms);
+    if(ms > 50) lz_dbg_log(LZ_DBG_PERF, NULL, "slow rebuild %s %u ms", lz_view_name(S.view), ms);
 }
 
 void lz_go(lz_view_t v)
@@ -355,6 +367,7 @@ void lz_go(lz_view_t v)
     if(S.nav_depth < (int)(sizeof(S.nav_stack)/sizeof(S.nav_stack[0])))
         S.nav_stack[S.nav_depth++] = S.view;
     if(v == LZ_V_CONVO) convo_scroll_reset();
+    lz_dbg_log(LZ_DBG_UI, NULL, "go %s -> %s", lz_view_name(S.view), lz_view_name(v));
     S.view = v;
     S.focus = 0;
     lz_vlist_reset_scroll();    /* fresh screen starts at the top */
@@ -370,6 +383,7 @@ void lz_back(void)
     if(S.nav_depth > 0) v = S.nav_stack[--S.nav_depth];
     if(v == LZ_V_LOCK) v = LZ_V_HOME;
     if(v == LZ_V_CONVO) convo_scroll_reset();
+    lz_dbg_log(LZ_DBG_UI, NULL, "back %s -> %s", lz_view_name(S.view), lz_view_name(v));
     S.view = v;
     S.focus = 0;
     lz_vlist_reset_scroll();
@@ -379,6 +393,7 @@ void lz_back(void)
 static void unlock(void)
 {
     lz_settings_flush();
+    lz_dbg_log(LZ_DBG_UI, NULL, "unlock -> Home");
     S.nav_depth = 0;
     S.view = LZ_V_HOME;
     S.focus = 0;
@@ -390,6 +405,7 @@ static void unlock(void)
 void lz_lock(void)
 {
     if(S.view == LZ_V_ONBOARD || S.view == LZ_V_LOCK) return;
+    lz_dbg_log(LZ_DBG_UI, NULL, "lock (from %s)", lz_view_name(S.view));
     lz_settings_flush();
     S.nav_depth = 0;
     S.view = LZ_V_LOCK;
@@ -419,19 +435,19 @@ static void move(lz_key_t dir)
         if(S.view == LZ_V_MESSAGES) {
             int t = (int)S.msg_tab + d;
             if(d < 0 && t < 0) { if(confirm_left_back()) lz_back(); return; }
-            if(t >= 0 && t <= 1 && t != (int)S.msg_tab) { S.msg_tab = (lz_msg_tab_t)t; S.focus = 0; lz_rebuild(); }
+            if(t >= 0 && t <= 1 && t != (int)S.msg_tab) { S.msg_tab = (lz_msg_tab_t)t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); S.focus = 0; lz_rebuild(); }
             return;
         }
         if(S.view == LZ_V_MESHTASTIC) {
             int t = S.mt_tab + d;
             if(d < 0 && t < 0) { if(confirm_left_back()) lz_back(); return; }
-            if(t >= 0 && t <= 1 && t != S.mt_tab) { S.mt_tab = t; S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); }
+            if(t >= 0 && t <= 1 && t != S.mt_tab) { S.mt_tab = t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); }
             return;
         }
         if(S.view == LZ_V_MESHCORE) {
             int t = S.mc_tab + d;
             if(d < 0 && t < 0) { if(confirm_left_back()) lz_back(); return; }
-            if(t >= 0 && t <= 1 && t != S.mc_tab) { S.mc_tab = t; S.focus = 0; lz_rebuild(); }
+            if(t >= 0 && t <= 1 && t != S.mc_tab) { S.mc_tab = t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); S.focus = 0; lz_rebuild(); }
             return;
         }
     }
@@ -473,11 +489,12 @@ static void move(lz_key_t dir)
             if(cand % g_cols == 0 || cand % g_cols == g_cols - 1) break;
         }
     }
-    if(nf != f) { S.focus = nf; lz_rebuild(); }
+    if(nf != f) { lz_dbg_log(LZ_DBG_UI, NULL, "focus %d -> %d", f, nf); S.focus = nf; lz_rebuild(); }
 }
 
 static void activate(void)
 {
+    lz_dbg_log(LZ_DBG_UI, NULL, "activate %s #%d", lz_view_name(S.view), S.focus);
     if(S.view == LZ_V_LOCK) { unlock(); return; }
     if(g_activate && S.focus >= 0 && S.focus < g_count) g_activate(S.focus);
 }
@@ -555,6 +572,21 @@ static void wifi_pw_key(lz_key_t k, char c)
 void lz_ui_key(lz_key_t k, char c)
 {
     bool was_asleep = g_dimmed;
+    char what[16];
+    if(k == LZ_K_CHAR && c >= 32 && c < 127 && !lz_dbg_typing())
+        snprintf(what, sizeof what, "'%c'", c);
+    else if(k == LZ_K_CHAR)
+        snprintf(what, sizeof what, "'*'");
+    else
+        snprintf(what, sizeof what, "%s", lz_key_name(k));
+    lz_dbg_log(LZ_DBG_INPUT, "KEY ", "%s (%s) on %s #%d%s",
+               what, lz_dbg_input_src(), lz_view_name(S.view), S.focus,
+               was_asleep ? " (wake only)" : "");
+    {
+        char note[48];
+        snprintf(note, sizeof note, "%s %s", lz_dbg_input_src(), what);
+        lz_dbg_note_input(note);
+    }
     lz_note_activity();                  /* any input wakes the screen + resets idle */
     /* tap/key to wake, then tap/key to act: the first input after sleep only
      * lights the screen (so a pocket bump can't unlock or trigger anything) */
@@ -852,6 +884,7 @@ static void suggest_short(const char *longn, char *out, size_t cap)
 
 void lz_onboard_advance(void)
 {
+    lz_dbg_log(LZ_DBG_UI, NULL, "onboard step %d", S.ob_step);
     if(S.ob_step == 0) {
         /* long name: require something */
         size_t len = strlen(S.draft);
