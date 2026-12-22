@@ -142,6 +142,7 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
             lz_search_result_t *r = &cand[n++];
             r->kind  = LZ_SR_THREAD;
             r->ival  = i;
+            r->thread = t;
             r->score = s_name;
             snprintf(r->title, sizeof r->title, "%s", t->name);
             r->hl_at  = at_name;
@@ -155,6 +156,7 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
                 lz_search_result_t *r = &cand[n++];
                 r->kind  = LZ_SR_THREAD;
                 r->ival  = i;
+                r->thread = t;
                 r->score = s_msg - 20;
                 snprintf(r->title, sizeof r->title, "%.*s",
                          (int)sizeof r->title - 1, t->last_text);
@@ -239,8 +241,7 @@ void lz_search_open(const lz_search_result_t *r)
             break;
         }
         case LZ_SR_THREAD: {
-            lz_thread_rt *t = lz_svc_thread_at(r->ival);
-            if(t) lz_open_convo(t);
+            if(r->thread) lz_open_convo((lz_thread_rt *)r->thread);
             break;
         }
         case LZ_SR_APP: {

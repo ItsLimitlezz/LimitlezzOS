@@ -24,6 +24,7 @@ typedef enum {
 typedef struct {
     lz_sr_kind_t kind;
     int  ival;
+    void *thread;    /* LZ_SR_THREAD: the chat itself; list positions move as messages arrive */
     int  score;          /* higher = better; see lz_search_score() */
     char title[40];      /* "Base-01", "Basecamp-2G", "Battery" */
     char sub[56];        /* "Contact \xC2\xB7 Router \xC2\xB7 +9.5 SNR" ... */
