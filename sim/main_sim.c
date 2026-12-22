@@ -355,6 +355,7 @@ static void services_tick(void)
     if(!g_headless) lz_idle_tick();   /* screen-timeout / sleep-after */
     int w = lz_wifi_status();
     if(w != last_wifi) { last_wifi = w; if(S.view == LZ_V_WIFI && !S.wifi_pw_mode) lz_rebuild(); }
+    lz_svc_ui_poll(m_down);
 }
 
 static void pump(int ms)
@@ -667,7 +668,7 @@ static int shots(const char *dir)
     lz_ui_key(LZ_K_ENTER, 0);              /* broadcast it */
     pump(60);
     lz_core_on_text(0x336699cc, 0xFFFFFFFFu, "copy, heading up now", 2, -8.0f);
-    pump(60);
+    pump(300);                             /* background redraws are rate-limited */
     snprintf(path, sizeof path, "%s/32-longfast-convo.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
@@ -790,6 +791,9 @@ static int shots(const char *dir)
  * channel hash, and Data protobuf are internally consistent. Interop with
  * real Meshtastic additionally depends on the constants matching firmware,
  * which they are sourced to. Returns 0 on success. */
+static int g_redraws;
+static void count_redraw(void) { g_redraws++; }
+
 static int codec_selftest(void)
 {
     int fails = 0;
@@ -1638,6 +1642,8 @@ static int codec_selftest(void)
         sim_write_local_app("lzdata_appuninstall", "weather", "weather.mesh", "Weather Mesh",
                             "main.lua", "weather", 48, "Local weather dashboard",
                             "[\"display\",\"input\",\"storage\"]");
+        CHECK(lz_store_scan_apps(apps, 4) == 0, "app scan cache answers without reading the card");
+        lz_svc_apps_rescan();   /* the package was written behind the store's back */
         an = lz_store_scan_apps(apps, 4);
         CHECK(an == 1 && lz_store_prepare_app_data(&apps[0], data_path, sizeof data_path,
                                                    err, sizeof err),
@@ -1884,6 +1890,7 @@ static int codec_selftest(void)
             fclose(nie);
         }
         lz_local_app_t action_apps[4];
+        lz_svc_apps_rescan();
         int actn = lz_store_scan_apps(action_apps, 4);
         lz_local_app_t *noinput = NULL;
         for(int i = 0; i < actn; i++)
@@ -1906,6 +1913,7 @@ static int codec_selftest(void)
             fclose(nse);
         }
         lz_local_app_t perm_apps[LZ_MAX_LOCAL_APPS];
+        lz_svc_apps_rescan();
         int permn = lz_store_scan_apps(perm_apps, LZ_MAX_LOCAL_APPS);
         lz_local_app_t *nostore = NULL;
         for(int i = 0; i < permn; i++)
@@ -1941,6 +1949,7 @@ static int codec_selftest(void)
             fclose(bee);
         }
         lz_local_app_t effect_apps[LZ_MAX_LOCAL_APPS];
+        lz_svc_apps_rescan();
         int effectn = lz_store_scan_apps(effect_apps, LZ_MAX_LOCAL_APPS);
         lz_local_app_t *badcounter = NULL, *badeffect = NULL;
         for(int i = 0; i < effectn; i++) {
@@ -1991,6 +2000,7 @@ static int codec_selftest(void)
             fclose(fme);
         }
         lz_local_app_t budget_apps[LZ_MAX_LOCAL_APPS];
+        lz_svc_apps_rescan();
         int budgetn = lz_store_scan_apps(budget_apps, LZ_MAX_LOCAL_APPS);
         lz_local_app_t *fatmeta = NULL;
         for(int i = 0; i < budgetn; i++)
@@ -2010,6 +2020,7 @@ static int codec_selftest(void)
         }
         sim_write_bytes("lzdata_appscan/apps/huge/main.lua", (int)LZ_LOCAL_APP_ENTRY_MAX + 1);
         lz_local_app_issue_t issues[4];
+        lz_svc_apps_rescan();
         int in = lz_store_scan_app_issues(issues, 4);
         bool bad_id = false, bad_perm = false;
         lz_local_app_t huge_apps[LZ_MAX_LOCAL_APPS];
@@ -2432,6 +2443,186 @@ static int codec_selftest(void)
               lq_tile_for_hue(lz_app_color_hue("amber")) == LQ_TILE_AMBER && lq_tile_for_hue(lz_app_color_hue("red")) == LQ_TILE_RED &&
               lq_tile_for_hue(lz_app_color_hue("slate")) == LQ_TILE_SLATE && lz_app_color_hue("nope") == -2,
               "sdk: tile palette color names map to tiles");
+    }
+
+    /* 16. app list cache: every writer drops it, nothing else reads the card */
+    {
+        extern void lz_store_init(const char *datadir);
+        extern void lz_store_set_appfs_root(const char *root);
+        extern bool lz_store_prepare_app_install(const char *id, char *staging_path, int staging_cap,
+                                                 char *live_path, int live_cap, char *err, int err_cap);
+        extern bool lz_store_promote_app_install(const char *id, char *err, int err_cap);
+        extern bool lz_store_discard_app_install(const char *id, char *err, int err_cap);
+        const char *perms = "[\"display\",\"input\",\"storage\"]";
+        #define ADD_APP(dir) sim_write_local_app("lzdata_appcache", dir, dir ".local", dir, "main.lua", \
+                                                 "weather", 48, "cache test", perms)
+        sim_reset_dir("lzdata_appcache");
+        ADD_APP("one");
+        lz_store_init("lzdata_appcache");
+        lz_local_app_t apps[LZ_MAX_LOCAL_APPS];
+        char staging[160], err[48];
+        CHECK(lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 1, "app cache: first scan");
+        ADD_APP("two");
+        CHECK(lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 1, "app cache: second scan comes from RAM");
+        lz_svc_apps_rescan();
+        CHECK(lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 2 && lz_svc_scan_apps(apps, 1) == 1,
+              "app cache: forced rescan, and a small buffer is respected");
+        lz_store_prepare_app_install("new.mesh", staging, sizeof staging, NULL, 0, err, sizeof err);
+        sim_write_install_app(staging, "new.mesh", "New", "1.0.0");
+        lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS);
+        CHECK(lz_store_promote_app_install("new.mesh", err, sizeof err) &&
+                  lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 3, "app cache: install shows up");
+        CHECK(lz_svc_uninstall_local_app(&apps[0], true, err, sizeof err) &&
+                  lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 2, "app cache: uninstall shows up");
+        ADD_APP("three");
+        lz_store_discard_app_install("new.mesh", err, sizeof err);
+        CHECK(lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 3, "app cache: discard drops it");
+        ADD_APP("four");
+        CHECK(lz_svc_clear_app_data(&apps[0], err, sizeof err) || err[0], "app cache: clear data runs");
+        CHECK(lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 4, "app cache: clear data drops it");
+        sim_seed_appfs("lzdata_appcache");
+        lz_store_set_appfs_root("lzdata_appcache/appfs");
+        CHECK(lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 5, "app cache: appfs mount shows up");
+        lz_store_set_appfs_root(NULL);
+        CHECK(lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 4, "app cache: appfs unmount shows up");
+        lz_store_init(NULL);
+        CHECK(lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 0, "app cache: store change drops it");
+        #undef ADD_APP
+        sim_reset_dir("lzdata_appcache");
+    }
+
+    /* 17. redraw coalescing: bursts draw once, the last change is never lost */
+    {
+        lz_svc_init(NULL, false);
+        lz_svc_set_dirty_cb(count_redraw);
+        lz_svc_ui_drawn();
+        SDL_Delay(260);
+        g_redraws = 0;
+        for(int i = 0; i < 5; i++) lz_core_on_text(0x31, LZ_BROADCAST, "burst", 1, -5.0f);
+        CHECK(g_redraws == 0, "redraw: packets never draw by themselves");
+        for(int i = 0; i < 5; i++) lz_svc_ui_poll(false);
+        CHECK(g_redraws == 1, "redraw: a burst draws once");
+        lz_core_on_text(0x31, LZ_BROADCAST, "late", 1, -5.0f);
+        lz_svc_ui_poll(false);
+        CHECK(g_redraws == 1, "redraw: background changes keep their distance");
+        SDL_Delay(260);
+        lz_svc_ui_poll(true);
+        CHECK(g_redraws == 1, "redraw: waits while a finger is down");
+        lz_svc_ui_poll(false);
+        CHECK(g_redraws == 2, "redraw: the trailing change is drawn");
+        lz_core_on_battery(0x31, 50);
+        SDL_Delay(260);
+        lz_svc_ui_poll(false);
+        CHECK(g_redraws == 2, "redraw: node facts wait longer than messages");
+        lz_svc_send_text(lz_svc_channel_thread(), "mine");
+        lz_svc_ui_poll(true);
+        CHECK(g_redraws == 3, "redraw: the user's own message shows at once");
+        lz_core_on_text(0x31, LZ_BROADCAST, "x", 1, -5.0f);
+        lz_svc_ui_drawn();
+        SDL_Delay(260);
+        CHECK(!lz_svc_ui_poll(false), "redraw: a screen that rebuilt itself owes nothing");
+        lz_svc_set_dirty_cb(NULL);
+    }
+
+    /* 18. delayed saves: messages are on the card at once, the rest follows */
+    {
+        extern void lz_store_init(const char *datadir);
+        extern int  lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap);
+        extern int  lz_store_load_nodes(lz_node_rt *out, int cap);
+        extern int  lz_store_load_threads(lz_thread_rt *out, int cap);
+        extern int  lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines);
+        extern void lz_store_append(const char *addr, const lz_msg_rt *m);
+        extern bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id, uint32_t new_pkt_id,
+                                             uint8_t status, uint8_t retries, uint8_t fail_reason);
+        const char *dir = "lzdata_saves", *peer = "!00000042";
+        static lz_msg_rt ring[LZ_TAIL_MAX];
+        static lz_node_rt nds[LZ_MAX_NODES];
+        static lz_thread_rt ths[LZ_MAX_THREADS];
+        sim_reset_dir(dir); sim_mkdirs(dir);
+        lz_svc_init(dir, false);
+        uint32_t me = lz_svc_identity()->num;
+        lz_core_on_text(0x42, me, "first", 0, -5.0f);
+        lz_core_on_text(0x42, me, "second", 0, -5.0f);
+        lz_store_init(dir);                                     /* = power cut here */
+        CHECK(lz_store_load_tail(peer, ring, LZ_TAIL_MAX) == 2 && strcmp(ring[1].text, "second") == 0,
+              "saves: messages are stored on arrival");
+        CHECK(lz_store_load_threads(ths, LZ_MAX_THREADS) >= 1, "saves: a new chat is indexed at once");
+
+        /* index left one message behind: the next boot catches up */
+        lz_svc_flush();
+        lz_svc_open_thread(lz_svc_thread_for_node(lz_svc_node_by_num(0x42)));
+        lz_svc_flush();
+        lz_msg_rt lost = { .ts = lz_svc_epoch() + 60 };
+        snprintf(lost.text, sizeof lost.text, "after the index");
+        lz_store_append(peer, &lost);
+        lz_svc_init(dir, false);
+        lz_thread_rt *t = lz_svc_thread_for_node(lz_svc_node_by_num(0x42));
+        CHECK(t && t->unread == 1 && strcmp(t->last_text, "after the index") == 0,
+              "saves: a message newer than the index is unread after reboot");
+
+        /* staged boot: the same catch-up, one chat per step, with the UI running */
+        lz_svc_open_thread(t);
+        lz_svc_flush();
+        lz_msg_rt sent = { .self = true, .ts = lz_svc_epoch() + 120, .status = LZ_MSG_DELIVERED, .pkt_id = 0x70000000 };
+        snprintf(sent.text, sizeof sent.text, "mine");
+        lz_store_append(peer, &sent);
+        lost.ts = sent.ts + 1;
+        lz_store_append(peer, &lost);
+        lz_svc_init_core(dir, false);
+        t = lz_svc_thread_for_node(lz_svc_node_by_num(0x42));
+        CHECK(t && t->unread == 0, "boot steps: chats are listed before their history is read");
+        CHECK(lz_svc_init_history_step() && t->unread == 1, "boot steps: history step catches up");
+        while(lz_svc_init_history_step()) {}
+        CHECK(t->unread == 1 && !lz_svc_init_history_step(), "boot steps: history ends and counts once");
+        lz_svc_init_core(dir, false);                           /* again, sending before the steps ran */
+        t = lz_svc_thread_for_node(lz_svc_node_by_num(0x42));
+        lz_svc_open_thread(t);
+        lz_svc_send_text(t, "early");
+        {
+            int k = lz_store_load_tail(peer, ring, LZ_TAIL_MAX);
+            CHECK(k > 0 && strcmp(ring[k - 1].text, "early") == 0 && ring[k - 1].pkt_id == 0x70000001,
+                  "boot steps: an early message still gets a fresh packet id");
+            CHECK(t->unread == 0, "boot steps: an open chat stays read");
+        }
+        lz_svc_init(dir, false);
+
+        /* sliced nodes.db: old file stays whole until the last step */
+        for(int i = 0; i < 9; i++) { memset(&nds[i], 0, sizeof nds[i]); nds[i].num = 100 + i;
+                                     snprintf(nds[i].id, sizeof nds[i].id, "!%08x", 100 + i);
+                                     snprintf(nds[i].name, sizeof nds[i].name, "n%d", i); }
+        static lz_node_rt got[LZ_MAX_NODES];
+        int before = lz_store_load_nodes(got, LZ_MAX_NODES), steps = 1;
+        lz_store_save_nodes_step(nds, 9, 4);
+        CHECK(lz_store_load_nodes(got, LZ_MAX_NODES) == before, "saves: half-written nodes.db is not used");
+        while(lz_store_save_nodes_step(nds, 9, 4) == 0) steps++;
+        CHECK(steps == 3 && lz_store_load_nodes(got, LZ_MAX_NODES) == 9 && got[8].num == 108,
+              "saves: sliced nodes.db is complete");
+        rename("lzdata_saves/nodes.db", "lzdata_saves/nodes.db.tmp");
+        CHECK(lz_store_load_nodes(got, LZ_MAX_NODES) == 9, "saves: power cut mid-swap still loads nodes");
+
+        /* tail and delivery hints give the same answer as a full read */
+        lz_store_init(dir);
+        for(int i = 0; i < 100; i++) {
+            lz_msg_rt m = { .self = i % 2, .ts = 1000 + i, .status = i % 2 ? LZ_MSG_SENDING : 0,
+                            .pkt_id = i % 2 ? 0x500 + i : 0 };
+            snprintf(m.text, sizeof m.text, "%0*d", 1 + i % 50, i);
+            lz_store_append("hints", &m);
+            if(i == 60 || i == 80) lz_store_load_tail("hints", ring, LZ_TAIL_MAX);
+        }
+        bool same = lz_store_update_delivery("hints", 0x500 + 99, 0x900, LZ_MSG_SENDING, 1, 0) &&
+                    lz_store_update_delivery("hints", 0x900, 0x900, LZ_MSG_DELIVERED, 1, 0) &&   /* hinted twice */
+                    lz_store_update_delivery("hints", 0x500 + 3, 0x503, LZ_MSG_FAILED, 0, 0);     /* long gone from hints */
+        for(int pass = 0; pass < 2; pass++) {
+            same = same && lz_store_load_tail("hints", ring, LZ_TAIL_MAX) == LZ_TAIL_MAX;
+            for(int i = 0; i < LZ_TAIL_MAX; i++)
+                same = same && ring[i].ts == (uint32_t)(1000 + 100 - LZ_TAIL_MAX + i) && atoi(ring[i].text) == 100 - LZ_TAIL_MAX + i;
+            same = same && ring[LZ_TAIL_MAX - 1].status == LZ_MSG_DELIVERED && ring[LZ_TAIL_MAX - 1].pkt_id == 0x900;
+            lz_store_init(dir);                                 /* second pass: no hints */
+        }
+        CHECK(same, "saves: hinted log reads match a full read");
+        lz_svc_init(NULL, false);
+        sim_reset_dir(dir);
+        lz_dbg_ring_clear();            /* the trace selftest below needs room in the ring */
     }
 
     { char herr[64] = ""; CHECK(lz_svc_heard_selftest(herr, sizeof herr) == 0, "mesh: heard-by relay counting"); }

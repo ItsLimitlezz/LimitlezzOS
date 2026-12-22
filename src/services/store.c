@@ -20,6 +20,7 @@
 #include "mc_crypto.h"
 #include "debug_trace.h"
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -27,11 +28,11 @@
 #include <sys/stat.h>
 #ifdef LZ_TARGET_TDECK
 #include "esp_system.h"
+#include "esp_heap_caps.h"
 #endif
 #ifdef _WIN32
 #include <direct.h>
 #else
-#include <errno.h>
 #include <unistd.h>
 #endif
 
@@ -48,6 +49,10 @@
 static char g_dir[96];
 static char g_appfs_dir[96];
 static bool g_persist;
+static bool g_scan_valid;      /* cached app list matches the card */
+static bool g_scan_io_err;     /* the current walk hit a read error */
+static FILE *g_nodes_f;        /* nodes.db.tmp while a sliced save is running */
+static int   g_nodes_i;        /* next node to write */
 
 /* file name without its folder, for debug log lines */
 static const char *dbg_base(const char *path)
@@ -58,8 +63,92 @@ static const char *dbg_base(const char *path)
 
 static bool path_is_dir(const char *path);
 
+/* Forget the cached app list: call from everything that changes an apps folder. */
+void lz_store_apps_changed(void) { g_scan_valid = false; }
+
+static void nodes_write_abort(void)
+{
+    if(g_nodes_f) fclose(g_nodes_f);        /* nodes.db is untouched; the .tmp is rewritten */
+    g_nodes_f = NULL;
+}
+
+/* Swap a finished .tmp in. A failed write (card full) keeps the old file. */
+static bool commit_tmp(FILE *f, const char *tmp, const char *path)
+{
+    bool ok = !ferror(f);
+    if(fclose(f) != 0) ok = false;
+    if(!ok) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: write failed %s", dbg_base(tmp));
+        remove(tmp);
+        return false;
+    }
+    remove(path);
+    if(rename(tmp, path) != 0) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
+        return false;
+    }
+    return true;
+}
+
+/* Power lost between that remove and rename leaves only a complete .tmp. */
+static FILE *open_or_tmp(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if(f) return f;
+    char tmp[132];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    return fopen(tmp, "r");
+}
+
+/* ---- where to start reading a chat log ----
+ * Logs only ever grow, so an offset that was a record boundary stays one. These
+ * RAM hints spare re-reading a whole history to open a chat or mark one DM. */
+#define LZ_LOG_NAME 24
+static struct { char name[LZ_LOG_NAME]; long off; } g_tail_hint[LZ_MAX_THREADS];
+static struct { char name[LZ_LOG_NAME]; long off; uint32_t pkt_id; } g_sent_hint[16];
+static int g_sent_hint_head;
+
+static long *tail_hint(const char *name)        /* slot for this log, NULL = none free */
+{
+    for(int i = 0; i < LZ_MAX_THREADS; i++) {
+        if(!g_tail_hint[i].name[0]) snprintf(g_tail_hint[i].name, LZ_LOG_NAME, "%s", name);
+        if(strcmp(g_tail_hint[i].name, name) == 0) return &g_tail_hint[i].off;
+    }
+    return NULL;
+}
+
+static long sent_hint(const char *name, uint32_t pkt_id)      /* -1 = unknown */
+{
+    for(int i = 0; i < 16; i++)
+        if(g_sent_hint[i].pkt_id == pkt_id && strcmp(g_sent_hint[i].name, name) == 0)
+            return g_sent_hint[i].off;
+    return -1;
+}
+
+static void sent_hint_put(const char *name, uint32_t pkt_id, long off)
+{
+    if(!pkt_id || off < 0) return;
+    int s = g_sent_hint_head;
+    for(int i = 0; i < 16; i++)                 /* a resend renames its record */
+        if(g_sent_hint[i].off == off && strcmp(g_sent_hint[i].name, name) == 0) s = i;
+    if(s == g_sent_hint_head) g_sent_hint_head = (g_sent_hint_head + 1) % 16;
+    snprintf(g_sent_hint[s].name, LZ_LOG_NAME, "%s", name);
+    g_sent_hint[s].pkt_id = pkt_id;
+    g_sent_hint[s].off = off;
+}
+
+static void log_hints_reset(void)
+{
+    memset(g_tail_hint, 0, sizeof g_tail_hint);
+    memset(g_sent_hint, 0, sizeof g_sent_hint);
+    g_sent_hint_head = 0;
+}
+
 void lz_store_init(const char *datadir)
 {
+    lz_store_apps_changed();
+    nodes_write_abort();
+    log_hints_reset();
     g_persist = datadir && datadir[0];
     if(g_persist) {
         snprintf(g_dir, sizeof g_dir, "%s", datadir);
@@ -76,6 +165,7 @@ const char *lz_store_file_root(void)
 
 void lz_store_set_appfs_root(const char *root)
 {
+    lz_store_apps_changed();
     if(root && root[0] && path_is_dir(root)) snprintf(g_appfs_dir, sizeof g_appfs_dir, "%s", root);
     else g_appfs_dir[0] = 0;
 }
@@ -1504,11 +1594,14 @@ static bool load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
 {
     char manifest[136];
     path_join(manifest, sizeof manifest, pkg_dir, "manifest.json");
+    errno = 0;
     FILE *f = fopen(manifest, "rb");
+    if(!f && errno != ENOENT) g_scan_io_err = true;
     if(!f) return manifest_fail(reason, reason_cap, "missing manifest");
 
     char json[1537];
     size_t n = fread(json, 1, sizeof json - 1, f);
+    if(ferror(f)) g_scan_io_err = true;
     fclose(f);
     json[n] = 0;
     if(n == 0) return manifest_fail(reason, reason_cap, "empty manifest");
@@ -1613,6 +1706,7 @@ bool lz_store_prepare_app_install(const char *id, char *staging_path, int stagin
 {
     if(staging_path && staging_cap > 0) staging_path[0] = 0;
     if(live_path && live_cap > 0) live_path[0] = 0;
+    lz_store_apps_changed();
     set_err(err, err_cap, "");
 
     char apps[128], live[160], staging[160], backup[160];
@@ -1636,6 +1730,7 @@ bool lz_store_prepare_app_install(const char *id, char *staging_path, int stagin
 
 bool lz_store_discard_app_install(const char *id, char *err, int err_cap)
 {
+    lz_store_apps_changed();
     set_err(err, err_cap, "");
     char apps[128], live[160], staging[160], backup[160];
     if(!app_install_paths(id, apps, sizeof apps, live, sizeof live,
@@ -1647,6 +1742,7 @@ bool lz_store_discard_app_install(const char *id, char *err, int err_cap)
 
 bool lz_store_promote_app_install(const char *id, char *err, int err_cap)
 {
+    lz_store_apps_changed();
     set_err(err, err_cap, "");
     char apps[128], live[160], staging[160], backup[160];
     if(!app_install_paths(id, apps, sizeof apps, live, sizeof live,
@@ -1697,62 +1793,23 @@ bool lz_store_promote_app_install(const char *id, char *err, int err_cap)
     return true;
 }
 
-static void scan_app_root(const char *apps_dir, lz_local_app_t *out, int cap, int *count)
+/* One walk of an apps folder: good packages go to `apps`, rejected ones to `iss`. */
+typedef struct {
+    lz_local_app_t       *apps; int app_cap, app_n;
+    lz_local_app_issue_t *iss;  int iss_cap, iss_n;
+} app_scan_t;
+
+static void scan_app_root(const char *apps_dir, app_scan_t *s)
 {
-    if(!apps_dir || !out || !count || *count >= cap) return;
+    errno = 0;
     DIR *d = opendir(apps_dir);
-    if(!d) return;
+    if(!d) {
+        if(errno != ENOENT) g_scan_io_err = true;   /* card trouble, not "no apps" */
+        return;
+    }
 
     struct dirent *e;
-    while(*count < cap && (e = readdir(d)) != NULL) {
-        if(strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        if(app_install_temp_name(e->d_name)) continue;
-        if(app_retained_name(e->d_name)) continue;
-        char pkg[128];
-        path_join(pkg, sizeof pkg, apps_dir, e->d_name);
-        if(!path_is_dir(pkg)) continue;
-
-        lz_local_app_t app;
-        if(!load_app_manifest(pkg, &app, NULL, 0)) continue;
-        if(local_app_seen(out, *count, app.id)) continue;
-        out[(*count)++] = app;
-    }
-    closedir(d);
-}
-
-int lz_store_scan_apps(lz_local_app_t *out, int cap)
-{
-    if(!out || cap <= 0) return 0;
-    int count = 0;
-
-    char dir[128];
-    if(g_persist) {
-        path_join(dir, sizeof dir, g_dir, "apps");
-        scan_app_root(dir, out, cap, &count);
-
-        const char *root = lz_store_file_root();
-        if(root && strcmp(root, g_dir) != 0 && count < cap) {
-            path_join(dir, sizeof dir, root, "apps");
-            scan_app_root(dir, out, cap, &count);
-        }
-    }
-
-    if(g_appfs_dir[0] && count < cap) {
-        path_join(dir, sizeof dir, g_appfs_dir, "apps");
-        scan_app_root(dir, out, cap, &count);
-    }
-
-    return count;
-}
-
-static void scan_app_issue_root(const char *apps_dir, lz_local_app_issue_t *out, int cap, int *count)
-{
-    if(!apps_dir || !out || !count || *count >= cap) return;
-    DIR *d = opendir(apps_dir);
-    if(!d) return;
-
-    struct dirent *e;
-    while(*count < cap && (e = readdir(d)) != NULL) {
+    while((s->app_n < s->app_cap || s->iss_n < s->iss_cap) && (e = readdir(d)) != NULL) {
         if(strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         if(app_install_temp_name(e->d_name)) continue;
         if(app_retained_name(e->d_name)) continue;
@@ -1762,40 +1819,87 @@ static void scan_app_issue_root(const char *apps_dir, lz_local_app_issue_t *out,
 
         lz_local_app_t app;
         char reason[48] = "invalid manifest";
-        if(load_app_manifest(pkg, &app, reason, sizeof reason)) continue;
-
-        lz_local_app_issue_t *issue = &out[(*count)++];
-        memset(issue, 0, sizeof *issue);
-        snprintf(issue->package, sizeof issue->package, "%s", e->d_name);
-        snprintf(issue->reason, sizeof issue->reason, "%s", reason);
-        snprintf(issue->path, sizeof issue->path, "%s", pkg);
+        if(load_app_manifest(pkg, &app, reason, sizeof reason)) {
+            if(s->app_n < s->app_cap && !local_app_seen(s->apps, s->app_n, app.id))
+                s->apps[s->app_n++] = app;
+        } else if(s->iss_n < s->iss_cap) {
+            lz_local_app_issue_t *issue = &s->iss[s->iss_n++];
+            memset(issue, 0, sizeof *issue);
+            snprintf(issue->package, sizeof issue->package, "%s", e->d_name);
+            snprintf(issue->reason, sizeof issue->reason, "%s", reason);
+            snprintf(issue->path, sizeof issue->path, "%s", pkg);
+        }
     }
     closedir(d);
+}
+
+static void scan_app_roots(app_scan_t *s)
+{
+    char dir[128];
+    if(g_persist) {
+        path_join(dir, sizeof dir, g_dir, "apps");
+        scan_app_root(dir, s);
+
+        const char *root = lz_store_file_root();
+        if(root && strcmp(root, g_dir) != 0) {
+            path_join(dir, sizeof dir, root, "apps");
+            scan_app_root(dir, s);
+        }
+    }
+    if(g_appfs_dir[0]) {
+        path_join(dir, sizeof dir, g_appfs_dir, "apps");
+        scan_app_root(dir, s);
+    }
+}
+
+/* The walk costs ~58 ms on the device and Home asks on every build, so the
+ * result stays in RAM until lz_store_apps_changed(). NULL = out of memory. */
+static const app_scan_t *app_scan_cached(void)
+{
+    static app_scan_t c;
+    if(!c.apps) {
+        size_t sz = LZ_MAX_LOCAL_APPS * sizeof(lz_local_app_t) +
+                    LZ_MAX_LOCAL_APP_ISSUES * sizeof(lz_local_app_issue_t);
+#ifdef LZ_TARGET_TDECK
+        c.apps = (lz_local_app_t *)heap_caps_malloc(sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+        if(!c.apps) c.apps = (lz_local_app_t *)malloc(sz);
+        if(!c.apps) return NULL;
+        c.app_cap = LZ_MAX_LOCAL_APPS;
+        c.iss = (lz_local_app_issue_t *)(c.apps + LZ_MAX_LOCAL_APPS);
+        c.iss_cap = LZ_MAX_LOCAL_APP_ISSUES;
+    }
+    if(!g_scan_valid) {
+        c.app_n = c.iss_n = 0;
+        g_scan_io_err = false;
+        scan_app_roots(&c);
+        g_scan_valid = !g_scan_io_err;      /* never remember a failed read */
+    }
+    return &c;
+}
+
+int lz_store_scan_apps(lz_local_app_t *out, int cap)
+{
+    if(!out || cap <= 0) return 0;
+    const app_scan_t *c = app_scan_cached();
+    if(!c) {
+        app_scan_t s = { .apps = out, .app_cap = cap };
+        scan_app_roots(&s);
+        return s.app_n;
+    }
+    int n = c->app_n < cap ? c->app_n : cap;
+    memcpy(out, c->apps, (size_t)n * sizeof *out);
+    return n;
 }
 
 int lz_store_scan_app_issues(lz_local_app_issue_t *out, int cap)
 {
     if(!out || cap <= 0) return 0;
-    int count = 0;
-
-    char dir[128];
-    if(g_persist) {
-        path_join(dir, sizeof dir, g_dir, "apps");
-        scan_app_issue_root(dir, out, cap, &count);
-
-        const char *root = lz_store_file_root();
-        if(root && strcmp(root, g_dir) != 0 && count < cap) {
-            path_join(dir, sizeof dir, root, "apps");
-            scan_app_issue_root(dir, out, cap, &count);
-        }
-    }
-
-    if(g_appfs_dir[0] && count < cap) {
-        path_join(dir, sizeof dir, g_appfs_dir, "apps");
-        scan_app_issue_root(dir, out, cap, &count);
-    }
-
-    return count;
+    const app_scan_t *c = app_scan_cached();
+    if(!c) return 0;                        /* diagnostics only */
+    int n = c->iss_n < cap ? c->iss_n : cap;
+    memcpy(out, c->iss, (size_t)n * sizeof *out);
+    return n;
 }
 
 /* ---- OTA firmware manifest diagnostics ---- */
@@ -1999,6 +2103,7 @@ bool lz_store_prepare_app_data(const lz_local_app_t *app, char *path_out, int pa
                               retained_data, sizeof retained_data,
                               restore_err, sizeof restore_err) &&
            path_is_dir(retained_data)) {
+            lz_store_apps_changed();
             if(rename(retained_data, data) != 0) {
                 lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(data));
                 if(err && err_cap > 0) snprintf(err, (size_t)err_cap, "data restore failed");
@@ -2018,6 +2123,7 @@ bool lz_store_prepare_app_data(const lz_local_app_t *app, char *path_out, int pa
 bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
                                   char *err, int err_cap)
 {
+    lz_store_apps_changed();
     set_err(err, err_cap, "");
     if(!g_persist) {
         set_err(err, err_cap, "storage unavailable");
@@ -2077,6 +2183,7 @@ bool lz_store_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t
 
 bool lz_store_clear_app_data(const lz_local_app_t *app, char *err, int err_cap)
 {
+    lz_store_apps_changed();
     if(err && err_cap > 0) err[0] = 0;
     if(!app || !app->path[0] || !path_is_dir(app->path)) {
         set_err(err, err_cap, "package missing");
@@ -2309,6 +2416,7 @@ void lz_store_append(const char *addr, const lz_msg_rt *m)
         }
     }
     memcpy(rec + n, m->text, len); n += len;
+    if(extended && fseek(f, 0, SEEK_END) == 0) sent_hint_put(name, m->pkt_id, ftell(f));
     bool ok = fwrite(rec, 1, n, f) == (size_t)n;   /* one record, one write */
     if(fclose(f) != 0) ok = false;
     lz_dbg_log(ok ? LZ_DBG_SYS : LZ_DBG_ERR, NULL,
@@ -2325,27 +2433,15 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
     path_for(path, sizeof path, name);
     FILE *f = fopen(path, "rb");
     if(!f) return 0;
-    setvbuf(f, NULL, _IOFBF, 4096);          /* the default buffer is 128 bytes */
-
-    /* Records have no marker to search backwards for, so the first load reads
-     * the whole log. After that start at the oldest record kept last time: logs
-     * only grow at the end. The header bytes there must still match, in case
-     * the card was swapped. */
-    static struct { char name[24]; long off; uint8_t hdr[7]; } known[8];
-    static int known_next;
-    static long offs[LZ_TAIL_MAX];
-    int kn = 0;
-    while(kn < 8 && strcmp(known[kn].name, name) != 0) kn++;
-    long pos = 0;
-    if(kn < 8) {
-        uint8_t h[7];
-        if(fseek(f, known[kn].off, SEEK_SET) == 0 && fread(h, 1, sizeof h, f) == sizeof h &&
-           memcmp(h, known[kn].hdr, sizeof h) == 0)
-            pos = known[kn].off;
-        fseek(f, pos, SEEK_SET);
-    }
+    setvbuf(f, NULL, _IOFBF, 4096);      /* the first load reads the whole log; the default is 128 bytes */
 
     int head = 0, count = 0;
+    long pos = 0, offs[LZ_TAIL_MAX];            /* record start of each ring slot */
+    long *hint = cap == LZ_TAIL_MAX ? tail_hint(name) : NULL;
+    if(hint && *hint > 0) {                     /* skip history older than the last tail */
+        if(fseek(f, 0, SEEK_END) == 0 && ftell(f) >= *hint) pos = *hint;
+        fseek(f, pos, SEEK_SET);
+    }
     for(;;) {
         uint8_t self;
         uint32_t ts;
@@ -2368,8 +2464,9 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
                 if(fread(&fail_reason, 1, 1, f) != 1) break;
             }
         }
-        if(cap <= LZ_TAIL_MAX) offs[head] = pos;
-        pos += 7 + (extended ? 5 : 0) + (extended && meta ? 2 : 0) + len;
+        if(hint) offs[head] = pos;
+        if(self && status == LZ_MSG_SENDING) sent_hint_put(name, pkt_id, pos);
+        pos += 1 + 4 + 2 + (extended ? 5 : 0) + (extended && meta ? 2 : 0) + len;
         lz_msg_rt *slot = &ring[head];
         head = (head + 1) % cap;
         if(count < cap) count++;
@@ -2385,17 +2482,8 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
         slot->text[rd] = 0;
         if(rd < len) fseek(f, len - rd, SEEK_CUR);   /* oversized record: skip rest */
     }
-    if(cap == LZ_TAIL_MAX && count == cap) {     /* a shorter log is read whole anyway */
-        long off = offs[head];
-        uint8_t h[7];
-        if(fseek(f, off, SEEK_SET) == 0 && fread(h, 1, sizeof h, f) == sizeof h) {
-            if(kn == 8) { kn = known_next; known_next = (known_next + 1) % 8; }
-            snprintf(known[kn].name, sizeof known[kn].name, "%s", name);
-            known[kn].off = off;
-            memcpy(known[kn].hdr, h, sizeof h);
-        }
-    }
     fclose(f);
+    if(hint && count == cap) *hint = offs[head];
 
     /* un-rotate: oldest first */
     if(count == cap && head != 0) {
@@ -2417,6 +2505,9 @@ bool lz_store_find_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *out)
     if(!f) return false;
 
     bool ok = false;
+    long hint = sent_hint(name, pkt_id);
+    bool hinted = hint >= 0;
+    if(hinted) fseek(f, hint, SEEK_SET);
     for(;;) {
         uint8_t self;
         uint32_t ts;
@@ -2456,6 +2547,11 @@ bool lz_store_find_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *out)
             break;
         }
 
+        if(hinted) {            /* not there after all: read from the top */
+            hinted = false;
+            if(fseek(f, 0, SEEK_SET) != 0) break;
+            continue;
+        }
         if(fseek(f, len, SEEK_CUR) != 0) break;
     }
     fclose(f);
@@ -2474,6 +2570,9 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
     if(!f) return false;        /* no history saved for this chat: normal */
 
     bool ok = false;
+    long hint = sent_hint(name, old_pkt_id);
+    bool hinted = hint >= 0;
+    if(hinted) fseek(f, hint, SEEK_SET);
     for(;;) {
         uint8_t self;
         uint32_t ts;
@@ -2499,9 +2598,15 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
                     fwrite(&retries, 1, 1, f);
                     fwrite(&fail_reason, 1, 1, f);
                 }
+                sent_hint_put(name, new_pkt_id, status_pos - 7);
                 ok = true;
                 break;
             }
+        }
+        if(hinted) {            /* not there after all: read from the top */
+            hinted = false;
+            if(fseek(f, 0, SEEK_SET) != 0) break;
+            continue;
         }
         /* non-matching extended-meta records carry 2 trailing metadata bytes
          * (retries, fail_reason) that we did NOT consume above; skip them too
@@ -2531,10 +2636,7 @@ void lz_store_save_threads(const lz_thread_rt *t, int n)
                 (unsigned)t[i].last_ts, t[i].unread, t[i].messageable ? 1 : 0,
                 t[i].path, t[i].name, t[i].last_text);
     }
-    fclose(f);
-    remove(path);
-    if(rename(tmp, path) != 0)
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
+    commit_tmp(f, tmp, path);
 }
 
 static char *field(char **cur)
@@ -2822,7 +2924,7 @@ int lz_store_load_threads(lz_thread_rt *out, int cap)
     if(!g_persist) return 0;
     char path[128];
     path_for(path, sizeof path, "threads.idx");
-    FILE *f = fopen(path, "r");
+    FILE *f = open_or_tmp(path);
     if(!f) return 0;
     char line[256];
     int n = 0;
@@ -3210,38 +3312,55 @@ bool lz_store_load_touch(int *swap, int *invx, int *invy)
 
 #define LZ_NODE_DB_SCHEMA "v2"
 
-void lz_store_save_nodes(const lz_node_rt *nodes, int n)
+static void node_write_line(FILE *f, const lz_node_rt *nd)
 {
-    if(!g_persist) return;
+    char pk[66];                         /* X25519 pubkey hex, or "-" */
+    if(nd->has_key) { for(int j = 0; j < 32; j++) sprintf(pk + j * 2, "%02x", nd->pubkey[j]); }
+    else { pk[0] = '-'; pk[1] = 0; }
+    fprintf(f, "%s|%u|%s|%d|%s|%s|%d|%d|%u|%.1f|%s|%s|%s|%s|%u|%ld|%ld|%ld|%u|%u|%u|%u|%d|%u|%u|%u\n",
+            LZ_NODE_DB_SCHEMA, (unsigned)nd->num, nd->id, (int)nd->net,
+            nd->role, nd->hw, nd->batt,
+            nd->contact ? 1 : 0, (unsigned)nd->last_heard,
+            (double)nd->snr, nd->dist,
+            nd->shortcode, nd->name, pk,
+            (unsigned)nd->pos_flags, (long)nd->lat_i,
+            (long)nd->lon_i, (long)nd->alt_m,
+            (unsigned)nd->pos_time, (unsigned)nd->precision_bits,
+            (unsigned)nd->telem_flags, (unsigned)nd->voltage_mv,
+            (int)nd->temp_c10, (unsigned)nd->humidity10,
+            (unsigned)nd->pressure10, (unsigned)nd->uptime_s);
+}
+
+/* Write nodes.db in slices so a full table (~60 KB) never blocks the loop in one
+ * go. Call until it returns non-zero: 1 = saved, -1 = failed, 0 = more to do.
+ * nodes.db itself is only replaced by the last step. */
+int lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines)
+{
+    if(!g_persist) return 1;
     char path[128], tmp[132];
     path_for(path, sizeof path, "nodes.db");
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-        return;
+    if(!g_nodes_f) {
+        g_nodes_f = fopen(tmp, "w");
+        if(!g_nodes_f) {
+            lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
+            return -1;
+        }
+        g_nodes_i = 0;
     }
-    for(int i = 0; i < n; i++) {
-        char pk[66];                         /* X25519 pubkey hex, or "-" */
-        if(nodes[i].has_key) { for(int j = 0; j < 32; j++) sprintf(pk + j * 2, "%02x", nodes[i].pubkey[j]); }
-        else { pk[0] = '-'; pk[1] = 0; }
-        fprintf(f, "%s|%u|%s|%d|%s|%s|%d|%d|%u|%.1f|%s|%s|%s|%s|%u|%ld|%ld|%ld|%u|%u|%u|%u|%d|%u|%u|%u\n",
-                LZ_NODE_DB_SCHEMA, (unsigned)nodes[i].num, nodes[i].id, (int)nodes[i].net,
-                nodes[i].role, nodes[i].hw, nodes[i].batt,
-                nodes[i].contact ? 1 : 0, (unsigned)nodes[i].last_heard,
-                (double)nodes[i].snr, nodes[i].dist,
-                nodes[i].shortcode, nodes[i].name, pk,
-                (unsigned)nodes[i].pos_flags, (long)nodes[i].lat_i,
-                (long)nodes[i].lon_i, (long)nodes[i].alt_m,
-                (unsigned)nodes[i].pos_time, (unsigned)nodes[i].precision_bits,
-                (unsigned)nodes[i].telem_flags, (unsigned)nodes[i].voltage_mv,
-                (int)nodes[i].temp_c10, (unsigned)nodes[i].humidity10,
-                (unsigned)nodes[i].pressure10, (unsigned)nodes[i].uptime_s);
+    if(g_nodes_i < n) {
+        for(; lines > 0 && g_nodes_i < n; lines--) node_write_line(g_nodes_f, &nodes[g_nodes_i++]);
+        return 0;
     }
-    fclose(f);
-    remove(path);
-    if(rename(tmp, path) != 0)
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
+    FILE *f = g_nodes_f;
+    g_nodes_f = NULL;
+    return commit_tmp(f, tmp, path) ? 1 : -1;
+}
+
+void lz_store_save_nodes(const lz_node_rt *nodes, int n)
+{
+    nodes_write_abort();
+    while(lz_store_save_nodes_step(nodes, n, n) == 0) { }
 }
 
 static bool node_parse_line(char *line, lz_node_rt *nd)
@@ -3305,7 +3424,7 @@ int lz_store_load_nodes(lz_node_rt *out, int cap)
     if(!g_persist) return 0;
     char path[128];
     path_for(path, sizeof path, "nodes.db");
-    FILE *f = fopen(path, "r");
+    FILE *f = open_or_tmp(path);
     if(!f) return 0;
     char line[560];     /* room for pubkey plus optional position/telemetry fields */
     int n = 0;

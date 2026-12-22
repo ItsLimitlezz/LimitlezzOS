@@ -95,6 +95,9 @@ extern lz_state_t S;
 
 /* --- engine --- */
 void lz_ui_init(lv_obj_t *root);
+/* staged boot: first frame without storage, then settings and chats */
+void lz_ui_init_early(lv_obj_t *root, int look, int bright);
+void lz_ui_ready(void);
 void lz_ui_key(lz_key_t k, char c);
 void lz_go(lz_view_t v);
 void lz_go_at(lz_view_t v, int focus);  /* lz_go() landing on a row, in one build */

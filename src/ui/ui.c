@@ -223,13 +223,31 @@ static void radio_watch_cb(lv_timer_t *t)
     last_tx = st.tx_count; last_rx = st.rx_count; primed = true;
 }
 
-void lz_ui_init(lv_obj_t *root)
+/* storage is up: real settings, names and chats replace the first frame's defaults */
+void lz_ui_ready(void)
 {
-    memset(&S, 0, sizeof(S));
-    S.view = lz_svc_needs_onboarding() ? LZ_V_ONBOARD : LZ_V_LOCK;
-    settings_defaults();
     settings_load();
     settings_apply_runtime();
+    if(lz_svc_needs_onboarding()) S.view = LZ_V_ONBOARD;
+    lz_apply_brightness();
+    lz_rebuild();
+}
+
+void lz_ui_init(lv_obj_t *root)
+{
+    lz_ui_init_early(root, LQ_LOOK_GLASS, 74);
+    lz_ui_ready();
+}
+
+/* first frame: the lock screen, before any storage is available */
+void lz_ui_init_early(lv_obj_t *root, int look, int bright)
+{
+    memset(&S, 0, sizeof(S));
+    S.view = LZ_V_LOCK;
+    settings_defaults();
+    S.settings.look = clamp_i(look, LQ_LOOK_GLASS, LQ_LOOK_OUTDOOR);
+    S.settings.bright = clamp_i(bright, 5, 100);
+    lq_set_look((lq_look_t)S.settings.look);
     g_root = root;
     lv_obj_remove_style_all(root);
     lv_obj_set_size(root, LZ_W, LZ_H);
@@ -301,6 +319,7 @@ void lz_nav_track(lv_obj_t *obj, int idx)
 void lz_rebuild(void)
 {
     uint32_t t0 = lz_tick_ms();
+    lz_svc_ui_drawn();       /* this build shows everything pending */
     convo_scroll_capture();
     g_cols = 1; g_count = 0; g_activate = NULL; g_scroll = NULL; g_focus_obj = NULL; g_skip = NULL;
     lz_vlist_invalidate();   /* body about to be deleted; drop vlist's pointers */
@@ -382,6 +401,7 @@ void lz_go_at(lz_view_t v, int focus)
     if(S.nav_depth < (int)(sizeof(S.nav_stack)/sizeof(S.nav_stack[0])))
         S.nav_stack[S.nav_depth++] = S.view;
     if(v == LZ_V_CONVO) convo_scroll_reset();
+    if(v == LZ_V_APPSTORE) lz_svc_apps_rescan();   /* opening the store re-reads the card */
     lz_dbg_log(LZ_DBG_UI, NULL, "go %s -> %s", lz_view_name(S.view), lz_view_name(v));
     S.view = v;
     S.focus = focus;
