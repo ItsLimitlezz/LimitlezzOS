@@ -7,12 +7,14 @@
  *   2. in place: each frame must equal the reference, without any rebuild
  *   3. in place, with an extra lz_rebuild() after each step that must change
  *      nothing: same scroll offset, same focus, same pixels
+ * A rebuild starts from the scroll position the screen had, in all three.
+ * place_tests() checks the rules for that position themselves.
  * Frames are compared after the partial redraw and again after a forced full
  * one, so an area that was not invalidated shows up too.
  */
 #include "lvgl.h"
 #include "ui/ui.h"
-#include "ui/vlist.h"
+#include "ui/ui_debug.h"
 #include "ui/lq/lq.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
@@ -164,9 +166,9 @@ static void begin(int c, int look)
     S.focus = 0; S.hints = false; S.wifi_pw_mode = false; S.draft[0] = 0; S.search_q[0] = 0;
     S.nav_depth = 0; S.settings.developer = false; S.msg_filter = LZ_FILT_ALL;
     S.settings.look = look; lq_set_look((lq_look_t)look);
-    lz_vlist_reset_scroll();
     CASES[c].setup();
     g_typing = CASES[c].setup == s_name || CASES[c].setup == s_wifi_pw || CASES[c].setup == s_term;
+    lz_nav_forget_place();
     lz_rebuild();
     render();
 }
@@ -266,6 +268,72 @@ static int run_case(int c, int look)
     return bad;
 }
 
+/* ---- where a list stays, scrolls to and comes back to ---- */
+static int g_place_fails;
+static void check(bool ok, const char *what)
+{
+    printf("%s: ui: %s (focus %d, scroll %d)\n", ok ? "ok  " : "FAIL", what, S.focus, scroller() ? lv_obj_get_scroll_y(scroller()) : -1);
+    if(!ok) g_place_fails++;
+}
+static int  sy(void)            { return lv_obj_get_scroll_y(scroller()); }
+static void keys(const char *k) { for(; *k; k++) press(*k); render(); }
+static void go(lz_view_t v)     { lz_go(v); render(); }
+static void back(void)          { lz_back(); render(); }
+static void again(void)         { lz_rebuild(); render(); }
+
+static int place_tests(void)
+{
+    int y, f;
+    g_place_fails = 0;
+    g_typing = false;
+    begin(1, 0); S.view = LZ_V_HOME; again();
+
+    static const lz_view_t LISTS[] = { LZ_V_SETTINGS, LZ_V_MESSAGES, LZ_V_CONTACTS };   /* plain, plain, virtual */
+    for(int i = 0; i < 3; i++) {
+        printf("info: %s\n", lz_view_name(LISTS[i]));
+        go(LISTS[i]);
+        for(int n = 0; n < 40 && sy() == 0; n++) keys("d");
+        y = sy(); f = S.focus;
+        check(y > 0, "rolling down scrolls in the end");
+        keys("d"); check(sy() == y, "the step after a scroll needs none");
+        keys("u"); check(sy() == y && S.focus == f, "nor does rolling back up inside the view");
+        again();   check(sy() == y && S.focus == f, "a rebuild keeps the position");
+        keys("]]"); y = sy(); again();
+        check(sy() == y && S.focus == f, "also after a swipe away from the focused row");
+        keys("d");  check(S.focus > f && sy() != y, "the next step goes back to the focus");
+        y = sy(); f = S.focus;
+        go(LZ_V_CONTROL); back();
+        check(sy() == y && S.focus == f, "going back restores row and position");
+        back(); go(LISTS[i]);
+        check(sy() == 0 && S.focus == 0, "opening it again starts at the top");
+        for(int n = 0; n < 80; n++) press('d');
+        render(); check(lv_obj_get_scroll_bottom(scroller()) <= 0, "the last row shows the end");
+        for(int n = 0; n < 80; n++) press('u');
+        render(); check(sy() == 0, "the first row shows the top");
+        back();
+    }
+
+    go(LZ_V_MESHTASTIC); S.mt_tab = 0; again();
+    keys("dddddddd"); y = sy(); f = S.focus;
+    keys("r"); check(S.mt_tab == 1 && S.focus == 0 && sy() == 0, "the other tab has its own position");
+    keys("l"); check(S.mt_tab == 0 && S.focus == f && sy() == y && y > 0, "the first tab keeps its");
+    back();
+
+    S.settings.developer = true; go(LZ_V_APPSTORE);         /* a row fewer than without */
+    for(int n = 0; n < 60; n++) press('d');
+    render(); f = S.focus;
+    S.settings.developer = false; again();
+    check(S.focus <= f && lv_obj_get_scroll_bottom(scroller()) >= 0 && lz_nav_focus_obj(), "a list that changed length stays inside its content");
+    back();
+
+    go(LZ_V_SEARCH); snprintf(S.search_q, sizeof S.search_q, "e"); again();
+    keys("dddddddddd"); y = sy(); f = S.focus;
+    snprintf(S.search_q, sizeof S.search_q, "Ava"); again();         /* same screen, few results left */
+    check(y > 0 && S.focus < f && sy() == 0 && lz_nav_focus_obj(), "a list that got shorter focuses its last row, scrolled back");
+    S.search_q[0] = 0; back();
+    return g_place_fails;
+}
+
 int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
 {
     static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
@@ -323,6 +391,8 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
     g_typing = false; at(LZ_V_TERMINAL); lz_rebuild();
     press('u'); press('d');
     printf("ok  : ui: trackball in the Terminal returns\n");
+
+    fails += place_tests();
 
     printf(fails ? "\nUI SELFTEST: %d FAILURE(S)\n" : "\nUI SELFTEST: all passed\n", fails);
     return fails;

@@ -118,6 +118,10 @@ void lz_nav_track(lv_obj_t *obj, int idx);    /* scrolled into view when focused
  * when the focus lens (this radius, same as its lq_lens_target()) is the ONLY
  * thing the screen draws differently for the focused item. */
 void lz_nav_track_lens(lv_obj_t *obj, int idx, int radius);
+void lz_nav_forget_place(void);               /* the list shows something else now: start at its top */
+void lz_nav_tab_changed(void);                /* S.*_tab was changed: show that tab where it was left */
+int  lz_nav_kept_scroll(void);                /* offset this screen will be scrolled to (vlist) */
+bool lz_nav_returning(void);                  /* true while lz_back() builds the screen */
 void lz_nav_untrack(lv_obj_t *obj);           /* a tracked object is about to be deleted (vlist) */
 void lz_on_click(lv_obj_t *obj, void (*fn)(void));  /* tap handler for chrome elements */
 

@@ -96,6 +96,8 @@ typedef struct {
 } track_t;
 static track_t g_track[TRACK_MAX];
 static int     g_track_n;
+static bool    g_returning;      /* rebuilding because of lz_back() */
+bool lz_nav_returning(void) { return g_returning; }
 static bool    g_track_full;     /* some object did not fit: rebuild as before */
 #ifdef LZ_TARGET_SIM
 static bool     g_fast = true;
@@ -353,9 +355,115 @@ static void track(lv_obj_t *obj, int idx, int radius)
 void lz_nav_track(lv_obj_t *obj, int idx) { track(obj, idx, -1); }
 void lz_nav_track_lens(lv_obj_t *obj, int idx, int radius) { track(obj, idx, radius); }
 
+/* ---- scroll position of a screen ----
+ * Kept per screen and tab across rebuilds and when coming back; forgotten when
+ * the screen is opened fresh. Conversation and Terminal pin to the bottom by
+ * their own rules. */
+typedef struct {
+    int16_t y;
+    int16_t focus;       /* focus shown at that position, -1 = nothing kept */
+    bool    seen;        /* that item was fully on screen (a swipe can hide it) */
+} place_t;
+static place_t g_places[LZ_V_COUNT][2];
+static place_t *g_built;       /* place of the screen that is built now, or NULL */
+static int      g_shown_focus;
+
+static place_t *place_now(void)
+{
+    int tab = S.view == LZ_V_MESSAGES ? (int)S.msg_tab : S.view == LZ_V_MESHTASTIC ? S.mt_tab
+            : S.view == LZ_V_MESHCORE ? S.mc_tab : 0;
+    if(S.view == LZ_V_CONVO || S.view == LZ_V_TERMINAL) return NULL;
+    return &g_places[S.view][tab ? 1 : 0];
+}
+
+static void place_reset(place_t *p) { if(p) *p = (place_t){ 0, -1, false }; }
+
+/* span of an item inside the scrolled content, 0 = first pixel below the header */
+static void item_span(lv_obj_t *obj, int *top, int *bot)
+{
+    lv_area_t a, s;
+    lv_obj_get_coords(obj, &a);
+    lv_obj_get_coords(g_scroll, &s);
+    int off = lv_obj_get_scroll_y(g_scroll) - s.y1 - lv_obj_get_style_pad_top(g_scroll, 0);
+    *top = a.y1 + off;
+    *bot = a.y2 + 1 + off;
+}
+
+static int view_height(void)
+{
+    return lv_obj_get_height(g_scroll) - lv_obj_get_style_pad_top(g_scroll, 0)
+                                       - lv_obj_get_style_pad_bottom(g_scroll, 0);
+}
+
+/* remember where the screen on the panel is, before it is deleted */
+static void place_capture(void)
+{
+    if(!g_built || !g_scroll) return;
+    lv_obj_update_layout(g_scroll);
+    int y = lv_obj_get_scroll_y(g_scroll), top, bot;
+    g_built->y = (int16_t)y;
+    g_built->focus = (int16_t)g_shown_focus;
+    g_built->seen = false;
+    if(g_focus_obj) {
+        item_span(g_focus_obj, &top, &bot);
+        g_built->seen = top >= y && bot <= y + view_height();
+    }
+}
+
+int lz_nav_kept_scroll(void) { place_t *p = place_now(); return p ? p->y : 0; }
+
+void lz_nav_forget_place(void) { place_reset(place_now()); g_built = NULL; }
+
+void lz_nav_tab_changed(void)
+{
+    place_capture();                               /* the tab we leave */
+    place_t *p = place_now();
+    S.focus = p && p->focus > 0 ? p->focus : 0;    /* and where the new one was left */
+    lz_rebuild();
+}
+
+/* When the focused item is off screen, the list jumps so that this share of the
+ * view lies beyond it in the direction of travel. A scroll redraws the whole
+ * panel (every pixel of the list moves), a lens move only two rows: one jump
+ * pays for the next few steps. The rest stays behind it, so there is context and
+ * turning back does not scroll at once. */
+#define SCROLL_AHEAD_PCT 67
+
+/* Scroll for the focused item. It stays put while the item is fully visible;
+ * the first and last item also reveal what lies above and below the list.
+ * moved = the focus went there just now. Otherwise the screen was only rebuilt:
+ * the first/last rule rests, so nothing jumps under the user.
+ * show = false: only clamp to the content. */
+static void place_scroll(bool moved, bool show)
+{
+    if(show && lz_vlist_active(g_scroll)) lz_vlist_need_row(S.focus);
+    lv_obj_update_layout(g_scroll);
+    int y0 = lv_obj_get_scroll_y(g_scroll), vh = view_height();
+    int max = lv_obj_get_scroll_top(g_scroll) + lv_obj_get_scroll_bottom(g_scroll);
+    if(max < 0) max = 0;
+    int y = clamp_i(y0, 0, max);
+    if(show && g_focus_obj) {
+        int top, bot;
+        item_span(g_focus_obj, &top, &bot);
+        int first = 0;
+        while(g_skip && first < g_count - 1 && g_skip(first)) first++;
+        bool list = moved && g_cols == 1;
+        if(list && S.focus <= first && bot <= vh) y = 0;
+        else if(list && S.focus == g_count - 1 && top >= max) y = max;
+        else if(top < y || bot > y + vh) {
+            int spare = vh - (bot - top);
+            if(spare < 0) spare = 0;
+            int ahead = spare * SCROLL_AHEAD_PCT / 100;
+            y = clamp_i(top < y ? top - ahead : bot - vh + ahead, 0, max);
+        }
+    }
+    if(y != y0) lv_obj_scroll_to_y(g_scroll, y, LV_ANIM_OFF);
+    if(lz_vlist_active(g_scroll)) lz_vlist_settle();
+}
+
 /* Show a focus step (S.focus is already `to`) by scrolling and moving the lens
- * only. The scroll ends exactly where lz_rebuild() would put it, so a rebuild
- * right after changes nothing. Returns false when a rebuild is needed. */
+ * only. A rebuild scrolls by the same rule, so one right after changes nothing.
+ * Returns false when a rebuild is needed. */
 static bool focus_step(int from, int to)
 {
 #ifdef LZ_TARGET_SIM
@@ -375,32 +483,14 @@ static bool focus_step(int from, int to)
     if(b ? b->radius < 0 : !vl) return false;
 
     lq_lens_detach();                  /* it must not follow the old target's scroll */
+    g_focus_obj = b ? b->obj : NULL;   /* NULL: place_scroll has the list build it */
     if(g_scroll) {
-        lv_disp_t *disp = lv_obj_get_disp(g_scroll);
-        lv_obj_update_layout(g_scroll);
-        lv_coord_t y0 = lv_obj_get_scroll_y(g_scroll);
-        /* replay a rebuild's scrolling (from the top, or from the list's saved
-         * offset) unseen; often it ends where it was and nothing is redrawn */
-        lv_disp_enable_invalidation(disp, false);
-        bool ok = true;
-        if(vl) ok = lz_vlist_focus_begin();
-        else lv_obj_scroll_to_y(g_scroll, 0, LV_ANIM_OFF);
-        b = ok ? track_find(to) : NULL;
-        if(b) {
-            lv_obj_update_layout(g_scroll);
-            lv_obj_scroll_to_view_recursive(b->obj, LV_ANIM_OFF);
-        }
-        bool built = b && lz_lazy_fill();   /* b may be a placeholder: replace it with its row */
-        if(built) b = track_find(to);
-        lv_disp_enable_invalidation(disp, true);
+        place_scroll(true, true);
+        lz_lazy_fill();                /* `to` may be a placeholder: build its row */
+        b = track_find(to);            /* recycling rows reorders the table */
         if(!b) return false;
-        if(built || lv_obj_get_scroll_y(g_scroll) != y0) lv_obj_invalidate(g_scroll);
-        if(vl) {
-            lz_vlist_focus_end();
-            b = track_find(to);        /* recycling rows reorders the table */
-            if(!b) return false;
-        }
     }
+    g_shown_focus = to;
     g_focus_obj = b->obj;
     /* lq_lens_commit() adds a delete callback to its target every time, and an
      * object holds at most 63: keep just one when the focus comes back */
@@ -412,11 +502,13 @@ static bool focus_step(int from, int to)
     return true;
 }
 
-void lz_rebuild(void)
+static void build_screen(void)
 {
     uint32_t t0 = lz_tick_ms();
     lz_svc_ui_drawn();       /* this build shows everything pending */
     convo_scroll_capture();
+    place_capture();
+    g_built = NULL;
     g_track_n = 0; g_track_full = false;
 #ifdef LZ_TARGET_SIM
     g_rebuilds++;
@@ -460,11 +552,13 @@ void lz_rebuild(void)
         case LZ_V_SEARCH:     lz_scr_search(g_root); break;
         default: break;
     }
-    if(g_focus_obj && g_scroll) {
+    place_t *p = place_now();
+    if(p && g_scroll) {
+        bool moved = p->focus != S.focus;
         lv_obj_update_layout(g_scroll);
-        /* recursive: settings rows sit inside group cards, so the scrollable
-         * body is the grandparent, not the direct parent */
-        lv_obj_scroll_to_view_recursive(g_focus_obj, LV_ANIM_OFF);
+        if(p->y > 0) lv_obj_scroll_to_y(g_scroll, p->y, LV_ANIM_OFF);
+        place_scroll(moved, moved || p->seen);     /* not seen: swiped away from it, stay there */
+        g_built = p;
     } else if(S.view == LZ_V_CONVO && g_scroll) {
         lv_obj_update_layout(g_scroll);
         if(g_convo_force_bottom || g_convo_stick_bottom)
@@ -481,11 +575,21 @@ void lz_rebuild(void)
     lv_obj_update_layout(g_root);
     lv_disp_enable_invalidation(NULL, true);
     lv_obj_invalidate(g_root);
+    g_shown_focus = S.focus;
     lq_lens_commit();        /* glide the focus lens to this build's lq_lens_target(), or hide it */
     uint32_t ms = lz_tick_ms() - t0;
     lz_dbg_log(LZ_DBG_UI, NULL, "show %s focus %d/%d (%u ms)",
                lz_view_name(S.view), S.focus, g_count, (unsigned)ms);
     if(ms > 50) lz_dbg_log(LZ_DBG_PERF, NULL, "slow rebuild %s %u ms", lz_view_name(S.view), (unsigned)ms);
+}
+
+void lz_rebuild(void)
+{
+    build_screen();
+    if(g_count > 0 && S.focus >= g_count) {        /* the list got shorter: use its last item */
+        S.focus = g_count - 1;
+        build_screen();
+    }
 }
 
 static unsigned g_visit;
@@ -498,6 +602,8 @@ void lz_go_focus(lz_view_t v, int focus)
     g_visit++;
     lz_settings_flush();
     S.hints = false;
+    place_capture();                    /* for coming back */
+    g_built = NULL;
     if(S.nav_depth < (int)(sizeof(S.nav_stack)/sizeof(S.nav_stack[0])))
         S.nav_stack[S.nav_depth++] = S.view;
     if(v == LZ_V_CONVO) convo_scroll_reset();
@@ -505,7 +611,8 @@ void lz_go_focus(lz_view_t v, int focus)
     lz_dbg_log(LZ_DBG_UI, NULL, "go %s -> %s", lz_view_name(S.view), lz_view_name(v));
     S.view = v;
     S.focus = focus;
-    lz_vlist_reset_scroll();    /* fresh screen starts at the top */
+    place_reset(&g_places[v][0]);       /* fresh screen starts at the top */
+    place_reset(&g_places[v][1]);
     lz_rebuild();
 }
 
@@ -520,10 +627,14 @@ void lz_back(void)
     if(v == LZ_V_LOCK) v = LZ_V_HOME;
     if(v == LZ_V_CONVO) convo_scroll_reset();
     lz_dbg_log(LZ_DBG_UI, NULL, "back %s -> %s", lz_view_name(S.view), lz_view_name(v));
+    place_capture();
+    g_built = NULL;
     S.view = v;
-    S.focus = 0;
-    lz_vlist_reset_scroll();
+    place_t *p = place_now();           /* the row it was left on, at the same scroll position */
+    S.focus = p && p->focus > 0 ? p->focus : 0;
+    g_returning = true;
     lz_rebuild();
+    g_returning = false;
 }
 
 static void unlock(void)
@@ -547,7 +658,6 @@ void lz_lock(void)
     S.view = LZ_V_LOCK;
     S.focus = 0;
     S.draft[0] = 0;
-    lz_vlist_reset_scroll();
     lz_rebuild();
 }
 
@@ -571,19 +681,19 @@ static void move(lz_key_t dir)
         if(S.view == LZ_V_MESSAGES) {
             int t = (int)S.msg_tab + d;
             if(d < 0 && t < 0) { if(confirm_left_back()) lz_back(); return; }
-            if(t >= 0 && t <= 1 && t != (int)S.msg_tab) { S.msg_tab = (lz_msg_tab_t)t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); S.focus = 0; lz_rebuild(); }
+            if(t >= 0 && t <= 1 && t != (int)S.msg_tab) { S.msg_tab = (lz_msg_tab_t)t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); lz_nav_tab_changed(); }
             return;
         }
         if(S.view == LZ_V_MESHTASTIC) {
             int t = S.mt_tab + d;
             if(d < 0 && t < 0) { if(confirm_left_back()) lz_back(); return; }
-            if(t >= 0 && t <= 1 && t != S.mt_tab) { S.mt_tab = t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); }
+            if(t >= 0 && t <= 1 && t != S.mt_tab) { S.mt_tab = t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); lz_nav_tab_changed(); }
             return;
         }
         if(S.view == LZ_V_MESHCORE) {
             int t = S.mc_tab + d;
             if(d < 0 && t < 0) { if(confirm_left_back()) lz_back(); return; }
-            if(t >= 0 && t <= 1 && t != S.mc_tab) { S.mc_tab = t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); }
+            if(t >= 0 && t <= 1 && t != S.mc_tab) { S.mc_tab = t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); lz_nav_tab_changed(); }
             return;
         }
     }

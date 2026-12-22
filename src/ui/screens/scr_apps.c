@@ -1593,6 +1593,7 @@ static void files_activate(int idx)
     }
     else return;
     S.focus = 0;
+    lz_nav_forget_place();
     lz_rebuild();
 }
 
