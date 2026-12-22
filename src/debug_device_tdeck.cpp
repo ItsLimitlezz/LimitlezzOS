@@ -167,7 +167,7 @@ extern "C" void lz_dbg_device_tick(uint32_t loop_ms, uint32_t svc_ms, uint32_t l
     }
 
     /* free heap: sample at most once per second, not on every loop() */
-    if(now - last_heap_ms >= 1000) {
+    if(!last_heap_ms || now - last_heap_ms >= 1000) {
         last_heap_ms = now;
         free_k = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
     }
