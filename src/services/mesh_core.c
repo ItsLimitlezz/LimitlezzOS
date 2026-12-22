@@ -1394,11 +1394,11 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
         uint8_t status = sent ? LZ_MSG_NONE : LZ_MSG_FAILED;
         uint8_t fail = sent ? LZ_FAIL_NONE : LZ_FAIL_RADIO_SEND;
         lz_msg_rt m = { .self = true, .ts = ts, .status = status,
-                        .pkt_id = sent ? 0 : pid, .sent_ms = 0,
+                        .pkt_id = pid, .sent_ms = 0,
                         .fail_reason = fail };
         snprintf(m.text, sizeof m.text, "%s", text);
         lz_store_append(t->addr, &m);
-        if(g_open == t) tail_push(true, text, ts, status, sent ? 0 : pid,
+        if(g_open == t) tail_push(true, text, ts, status, pid,
                                   0, fail);
         touch_thread_meta(t, text, ts, false);
         reorder_threads();
@@ -2446,6 +2446,24 @@ void lz_core_on_ack(uint32_t request_id)
         changed = true;
     delivery_forget(request_id);
     if(changed) mark_dirty();
+}
+
+/* the backend accepted this message but the radio could not send it -> FAILED */
+void lz_core_on_tx_failed(uint32_t pkt_id)
+{
+    if(!pkt_id) return;
+    char addr[16] = "";
+    const char *a = delivery_addr(pkt_id);              /* DM */
+    for(int i = 0; !a && i < HEARD_N; i++)              /* channel message */
+        if(g_heard[i].used && g_heard[i].pkt_id == pkt_id) a = g_heard[i].addr;
+    if(!a) return;
+    snprintf(addr, sizeof addr, "%s", a);
+    uint8_t retries = delivery_retries(pkt_id);
+    delivery_forget(pkt_id);
+    lz_store_update_delivery(addr, pkt_id, pkt_id, LZ_MSG_FAILED, retries, LZ_FAIL_RADIO_SEND);
+    if(g_open && strcmp(g_open->addr, addr) == 0)
+        tail_mark_delivery(pkt_id, pkt_id, LZ_MSG_FAILED, retries, LZ_FAIL_RADIO_SEND);
+    mark_dirty();
 }
 
 /* expire un-acked DMs (call from the service loop): SENDING -> FAILED after ~30s */

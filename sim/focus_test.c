@@ -46,7 +46,9 @@ static lv_obj_t *scroller(void)
 
 /* u/d/l/r = trackball, < = Del, [ ] = swipe the list by hand, others = typed */
 static bool g_typing;
-static void same_time(void) { lz_svc_set_time(1781274180); }   /* ages on screen must not tick between runs */
+#define TEST_TIME 1781274180u
+static uint32_t mid_minute(uint32_t ts) { return ts ? ts + (TEST_TIME - ts) % 60 - 30 : 0; }
+static void same_time(void) { lz_svc_set_time(TEST_TIME); }   /* ages on screen must not tick between runs */
 static void press(char k)
 {
     same_time();
@@ -288,6 +290,10 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
         uint8_t pub[32] = { (uint8_t)(i + 1), 0x57 };
         if(i < 6) lz_core_on_mc_node(pub, name, 1, 4.0f);
     }
+    /* half a minute away from the next change of any age on screen */
+    const lz_node_rt *nds; int nn = lz_svc_nodes(&nds);
+    for(int i = 0; i < nn; i++) ((lz_node_rt *)nds)[i].last_heard = mid_minute(nds[i].last_heard);
+    for(int i = 0; i < lz_svc_thread_count_all(); i++) lz_svc_thread_at(i)->last_ts = mid_minute(lz_svc_thread_at(i)->last_ts);
     lz_wifi_set_enabled(true);            /* the scan finishes by itself */
     for(int i = 0; i < 100 && lz_wifi_status() == LZ_WIFI_SCANNING; i++) { lz_wifi_loop(); lv_timer_handler(); SDL_Delay(20); }
 
