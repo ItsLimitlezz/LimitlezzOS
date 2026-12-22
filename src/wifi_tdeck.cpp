@@ -12,6 +12,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include "services/wifi.h"
+#include "services/debug_trace.h"
 #include <string.h>
 
 extern "C" {
@@ -64,6 +65,7 @@ static void begin_connect(const char *ssid, const char *pass)
 {
     snprintf(g_pending_ssid, sizeof g_pending_ssid, "%s", ssid);
     snprintf(g_pending_pass, sizeof g_pending_pass, "%s", pass ? pass : "");
+    lz_dbg_log(LZ_DBG_SYS, NULL, "wifi join '%.24s'", g_pending_ssid);
     WiFi.begin(g_pending_ssid, g_pending_pass);
     g_status = LZ_WIFI_CONNECTING;
     g_connect_deadline = millis() + 15000;
@@ -95,6 +97,7 @@ extern "C" void lz_wifi_scan(void)
     WiFi.scanDelete();
     WiFi.scanNetworks(true /* async */);
     g_scan_running = true;
+    lz_dbg_log(LZ_DBG_SYS, NULL, "wifi scan start");
     /* keep CONNECTED / FAILED visible while a background scan runs */
     if(g_status != LZ_WIFI_CONNECTED && g_status != LZ_WIFI_FAILED)
         g_status = LZ_WIFI_SCANNING;
@@ -102,6 +105,7 @@ extern "C" void lz_wifi_scan(void)
 
 extern "C" void lz_wifi_set_enabled(bool on)
 {
+    if(g_on != on) lz_dbg_log(LZ_DBG_SYS, NULL, on ? "wifi on" : "wifi off");
     g_on = on;
     if(on) {
         /* free the BT controller's internal RAM first or esp_wifi_init NO_MEMs */
@@ -151,6 +155,7 @@ extern "C" void lz_wifi_disconnect(void)
 
 extern "C" void lz_wifi_forget(void)
 {
+    lz_dbg_log(LZ_DBG_SYS, NULL, "wifi forget");
     WiFi.disconnect(true);
     g_connected[0] = 0;
     g_saved_ssid[0] = 0;
@@ -199,6 +204,7 @@ extern "C" void lz_wifi_loop(void)
             g_scan_running = false;
             g_scan_retries = 0;
             g_scan_gen++;        /* results are ready — let the WiFi screen refresh */
+            lz_dbg_log(LZ_DBG_SYS, NULL, "wifi scan done: %d networks", n);
             g_net_count = n > LZ_WIFI_MAX ? LZ_WIFI_MAX : n;
             bool saw_saved = false;
             for(int i = 0; i < g_net_count; i++) {
@@ -223,14 +229,18 @@ extern "C" void lz_wifi_loop(void)
             remember(g_pending_ssid, g_pending_pass);   /* confirm saved creds */
             g_status = LZ_WIFI_CONNECTED;
             g_scan_retries = 0;
+            lz_dbg_log(LZ_DBG_SYS, NULL, "wifi up %s rssi %d",
+                       WiFi.localIP().toString().c_str(), WiFi.RSSI());
             scan_soon();       /* settle, then scan for the network list (mid-join fails) */
         } else if(millis() > g_connect_deadline) {
+            lz_dbg_log(LZ_DBG_ERR, NULL, "wifi join failed (%d)", WiFi.status());
             WiFi.disconnect(true);
             g_status = LZ_WIFI_FAILED;
             g_scan_retries = 0;
             scan_soon();       /* connect failed — still show nearby networks to pick from */
         }
     } else if(g_status == LZ_WIFI_CONNECTED && WiFi.status() != WL_CONNECTED) {
+        lz_dbg_log(LZ_DBG_SYS, NULL, "wifi lost");
         g_connected[0] = 0;
         g_status = LZ_WIFI_IDLE;   /* dropped */
         /* auto-rejoin: kick a scan; the handler above reconnects when in range */
