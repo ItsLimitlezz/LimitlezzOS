@@ -223,7 +223,7 @@ static void home_activate(int idx)
     if(idx >= g_grid_n) return;
     home_item_t it = g_items[page_first(S.home_page) + idx];
     if(it.local >= 0) {
-        lz_local_app_t local[HOME_LOCAL_MAX];
+        lz_local_app_t *local = lz_app_lists()->apps;
         int n = lz_svc_scan_apps(local, HOME_LOCAL_MAX);
         if(it.local < n) lz_open_local_app(&local[it.local]);
     } else if(it.builtin >= 0) {
@@ -352,7 +352,7 @@ void lz_scr_home(lv_obj_t *root)
 {
     lq_paint_root(root, LQ_WP_HOME);
     lq_status_row(root);
-    lz_local_app_t local[HOME_LOCAL_MAX];
+    lz_local_app_t *local = lz_app_lists()->apps;
     int local_n;
     home_prepare(local, HOME_LOCAL_MAX, &local_n);
     int count = g_dock_start + 4;

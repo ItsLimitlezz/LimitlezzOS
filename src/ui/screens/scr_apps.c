@@ -7,6 +7,7 @@
 #include "../../services/debug_trace.h"
 #include <dirent.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -49,6 +50,14 @@ static void fmt_telemetry(const lz_node_rt *n, char *out, size_t cap)
 
 #define STORE_LOCAL_MAX LZ_MAX_LOCAL_APPS   /* match Home; was 4 — hid local apps 5..12 */
 #define STORE_ISSUE_MAX LZ_MAX_LOCAL_APP_ISSUES
+
+lz_app_lists_t *lz_app_lists(void)
+{
+    static lz_app_lists_t *l;
+    if(!l) l = calloc(1, sizeof *l);     /* over 4 KB: lands in PSRAM on the T-Deck */
+    LV_ASSERT_MALLOC(l);
+    return l;
+}
 
 static int store_local_n;
 static int store_issue_n;
@@ -133,7 +142,7 @@ static void store_activate(int idx)
     if(idx < 0) return;
     bool show_catalog = S.settings.app_source != LZ_APP_SOURCE_LOCAL_ONLY;
     if(idx < store_local_n) {
-        lz_local_app_t local[STORE_LOCAL_MAX];
+        lz_local_app_t *local = lz_app_lists()->apps;
         int n = lz_svc_scan_apps(local, STORE_LOCAL_MAX);
         if(idx < n) {
             S.local_app_sel = local[idx];
@@ -154,9 +163,9 @@ static void store_activate(int idx)
 
 void lz_scr_appstore(lv_obj_t *root)
 {
-    lz_local_app_t local[STORE_LOCAL_MAX];
+    lz_local_app_t *local = lz_app_lists()->apps;
     store_local_n = lz_svc_scan_apps(local, STORE_LOCAL_MAX);
-    lz_local_app_issue_t issues[STORE_ISSUE_MAX];
+    lz_local_app_issue_t *issues = lz_app_lists()->issues;
     store_issue_n = S.settings.developer ? lz_svc_scan_app_issues(issues, STORE_ISSUE_MAX) : 0;
 
     lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);

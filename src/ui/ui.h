@@ -160,6 +160,13 @@ bool lz_wifi_pw_refresh(void);           /* same for the Wi-Fi password field */
 void lz_quick_fill(int i);
 void lz_scr_meshtastic(lv_obj_t *root);
 void lz_scr_meshcore(lv_obj_t *root);
+/* One shared copy of the app lists. On the stack they took 6 KB of the loop's 8,
+ * and reading a manifest needs 2 more: opening the App Store crashed. */
+typedef struct {
+    lz_local_app_t       apps[LZ_MAX_LOCAL_APPS];
+    lz_local_app_issue_t issues[LZ_MAX_LOCAL_APP_ISSUES];
+} lz_app_lists_t;
+lz_app_lists_t *lz_app_lists(void);
 void lz_scr_appstore(lv_obj_t *root);
 void lz_scr_local_app(lv_obj_t *root);
 void lz_scr_local_app_run(lv_obj_t *root);

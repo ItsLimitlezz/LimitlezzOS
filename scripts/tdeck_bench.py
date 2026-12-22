@@ -272,6 +272,7 @@ class Device:
         self.console: list = []
         self.mirror: list = []             # (host time, line)
         self.has_perf = True
+        self.perf_lost = False
 
     def write(self, *lines):
         self.link.write("".join(x + "\n" for x in lines).encode())
@@ -362,12 +363,17 @@ class Device:
         if not self.has_perf:
             return None
         self.console = []
-        self.write("perf")
+        self.perf_lost = False
 
         def answered():
             return parse_perf(self.console) or any("only knows 'dbg'" in x or "not present" in x
                                                    for x in self.console)
-        if not self.wait(answered, 5):
+        for _ in range(4):                 # the USB console loses a line now and then
+            self.write("perf")
+            if self.wait(answered, 2):
+                break
+            self.perf_lost = True          # and with it the count so far
+        else:
             raise BenchError("no answer to 'perf'")
         got = parse_perf(self.console)
         self.has_perf = got is not None
@@ -396,13 +402,15 @@ class Device:
         at = {s.split(" ", 1)[0]: t for t, s in self.mirror}
         host = (at["bye"] - at["k"]) * 1000 if "k" in at and "bye" in at else None
         p = self.perf()
+        if self.perf_lost:
+            p = None
         shows = [e for e in events if e["kind"] == "show"]
         build = handling_ms(events, host)
         return {"view": shows[-1]["view"] if shows else None,
                 "moved": bool(shows) or any(e["kind"] == "focus" for e in events),
                 "frames": p["frames"] if p else None,
                 # the first refresh redraws the most, so it is the longest one
-                "ms": None if build is None else build + (p["max_ms"] if p else 0),
+                "ms": None if build is None or self.perf_lost else build + (p["max_ms"] if p else 0),
                 "stall": worst_loop(events)}
 
     def fling(self):
@@ -432,6 +440,9 @@ class Device:
             while len(windows) < 30:
                 self.rest(0.1)
                 p = self.perf()
+                if self.perf_lost:
+                    windows = []           # a hole in this scroll: do not count it
+                    break
                 now = time.monotonic()
                 windows.append((now - t, p))
                 t = now
