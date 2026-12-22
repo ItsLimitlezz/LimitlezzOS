@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include "services/app_catalog_fetch.h"
+#include "services/debug_trace.h"
 #include "services/wifi.h"
 #include <stdio.h>
 #include <string.h>
@@ -69,8 +70,10 @@ static bool fetch_with_client(WiFiClient &client, const char *url, char *out_jso
 {
     HTTPClient http;
     http.setTimeout(6000);
+    lz_dbg_log(LZ_DBG_SYS, NULL, "catalog fetch start");
     if(!http.begin(client, url)) {
         fetch_err(err, err_cap, "http begin failed");
+        lz_dbg_log(LZ_DBG_ERR, NULL, "catalog fetch failed (%d)", -1);
         return false;
     }
     int code = http.GET();
@@ -78,10 +81,14 @@ static bool fetch_with_client(WiFiClient &client, const char *url, char *out_jso
         char msg[32];
         snprintf(msg, sizeof msg, "http %d", code);
         fetch_err(err, err_cap, msg);
+        lz_dbg_log(LZ_DBG_ERR, NULL, "catalog fetch failed (%d)", code);
         http.end();
         return false;
     }
     bool ok = fetch_read_body(http, out_json, out_cap, out_len, err, err_cap);
+    if(ok) lz_dbg_log(LZ_DBG_SYS, NULL, "catalog fetch ok %d bytes",
+                      out_len ? *out_len : 0);
+    else   lz_dbg_log(LZ_DBG_ERR, NULL, "catalog fetch failed (%d)", -1);
     http.end();
     return ok;
 }
