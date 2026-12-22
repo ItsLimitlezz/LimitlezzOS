@@ -218,6 +218,8 @@ class Screen:
             self._input("@char %s" % ch if name == "char" else "@key %s" % name)
         elif op == "d":
             self._input("@down %s" % rest)
+        elif op == "m":
+            self._input("@move %s" % rest)
         elif op == "u":
             x, y = rest.split(" ")
             self._input("@move %s %s" % (x, y))
@@ -567,6 +569,10 @@ def selftest():
     assert s.need_full
     s.feed(b'lz> 12 KEY  enter (trackball)' + RS + b"k enter 0 trackball")
     assert list(s.trace)[-1] == [12, "KEY", "enter (trackball)"] and "@key enter" in got
+    del got[:]
+    for line in (b"d 5 90", b"m 5 60", b"u 5 40"):
+        s.feed(RS + line)
+    assert [g for g in got if isinstance(g, str)] == ["@down 5 90", "@move 5 60", "@move 5 40", "@up"]
     s.feed(RS + b"t 1")
     s.feed(RS + "x 1 2 3 4 hé llo".encode())
     assert s.texts == [[1, 2, 3, 4, "hé llo"]]

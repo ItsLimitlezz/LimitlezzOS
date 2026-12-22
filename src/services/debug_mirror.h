@@ -14,8 +14,10 @@
  *   s <json>                         which page, focus, tabs... (when it changes)
  *   t <n> / x <x> <y> <w> <h> <text> n visible labels follow (when they change)
  *   p <ms> <fps> <heapK> <battery%>  once a second
- *   k <key> <char> <src>             a key reached the UI (typed text is sent as '*')
+ *   k <key> <char> <src>             a key reached the UI (typed text is sent as '*',
+ *                                    a letter that opens Search as 'x')
  *   d <x> <y> / u <x> <y>            finger down / up
+ *   m <x> <y>                        finger moved while down (at most every 50 ms)
  *   bye <reason>
  * Host -> device lines start with '@' (not echoed, don't keep the screen awake):
  *   @on (also the keep-alive)  @off  @full  @key <name>  @char <code>
@@ -64,6 +66,7 @@ bool lz_mirror_pointer(int *x, int *y, bool *down);
 /* input that happened, for replaying it into another device or the simulator */
 void lz_mirror_note_key(const char *name, int ch, const char *src);
 void lz_mirror_note_touch(bool down, int x, int y);
+void lz_mirror_note_move(int x, int y);             /* call on every sample while down */
 
 int  lz_mirror_selftest(char *err, int cap);          /* 0 = ok */
 

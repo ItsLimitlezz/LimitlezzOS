@@ -756,6 +756,20 @@ static int shots(const char *dir)
         else     SHOT_CHECK(quoted > 0, "debug: taps on Home name the item");
     }
 
+    /* a letter on Home opens Search and is the start of the query: masked */
+    S.view = LZ_V_HOME; S.focus = 0;
+    lz_rebuild(); pump(10);
+    lz_note_activity();
+    lz_dbg_ring_clear();
+    lz_ui_key(LZ_K_CHAR, 'q');
+    { bool masked = false, leaked = false;
+      for(int i = 0; i < lz_dbg_ring_count(); i++) {
+          if(strstr(lz_dbg_ring_line(i), "'*'")) masked = true;
+          if(strstr(lz_dbg_ring_line(i), "'q'")) leaked = true;
+      }
+      SHOT_CHECK(S.view == LZ_V_SEARCH && masked && !leaked && !strstr(lz_dbg_last_input(), "'q'"),
+                 "debug: the letter that opens Search is masked"); }
+
     #undef SHOT_CHECK
     return fails;
 }

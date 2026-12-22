@@ -574,7 +574,11 @@ void lz_ui_key(lz_key_t k, char c)
 {
     bool was_asleep = g_dimmed;
     char what[16];
-    if(k == LZ_K_CHAR && c >= 32 && c < 127 && !lz_dbg_typing())
+    /* a letter on Home is the first character of a search */
+    bool starts_search = k == LZ_K_CHAR && S.view == LZ_V_HOME &&
+                         ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+    bool typed = lz_dbg_typing() || starts_search;
+    if(k == LZ_K_CHAR && c >= 32 && c < 127 && !typed)
         snprintf(what, sizeof what, "'%c'", c);
     else if(k == LZ_K_CHAR)
         snprintf(what, sizeof what, "'*'");
@@ -588,8 +592,8 @@ void lz_ui_key(lz_key_t k, char c)
         snprintf(note, sizeof note, "%s %s", lz_dbg_input_src(), what);
         lz_dbg_note_input(note);
     }
-    if(!was_asleep)
-        lz_mirror_note_key(lz_key_name(k), k != LZ_K_CHAR ? 0 : lz_dbg_typing() ? '*' : c, lz_dbg_input_src());
+    if(!was_asleep)                      /* 'x' stands in for the letter, so a replay opens Search too */
+        lz_mirror_note_key(lz_key_name(k), k != LZ_K_CHAR ? 0 : starts_search ? 'x' : typed ? '*' : c, lz_dbg_input_src());
     lz_note_activity();                  /* any input wakes the screen + resets idle */
     /* tap/key to wake, then tap/key to act: the first input after sleep only
      * lights the screen (so a pocket bump can't unlock or trigger anything) */

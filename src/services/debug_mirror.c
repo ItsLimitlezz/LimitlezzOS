@@ -273,7 +273,23 @@ void lz_mirror_poll(uint32_t budget_ms)
 }
 
 void lz_mirror_note_key(const char *name, int ch, const char *src) { if(g_on) putf("k %s %d %s", name, ch, src); }
-void lz_mirror_note_touch(bool down, int x, int y) { if(g_on) putf("%c %d %d", down ? 'd' : 'u', x, y); }
+static int g_move_x, g_move_y;
+static uint32_t g_move_ms;
+void lz_mirror_note_touch(bool down, int x, int y)
+{
+    if(!g_on) return;
+    g_move_x = x; g_move_y = y; g_move_ms = now();
+    putf("%c %d %d", down ? 'd' : 'u', x, y);
+}
+
+void lz_mirror_note_move(int x, int y)
+{
+    if(!g_on || (x == g_move_x && y == g_move_y)) return;
+    uint32_t t = now();
+    if(t - g_move_ms < 50) return;
+    g_move_x = x; g_move_y = y; g_move_ms = t;
+    putf("m %d %d", x, y);
+}
 
 /* ---- selftest: encoder round trip, dirty tracking, pointer latch, stall ---- */
 static int  st_lines, st_tiles;
@@ -333,6 +349,14 @@ int lz_mirror_selftest(char *err, int cap)
     ST(lz_mirror_pointer(&x, &y, &down) && down && x == 10 && y == 20, "pointer: press lost");
     ST(lz_mirror_pointer(&x, &y, &down) && !down, "pointer: release lost");
     ST(!lz_mirror_pointer(&x, &y, &down), "pointer: must be handed back");
+
+    lz_mirror_note_touch(true, 5, 5);
+    st_lines = 0;
+    lz_mirror_note_move(9, 9);                         /* too soon */
+    st_ms += 50; lz_mirror_note_move(5, 5);            /* has not moved */
+    ST(st_lines == 0, "drag: only real, spaced movement is sent");
+    lz_mirror_note_move(5, 30);
+    ST(st_lines == 1 && !strcmp(st_last + 1, "m 5 30"), "drag: movement lost");
 
     st_ms += LZ_MIRROR_TIMEOUT_MS + 1;
     lz_mirror_poll(1000);

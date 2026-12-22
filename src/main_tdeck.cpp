@@ -364,6 +364,8 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                     if(lz_dbg_describe_point) lz_dbg_describe_point(sx, sy, desc, sizeof desc);
                     lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d -> %s", sx, sy, desc);
                 }
+            } else {
+                lz_mirror_note_move(sx, sy);
             }
             g_touch_down = true;
             /* tap-to-wake: if the screen is asleep, swallow this ENTIRE gesture
