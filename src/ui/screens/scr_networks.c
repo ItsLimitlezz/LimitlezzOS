@@ -53,10 +53,10 @@ static void mc_activate(int idx)
     open_contact(idx - adv);
 }
 
-static void tap_mt_nodes(void)    { if(S.mt_tab != 0) { S.mt_tab = 0; S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); } }
-static void tap_mt_channels(void) { if(S.mt_tab != 1) { S.mt_tab = 1; S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); } }
-static void tap_mc_contacts(void) { if(S.mc_tab != 0) { S.mc_tab = 0; S.focus = 0; lz_rebuild(); } }
-static void tap_mc_rooms(void)    { if(S.mc_tab != 1) { S.mc_tab = 1; S.focus = 0; lz_rebuild(); } }
+static void tap_mt_nodes(void)    { if(S.mt_tab != 0) { S.mt_tab = 0; lz_nav_tab_changed(); } }
+static void tap_mt_channels(void) { if(S.mt_tab != 1) { S.mt_tab = 1; lz_nav_tab_changed(); } }
+static void tap_mc_contacts(void) { if(S.mc_tab != 0) { S.mc_tab = 0; lz_nav_tab_changed(); } }
+static void tap_mc_rooms(void)    { if(S.mc_tab != 1) { S.mc_tab = 1; lz_nav_tab_changed(); } }
 
 bool lz_networks_key(char c)
 {

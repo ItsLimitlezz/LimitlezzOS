@@ -10,7 +10,7 @@
  *
  * Rows are recycled in place for touch-drag/momentum (so a fling is never
  * interrupted by destroying the container under the finger) and for
- * trackball focus steps (lz_vlist_focus_begin/end, called by ui.c).
+ * trackball focus steps (lz_vlist_need_row/settle, called by ui.c).
  */
 #ifndef LZ_VLIST_H
 #define LZ_VLIST_H
@@ -39,21 +39,17 @@ typedef lv_obj_t *(*lz_vlist_row_cb)(lv_obj_t *content, int index, int y, bool f
 lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
                    int focus_base, lz_vlist_row_cb cb, void *ctx);
 
-/* Reset the remembered scroll offset — call when entering a list screen fresh
- * so it starts at the top instead of where a previous list left off. */
-void lz_vlist_reset_scroll(void);
-
 /* Drop references to the scroll container — call right before the screen is
  * wiped (lz_rebuild), so a deferred reconcile can't touch a deleted body. */
 void lz_vlist_invalidate(void);
 
-/* Focus step without a rebuild. begin: S.focus has changed; scroll to where a
- * rebuild would start from and make sure the focused row exists (false: no
- * such row). end: recycle rows for the final scroll position. `body` is the
- * screen's scroll container; lz_vlist_active says if it holds a virtual list. */
+/* For ui.c, which decides where the list scrolls to (lz_vlist starts at
+ * lz_nav_kept_scroll): lz_vlist_active says if `body` holds a virtual list,
+ * need_row builds the row of a nav index if it is off screen, settle recycles
+ * rows for the scroll position reached. */
 bool lz_vlist_active(const lv_obj_t *body);
-bool lz_vlist_focus_begin(void);
-void lz_vlist_focus_end(void);
+void lz_vlist_need_row(int focus);
+void lz_vlist_settle(void);
 
 #ifdef __cplusplus
 }

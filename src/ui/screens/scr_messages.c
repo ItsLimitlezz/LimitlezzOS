@@ -76,16 +76,20 @@ void lz_open_convo(lz_thread_rt *t)
     lz_go(LZ_V_CONVO);
 }
 
+static lz_thread_rt *g_opened;   /* chat opened from the list: focused again when coming back */
+
 static void messages_activate(int idx)
 {
-    if(idx >= 0 && idx < vis_thread_count) lz_open_convo(vis_threads[idx]);
+    if(idx < 0 || idx >= vis_thread_count) return;
+    g_opened = vis_threads[idx];
+    lz_open_convo(g_opened);
 }
 
-static void tap_tab_dms(void)      { if(S.msg_tab != LZ_TAB_DMS)      { S.msg_tab = LZ_TAB_DMS;      S.focus = 0; lz_rebuild(); } }
-static void tap_tab_channels(void) { if(S.msg_tab != LZ_TAB_CHANNELS) { S.msg_tab = LZ_TAB_CHANNELS; S.focus = 0; lz_rebuild(); } }
-static void tap_filter_all(void)   { S.msg_filter = LZ_FILT_ALL; S.focus = 0; lz_rebuild(); }
-static void tap_filter_mt(void)    { S.msg_filter = LZ_FILT_MT;  S.focus = 0; lz_rebuild(); }
-static void tap_filter_mc(void)    { S.msg_filter = LZ_FILT_MC;  S.focus = 0; lz_rebuild(); }
+static void tap_tab_dms(void)      { if(S.msg_tab != LZ_TAB_DMS)      { S.msg_tab = LZ_TAB_DMS;      lz_nav_tab_changed(); } }
+static void tap_tab_channels(void) { if(S.msg_tab != LZ_TAB_CHANNELS) { S.msg_tab = LZ_TAB_CHANNELS; lz_nav_tab_changed(); } }
+static void tap_filter_all(void)   { S.msg_filter = LZ_FILT_ALL; S.focus = 0; lz_nav_forget_place(); lz_rebuild(); }
+static void tap_filter_mt(void)    { S.msg_filter = LZ_FILT_MT;  S.focus = 0; lz_nav_forget_place(); lz_rebuild(); }
+static void tap_filter_mc(void)    { S.msg_filter = LZ_FILT_MC;  S.focus = 0; lz_nav_forget_place(); lz_rebuild(); }
 static void tap_compose(void)      { lz_go(LZ_V_CONTACTS); }
 static void tap_send(void)         { lz_ui_key(LZ_K_ENTER, 0); }
 
@@ -230,6 +234,11 @@ void lz_scr_messages(lv_obj_t *root)
         if(th->is_channel != !dms) continue;      /* DMs and channels live on separate tabs */
         if(filter_match(th->net)) vis_threads[vis_thread_count++] = th;
     }
+
+    /* a reply moves the chat to the top: follow it instead of its old place */
+    if(lz_nav_returning())
+        for(int i = 0; i < vis_thread_count; i++) if(vis_threads[i] == g_opened) S.focus = i;
+    g_opened = NULL;
 
     lv_obj_t *grp = vis_thread_count > 0 ? lq_group(body) : NULL;
     lv_obj_t *rows[LZ_MAX_THREADS] = { NULL };

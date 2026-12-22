@@ -25,14 +25,14 @@ bool lz_search_key(lz_key_t k, char c)
             S.search_q[len] = c;
             S.search_q[len + 1] = 0;
         }
-        S.focus = 0;
+        S.focus = 0; lz_nav_forget_place();
         lz_rebuild();
         return true;
     }
     if(k == LZ_K_DEL) {
         if(S.search_q[0]) {                    /* backspace edits the query */
             S.search_q[strlen(S.search_q) - 1] = 0;
-            S.focus = 0;
+            S.focus = 0; lz_nav_forget_place();
             lz_rebuild();
         } else {
             lz_back();                         /* empty query: leave the screen */
