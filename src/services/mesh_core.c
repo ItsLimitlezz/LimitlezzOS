@@ -4,6 +4,7 @@
  * real SX1262 driver both call the lz_core_on_* hooks below.
  */
 #include "mesh.h"
+#include "debug_trace.h"
 #include "app_catalog_fetch.h"
 #include <string.h>
 #include <stdio.h>
@@ -424,6 +425,9 @@ void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node)
             if(g_heard[i].relay[j] == relay_node) return;   /* already counted */
         if(g_heard[i].n < HEARD_RELAYS) {
             g_heard[i].relay[g_heard[i].n++] = relay_node;
+            if(lz_dbg_on(LZ_DBG_RADIO))
+                lz_dbg_log(LZ_DBG_RADIO, NULL, "echo 0x%08x relay 0x%02x -> heard %d",
+                           (unsigned)pkt_id, relay_node, g_heard[i].n);
             mark_dirty();
         }
         return;
@@ -1248,11 +1252,17 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
 {
     if(!t || !text[0] || !t->messageable) return false;
     if(t->net == LZ_NET_MC) {       /* MeshCore: backend sends + echoes into the thread */
+        if(lz_dbg_on(LZ_DBG_RADIO))
+            lz_dbg_log(LZ_DBG_RADIO, NULL, "send mc %s len %d",
+                       t->is_channel ? "channel" : "dm", (int)strlen(text));
         if(t->is_channel) return lz_backend_mc_send_public && lz_backend_mc_send_public(text);
         return lz_backend_mc_dm && lz_backend_mc_dm(t->name, text);
     }
     uint32_t ts = now_epoch();
     uint32_t pid = next_packet_id();
+    if(lz_dbg_on(LZ_DBG_RADIO))
+        lz_dbg_log(LZ_DBG_RADIO, NULL, "send mt %s id 0x%08x len %d",
+                   t->is_channel ? "channel" : "dm", (unsigned)pid, (int)strlen(text));
     bool track = !t->is_channel;          /* DMs get delivery status; channels don't */
 
     if(!track) {
@@ -2286,7 +2296,13 @@ void lz_core_on_ack(uint32_t request_id)
         lz_msg_rt probe;
         if(tail_find_delivery(request_id, &probe)) addr = g_open->addr;
     }
-    if(!addr) return;            /* not a message we are tracking -> ignore */
+    if(!addr) {                  /* not a message we are tracking -> ignore */
+        if(lz_dbg_on(LZ_DBG_RADIO))
+            lz_dbg_log(LZ_DBG_RADIO, NULL, "ack 0x%08x ignored", request_id);
+        return;
+    }
+    if(lz_dbg_on(LZ_DBG_RADIO))
+        lz_dbg_log(LZ_DBG_RADIO, NULL, "ack 0x%08x matched", request_id);
 
     uint8_t retries = delivery_retries(request_id);
     if(!retries) retries = tail_delivery_retries(request_id);
@@ -2313,7 +2329,12 @@ static void age_sent_status(void)
         char addr[16];
         snprintf(addr, sizeof addr, "%s", g_delivery[i].addr);
 
+        if(lz_dbg_on(LZ_DBG_RADIO))
+            lz_dbg_log(LZ_DBG_RADIO, NULL, "delivery timeout 0x%08x retries %d",
+                       (unsigned)old_pid, (int)retries);
+
         if(retries >= LZ_MSG_RETRY_MAX) {
+            lz_dbg_log(LZ_DBG_ERR, NULL, "dm 0x%08x failed: %d retries, no ack", (unsigned)old_pid, (int)retries);
             lz_store_update_delivery(addr, old_pid, old_pid, LZ_MSG_FAILED,
                                      retries, LZ_FAIL_RETRY_LIMIT);
             if(g_open && strcmp(g_open->addr, addr) == 0)
@@ -2328,6 +2349,7 @@ static void age_sent_status(void)
         lz_msg_rt queued;
         if(!t || t->is_channel || !t->messageable ||
            !load_queued_delivery(addr, old_pid, &queued)) {
+            lz_dbg_log(LZ_DBG_ERR, NULL, "dm 0x%08x failed: no ack", (unsigned)old_pid);
             lz_store_update_delivery(addr, old_pid, old_pid, LZ_MSG_FAILED,
                                      retries, LZ_FAIL_ACK_TIMEOUT);
             if(g_open && strcmp(g_open->addr, addr) == 0)

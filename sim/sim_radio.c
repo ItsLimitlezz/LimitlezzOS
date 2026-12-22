@@ -7,6 +7,7 @@
 #include "sim_fs.h"
 #include "../src/services/mtproto.h"
 #include "../src/services/mcproto.h"
+#include "../src/services/debug_trace.h"
 #include <dirent.h>
 #include <errno.h>
 #include <math.h>
@@ -197,6 +198,9 @@ static void mt_rx_frame(const uint8_t *buf, int len, float snr)
 {
     mt_frame_t f;
     if(!mt_header_read(buf, len, &f)) return;
+    if(lz_dbg_on(LZ_DBG_RADIO))
+        lz_dbg_log(LZ_DBG_RADIO, NULL, "sim rx from !%08x id 0x%08x",
+                   (unsigned)f.from, (unsigned)f.id);
     if(f.from == SIM_SELF_NUM) { lz_core_on_echo(f.id, f.relay_node); return; }   /* our own echo */
     if(seen_before(f.from, f.id)) return;          /* dup: drop (as on hardware) */
 
@@ -509,6 +513,9 @@ bool sim_radio_send(lz_mt_packet_t *p)
     if(!p) return false;
     if(!tuned(LZ_NET_MT)) return false;
     g_stats.tx_count++;
+    if(lz_dbg_on(LZ_DBG_RADIO))
+        lz_dbg_log(LZ_DBG_RADIO, NULL, "sim tx to !%08x id 0x%08x port %d",
+                   (unsigned)p->to, (unsigned)p->id, (int)p->portnum);
 
     /* DM (not broadcast) to a real peer: ack it, and let a chatty peer reply */
     if(p->to != LZ_BROADCAST && p->portnum == 1 /* TEXT */) {
