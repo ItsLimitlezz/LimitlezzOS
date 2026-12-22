@@ -65,6 +65,12 @@ jobs:
       - name: Run native protocol selftest
         run: .pio/build/native/program --selftest
 
+      - name: Test debug tools (monitor, screen mirror)
+        run: |
+          python -m unittest tests/test_tdeck_monitor.py
+          python scripts/tdeck_mirror.py --selftest
+          python scripts/tdeck_mirror.py --sim --shot .pio/mirror.png
+
       - name: Run native scenario simtest
         run: .pio/build/native/program --simtest
 

@@ -5,6 +5,41 @@ T-Deck over USB serial. The firmware prints short trace lines while the device
 runs, and `scripts/tdeck_monitor.py` is the host-side tool that reads them,
 colors them by category, and saves everything to a log file.
 
+## See The T-Deck On Your Computer
+
+`scripts/tdeck_mirror.py` opens a browser window with the T-Deck's real screen,
+the page it is on, every label on it, and the trace. It needs `pip install
+pyserial` and firmware built from this branch or later.
+
+```
+python3 scripts/tdeck_mirror.py              # T-Deck on USB
+python3 scripts/tdeck_mirror.py --compare    # T-Deck and simulator side by side
+python3 scripts/tdeck_mirror.py --sim        # simulator only, no hardware
+python3 scripts/tdeck_mirror.py --replay logs/mirror-20261222-101500.log
+python3 scripts/tdeck_mirror.py --shot now.png   # one screenshot, prints the page and labels
+```
+
+`--sim` and `--compare` need the simulator: `pio run -e native`.
+
+- **The picture is exact.** The firmware sends every changed part of the image it
+  gives the display, with checksums. The window says "exact copy"
+  only when the checksum of the whole screen matches. It shows what the firmware
+  drew, so a fault in the display panel itself, or the backlight, is not visible.
+- **You can use the T-Deck from the window.** The mouse is a finger, the arrow
+  keys are the trackball, Enter is its click, Esc goes back, other keys type.
+- **Compare** repeats what you do on the T-Deck in the simulator, which runs the
+  same UI code, and can mark the pixels that differ. The simulator has its own
+  demo contacts and messages, so those differ. Characters you type on the T-Deck
+  arrive there as `*`.
+- **Everything is recorded** to `logs/mirror-<time>.log`, including messages that
+  were on screen. Check it before you share it. `--no-log` turns recording off.
+- **"Not answering"** means no data for 3 seconds: the T-Deck is frozen,
+  restarting, or in companion mode, where an app owns the USB port.
+- Only one program can use the port, so close `tdeck_monitor.py` first.
+- While the mirror runs, the UI is a little slower. Turn it off to measure speed.
+
+The protocol is described in `src/services/debug_mirror.h`.
+
 ## What The Trace Is
 
 The firmware console runs at 115200 baud over USB serial. Debug trace lines

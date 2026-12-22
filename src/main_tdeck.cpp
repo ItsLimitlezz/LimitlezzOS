@@ -36,10 +36,10 @@
 #include "services/mesh.h"
 #include "services/wifi.h"
 #include "services/debug_trace.h"
+#include "services/debug_mirror.h"
 
 /* device debug hooks (debug_device_tdeck.cpp) */
 extern "C" void lz_dbg_device_begin(void);
-extern "C" void lz_dbg_crash_dump(void);
 extern "C" void lz_dbg_frame_done(void);
 extern "C" int  lz_dbg_fps(void);
 extern "C" int  lz_dbg_free_heap_kb(void);
@@ -228,6 +228,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 {
     uint32_t w = area->x2 - area->x1 + 1;
     uint32_t h = area->y2 - area->y1 + 1;
+    lz_mirror_flush(area->x1, area->y1, area->x2, area->y2, (const uint16_t *)px);
 #if LZ_DISP_FAST
     /* DMA: start the transfer and return, so LVGL renders the next area into
      * the other buffer meanwhile. The bus stays held until lz_disp_release()
@@ -303,6 +304,26 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
     data->point.x = last_x;
     data->point.y = last_y;
     data->state = LV_INDEV_STATE_RELEASED;
+    {   /* the USB mirror's mouse acts as a finger; like a real one, the touch
+         * that wakes the screen does nothing else */
+        static bool mir_down, mir_wake;
+        int mx, my; bool down;
+        if(lz_mirror_pointer(&mx, &my, &down)) {
+            if(down && !mir_down) mir_wake = lz_is_dimmed();
+            if(down != mir_down) {
+                lz_dbg_set_input_src("mirror");
+                lz_dbg_log(LZ_DBG_INPUT, "TCH ", "%s %d,%d (mirror)", down ? "press" : "release", mx, my);
+                lz_mirror_note_touch(down, mx, my);
+                mir_down = down;
+            }
+            lz_note_activity();
+            last_x = mx; last_y = my;
+            data->point.x = mx; data->point.y = my;
+            if(down && !mir_wake && S.view != LZ_V_TOUCHCAL) data->state = LV_INDEV_STATE_PRESSED;
+            return;
+        }
+        mir_down = false;
+    }
     if(!gt911_addr) return;
 
     uint8_t status;
@@ -334,6 +355,7 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                 g_cal_px = tx; g_cal_py = ty; g_cal_pending = true;
             }
             if(!g_touch_down) {                  /* press edge */
+                lz_mirror_note_touch(true, sx, sy);
                 lz_dbg_set_input_src("touch");
                 if(lz_dbg_on(LZ_DBG_INPUT)) {
                     if(lz_is_dimmed()) {
@@ -368,6 +390,7 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             if(lz_dbg_describe_point) lz_dbg_describe_point(g_touch_map_x, g_touch_map_y, desc, sizeof desc);
             lz_dbg_log(LZ_DBG_INPUT, "TCH ", "release %d,%d -> %s", g_touch_map_x, g_touch_map_y, desc);
         }
+        if(g_touch_down) lz_mirror_note_touch(false, g_touch_map_x, g_touch_map_y);
         g_touch_down = false;                    /* finger lifted */
         g_ignore_touch = false;                  /* clear the post-cal swallow */
     }
@@ -414,10 +437,22 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
 static void dbg_serial_sink(const char *line) { Serial.println(line); }
 static uint32_t dbg_millis(void) { return millis(); }
 
+/* screen mirror over the same port; false (stop) once the host stops reading
+ * or a companion app owns the USB stream */
+static bool mirror_write(const char *b, size_t n)
+{
+    if(lz_mcc_usb_active() || lz_mtc_active()) return false;
+    return Serial.write((const uint8_t *)b, n) == n;
+}
+static void *mirror_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
+
 void setup()
 {
+    Serial.setTxBufferSize(2048);        /* the mirror sends bursts; default is 256 */
     Serial.begin(115200);
     lz_dbg_init(dbg_serial_sink, dbg_millis);
+    static const lz_mirror_io_t mirror_io = { mirror_write, dbg_millis, mirror_alloc };
+    lz_mirror_init(&mirror_io);
     lz_dbg_device_begin();
     lz_dbg_log(LZ_DBG_SYS, NULL, "boot: LimitlezzOS starting");
     /* native USB CDC: give the host a moment to enumerate so the early boot
@@ -703,6 +738,7 @@ void loop()
     lv_timer_handler();
     uint32_t t4 = millis();
     lz_disp_release();                   /* finish display DMA before radio/SD use the bus */
+    lz_mirror_poll(6);                   /* screen mirror: at most ~6 ms per loop */
     lz_dbg_device_tick(t4 - t0, t2 - t1, t4 - t3);
     delay(LZ_DISP_FAST ? 1 : 5);
 }

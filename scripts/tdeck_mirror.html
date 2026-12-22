@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>T-Deck mirror</title>
+<style>
+:root { --bg:#14171b; --panel:#1c2026; --line:#2e343c; --ink:#e8ebee; --dim:#98a1ab; --ok:#5fc98b; --warn:#e6b455; --bad:#f07a6a; --accent:#7fb2ff; }
+* { box-sizing:border-box; margin:0 }
+body { background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,sans-serif; display:grid; grid-template-columns:minmax(0,auto) minmax(340px,1fr); height:100vh }
+#left { padding:20px; overflow:auto }
+#screens { display:flex; flex-wrap:wrap; gap:20px }
+.dev header { display:flex; align-items:baseline; gap:12px; margin-bottom:8px }
+.dev h2 { font-size:15px; font-weight:600 }
+.link { color:var(--dim); font-size:13px }
+.link.ok { color:var(--ok) } .link.warn { color:var(--warn) } .link.bad { color:var(--bad) }
+.glass { position:relative; width:var(--w,640px); aspect-ratio:4/3; background:#000; border-radius:6px; overflow:hidden; touch-action:none; cursor:crosshair }
+.glass:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+.glass canvas { width:100%; height:100%; image-rendering:pixelated; display:block }
+.glass.stale canvas { opacity:.35 }
+.box { position:absolute; border:1px solid var(--accent); pointer-events:none }
+.where { margin-top:10px; font-size:17px; font-weight:600 }
+.facts { color:var(--dim); font-size:13px; min-height:2.9em; max-width:var(--w,640px) }
+#tools { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-top:16px; color:var(--dim); font-size:13px }
+button,select,input { font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:5px; padding:5px 10px }
+button { cursor:pointer } button:hover { border-color:var(--dim) }
+button:focus-visible,select:focus-visible,input:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
+input[type=checkbox] { accent-color:var(--accent) }
+#help { margin-top:12px; color:var(--dim); font-size:13px; max-width:60ch }
+#right { border-left:1px solid var(--line); display:grid; grid-template-rows:auto minmax(80px,32%) auto 1fr auto; min-height:0; min-width:0 }
+#right h3 { font-size:13px; font-weight:600; padding:12px 14px 6px; display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center }
+#cats { display:flex; flex-wrap:wrap; gap:4px 14px }
+#right h3 label { font-weight:400; color:var(--dim); display:inline-flex; gap:4px; align-items:center }
+.scroll { overflow:auto; padding:0 14px 8px; min-height:0 }
+#labels div { padding:2px 0; cursor:default; display:flex; gap:12px } #labels div:hover { color:var(--accent) }
+#labels i, #trace i { font-style:normal; color:var(--dim); flex:none; font:12px/1.6 ui-monospace,monospace }
+#labels i { width:9ch }
+#trace { font:12px/1.55 ui-monospace,Menlo,monospace; border-top:1px solid var(--line); padding-top:6px }
+#trace div { white-space:pre-wrap; overflow-wrap:anywhere }
+#trace b { font-weight:600; display:inline-block; width:5ch }
+.ERR { color:var(--bad) } .PERF,.MEM { color:var(--warn) } .KEY b,.TCH b { color:var(--accent) } .UI b { color:var(--ok) } .RF b { color:#d69bea }
+form { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line) } form input { flex:1; min-width:0; font-family:ui-monospace,monospace }
+@media (max-width:1000px) { body { display:block; height:auto } #right { border-left:0; border-top:1px solid var(--line); height:90vh } .glass,.facts { --w:min(640px,calc(100vw - 40px)) } }
+</style>
+</head>
+<body>
+<main id="left">
+  <div id="screens"></div>
+  <div id="tools">
+    <label>Size <select id="size"><option value="1">1x</option><option value="1.5">1.5x</option><option value="2" selected>2x</option><option value="3">3x</option></select></label>
+    <button id="save">Save screenshot</button>
+    <label id="diffbox" hidden><input type="checkbox" id="diff"> Mark pixels that differ</label>
+    <span id="diffn"></span>
+  </div>
+  <p id="help">Click the screen to use it. The mouse is your finger, arrow keys are the trackball, Enter is its click, Esc goes back. Other keys type.</p>
+</main>
+<aside id="right">
+  <h3>On screen now</h3>
+  <div id="labels" class="scroll"></div>
+  <h3>Trace <span id="cats"></span></h3>
+  <div id="trace" class="scroll"></div>
+  <form id="cmd"><input id="line" aria-label="Console command" placeholder="Console command, e.g. dbg last or sys" autocomplete="off"><button>Send</button></form>
+</aside>
+<script>
+const W = 320, H = 240, T = 16, TX = W / T;
+const key = new URLSearchParams(location.search).get('key') || '';
+const NAMES = { tdeck: 'T-Deck', sim: 'Simulator' };
+const $ = id => document.getElementById(id);
+const dev = {};                       // name -> { ctx, px, state, texts, ... }
+let sized = false;                    // the user picked a size
+let active = null;                    // the device shown on the right
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+function send(src, ...lines) {
+  fetch('/input?key=' + encodeURIComponent(key), { method: 'POST', body: JSON.stringify({ src, lines }) });
+}
+
+function device(name) {
+  if (dev[name]) return dev[name];
+  const root = el('section', 'dev'), head = el('header'), glass = el('div', 'glass'), cv = el('canvas');
+  cv.width = W; cv.height = H; glass.tabIndex = 0;
+  glass.setAttribute('role', 'application'); glass.setAttribute('aria-label', (NAMES[name] || name) + ' screen');
+  const d = dev[name] = { name, root, glass, ctx: cv.getContext('2d'), px: new Uint16Array(W * H), state: {}, texts: [], perf: {}, trace: [],
+    link: el('span', 'link'), where: el('div', 'where', ' '), facts: el('div', 'facts') };
+  d.img = d.ctx.createImageData(W, H);
+  head.append(el('h2', '', NAMES[name] || name), d.link); glass.append(cv); root.append(head, glass, d.where, d.facts); $('screens').append(root);
+  if (!active) active = d;
+  const two = Object.keys(dev).length > 1;
+  $('diffbox').hidden = !two;
+  if (two && !sized) { $('size').value = '1.5'; document.body.style.setProperty('--w', '480px'); }
+
+  let down = false, last = 0;
+  const at = e => { const r = glass.getBoundingClientRect();
+    return Math.max(0, Math.min(W - 1, Math.floor((e.clientX - r.left) / r.width * W))) + ' ' + Math.max(0, Math.min(H - 1, Math.floor((e.clientY - r.top) / r.height * H))); };
+  glass.onpointerdown = e => { if (e.button) return; focusOn(d); down = true; glass.setPointerCapture(e.pointerId); send(name, '@down ' + at(e)); };
+  glass.onpointermove = e => { if (down && e.timeStamp - last > 50) { last = e.timeStamp; send(name, '@move ' + at(e)); } };
+  const up = e => { if (down) { down = false; send(name, '@move ' + at(e), '@up'); } };
+  glass.onpointerup = up; glass.onpointercancel = up;
+  glass.onfocus = () => focusOn(d);
+  glass.onkeydown = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'enter', Escape: 'back', Backspace: 'del' }[e.key];
+    if (k) send(name, '@key ' + k);
+    else if (e.key.length === 1 && e.key >= ' ' && e.key <= '~') send(name, '@char ' + e.key.charCodeAt(0));
+    else return;
+    e.preventDefault();
+  };
+  return d;
+}
+
+function focusOn(d) { if (active !== d) { active = d; labels(); traceAll(); } }
+
+function tile(d, t, b64) {
+  const s = atob(b64), x0 = t % TX * T, y0 = Math.floor(t / TX) * T;
+  for (let i = 0; i < T * T; i++) {
+    const p = s.charCodeAt(2 * i) | s.charCodeAt(2 * i + 1) << 8, o = (y0 + (i >> 4)) * W + x0 + (i & 15);
+    d.px[o] = p;
+    const r = p >> 11, g = p >> 5 & 63, b = p & 31;
+    d.img.data.set([r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2, 255], o * 4);
+  }
+  d.dirty = true;
+}
+
+function draw() {
+  const all = Object.values(dev), marks = $('diff').checked && all.length > 1;
+  if (all.some(d => d.dirty)) {
+    let n = 0, over = null;
+    if (all.length > 1) {
+      const [a, b] = all;
+      over = marks && new ImageData(new Uint8ClampedArray(b.img.data), W, H);
+      for (let i = 0; i < W * H; i++) if (a.px[i] !== b.px[i]) { n++; if (over) over.data.set([255, 60, 200, 255], i * 4); }
+      $('diffn').textContent = n ? (100 * n / (W * H)).toFixed(1) + '% of pixels differ' : 'Identical';
+    }
+    all.forEach((d, i) => { d.ctx.putImageData(over && i === 1 ? over : d.img, 0, 0); d.dirty = false; });
+  }
+  requestAnimationFrame(draw);
+}
+
+function status(d, s) {
+  d.live = s.live;
+  const [cls, txt] = s.link === 'end of recording' ? ['', s.link] : s.link !== 'connected' ? ['bad', s.link] : s.silent ? ['bad', 'not answering: frozen, restarting, or in companion mode'] : !s.live ? ['warn', 'connected, waiting for the picture']
+    : s.synced ? ['ok', 'exact copy'] : ['warn', 'updating'];
+  // Animations flip this many times a second, so only show "updating" when it lasts.
+  clearTimeout(d.linkTimer);
+  const show = () => { d.link.className = 'link ' + cls; d.link.textContent = txt; };
+  if (cls === 'warn' && s.live) d.linkTimer = setTimeout(show, 700); else show();
+  d.glass.classList.toggle('stale', !s.live || !!s.silent);
+}
+
+function facts(d) {
+  const s = d.state, p = d.perf;
+  if (s.view) {
+    const other = Object.values(dev).find(o => o !== d && o.state.view && o.state.view !== s.view);
+    d.where.textContent = s.view + (s.convo ? ': ' + s.convo : '') + (s.asleep ? ' (screen off)' : '') + (other ? ', other side is on ' + other.state.view : '');
+  }
+  const f = [];
+  if (s.count) f.push('focus ' + (s.focus + 1) + ' of ' + s.count + (s.focus_text ? ' “' + s.focus_text + '”' : ''));
+  if (s.tab != null) f.push('tab ' + (s.tab + 1));
+  if (s.page != null) f.push('page ' + (s.page + 1));
+  if (s.back && s.back.length) f.push('came from ' + s.back.join(' > '));
+  if (p.fps >= 0) f.push(p.fps + ' fps');
+  if (p.heap >= 0) f.push(p.heap + ' KB free');
+  if (p.battery >= 0) f.push('battery ' + p.battery + '%');
+  if (p.ms) f.push('up ' + Math.floor(p.ms / 60000) + ' min');
+  d.facts.textContent = f.join(', ');
+}
+
+function labels() {
+  const box = $('labels'); box.replaceChildren();
+  document.querySelectorAll('.box').forEach(b => b.remove());
+  for (const [x, y, w, h, text] of active.texts) {
+    const row = el('div'); row.append(el('i', '', x + ',' + y), el('span', '', /^[\uE000-\uF8FF]+$/.test(text) ? '(icon)' : text));
+    row.onmouseenter = () => { const b = el('div', 'box'); b.style.cssText = `left:${x / W * 100}%;top:${y / H * 100}%;width:${w / W * 100}%;height:${h / H * 100}%`; active.glass.append(b); row.onmouseleave = () => b.remove(); };
+    box.append(row);
+  }
+}
+
+const CATS = { UI: 'Pages', KEY: 'Input', RF: 'Radio', PERF: 'Speed', SYS: 'System' }, OF = { TCH: 'KEY', MEM: 'PERF' }, off = new Set();
+for (const [c, name] of Object.entries(CATS)) {
+  const l = el('label'), i = el('input'); i.type = 'checkbox'; i.checked = true;
+  i.onchange = () => { i.checked ? off.delete(c) : off.add(c); traceAll(); };
+  l.append(i, name); $('cats').append(l);
+}
+function traceAdd(evs) {
+  const box = $('trace'), end = box.scrollHeight - box.scrollTop - box.clientHeight < 30, frag = document.createDocumentFragment();
+  for (const [ms, tag, msg] of evs) {
+    if (off.has(OF[tag] || tag)) continue;
+    const row = el('div', tag);
+    if (tag) row.append(el('i', '', (ms / 1000).toFixed(2) + ' '), el('b', '', tag));
+    row.append(msg); frag.append(row);
+  }
+  box.append(frag);
+  while (box.childElementCount > 2000) box.firstChild.remove();
+  if (end) box.scrollTop = box.scrollHeight;
+}
+function traceAll() { $('trace').replaceChildren(); traceAdd(active.trace); $('trace').scrollTop = 1e9; }
+
+const on = {
+  link: status,
+  hello(d, s) { d.px.fill(0); d.img.data.fill(0); for (let i = 3; i < d.img.data.length; i += 4) d.img.data[i] = 255; d.dirty = true; status(d, s); },
+  tiles(d, list) { for (const [t, b] of list) tile(d, t, b); },
+  state(d, s) { d.state = s; Object.values(dev).forEach(facts); },
+  perf(d, p) { d.perf = p; facts(d); },
+  texts(d, t) { d.texts = t; if (d === active) labels(); },
+  trace(d, evs) { d.trace.push(...evs); d.trace.splice(0, Math.max(0, d.trace.length - 2000)); if (d === active) traceAdd(evs); },
+};
+const es = new EventSource('/events?key=' + encodeURIComponent(key));
+es.onopen = () => { Object.values(dev).forEach(d => { d.trace = []; }); if (active) $('trace').replaceChildren(); };
+es.onmessage = m => { for (const e of JSON.parse(m.data)) on[e.kind](device(e.src), e.data); };
+es.onerror = () => Object.values(dev).forEach(d => status(d, { link: 'tdeck_mirror.py is not running', live: false }));
+
+$('size').onchange = e => { sized = true; document.body.style.setProperty('--w', W * e.target.value + 'px'); };
+$('diff').onchange = () => Object.values(dev).forEach(d => { d.dirty = true; });
+$('save').onclick = () => { const a = el('a'); a.href = '/shot.png?src=' + active.name + '&key=' + encodeURIComponent(key); a.download = active.name + '-' + (active.state.view || 'screen') + '.png'; a.click(); };
+$('cmd').onsubmit = e => { e.preventDefault(); const v = $('line').value.trim(); if (v && v[0] !== '@') send(active.name, v); $('line').value = ''; };
+draw();
+</script>
+</body>
+</html>

@@ -43,6 +43,7 @@
 #include "services/app_catalog_fetch.h"
 #include "services/ota_boot.h"
 #include "services/debug_trace.h"
+#include "services/debug_mirror.h"
 #include "services/mtproto.h"
 #include "services/mcproto.h"
 #include "services/mc_x25519.h"
@@ -69,6 +70,54 @@ static SDL_Renderer *ren;
 static SDL_Texture *tex;
 
 uint32_t lz_tick_ms(void) { return SDL_GetTicks(); }
+
+/* --device: the simulator behaves like a T-Deck on a USB port, with stdin and
+ * stdout as the serial line (scripts/tdeck_mirror.py --sim talks to it) */
+static bool g_device;
+static bool dev_write(const char *b, size_t n) { return fwrite(b, 1, n, stdout) == n && fflush(stdout) == 0; }
+static void dev_sink(const char *line) { printf("%s\n", line); fflush(stdout); }
+
+#define DEV_QUEUE 32
+static char       dev_q[DEV_QUEUE][160];
+static int        dev_head, dev_count;
+static bool       dev_eof;
+static SDL_mutex *dev_mx;
+
+static int dev_reader(void *arg)
+{
+    char line[160];
+    (void)arg;
+    while(fgets(line, sizeof line, stdin)) {
+        line[strcspn(line, "\r\n")] = 0;
+        for(bool done = false; !done; ) {
+            SDL_LockMutex(dev_mx);
+            if(dev_count < DEV_QUEUE) {
+                memcpy(dev_q[(dev_head + dev_count++) % DEV_QUEUE], line, sizeof line);
+                done = true;
+            }
+            SDL_UnlockMutex(dev_mx);
+            if(!done) SDL_Delay(1);
+        }
+    }
+    SDL_LockMutex(dev_mx); dev_eof = true; SDL_UnlockMutex(dev_mx);
+    return 0;
+}
+
+/* handle queued input lines; false once the host closed the pipe */
+static bool dev_poll(void)
+{
+    for(;;) {
+        char line[160];
+        SDL_LockMutex(dev_mx);
+        bool have = dev_count > 0, eof = dev_eof;
+        if(have) { memcpy(line, dev_q[dev_head], sizeof line); dev_head = (dev_head + 1) % DEV_QUEUE; dev_count--; }
+        SDL_UnlockMutex(dev_mx);
+        if(!have) return !eof;
+        if(line[0] == '@') lz_mirror_line(line);
+        else if(!strncmp(line, "dbg", 3) && (line[3] == 0 || line[3] == ' ')) lz_dbg_command(line[3] ? line + 4 : "");
+        else if(line[0]) { printf("[--] the simulator only knows 'dbg' commands\n"); fflush(stdout); }
+    }
+}
 
 static void dbg_stderr_sink(const char *line) { fprintf(stderr, "%s\n", line); }
 
@@ -232,6 +281,15 @@ static bool m_down;
 static void mouse_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
     (void)drv;
+    int px, py; bool down;
+    if(lz_mirror_pointer(&px, &py, &down)) {          /* mouse of the mirror window */
+        if(down != m_down) {
+            lz_dbg_log(LZ_DBG_INPUT, "TCH ", "%s %d,%d (mirror)", down ? "press" : "release", px, py);
+            lz_mirror_note_touch(down, px, py);
+        }
+        m_x = px; m_y = py; m_down = down;
+        lz_note_activity();
+    }
     data->point.x = m_x;
     data->point.y = m_y;
     data->state = m_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
@@ -239,6 +297,7 @@ static void mouse_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 {
+    lz_mirror_flush(area->x1, area->y1, area->x2, area->y2, (const uint16_t *)px);
     for(int y = area->y1; y <= area->y2; y++) {
         memcpy(&fb[y * LZ_W + area->x1], px, (area->x2 - area->x1 + 1) * sizeof(lv_color_t));
         px += area->x2 - area->x1 + 1;
@@ -2306,6 +2365,8 @@ static int codec_selftest(void)
       CHECK(ok1 && ok2 && ok3 && ok4, "terminal: login password masked while typing"); }
 
     { char derr[80] = ""; CHECK(lz_dbg_selftest(derr, sizeof derr) == 0, "debug: trace ring, mask and sink"); }
+    { char merr[80] = ""; int mr = lz_mirror_selftest(merr, sizeof merr); if(mr) printf("  mirror: %s\n", merr);
+      CHECK(mr == 0, "debug: screen mirror encoder, tiles, pointer, timeouts"); }
 
     #undef CHECK
     printf(fails ? "\nCODEC SELFTEST: %d FAILURE(S)\n" : "\nCODEC SELFTEST: all passed\n", fails);
@@ -2320,9 +2381,10 @@ int main(int argc, char **argv)
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
     bool headless = argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery);
     g_headless = headless;
+    g_device = argc >= 2 && strcmp(argv[1], "--device") == 0;
     if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
 
-    SDL_Init(headless ? 0 : SDL_INIT_VIDEO);
+    SDL_Init(headless || g_device ? 0 : SDL_INIT_VIDEO);
     lv_init();
 
     static lv_disp_draw_buf_t draw_buf;
@@ -2341,7 +2403,7 @@ int main(int argc, char **argv)
     indev_drv.read_cb = mouse_read_cb;
     lv_indev_drv_register(&indev_drv);
 
-    if(!headless) {
+    if(!headless && !g_device) {
         win = SDL_CreateWindow("LimitlezzOS — T-Deck simulator",
                                SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                LZ_W * SCALE, LZ_H * SCALE, 0);
@@ -2354,7 +2416,8 @@ int main(int argc, char **argv)
      * dedicated dir wiped first, so seeded history persists within the run
      * (the conversation shows full threads) yet shots stay deterministic. */
     lz_svc_set_dirty_cb(on_dirty);
-    const char *datadir = "lzdata";
+    const char *datadir = g_device ? "lzdata_device" : "lzdata";
+    if(g_device) sim_mkdirs(datadir);
     if(headless) {
         datadir = "lzdata_shots";
         sim_reset_dir(datadir);
@@ -2369,7 +2432,9 @@ int main(int argc, char **argv)
     lz_svc_init(datadir, true);
     lz_svc_set_time(1781274180);   /* sim: pretend NTP synced so the clock shows */
     lz_wifi_init();
-    lz_dbg_init(dbg_stderr_sink, lz_tick_ms);
+    lz_dbg_init(g_device ? dev_sink : dbg_stderr_sink, lz_tick_ms);
+    static const lz_mirror_io_t mirror_io = { dev_write, lz_tick_ms, malloc };
+    lz_mirror_init(&mirror_io);
     lz_dbg_set_input_src("sim");
     {   /* LZ_DEBUG="ui input" overrides the mask; unknown words (-1) ignored */
         const char *dbgenv = getenv("LZ_DEBUG");
@@ -2386,6 +2451,18 @@ int main(int argc, char **argv)
     }
     if(headless) {
         return shots(argv[2]);
+    }
+
+    if(g_device) {
+        dev_mx = SDL_CreateMutex();
+        SDL_DetachThread(SDL_CreateThread(dev_reader, "stdin", NULL));
+        while(dev_poll()) {
+            services_tick();
+            lv_timer_handler();
+            lz_mirror_poll(6);
+            SDL_Delay(2);
+        }
+        return 0;
     }
 
     bool quit = false;

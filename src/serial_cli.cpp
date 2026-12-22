@@ -17,6 +17,7 @@
 #include "services/ota_boot.h"
 #include "services/wifi.h"
 #include "services/debug_trace.h"
+#include "services/debug_mirror.h"
 #include "ui/ui.h"
 
 /* TDM / radio-profile hooks (implemented in backend_sx1262.cpp). Declared weak
@@ -44,10 +45,6 @@ extern "C" int  lz_mtpki_selftest(char *buf, int n)       __attribute__((weak));
 extern "C" void lz_backend_set_rxlog(bool on)             __attribute__((weak));
 extern "C" bool lz_backend_rxlog_enabled(void)            __attribute__((weak));
 extern "C" int  lz_disp_perf(char *buf, int n)            __attribute__((weak));
-extern "C" int  lz_dbg_screen_dump(void)        __attribute__((weak));   /* prints what is on screen */
-extern "C" void lz_dbg_hud_set(bool on)          __attribute__((weak));
-extern "C" bool lz_dbg_hud_on(void)              __attribute__((weak));
-extern "C" void lz_dbg_crash_dump(void)          __attribute__((weak));   /* breadcrumbs from before the last reset */
 
 static char    g_line[160];
 static uint8_t g_len;
@@ -811,70 +808,6 @@ static void cmd_id(void)
                   id->id, id->long_name, id->short_name, (unsigned)id->num);
 }
 
-static void cmd_dbg(char *args)
-{
-    char mstr[64];
-
-    if(!args[0]) {                                   /* no args: status + usage */
-        lz_dbg_mask_str(lz_dbg_mask(), mstr, sizeof mstr);
-        Serial.printf("debug: %s  (ring %d/%d)\n", mstr, lz_dbg_ring_count(), LZ_DBG_RING_LINES);
-        Serial.println("usage: dbg on|off <cats> | all | none | dump | clear | screen | hud [on|off] | last");
-        return;
-    }
-
-    if(!strncmp(args, "on", 2) && (args[2] == 0 || args[2] == ' ')) {
-        const char *words = args + 2; while(*words == ' ') words++;
-        long m = lz_dbg_parse_mask(words);
-        if(m < 0) { Serial.printf("[err] unknown category '%s' (cats: ui input radio perf mem err sys all none)\n", words); return; }
-        lz_dbg_set_mask(lz_dbg_mask() | (uint32_t)m);
-    }
-    else if(!strncmp(args, "off", 3) && (args[3] == 0 || args[3] == ' ')) {
-        const char *words = args + 3; while(*words == ' ') words++;
-        long m = lz_dbg_parse_mask(words);
-        if(m < 0) { Serial.printf("[err] unknown category '%s' (cats: ui input radio perf mem err sys all none)\n", words); return; }
-        lz_dbg_set_mask(lz_dbg_mask() & ~(uint32_t)m);
-    }
-    else if(!strcmp(args, "all"))   lz_dbg_set_mask(LZ_DBG_ALL);
-    else if(!strcmp(args, "none"))  lz_dbg_set_mask(0);
-    else if(!strcmp(args, "dump")) {
-        int n = lz_dbg_ring_count();
-        for(int i = 0; i < n; i++) Serial.println(lz_dbg_ring_line(i));
-        Serial.printf("(%d line%s)\n", n, n == 1 ? "" : "s");
-        return;
-    }
-    else if(!strcmp(args, "clear")) { lz_dbg_ring_clear(); Serial.println("[ok] debug ring cleared"); return; }
-    else if(!strcmp(args, "screen")) {
-        if(lz_dbg_screen_dump) lz_dbg_screen_dump();
-        else Serial.println("[--] screen dump not available");
-        return;
-    }
-    else if(!strncmp(args, "hud", 3) && (args[3] == 0 || args[3] == ' ')) {
-        const char *sub = args + 3; while(*sub == ' ') sub++;
-        if(!*sub) {
-            if(lz_dbg_hud_on) Serial.printf("hud: %s\n", lz_dbg_hud_on() ? "on" : "off");
-            else Serial.println("[--] hud not available");
-        } else if(!strcmp(sub, "on") || !strcmp(sub, "off")) {
-            if(lz_dbg_hud_set) { lz_dbg_hud_set(!strcmp(sub, "on")); Serial.printf("[ok] hud %s\n", sub); }
-            else Serial.println("[--] hud not available");
-        } else {
-            Serial.println("usage: dbg hud [on|off]");
-        }
-        return;
-    }
-    else if(!strcmp(args, "last")) {
-        if(lz_dbg_crash_dump) lz_dbg_crash_dump();
-        else Serial.println("[--] crash breadcrumbs not available");
-        return;
-    }
-    else {
-        Serial.println("usage: dbg on|off <cats> | all | none | dump | clear | screen | hud [on|off] | last");
-        return;
-    }
-
-    lz_dbg_mask_str(lz_dbg_mask(), mstr, sizeof mstr);
-    Serial.printf("debug: %s\n", mstr);
-}
-
 static void dispatch(char *line)
 {
     while(*line == ' ') line++;
@@ -925,7 +858,7 @@ static void dispatch(char *line)
     else if(!strcmp(line, "sys"))     cmd_sys();
     else if(!strcmp(line, "power"))   cmd_power();
     else if(!strcmp(line, "id"))      cmd_id();
-    else if(!strcmp(line, "dbg"))     cmd_dbg(args);
+    else if(!strcmp(line, "dbg"))     lz_dbg_command(args);
     else if(!strcmp(line, "reboot"))  { Serial.println("[ok] rebooting"); delay(50); ESP.restart(); }
     else Serial.printf("[err] unknown command '%s' (try help)\n", line);
 }
@@ -939,9 +872,16 @@ void lz_cli_begin(void)
 void lz_cli_poll(void)
 {
     while(Serial.available()) {
-        lz_note_activity();                /* serial use keeps the device awake */
         char c = (char)Serial.read();
         if(c == '\r') continue;
+        /* '@' lines come from the screen mirror (tdeck_mirror.py): no echo, no
+         * prompt, and its keep-alive must not hold the screen awake */
+        if(g_len ? g_line[0] == '@' : c == '@') {
+            if(c == '\n') { g_line[g_len] = 0; g_len = 0; lz_mirror_line(g_line); }
+            else if(g_len < sizeof g_line - 1) g_line[g_len++] = c;
+            continue;
+        }
+        lz_note_activity();                /* serial use keeps the device awake */
         if(c == '\n') {
             Serial.println();
             g_line[g_len] = 0;

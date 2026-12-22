@@ -64,6 +64,10 @@ const char *lz_dbg_mask_str(uint32_t mask, char *out, size_t cap);
 #define LZ_DBG_CHECK(cond, msg) \
     ((cond) ? true : (lz_dbg_log(LZ_DBG_ERR, NULL, "check failed: %s (%s:%d)", (msg), __FILE__, __LINE__), false))
 
+/* the `dbg ...` console command (serial console, simulator); see src/ui/dbg_cmd.c */
+void lz_dbg_command(const char *args);
+void lz_dbg_crash_dump(void);     /* `dbg last`: events from before the last reset */
+
 int lz_dbg_selftest(char *err, int cap);   /* 0 = ok */
 
 /* Write a line straight to the sink: no ring, no mask (for dumps). */
