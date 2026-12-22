@@ -29,6 +29,9 @@
 #endif
 #include <SD.h>
 #include <FFat.h>
+#include <Preferences.h>
+#include <esp_ota_ops.h>
+#include <esp_image_format.h>
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
 #include "lvgl.h"
@@ -432,10 +435,15 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
     o->ram_total_kb = heap_total / 1024;
     o->ram_used_kb  = (heap_total - heap_free) / 1024;
     o->flash_total_kb = ESP.getFlashChipSize() / 1024;
-    /* getSketchSize() re-reads and verifies the whole image in flash (~190 ms):
-     * it cannot change while running, so ask once (the status bar calls this) */
+    /* the image header is enough: getSketchSize() verifies the whole image
+     * (~190 ms), and the first frame's status bar would wait for that */
     static uint32_t sketch_kb;
-    if(!sketch_kb) sketch_kb = ESP.getSketchSize() / 1024;
+    if(!sketch_kb) {
+        const esp_partition_t *app = esp_ota_get_running_partition();
+        esp_image_metadata_t img;
+        esp_partition_pos_t pos = { app ? app->address : 0, app ? app->size : 0 };
+        if(app && esp_image_get_metadata(&pos, &img) == ESP_OK) sketch_kb = img.image_len / 1024;
+    }
     o->flash_used_kb  = sketch_kb;
     o->temp_c = (int)temperatureRead();           /* on-die temp (approx) */
     o->uptime_s = millis() / 1000;
@@ -460,6 +468,28 @@ static bool mirror_write(const char *b, size_t n)
 }
 static void *mirror_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
 
+/* The settings live on the SD card, which is not mounted yet when the first
+ * frame is drawn: keep a copy of the look and brightness in flash. */
+static void boot_look_load(int *look, int *bright)
+{
+    Preferences p;
+    if(!p.begin("lzboot", false)) return;
+    *look = p.getUChar("look", (uint8_t)*look);
+    *bright = p.getUChar("bright", (uint8_t)*bright);
+    p.end();
+}
+static void boot_look_save(void)         /* cheap to call often: writes only on a change */
+{
+    static int look = -1, bright = -1;
+    if(look == S.settings.look && bright == S.settings.bright) return;
+    look = S.settings.look; bright = S.settings.bright;
+    Preferences p;
+    if(!p.begin("lzboot", false)) return;
+    if(p.getUChar("look", 255) != S.settings.look) p.putUChar("look", (uint8_t)S.settings.look);
+    if(p.getUChar("bright", 0) != S.settings.bright) p.putUChar("bright", (uint8_t)S.settings.bright);
+    p.end();
+}
+
 void setup()
 {
     Serial.setTxBufferSize(2048);        /* the mirror sends bursts; default is 256 */
@@ -469,10 +499,8 @@ void setup()
     lz_mirror_init(&mirror_io);
     lz_dbg_device_begin();
     lz_dbg_log(LZ_DBG_SYS, NULL, "boot: LimitlezzOS starting");
-    /* native USB CDC: give the host a moment to enumerate so the early boot
-     * lines aren't lost (don't block forever if running headless on battery) */
-    for(int i = 0; i < 40 && !Serial; i++) delay(25);
-    delay(200);
+    /* Do not wait for a USB host: the port buffers these lines until one opens
+     * it, and on battery the wait only kept the screen dark for a second. */
     Serial.println("\n=== LimitlezzOS boot ===");
 
     /* 1) master power rail FIRST — without this the display/SD/radio/keyboard
@@ -503,8 +531,8 @@ void setup()
      * SD/radio init — so a later stall never looks like a dead screen. */
     ledcSetup(BL_LEDC_CH, BL_LEDC_FREQ, BL_LEDC_BITS);
     ledcAttachPin(BOARD_BL_PIN, BL_LEDC_CH);
-    backlight_set(100);
-    Serial.println("[ok] ST7789 display init + backlight on");
+    backlight_set(0);                    /* lit once the first frame is on the panel */
+    Serial.println("[ok] ST7789 display init");
 
     lv_init();
     static lv_disp_draw_buf_t draw_buf;
@@ -538,17 +566,7 @@ void setup()
 
     /* 5) I2C peripherals: keyboard (0x55) + GT911 touch */
     Wire.begin(BOARD_I2C_SDA, BOARD_I2C_SCL);
-    Wire.requestFrom(KEYBOARD_I2C_ADDR, 1);
-    kb_present = Wire.available() > 0;
-    Wire.read();
-    Serial.printf("[%s] keyboard @0x55\n", kb_present ? "ok" : "--");
-    if(!kb_present) lz_dbg_log(LZ_DBG_ERR, NULL, "keyboard not found");
-
-    pinMode(TOUCH_INT, INPUT);
-    gt911_init();
-    Serial.printf("[%s] GT911 touch%s\n", gt911_addr ? "ok" : "--",
-                  gt911_addr ? (gt911_addr == 0x5D ? " @0x5D" : " @0x14") : " (not found)");
-    if(!gt911_addr) lz_dbg_log(LZ_DBG_ERR, NULL, "touch controller not found");
+    pinMode(TOUCH_INT, INPUT);           /* touch + keyboard are probed in boot_step() */
     static lv_indev_drv_t touch_drv;
     lv_indev_drv_init(&touch_drv);
     touch_drv.type = LV_INDEV_TYPE_POINTER;
@@ -567,72 +585,142 @@ void setup()
     attachInterrupt(TRACKBALL_RIGHT, isr_right, FALLING);
     Serial.println("[ok] trackball + keyboard input");
 
-    /* 7) SD card (shared bus) hosts the message store; RAM-only if absent.
-     * The Arduino SD lib is rooted at the card (VFS mount "/sd"), so mkdir is
-     * SD-relative ("/limitlezz") while POSIX fopen uses the VFS path
-     * ("/sd/limitlezz/..."). Getting this wrong = writes silently fail and
-     * messages vanish on reopen. */
-    digitalWrite(BOARD_TFT_CS, HIGH); digitalWrite(RADIO_CS, HIGH);
-    const char *datadir = NULL;
-    if(SD.begin(SDCARD_CS, SPI, 4000000U)) {
-        if(SD.exists("/limitlezz") || SD.mkdir("/limitlezz")) datadir = "/sd/limitlezz";
-        else datadir = "/sd";                 /* fall back to the card root */
-    }
-    Serial.printf("[%s] microSD %s\n", datadir ? "ok" : "--",
-                  datadir ? datadir : "absent (RAM-only this session)");
-    lz_dbg_log(LZ_DBG_SYS, NULL, "sd %s", datadir ? "ok" : "absent");
-
-    bool appfs_ok = FFat.begin(false, "/appfs", 3, "appfs");
-    if(appfs_ok && !FFat.exists("/apps")) FFat.mkdir("/apps");
-    Serial.printf("[%s] appfs %s\n", appfs_ok ? "ok" : "--",
-                  appfs_ok ? "/appfs" : "not mounted");
-
-    /* persistence probe: write then read a file so the boot log proves the
-     * message store actually round-trips on this card */
-    if(datadir) {
-        char probe[64]; snprintf(probe, sizeof probe, "%s/.probe", datadir);
-        FILE *pf = fopen(probe, "wb");
-        bool wrote = pf && fwrite("LZ", 1, 2, pf) == 2; if(pf) fclose(pf);
-        char rb[3] = {0}; FILE *rf = fopen(probe, "rb");
-        bool read_ok = rf && fread(rb, 1, 2, rf) == 2 && rb[0] == 'L' && rb[1] == 'Z';
-        if(rf) fclose(rf);
-        Serial.printf("[%s] message store read/write\n", (wrote && read_ok) ? "ok" : "FAIL");
-        if(!wrote || !read_ok) lz_dbg_log(LZ_DBG_ERR, NULL, "sd read/write probe failed");
-    }
-
-    /* 8) services. Real device: node id from the chip MAC (low 4 bytes, like
-     * Meshtastic), real system info, and NO demo seed — start empty and fill
-     * from actual radio traffic. */
-    digitalWrite(BOARD_TFT_CS, HIGH); digitalWrite(SDCARD_CS, HIGH);
+    /* 7) first frame, from what is known without the SD card. Everything else
+     * loads from loop(), one boot_step() at a time, with the UI running. */
     uint8_t mac[6]; esp_read_mac(mac, ESP_MAC_WIFI_STA);
     uint32_t nodenum = ((uint32_t)mac[2] << 24) | ((uint32_t)mac[3] << 16) |
                        ((uint32_t)mac[4] << 8)  |  (uint32_t)mac[5];
-    lz_svc_set_node_num(nodenum);
-    lz_set_backlight_cb(backlight_set);
-    lz_set_sysinfo_cb(tdeck_sysinfo);
-    lz_svc_set_appfs_root(appfs_ok ? "/appfs" : NULL);
-    lz_svc_init(datadir, false);          /* false = no demo contacts/messages */
-    lz_svc_set_dirty_cb(lz_rebuild);
-    /* BLE is NOT started here: the NimBLE controller holds internal DMA RAM that
-     * WiFi needs, so the two are mutually exclusive. BLE is brought up lazily
-     * only when the user enables the companion (lz_mtc_ble_set_enabled), which
-     * turns WiFi off first. Boot default = WiFi available, BLE off. */
-    lz_wifi_init();
-    Serial.printf("[%s] SX1262 radio (RadioLib begin=%d)\n",
-                  lz_backend_ok() ? "ok" : "FAIL", lz_backend_begin_state());
-    if(!lz_backend_ok()) lz_dbg_log(LZ_DBG_ERR, NULL, "radio init failed (%d)", lz_backend_begin_state());
+    lz_svc_set_node_num(nodenum);        /* node id from the chip MAC, like Meshtastic */
     Serial.printf("[ok] node id !%08x\n", (unsigned)nodenum);
+    lz_set_sysinfo_cb(tdeck_sysinfo);
+    int look = 0, bright = 74;
+    boot_look_load(&look, &bright);
+    lz_ui_init_early(lv_scr_act(), look, bright);
+    lv_refr_now(NULL);
+    lz_disp_release();
+    lz_set_backlight_cb(backlight_set);
+    lz_apply_brightness();
+    lz_dbg_log(LZ_DBG_SYS, NULL, "boot: screen on");
+}
 
-    kb_set_brightness(200);              /* keyboard backlight on (via I2C to the C3) */
+/* ---- staged boot ----
+ * The screen comes up first; these steps then run from loop(), at most one per
+ * pass, so frames and input keep going in between. */
+enum { BOOT_CORE, BOOT_HISTORY, BOOT_RADIO, BOOT_WIFI, BOOT_APPFS, BOOT_PROBES, BOOT_DONE };
+static int g_boot_stage = BOOT_CORE;
+static const char *g_datadir;            /* message store root, NULL = no card */
 
-    lz_ui_init(lv_scr_act());            /* applies brightness via backlight_set */
-    { int sw, ix, iy;                    /* apply a saved touch calibration, if any */
-      if(lz_store_load_touch(&sw, &ix, &iy)) {
-          lz_touch_set_transform(sw, ix, iy);
-          Serial.printf("[ok] touch calibration loaded: swap=%d invx=%d invy=%d\n", sw, ix, iy);
-      } }
-    Serial.println("=== boot complete ===");
+static int g_kb_duty = -1;               /* last brightness sent to the keyboard, -1 = unknown */
+
+static void kb_probe(void)
+{
+    Wire.setClock(100000);
+    Wire.requestFrom(KEYBOARD_I2C_ADDR, 1);
+    kb_present = Wire.available() > 0;
+    Wire.read();
+    Serial.printf("[%s] keyboard @0x55\n", kb_present ? "ok" : "--");
+    if(!kb_present) lz_dbg_log(LZ_DBG_ERR, NULL, "keyboard not found");
+    g_kb_duty = -1;                      /* it may have missed the first one: send it again */
+}
+
+/* card, settings, names and chat list: all the UI needs to be usable */
+static void boot_core(void)
+{
+    /* The Arduino SD lib is rooted at the card (VFS mount "/sd"), so mkdir is
+     * SD-relative ("/limitlezz") while POSIX fopen uses the VFS path
+     * ("/sd/limitlezz/..."). Getting this wrong = writes silently fail and
+     * messages vanish on reopen. RAM-only if the card is absent. */
+    digitalWrite(BOARD_TFT_CS, HIGH); digitalWrite(RADIO_CS, HIGH);
+    /* a card can still be powering up this early, and giving up on it would
+     * show onboarding and hide the user's messages for the whole session */
+    bool card = false;
+    for(int i = 0; i < 4 && !card; i++) {
+        if(i) { SD.end(); delay(100); }
+        card = SD.begin(SDCARD_CS, SPI, 4000000U);
+    }
+    if(card) {
+        if(SD.exists("/limitlezz") || SD.mkdir("/limitlezz")) g_datadir = "/sd/limitlezz";
+        else g_datadir = "/sd";                 /* fall back to the card root */
+    }
+    Serial.printf("[%s] microSD %s\n", g_datadir ? "ok" : "--",
+                  g_datadir ? g_datadir : "absent (RAM-only this session)");
+    lz_dbg_log(LZ_DBG_SYS, NULL, "sd %s", g_datadir ? "ok" : "absent");
+    digitalWrite(BOARD_TFT_CS, HIGH); digitalWrite(SDCARD_CS, HIGH);
+
+    lz_svc_init_core(g_datadir, false);         /* false = no demo contacts/messages */
+    lz_svc_set_dirty_cb(lz_rebuild);
+    int sw, ix, iy;                      /* apply a saved touch calibration, if any */
+    if(lz_store_load_touch(&sw, &ix, &iy)) {
+        lz_touch_set_transform(sw, ix, iy);
+        Serial.printf("[ok] touch calibration loaded: swap=%d invx=%d invy=%d\n", sw, ix, iy);
+    }
+    gt911_init();                        /* after the calibration: no touch lands wrong */
+    lz_ui_ready();
     lz_cli_begin();                      /* serial command console */
+    lz_dbg_log(LZ_DBG_SYS, NULL, "boot: usable");
+}
+
+/* write then read a file so the boot log proves the message store really
+ * round-trips on this card */
+static void sd_probe(void)
+{
+    if(!g_datadir) return;
+    char probe[64]; snprintf(probe, sizeof probe, "%s/.probe", g_datadir);
+    FILE *pf = fopen(probe, "wb");
+    bool wrote = pf && fwrite("LZ", 1, 2, pf) == 2; if(pf) fclose(pf);
+    char rb[3] = {0}; FILE *rf = fopen(probe, "rb");
+    bool read_ok = rf && fread(rb, 1, 2, rf) == 2 && rb[0] == 'L' && rb[1] == 'Z';
+    if(rf) fclose(rf);
+    Serial.printf("[%s] message store read/write\n", (wrote && read_ok) ? "ok" : "FAIL");
+    if(!wrote || !read_ok) lz_dbg_log(LZ_DBG_ERR, NULL, "sd read/write probe failed");
+}
+
+static void boot_step(void)
+{
+    switch(g_boot_stage) {
+    case BOOT_CORE:
+        boot_core();
+        g_boot_stage++;
+        break;
+    case BOOT_HISTORY:                   /* one chat per pass */
+        if(!lz_svc_init_history_step()) g_boot_stage++;
+        break;
+    case BOOT_RADIO:
+        lz_svc_init_radio();
+        Serial.printf("[%s] SX1262 radio (RadioLib begin=%d)\n",
+                      lz_backend_ok() ? "ok" : "FAIL", lz_backend_begin_state());
+        if(!lz_backend_ok()) lz_dbg_log(LZ_DBG_ERR, NULL, "radio init failed (%d)", lz_backend_begin_state());
+        g_boot_stage++;
+        break;
+    case BOOT_WIFI:
+        /* BLE is NOT started here: the NimBLE controller holds internal DMA RAM that
+         * WiFi needs, so the two are mutually exclusive. BLE is brought up lazily
+         * only when the user enables the companion (lz_mtc_ble_set_enabled), which
+         * turns WiFi off first. Boot default = WiFi available, BLE off. */
+        lz_wifi_init();
+        g_boot_stage++;
+        break;
+    case BOOT_APPFS: {
+        bool ok = FFat.begin(false, "/appfs", 3, "appfs");
+        if(ok && !FFat.exists("/apps")) FFat.mkdir("/apps");
+        Serial.printf("[%s] appfs %s\n", ok ? "ok" : "--", ok ? "/appfs" : "not mounted");
+        if(ok) lz_svc_set_appfs_root("/appfs");
+        if(ok && (S.view == LZ_V_FILES || S.view == LZ_V_APPSTORE)) lz_rebuild();
+        g_boot_stage++;
+        break; }
+    case BOOT_PROBES:
+        if(!gt911_addr) gt911_init();    /* it may have been too early the first time */
+        Serial.printf("[%s] GT911 touch%s\n", gt911_addr ? "ok" : "--",
+                      gt911_addr ? (gt911_addr == 0x5D ? " @0x5D" : " @0x14") : " (not found)");
+        if(!gt911_addr) lz_dbg_log(LZ_DBG_ERR, NULL, "touch controller not found");
+        kb_probe();
+        sd_probe();
+        boot_look_save();
+        g_boot_stage++;
+        lz_dbg_log(LZ_DBG_SYS, NULL, "boot: all services up");
+        Serial.println("=== boot complete ===");
+        break;
+    }
 }
 
 static uint32_t g_last_input_ms;     /* for the keyboard-light Auto timeout */
@@ -656,8 +744,7 @@ static void kb_backlight_update(void)
         case 2: want = 0; break;                                     /* Off     */
         default: want = (millis() - g_last_input_ms) < KB_BL_TIMEOUT_MS ? 200 : 0; break; /* Auto */
     }
-    static int last = -1;
-    if(want != last) { last = want; kb_set_brightness((uint8_t)want); }  /* only on change */
+    if(want != g_kb_duty) { g_kb_duty = want; kb_set_brightness((uint8_t)want); }  /* only on change */
 }
 
 static char read_kb(void)
@@ -702,6 +789,17 @@ void loop()
     /* vertical is responsive; horizontal has a bigger deadzone so left/right
      * (tab switch / back / column move) isn't twitchy */
     static const int STEP_V = 2, STEP_H = 3;
+    static uint32_t boot_gap_ms;
+    uint32_t boot_gap = millis() - boot_gap_ms;
+    if(g_boot_stage != BOOT_DONE &&      /* a finger on the screen delays a step, but not forever */
+       (g_boot_stage == BOOT_CORE || (boot_gap > 30 && (boot_gap > 1500 || !ui_touch_busy())))) {
+        int stage = g_boot_stage;
+        uint32_t b0 = millis();
+        boot_step();
+        boot_gap_ms = millis();
+        if(boot_gap_ms - b0 > 30)
+            lz_dbg_log(LZ_DBG_PERF, NULL, "boot step %d took %u ms", stage, (unsigned)(boot_gap_ms - b0));
+    }
     uint32_t t0 = millis();
     bool input = false;
     if(tb_up >= STEP_V)    { tb_up = 0;    lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
@@ -731,11 +829,12 @@ void loop()
     else if(lz_mtc_active()) lz_mtc_poll();    /* Meshtastic companion mode: USB speaks Stream API */
     else lz_cli_poll();                        /* otherwise: the text command console */
     uint32_t t1 = millis();
-    lz_svc_loop();
+    if(g_boot_stage > BOOT_RADIO) lz_svc_loop();
     uint32_t t2 = millis();
     static int last_wifi = -1;
-    lz_wifi_loop();
-    if(lz_wifi_status() != last_wifi) {
+    bool wifi_up = g_boot_stage > BOOT_WIFI;
+    if(wifi_up) lz_wifi_loop();
+    if(wifi_up && lz_wifi_status() != last_wifi) {
         int now = lz_wifi_status();
         /* on first WiFi connect, auto-sync the clock from NTP (UTC) */
         if(now == LZ_WIFI_CONNECTED && last_wifi != LZ_WIFI_CONNECTED && !lz_svc_time_synced()) {
@@ -775,6 +874,8 @@ void loop()
     if(g_cal_pending) { g_cal_pending = false; touchcal_register(g_cal_px, g_cal_py); }
 
     ntp_poll();
+    static uint32_t look_ms;             /* keep the first frame's copy of the settings fresh */
+    if(g_boot_stage == BOOT_DONE && millis() - look_ms > 5000) { look_ms = millis(); boot_look_save(); }
     lz_idle_tick();                      /* sleep-after: dim + lock when idle */
     lz_svc_ui_poll(ui_touch_busy());     /* at most one redraw for everything above */
     uint32_t t3 = millis();

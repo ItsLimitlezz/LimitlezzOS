@@ -223,13 +223,31 @@ static void radio_watch_cb(lv_timer_t *t)
     last_tx = st.tx_count; last_rx = st.rx_count; primed = true;
 }
 
-void lz_ui_init(lv_obj_t *root)
+/* storage is up: real settings, names and chats replace the first frame's defaults */
+void lz_ui_ready(void)
 {
-    memset(&S, 0, sizeof(S));
-    S.view = lz_svc_needs_onboarding() ? LZ_V_ONBOARD : LZ_V_LOCK;
-    settings_defaults();
     settings_load();
     settings_apply_runtime();
+    if(lz_svc_needs_onboarding()) S.view = LZ_V_ONBOARD;
+    lz_apply_brightness();
+    lz_rebuild();
+}
+
+void lz_ui_init(lv_obj_t *root)
+{
+    lz_ui_init_early(root, LQ_LOOK_GLASS, 74);
+    lz_ui_ready();
+}
+
+/* first frame: the lock screen, before any storage is available */
+void lz_ui_init_early(lv_obj_t *root, int look, int bright)
+{
+    memset(&S, 0, sizeof(S));
+    S.view = LZ_V_LOCK;
+    settings_defaults();
+    S.settings.look = clamp_i(look, LQ_LOOK_GLASS, LQ_LOOK_OUTDOOR);
+    S.settings.bright = clamp_i(bright, 5, 100);
+    lq_set_look((lq_look_t)S.settings.look);
     g_root = root;
     lv_obj_remove_style_all(root);
     lv_obj_set_size(root, LZ_W, LZ_H);

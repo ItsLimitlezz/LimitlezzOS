@@ -293,6 +293,10 @@ typedef struct {
 
 /* ---- lifecycle ---- */
 void lz_svc_init(const char *datadir, bool seed_demo);  /* datadir NULL = RAM only */
+/* the same in steps, for a boot that keeps the UI running */
+void lz_svc_init_core(const char *datadir, bool seed_demo);
+bool lz_svc_init_history_step(void);      /* one chat per call; false = done */
+void lz_svc_init_radio(void);
 void lz_svc_loop(void);                                 /* pump backend + timers   */
 void lz_svc_set_dirty_cb(void (*cb)(void));             /* draws the screen; run by lz_svc_ui_poll */
 bool lz_svc_ui_poll(bool busy);                         /* once per loop: draw if owed (busy = touch/scroll) */

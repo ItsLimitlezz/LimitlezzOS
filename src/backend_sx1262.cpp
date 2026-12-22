@@ -1154,6 +1154,8 @@ extern "C" int lz_backend_mc_peers(char *buf, int n)
 
 /* ================= backend contract ================= */
 
+static int g_tx_dbm = RF_TX_DBM;         /* also remembers a setting made before init */
+
 void lz_backend_init(void)
 {
     g_boot_ms = millis();
@@ -1163,7 +1165,7 @@ void lz_backend_init(void)
     digitalWrite(PIN_LORA_RESET, LOW);  delay(10);
     digitalWrite(PIN_LORA_RESET, HIGH); delay(10);
     int st = radio.begin(RF_FREQ_MHZ, RF_BW_KHZ, RF_SF, RF_CR,
-                         RF_SYNCWORD, RF_TX_DBM, RF_PREAMBLE, RF_TCXO_V);
+                         RF_SYNCWORD, g_tx_dbm, RF_PREAMBLE, RF_TCXO_V);
     g_begin_state = st;
     if(st != RADIOLIB_ERR_NONE) { g_ok = false; return; }
     radio.setDio2AsRfSwitch(true);
@@ -1173,6 +1175,7 @@ void lz_backend_init(void)
     g_ok = true;
     mc_identity_init();                  /* prepare our MeshCore Ed25519 identity */
     lz_mtpki_init();                     /* prepare our Meshtastic X25519 (PKI DM) identity */
+    lz_backend_set_networks(g_net_mt, g_net_mc);   /* settings may have been loaded before this */
 }
 
 bool lz_backend_ok(void) { return g_ok; }
@@ -1180,8 +1183,9 @@ int  lz_backend_begin_state(void) { return g_begin_state; }
 
 void lz_backend_set_tx_power(int dbm)
 {
-    if(!g_ok) return;
     if(dbm < -9) dbm = -9; if(dbm > 22) dbm = 22;   /* SX1262 range */
+    g_tx_dbm = dbm;
+    if(!g_ok) return;
     radio.setOutputPower(dbm);
 }
 

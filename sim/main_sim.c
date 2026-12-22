@@ -2538,6 +2538,32 @@ static int codec_selftest(void)
         CHECK(t && t->unread == 1 && strcmp(t->last_text, "after the index") == 0,
               "saves: a message newer than the index is unread after reboot");
 
+        /* staged boot: the same catch-up, one chat per step, with the UI running */
+        lz_svc_open_thread(t);
+        lz_svc_flush();
+        lz_msg_rt sent = { .self = true, .ts = lz_svc_epoch() + 120, .status = LZ_MSG_DELIVERED, .pkt_id = 0x70000000 };
+        snprintf(sent.text, sizeof sent.text, "mine");
+        lz_store_append(peer, &sent);
+        lost.ts = sent.ts + 1;
+        lz_store_append(peer, &lost);
+        lz_svc_init_core(dir, false);
+        t = lz_svc_thread_for_node(lz_svc_node_by_num(0x42));
+        CHECK(t && t->unread == 0, "boot steps: chats are listed before their history is read");
+        CHECK(lz_svc_init_history_step() && t->unread == 1, "boot steps: history step catches up");
+        while(lz_svc_init_history_step()) {}
+        CHECK(t->unread == 1 && !lz_svc_init_history_step(), "boot steps: history ends and counts once");
+        lz_svc_init_core(dir, false);                           /* again, sending before the steps ran */
+        t = lz_svc_thread_for_node(lz_svc_node_by_num(0x42));
+        lz_svc_open_thread(t);
+        lz_svc_send_text(t, "early");
+        {
+            int k = lz_store_load_tail(peer, ring, LZ_TAIL_MAX);
+            CHECK(k > 0 && strcmp(ring[k - 1].text, "early") == 0 && ring[k - 1].pkt_id == 0x70000001,
+                  "boot steps: an early message still gets a fresh packet id");
+            CHECK(t->unread == 0, "boot steps: an open chat stays read");
+        }
+        lz_svc_init(dir, false);
+
         /* sliced nodes.db: old file stays whole until the last step */
         for(int i = 0; i < 9; i++) { memset(&nds[i], 0, sizeof nds[i]); nds[i].num = 100 + i;
                                      snprintf(nds[i].id, sizeof nds[i].id, "!%08x", 100 + i);

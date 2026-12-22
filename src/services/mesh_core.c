@@ -84,6 +84,8 @@ static uint32_t      g_nodes_due;          /* tick when they should be saved */
 static bool          g_nodes_writing;      /* a sliced nodes.db save is running */
 static bool          g_threads_dirty;      /* thread index has unsaved changes */
 static uint32_t      g_threads_due;
+static int           g_history_i;          /* next chat for lz_svc_init_history_step() */
+static bool          g_radio_up;           /* lz_svc_init_radio() has run */
 static int           g_threads_saved_n;    /* threads the saved index knows about */
 static bool          g_ui_pending;         /* a redraw is owed */
 static uint32_t      g_ui_gap;             /* ms it must stay clear of the last one; 0 = now */
@@ -1312,27 +1314,41 @@ static void track_loaded_delivery(lz_thread_rt *t)
     }
 }
 
-static void track_stored_delivery(void)
+/* one saved DM chat per call; false = all done */
+bool lz_svc_init_history_step(void)
 {
     static lz_msg_rt ring[LZ_TAIL_MAX];
-    for(int t = 0; t < g_thread_count; t++) {
-        if(g_threads[t].is_channel) continue;
-        int n = lz_store_load_tail(g_threads[t].addr, ring, LZ_TAIL_MAX);
-        /* messages saved just before a power cut may be missing from the index */
-        uint32_t seen = g_threads[t].last_ts;
-        for(int i = n; i > 0 && ring[i - 1].ts > seen; i--) {
-            if(i == n) touch_thread_meta(&g_threads[t], ring[n - 1].text, ring[n - 1].ts, false);
-            if(!ring[i - 1].self) g_threads[t].unread++;
-            g_threads_dirty = true;
-        }
-        for(int i = 0; i < n; i++) {
-            if(!ring[i].self || !ring[i].pkt_id) continue;
-            if(ring[i].pkt_id > g_pkt_seq) g_pkt_seq = ring[i].pkt_id;
-            if(ring[i].status == LZ_MSG_SENDING)
-                delivery_track(g_threads[t].addr, ring[i].pkt_id,
-                               ring[i].retries);
-        }
+    while(g_history_i < g_thread_count && g_threads[g_history_i].is_channel) g_history_i++;
+    if(g_history_i >= g_thread_count) return false;
+    int t = g_history_i++;
+    bool moved = false;
+    int n = lz_store_load_tail(g_threads[t].addr, ring, LZ_TAIL_MAX);
+    /* messages saved just before a power cut may be missing from the index */
+    uint32_t seen = g_threads[t].last_ts;
+    for(int i = n; i > 0 && ring[i - 1].ts > seen; i--) {
+        if(i == n) touch_thread_meta(&g_threads[t], ring[n - 1].text, ring[n - 1].ts, false);
+        if(!ring[i - 1].self && g_open != &g_threads[t]) g_threads[t].unread++;   /* open = being read */
+        g_threads_dirty = true;
+        moved = true;
     }
+    for(int i = 0; i < n; i++) {
+        if(!ring[i].self || !ring[i].pkt_id) continue;
+        if(ring[i].pkt_id > g_pkt_seq) g_pkt_seq = ring[i].pkt_id;
+        if(ring[i].status == LZ_MSG_SENDING)
+            delivery_track(g_threads[t].addr, ring[i].pkt_id,
+                           ring[i].retries);
+    }
+    if(moved) { reorder_threads(); mark_dirty(); }
+    return true;
+}
+
+/* A message sent while the device is still booting: packet ids need the saved
+ * history and sending needs the radio, so finish those steps first. */
+static void init_finish(void)
+{
+    if(g_radio_up) return;
+    while(lz_svc_init_history_step()) {}
+    lz_svc_init_radio();
 }
 
 static bool send_text_packet(lz_thread_rt *t, const char *text, uint32_t pid)
@@ -1357,6 +1373,7 @@ static bool send_text_packet(lz_thread_rt *t, const char *text, uint32_t pid)
 bool lz_svc_send_text(lz_thread_rt *t, const char *text)
 {
     if(!t || !text[0] || !t->messageable) return false;
+    init_finish();
     if(t->net == LZ_NET_MC) {       /* MeshCore: backend sends + echoes into the thread */
         if(lz_dbg_on(LZ_DBG_RADIO))
             lz_dbg_log(LZ_DBG_RADIO, NULL, "send mc %s len %d",
@@ -1424,6 +1441,7 @@ bool lz_svc_resend(int tail_idx)
     if(!g_open || tail_idx < 0 || tail_idx >= g_tail_count) return false;
     lz_msg_rt *m = &g_tail[tail_idx];
     if(!m->self || m->status != LZ_MSG_FAILED) return false;
+    init_finish();
     uint32_t old_pid = m->pkt_id;
     if(m->retries >= LZ_MSG_RETRY_MAX) {
         m->fail_reason = LZ_FAIL_RETRY_LIMIT;
@@ -2548,7 +2566,9 @@ void lz_seed_demo(void);   /* in mesh_seed.c */
 
 /* ---------- lifecycle ---------- */
 
-void lz_svc_init(const char *datadir, bool seed_demo)
+/* Everything the UI needs to be usable. The device runs the rest (history,
+ * radio) as later boot steps; lz_svc_init() does it all at once. */
+void lz_svc_init_core(const char *datadir, bool seed_demo)
 {
     /* Node DB (45 KB) lives in PSRAM on the T-Deck to keep internal DRAM free for
      * WiFi/BLE; the sim falls back to the heap. Allocated once, before any use. */
@@ -2585,7 +2605,10 @@ void lz_svc_init(const char *datadir, bool seed_demo)
     if(seed_demo && g_thread_count == 0) lz_seed_demo();
     lz_svc_channel_thread();              /* LongFast always present, even on a clean device */
     if(LZ_MESHCORE_ENABLED) lz_svc_mc_channel_thread();   /* MeshCore Public always in Channels too */
-    track_stored_delivery();
+    g_history_i = 0;
+    g_radio_up = false;
+    g_open = NULL;
+    g_tail_count = 0;
     reorder_threads();
     g_mc_event_seq = 0;
     g_mc_nodes_rev = 0;
@@ -2594,7 +2617,20 @@ void lz_svc_init(const char *datadir, bool seed_demo)
     snprintf(g_mc_event_types, sizeof g_mc_event_types, "none");
     g_mc_event_head = 0;
     g_mc_event_count = 0;
+}
+
+void lz_svc_init_radio(void)
+{
+    if(g_radio_up) return;
+    g_radio_up = true;
     lz_backend_init();
+}
+
+void lz_svc_init(const char *datadir, bool seed_demo)
+{
+    lz_svc_init_core(datadir, seed_demo);
+    while(lz_svc_init_history_step()) {}
+    lz_svc_init_radio();
 }
 
 void lz_svc_loop(void)
