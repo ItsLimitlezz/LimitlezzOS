@@ -335,14 +335,12 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             }
             if(!g_touch_down) {                  /* press edge */
                 lz_dbg_set_input_src("touch");
-                if(lz_dbg_on(LZ_DBG_INPUT)) {
-                    if(lz_is_dimmed()) {
-                        lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d (wake)", sx, sy);
-                    } else {
-                        char desc[40] = "?";
-                        if(lz_dbg_describe_point) lz_dbg_describe_point(sx, sy, desc, sizeof desc);
-                        lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d -> %s", sx, sy, desc);
-                    }
+                if(lz_is_dimmed()) {
+                    lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d (wake)", sx, sy);
+                } else {
+                    char desc[40] = "?";
+                    if(lz_dbg_describe_point) lz_dbg_describe_point(sx, sy, desc, sizeof desc);
+                    lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d -> %s", sx, sy, desc);
                 }
             }
             g_touch_down = true;
@@ -363,7 +361,7 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             }
         }
     } else {
-        if(g_touch_down && lz_dbg_on(LZ_DBG_INPUT)) {  /* release edge */
+        if(g_touch_down) {                          /* release edge */
             char desc[40] = "?";
             if(lz_dbg_describe_point) lz_dbg_describe_point(g_touch_map_x, g_touch_map_y, desc, sizeof desc);
             lz_dbg_log(LZ_DBG_INPUT, "TCH ", "release %d,%d -> %s", g_touch_map_x, g_touch_map_y, desc);
@@ -411,7 +409,14 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
     o->uptime_s = millis() / 1000;
 }
 
-static void dbg_serial_sink(const char *line) { Serial.println(line); }
+/* in companion mode the USB link carries a binary protocol (MC0 / Stream API):
+ * text lines would corrupt it, so the sink goes silent (the ring still keeps
+ * every event). Prototypes for both modes are visible via services/mesh.h. */
+static void dbg_serial_sink(const char *line)
+{
+    if(lz_mcc_usb_active() || lz_mtc_active()) return;
+    Serial.println(line);
+}
 static uint32_t dbg_millis(void) { return millis(); }
 
 void setup()
@@ -493,11 +498,13 @@ void setup()
     kb_present = Wire.available() > 0;
     Wire.read();
     Serial.printf("[%s] keyboard @0x55\n", kb_present ? "ok" : "--");
+    if(!kb_present) lz_dbg_log(LZ_DBG_ERR, NULL, "keyboard not found");
 
     pinMode(TOUCH_INT, INPUT);
     gt911_init();
     Serial.printf("[%s] GT911 touch%s\n", gt911_addr ? "ok" : "--",
                   gt911_addr ? (gt911_addr == 0x5D ? " @0x5D" : " @0x14") : " (not found)");
+    if(!gt911_addr) lz_dbg_log(LZ_DBG_ERR, NULL, "touch controller not found");
     static lv_indev_drv_t touch_drv;
     lv_indev_drv_init(&touch_drv);
     touch_drv.type = LV_INDEV_TYPE_POINTER;
@@ -529,6 +536,7 @@ void setup()
     }
     Serial.printf("[%s] microSD %s\n", datadir ? "ok" : "--",
                   datadir ? datadir : "absent (RAM-only this session)");
+    lz_dbg_log(LZ_DBG_SYS, NULL, "sd %s", datadir ? "ok" : "absent");
 
     bool appfs_ok = FFat.begin(false, "/appfs", 3, "appfs");
     if(appfs_ok && !FFat.exists("/apps")) FFat.mkdir("/apps");
@@ -545,6 +553,7 @@ void setup()
         bool read_ok = rf && fread(rb, 1, 2, rf) == 2 && rb[0] == 'L' && rb[1] == 'Z';
         if(rf) fclose(rf);
         Serial.printf("[%s] message store read/write\n", (wrote && read_ok) ? "ok" : "FAIL");
+        if(!wrote || !read_ok) lz_dbg_log(LZ_DBG_ERR, NULL, "sd read/write probe failed");
     }
 
     /* 8) services. Real device: node id from the chip MAC (low 4 bytes, like
@@ -567,6 +576,7 @@ void setup()
     lz_wifi_init();
     Serial.printf("[%s] SX1262 radio (RadioLib begin=%d)\n",
                   lz_backend_ok() ? "ok" : "FAIL", lz_backend_begin_state());
+    if(!lz_backend_ok()) lz_dbg_log(LZ_DBG_ERR, NULL, "radio init failed (%d)", lz_backend_begin_state());
     Serial.printf("[ok] node id !%08x\n", (unsigned)nodenum);
 
     kb_set_brightness(200);              /* keyboard backlight on (via I2C to the C3) */
@@ -668,6 +678,7 @@ void loop()
                               tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
             }
         }
+        lz_dbg_log(LZ_DBG_SYS, NULL, "wifi status %d -> %d", last_wifi, now);
         last_wifi = now;
         if(S.view == LZ_V_WIFI && !S.wifi_pw_mode) lz_rebuild();
     }
@@ -692,6 +703,7 @@ void loop()
     if((int)S.settings.save != last_save) {
         last_save = S.settings.save;
         setCpuFrequencyMhz(S.settings.save ? 80 : 240);
+        lz_dbg_log(LZ_DBG_SYS, NULL, "cpu %d MHz", S.settings.save ? 80 : 240);
     }
 
     /* touch-calibration tap captured in the input callback — apply it here,
