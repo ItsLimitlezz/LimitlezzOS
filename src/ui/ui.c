@@ -80,6 +80,11 @@ static bool g_convo_force_bottom = true;
 static bool g_convo_skip_capture;
 static bool g_bright_dirty;      /* brightness adjusted but not yet written to SD */
 
+lv_obj_t *lz_ui_root(void) { return g_root; }
+lv_obj_t *lz_nav_focus_obj(void) { return g_focus_obj; }
+int lz_nav_count(void) { return g_count; }
+int lz_nav_cols(void) { return g_cols; }
+
 static int clamp_i(int v, int lo, int hi)
 {
     if(v < lo) return lo;
