@@ -229,6 +229,9 @@ void lz_scr_meshtastic(lv_obj_t *root)
 
 /* ===== MeshCore ===== */
 
+/* every row is built at once here, and too many fill LVGL's 96 KB pool */
+#define MC_ROWS_MAX 32
+
 /* "Coming soon" state: the single button lands on the Airtime split in
  * Settings (focus 2 = airtime scheduler row). */
 static void mc_soon_activate(int idx) { (void)idx; lz_go_focus(LZ_V_SETTINGS, 2); }
@@ -308,13 +311,14 @@ void lz_scr_meshcore(lv_obj_t *root)
     }
 
     const lz_node_rt *nodes;
-    int nn = lz_svc_nodes(&nodes);
+    int nn = lz_svc_nodes(&nodes), more = 0;
     vis_count = 0;
     for(int i = 0; i < nn; i++) {
         const lz_node_rt *n = &nodes[i];
         if(n->net != LZ_NET_MC) continue;
         bool is_room = strcmp(n->role, "Room") == 0;
         if((S.mc_tab == 1) != is_room) continue;
+        if(vis_count == MC_ROWS_MAX) { more++; continue; }
         vis_nodes[vis_count++] = (lz_node_rt *)n;
     }
 
@@ -335,6 +339,10 @@ void lz_scr_meshcore(lv_obj_t *root)
         bool online = strcmp(ago, "now") == 0 || strchr(ago, 'm') != NULL;
         lq_row_value(row, online ? "online" : ago);
         lz_nav_track_lens(row, i + adv, LQ_R_ROW);   /* advert rows (if any) come first */
+    }
+    if(more) {
+        char mb[40]; snprintf(mb, sizeof mb, "%d more not shown", more);
+        lq_label(body, mb, LQ_F_META, LQ_INK_MUTED);
     }
     if(vis_count == 0) {
         const char *msg = !S.net_mc ? "MeshCore is off — enable it in Settings."

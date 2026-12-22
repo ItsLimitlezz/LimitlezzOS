@@ -14,6 +14,11 @@
 #define LV_MEM_CUSTOM 0
 #define LV_MEM_SIZE (96U * 1024U)
 
+/* LVGL checks every allocation; its default answer to a full pool is to hang
+ * for ever. Log it and restart instead (services/debug_trace.c). */
+#define LV_ASSERT_HANDLER_INCLUDE "lz_tick.h"
+#define LV_ASSERT_HANDLER lz_ui_out_of_memory();
+
 #define LV_DISP_DEF_REFR_PERIOD 16      /* up to ~60 refreshes/s (Liquid UI target) */
 #define LV_INDEV_DEF_READ_PERIOD 30
 

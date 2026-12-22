@@ -377,11 +377,20 @@ class Device:
         """Press a key. Call look() first. Returns what the key cost."""
         if not key_allowed(name, self.state):
             raise BenchError("refused to press %s on %s" % (name, self.state.get("view")))
-        self.perf()
-        self.forget()
-        self.write("@key " + name, "@off")
-        if not self.wait(lambda: any(s.startswith("bye") for _t, s in self.mirror), 8):
-            raise BenchError("no answer to '@key %s'" % name)
+        for attempt in range(3):
+            self.perf()
+            self.forget()
+            self.write("@key " + name, "@off")
+            if self.wait(lambda: any(s.startswith("bye") for _t, s in self.mirror), 8):
+                break
+            if any(e["kind"] == "key" for e in self.events):
+                break                      # handled, only the mirror's lines got lost
+            # The mirror had stopped by itself, so the key was ignored. Press it
+            # again, but only if the screen is still the same one.
+            was = [self.state.get(k) for k in ("view", "tab", "focus")]
+            now = self.look()
+            if attempt == 2 or was != [now.get(k) for k in ("view", "tab", "focus")]:
+                raise BenchError("no answer to '@key %s'" % name)
         self.rest(settle)
         events = list(self.events)
         at = {s.split(" ", 1)[0]: t for t, s in self.mirror}
