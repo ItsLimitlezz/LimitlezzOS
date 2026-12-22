@@ -166,7 +166,7 @@ void lz_scr_search(lv_obj_t *root)
     hl_title(row, &g_res[0]);   /* before lead(): the lead goes in at child 0 */
     lead(row, &g_res[0]);
     lq_row_keycap(row, "Enter");
-    lz_nav_track(row, 0);
+    lz_nav_track_lens(row, 0, LQ_R_ROW);
 
     /* --- more results --- */
     if(g_res_n > 1) {
@@ -178,7 +178,7 @@ void lz_scr_search(lv_obj_t *root)
             lead(row, &g_res[i]);
             if(g_res[i].kind == LZ_SR_APP || g_res[i].kind == LZ_SR_SETTING)
                 lq_row_chevron(row);
-            lz_nav_track(row, i);
+            lz_nav_track_lens(row, i, LQ_R_ROW);
         }
     }
 

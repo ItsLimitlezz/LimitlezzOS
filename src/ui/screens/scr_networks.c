@@ -96,7 +96,7 @@ static lv_obj_t *mt_node_row_cb(lv_obj_t *content, int index, int y, bool focuse
     lq_label(right, n->dist, LQ_F_META, LQ_INK_MUTED);
 
     lq_row_chevron(row);
-    lz_nav_track(row, index + MT_HEADER_ROWS);   /* focus 0/1 are the companion toggles */
+    lz_nav_track_lens(row, index + MT_HEADER_ROWS, LQ_R_ROW);   /* focus 0/1 are the companion toggles */
     return row;
 }
 
@@ -142,7 +142,7 @@ static void mt_companion_header(lv_obj_t *content)
     lv_obj_set_style_pad_column(usb, 4, 0);
     lq_label(usb, "USB", LQ_F_META, LQ_INK_PRIMARY);
     lq_toggle(usb, lz_mtc_active(), false);
-    lz_nav_track(usb, 0);
+    lz_nav_track_lens(usb, 0, 13);
 
     lv_obj_t *ble = lq_glass(card, LQ_GLASS_DARKER, 13);
     lv_obj_set_size(ble, LV_SIZE_CONTENT, 24);
@@ -152,7 +152,7 @@ static void mt_companion_header(lv_obj_t *content)
     lv_obj_set_style_pad_column(ble, 4, 0);
     lq_label(ble, "BLE", LQ_F_META, LQ_INK_PRIMARY);
     lq_toggle(ble, lz_mtc_ble_enabled(), false);
-    lz_nav_track(ble, 1);
+    lz_nav_track_lens(ble, 1, 13);
 
     if(S.focus == 0) lq_lens_target(usb, 13);
     if(S.focus == 1) lq_lens_target(ble, 13);
@@ -207,7 +207,7 @@ void lz_scr_meshtastic(lv_obj_t *root)
                                S.focus == 0, false);
         lq_row_lead_tile(row, LZ_I_TAG, LQ_TILE_TEAL);
         lq_row_pill(row, "PRIMARY", LQ_INK_MESH);
-        lz_nav_track(row, 0);
+        lz_nav_track_lens(row, 0, LQ_R_ROW);
         row = lq_row(grp, "Emergency", "Encrypted - 12 nodes", false, true);
         lq_row_lead_tile(row, LZ_I_CAMPAIGN, LQ_TILE_SLATE);
         lz_nav_set(1, 1, open_longfast);   /* only the primary channel is openable */
@@ -231,7 +231,7 @@ void lz_scr_meshtastic(lv_obj_t *root)
 
 /* "Coming soon" state: the single button lands on the Airtime split in
  * Settings (focus 2 = airtime scheduler row). */
-static void mc_soon_activate(int idx) { (void)idx; lz_go(LZ_V_SETTINGS); S.focus = 2; lz_rebuild(); }
+static void mc_soon_activate(int idx) { (void)idx; lz_go_focus(LZ_V_SETTINGS, 2); }
 
 void lz_scr_meshcore(lv_obj_t *root)
 {
@@ -255,7 +255,7 @@ void lz_scr_meshcore(lv_obj_t *root)
         lv_obj_set_style_text_align(body, LV_TEXT_ALIGN_CENTER, 0);
 
         lv_obj_t *b = lq_button(col, "Airtime settings", false, LZ_I_GRAPHIC_EQ, NULL);
-        lz_nav_track(b, 0);
+        lz_nav_track_lens(b, 0, 13);
         if(S.focus == 0) lq_lens_target(b, 13);
 
         /* header last so it draws over the centered column */
@@ -302,7 +302,7 @@ void lz_scr_meshcore(lv_obj_t *root)
         for(int b = 0; b < 2; b++) {
             lv_obj_t *row = lq_row(grp, labels[b], NULL, b == S.focus, false);
             lq_row_lead_tile(row, ics[b], LQ_TILE_AMBER);
-            lz_nav_track(row, b);
+            lz_nav_track_lens(row, b, LQ_R_ROW);
         }
         if(g_mc_note) lq_label(body, g_mc_note, LQ_F_META, LQ_INK_CORE);
     }
@@ -334,7 +334,7 @@ void lz_scr_meshcore(lv_obj_t *root)
         lq_row_lead_tile(row, ic, LQ_TILE_AMBER);
         bool online = strcmp(ago, "now") == 0 || strchr(ago, 'm') != NULL;
         lq_row_value(row, online ? "online" : ago);
-        lz_nav_track(row, i + adv);   /* advert rows (if any) come first */
+        lz_nav_track_lens(row, i + adv, LQ_R_ROW);   /* advert rows (if any) come first */
     }
     if(vis_count == 0) {
         const char *msg = !S.net_mc ? "MeshCore is off — enable it in Settings."

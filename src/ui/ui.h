@@ -100,6 +100,7 @@ void lz_ui_init_early(lv_obj_t *root, int look, int bright);
 void lz_ui_ready(void);
 void lz_ui_key(lz_key_t k, char c);
 void lz_go(lz_view_t v);
+void lz_go_focus(lz_view_t v, int focus);   /* same, opening with this item focused */
 void lz_back(void);
 void lz_rebuild(void);
 void lz_apply_networks(void);   /* push net_mt/net_mc to the radio TDM scheduler */
@@ -110,6 +111,11 @@ void lz_nav_set(int cols, int count, void (*activate)(int idx));
 void lz_nav_set_skip(bool (*is_disabled)(int idx));   /* focus skips these indices */
 void lz_nav_set_scroll(lv_obj_t *scroll_container);
 void lz_nav_track(lv_obj_t *obj, int idx);    /* scrolled into view when focused; tap = select */
+/* Same, and opts the item in to moving the focus without a rebuild: use it only
+ * when the focus lens (this radius, same as its lq_lens_target()) is the ONLY
+ * thing the screen draws differently for the focused item. */
+void lz_nav_track_lens(lv_obj_t *obj, int idx, int radius);
+void lz_nav_untrack(lv_obj_t *obj);           /* a tracked object is about to be deleted (vlist) */
 void lz_on_click(lv_obj_t *obj, void (*fn)(void));  /* tap handler for chrome elements */
 
 /* read-only view of the engine, for debugging tools (ui_debug, mirror) */
@@ -117,6 +123,10 @@ lv_obj_t *lz_ui_root(void);
 lv_obj_t *lz_nav_focus_obj(void);             /* focused object, or NULL */
 int  lz_nav_count(void);
 int  lz_nav_cols(void);
+#ifdef LZ_TARGET_SIM
+void lz_nav_set_fast(bool on);                /* tests: off = every focus step rebuilds */
+unsigned lz_rebuild_count(void);
+#endif
 
 /* --- shared widgets / helpers --- */
 lv_obj_t *lz_box(lv_obj_t *parent);                       /* plain styleless container */
@@ -145,6 +155,8 @@ bool lz_networks_key(char c);             /* Meshtastic/MeshCore tab keys */
 bool lz_contacts_key(char c);             /* Contacts: 1-9 open a contact */
 void lz_scr_convo(lv_obj_t *root);
 bool lz_convo_draft_refresh(void);       /* update compose text without a full rebuild */
+bool lz_onboard_name_refresh(void);      /* same for the onboarding name field; false = rebuild needed */
+bool lz_wifi_pw_refresh(void);           /* same for the Wi-Fi password field */
 void lz_quick_fill(int i);
 void lz_scr_meshtastic(lv_obj_t *root);
 void lz_scr_meshcore(lv_obj_t *root);

@@ -267,7 +267,7 @@ void lz_scr_appstore(lv_obj_t *root)
             lv_obj_t *bl = lz_text(btn, update ? "UPDATE" : "INFO", LZ_F_SMALL,
                                    update ? LZ_ON_MINT : lv_color_hex(0xCFD4DA));
             lv_obj_center(bl);
-            lz_nav_track(row, i);
+            lz_nav_track_lens(row, i, LQ_R_ROW);
         }
     }
 
@@ -357,7 +357,7 @@ void lz_scr_appstore(lv_obj_t *root)
             lv_obj_t *bl = lz_text(btn, lbl, LZ_F_SMALL,
                                    open ? lv_color_hex(0xCFD4DA) : LZ_ON_MINT);
             lv_obj_center(bl);
-            lz_nav_track(row, nav_idx);
+            lz_nav_track_lens(row, nav_idx, LQ_R_ROW);
         }
     }
     lz_nav_set(1, store_local_n + (show_catalog ? 8 : 0), store_activate);
@@ -450,7 +450,7 @@ static void local_app_action_row(lv_obj_t *body, int idx, const char *title,
     lv_obj_set_style_pad_row(cl, 1, 0);
     lz_text(cl, title, LZ_F_BODY, LZ_TEXT);
     lz_text(cl, subtitle, LZ_F_SMALL, LZ_TEXT_META);
-    lz_nav_track(row, idx);
+    lz_nav_track_lens(row, idx, LQ_R_ROW);
 }
 
 void lz_scr_local_app(lv_obj_t *root)
@@ -691,7 +691,7 @@ void lz_scr_local_app_run(lv_obj_t *root)
         lv_obj_set_width(lbl, 220);
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
         lz_text(cl, "SDK foreground action", LZ_F_SMALL, LZ_TEXT_META);
-        lz_nav_track(row, i);
+        lz_nav_track_lens(row, i, LQ_R_ROW);
     }
 
     char perms[104];
@@ -750,7 +750,7 @@ void lz_scr_local_app_run(lv_obj_t *root)
     lv_obj_t *close = lz_row(body, action_count == S.focus);
     lv_obj_set_style_radius(close, 11, 0);
     lz_text(close, "Close app", LZ_F_BODY, LZ_TEXT);
-    lz_nav_track(close, action_count);
+    lz_nav_track_lens(close, action_count, LQ_R_ROW);
     lz_nav_set(1, action_count + 1, local_app_run_activate);
 }
 
@@ -844,7 +844,7 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
         lq_label(r, "MeshCore", LQ_F_META, LQ_INK_MUTED);
     }
 
-    lz_nav_track(row, index);
+    lz_nav_track_lens(row, index, LQ_R_ROW);
     if(S.hints && index >= 0 && index < 9) {   /* '?' mode: 1-9 badge (also on rows built while scrolling) */
         char key[2] = { (char)('1' + index), 0 };
         lq_hint_badge(row, key, LV_ALIGN_LEFT_MID);
@@ -989,8 +989,8 @@ void lz_scr_contact(lv_obj_t *root)
     lv_obj_set_width(b0, lv_pct(100));
     lv_obj_set_width(b1, lv_pct(100));
     lv_obj_set_style_pad_top(b0, 6, 0);
-    lz_nav_track(b0, 0);
-    lz_nav_track(b1, 1);
+    lz_nav_track_lens(b0, 0, 13);
+    lz_nav_track_lens(b1, 1, 13);
     if(S.focus == 0) lq_lens_target(b0, 13);
     if(S.focus == 1) lq_lens_target(b1, 13);
 
@@ -1236,6 +1236,22 @@ static void term_run(const char *cmd)
     }
 }
 
+static lv_obj_t   *g_term_body, *g_term_label, *g_term_cur;   /* label: NULL while nothing is typed */
+static lv_timer_t *g_term_blink;
+
+/* typing changes only the input line: leave the scrollback alone */
+static bool term_input_refresh(void)
+{
+    if(S.view != LZ_V_TERMINAL || !g_term_label || !g_term_in[0]) return false;
+    char shown[TERM_COLS]; lz_term_mask_login(g_term_in, shown, sizeof shown);
+    lv_label_set_text(g_term_label, shown);
+    lv_obj_set_style_opa(g_term_cur, LV_OPA_COVER, 0);     /* cursor stays lit while typing */
+    lv_timer_reset(g_term_blink);
+    lv_obj_update_layout(g_term_body);
+    lv_obj_scroll_to_y(g_term_body, LV_COORD_MAX, LV_ANIM_OFF);
+    return true;
+}
+
 void lz_term_key(lz_key_t k, char c)
 {
     if(k == LZ_K_ENTER) {
@@ -1243,15 +1259,13 @@ void lz_term_key(lz_key_t k, char c)
         g_term_in[0] = 0;
         lz_rebuild();
     } else if(k == LZ_K_DEL) {               /* backspace: delete a char, else back */
-        if(g_term_in[0]) { g_term_in[strlen(g_term_in) - 1] = 0; lz_rebuild(); }
+        if(g_term_in[0]) { g_term_in[strlen(g_term_in) - 1] = 0; if(!term_input_refresh()) lz_rebuild(); }
         else lz_back();
     } else if(k == LZ_K_BACK) {
         lz_back();
     } else if(k == LZ_K_CHAR && c >= 32 && c < 127) {
         size_t len = strlen(g_term_in);
-        if(len < TERM_COLS - 1) { g_term_in[len] = c; g_term_in[len + 1] = 0; lz_rebuild(); }
-    } else if(k == LZ_K_UP || k == LZ_K_DOWN) {
-        lz_ui_key(k, 0);   /* let the engine scroll the scrollback */
+        if(len < TERM_COLS - 1) { g_term_in[len] = c; g_term_in[len + 1] = 0; if(!term_input_refresh()) lz_rebuild(); }
     }
 }
 
@@ -1268,8 +1282,10 @@ static void term_poll_cb(lv_timer_t *t)
 void lz_scr_terminal(lv_obj_t *root)
 {
     if(!g_term_seeded) term_seed();
+    g_term_label = NULL;
 
     lv_obj_t *body = lq_body(root, false);
+    g_term_body = body;
     lv_obj_set_style_pad_bottom(body, lv_obj_get_style_pad_bottom(body, 0) + 22, 0);
 
     /* glass card holding the whole scrollback + live input line */
@@ -1299,13 +1315,15 @@ void lz_scr_terminal(lv_obj_t *root)
     lv_obj_set_flex_align(prompt, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(prompt, 1, 0);
     lq_label(prompt, "limitlezz:~$", LZ_F_MONO, LQ_INK_MESH);
-    if(g_term_in[0]) { char shown[TERM_COLS]; lz_term_mask_login(g_term_in, shown, sizeof shown); lq_label(prompt, shown, LZ_F_MONO, LQ_INK_PRIMARY); }
+    if(g_term_in[0]) { char shown[TERM_COLS]; lz_term_mask_login(g_term_in, shown, sizeof shown); g_term_label = lq_label(prompt, shown, LZ_F_MONO, LQ_INK_PRIMARY); }
     lv_obj_t *cur = lv_obj_create(prompt);
     lv_obj_remove_style_all(cur);
     lv_obj_set_size(cur, 6, 12);
     lv_obj_set_style_bg_color(cur, lq_ink(LQ_INK_MESH), 0);
     lv_obj_set_style_bg_opa(cur, LV_OPA_COVER, 0);
     lv_timer_t *tm = lv_timer_create(blink_cb, 530, cur);
+    g_term_cur = cur;
+    g_term_blink = tm;
     lv_obj_add_event_cb(cur, blink_del_cb, LV_EVENT_DELETE, tm);
 #if LZ_MESHCORE_ENABLED
     lv_timer_t *pt = lv_timer_create(term_poll_cb, 500, NULL);
@@ -1388,9 +1406,9 @@ static const char *files_prepare_root(void)
             snprintf(file_root, sizeof file_root, "%s", file_roots[idx]);
             return file_root;
         }
+        if(file_path[0]) S.focus = 0;      /* that volume is gone; already on the picker: keep the focus */
         file_root[0] = 0;
         file_path[0] = 0;
-        S.focus = 0;
         return "Storage";
     }
 
@@ -1597,7 +1615,7 @@ void lz_scr_files(lv_obj_t *root)
             lv_obj_set_width(pl, lv_pct(100));
             lv_label_set_long_mode(pl, LV_LABEL_LONG_DOT);
             if(i == S.focus) lq_lens_target(c, LQ_R_CARD);
-            lz_nav_track(c, i);
+            lz_nav_track_lens(c, i, LQ_R_CARD);
         }
         lz_nav_set(2, file_n, files_activate);
         return;
@@ -1611,7 +1629,7 @@ void lz_scr_files(lv_obj_t *root)
         lq_row_lead_tile(row, f->dir ? LZ_I_FOLDER : LZ_I_DESCRIPTION,
                          f->parent ? LQ_TILE_GLASS : f->dir ? LQ_TILE_BLUE : LQ_TILE_ORANGE);
         lq_row_value(row, f->meta);
-        lz_nav_track(row, i);
+        lz_nav_track_lens(row, i, LQ_R_ROW);
     }
 
     if(file_more)

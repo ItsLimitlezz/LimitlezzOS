@@ -121,7 +121,7 @@ bool lz_messages_key(char c)
 static void open_profile_async(void *p)
 {
     lz_node_rt *n = (lz_node_rt *)p;
-    if(n) { S.contact_sel = n; lz_go(LZ_V_CONTACT); lz_rebuild(); }
+    if(n) { S.contact_sel = n; lz_go(LZ_V_CONTACT); }
 }
 /* long-press an incoming channel message -> open the sender's profile. The
  * bubble text is "SHORT: message"; we recover the sender by short code. */
@@ -249,7 +249,7 @@ void lz_scr_messages(lv_obj_t *root)
         if(t->muted) mute_moon(row);   /* silenced: a crescent instead of the unread badge */
         lq_row_time_badge(row, t->last_ts ? ago : "", t->muted ? 0 : t->unread);
         lv_obj_add_event_cb(row, mute_longpress_cb, LV_EVENT_LONG_PRESSED, t); /* hold = silence */
-        lz_nav_track(row, i);
+        lz_nav_track_lens(row, i, LQ_R_ROW);
         rows[i] = row;
     }
     if(dms) net_note(body);

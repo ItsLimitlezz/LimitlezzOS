@@ -8,9 +8,9 @@
  * rows that enter are created. The full scroll height is preserved by a tall
  * content panel, so the scrollbar and touch momentum behave normally.
  *
- * Keyboard/trackball focus moves go through the normal screen rebuild (one
- * discrete step); only touch-drag/momentum recycles rows in place, so a fling
- * is never interrupted by destroying the container under the finger.
+ * Rows are recycled in place for touch-drag/momentum (so a fling is never
+ * interrupted by destroying the container under the finger) and for
+ * trackball focus steps (lz_vlist_focus_begin/end, called by ui.c).
  */
 #ifndef LZ_VLIST_H
 #define LZ_VLIST_H
@@ -46,6 +46,14 @@ void lz_vlist_reset_scroll(void);
 /* Drop references to the scroll container — call right before the screen is
  * wiped (lz_rebuild), so a deferred reconcile can't touch a deleted body. */
 void lz_vlist_invalidate(void);
+
+/* Focus step without a rebuild. begin: S.focus has changed; scroll to where a
+ * rebuild would start from and make sure the focused row exists (false: no
+ * such row). end: recycle rows for the final scroll position. `body` is the
+ * screen's scroll container; lz_vlist_active says if it holds a virtual list. */
+bool lz_vlist_active(const lv_obj_t *body);
+bool lz_vlist_focus_begin(void);
+void lz_vlist_focus_end(void);
 
 #ifdef __cplusplus
 }
