@@ -383,11 +383,14 @@ void lz_scr_home(lv_obj_t *root)
             name = "Get apps"; glyph = LQ_G_ADD; color = LQ_TILE_GLASS;
         }
         lv_obj_t *cell = lq_tile(root, LQ_TILE_GRID, glyph, color, name, i == S.focus, 0, soon);
-        lv_obj_update_layout(cell);
-        int cx = 9 + (i % HOME_COLS) * 75 + 75 / 2;
-        lv_obj_set_pos(cell, cx - lv_obj_get_width(cell) / 2, grid_y + (i / HOME_COLS) * 55);
         lz_nav_track(cell, i);
         g_cells[i] = cell;
+    }
+    /* centered on their column: one layout for all of them, not one each */
+    lv_obj_update_layout(root);
+    for(int i = 0; i < g_grid_n; i++) {
+        int cx = 9 + (i % HOME_COLS) * 75 + 75 / 2;
+        lv_obj_set_pos(g_cells[i], cx - lv_obj_get_width(g_cells[i]) / 2, grid_y + (i / HOME_COLS) * 55);
     }
 
     if(g_page_n > 1) {

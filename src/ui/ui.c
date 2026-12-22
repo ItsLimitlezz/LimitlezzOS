@@ -304,6 +304,10 @@ void lz_rebuild(void)
     convo_scroll_capture();
     g_cols = 1; g_count = 0; g_activate = NULL; g_scroll = NULL; g_focus_obj = NULL; g_skip = NULL;
     lz_vlist_invalidate();   /* body about to be deleted; drop vlist's pointers */
+    lz_lazy_reset();
+    /* the whole screen is redrawn anyway: without this, every style set on every
+     * new object works out which area to redraw, twice */
+    lv_disp_enable_invalidation(NULL, false);
     lq_lens_detach();        /* its target is about to be deleted too */
     lv_obj_clean(g_root);
     /* screens style the root itself (flex flow, bg) — reset it fully so
@@ -354,6 +358,10 @@ void lz_rebuild(void)
         lv_obj_update_layout(g_scroll);
         lv_obj_scroll_to_y(g_scroll, LV_COORD_MAX, LV_ANIM_OFF);
     }
+    lz_lazy_fill();          /* after the scroll: only the rows that are visible */
+    lv_obj_update_layout(g_root);
+    lv_disp_enable_invalidation(NULL, true);
+    lv_obj_invalidate(g_root);
     lq_lens_commit();        /* glide the focus lens to this build's lq_lens_target(), or hide it */
     uint32_t ms = lz_tick_ms() - t0;
     lz_dbg_log(LZ_DBG_UI, NULL, "show %s focus %d/%d (%u ms)",
@@ -361,8 +369,14 @@ void lz_rebuild(void)
     if(ms > 50) lz_dbg_log(LZ_DBG_PERF, NULL, "slow rebuild %s %u ms", lz_view_name(S.view), (unsigned)ms);
 }
 
-void lz_go(lz_view_t v)
+static unsigned g_visit;
+unsigned lz_nav_visit(void) { return g_visit; }
+
+void lz_go(lz_view_t v) { lz_go_at(v, 0); }
+
+void lz_go_at(lz_view_t v, int focus)
 {
+    g_visit++;
     lz_settings_flush();
     S.hints = false;
     if(S.nav_depth < (int)(sizeof(S.nav_stack)/sizeof(S.nav_stack[0])))
@@ -370,13 +384,14 @@ void lz_go(lz_view_t v)
     if(v == LZ_V_CONVO) convo_scroll_reset();
     lz_dbg_log(LZ_DBG_UI, NULL, "go %s -> %s", lz_view_name(S.view), lz_view_name(v));
     S.view = v;
-    S.focus = 0;
+    S.focus = focus;
     lz_vlist_reset_scroll();    /* fresh screen starts at the top */
     lz_rebuild();
 }
 
 void lz_back(void)
 {
+    g_visit++;
     lz_settings_flush();
     S.hints = false;
     if(S.view == LZ_V_LOCALAPP_RUN) lz_stop_local_app();
@@ -448,7 +463,7 @@ static void move(lz_key_t dir)
         if(S.view == LZ_V_MESHCORE) {
             int t = S.mc_tab + d;
             if(d < 0 && t < 0) { if(confirm_left_back()) lz_back(); return; }
-            if(t >= 0 && t <= 1 && t != S.mc_tab) { S.mc_tab = t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); S.focus = 0; lz_rebuild(); }
+            if(t >= 0 && t <= 1 && t != S.mc_tab) { S.mc_tab = t; lz_dbg_log(LZ_DBG_UI, NULL, "tab %d on %s", t, lz_view_name(S.view)); S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); }
             return;
         }
     }

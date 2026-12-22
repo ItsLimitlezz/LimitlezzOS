@@ -29,10 +29,9 @@ static void draft_label_text(const lz_thread_rt *t, char *out, size_t cap, bool 
     lv_txt_get_size(&sz, S.draft, LQ_F_BODY, 0, 0, LV_COORD_MAX, 0);
     if(sz.x <= maxw) return;
 
-    int start = 0;
-    while(S.draft[start]) {
-        lv_txt_get_size(&sz, S.draft + start, LQ_F_BODY, 0, 0, LV_COORD_MAX, 0);
-        if(sz.x <= maxw - 12) break;          /* leave room for the ellipsis */
+    int start = 0, w = sz.x;                  /* keys only type ASCII: one byte, one glyph */
+    while(S.draft[start] && w > maxw - 12) {  /* leave room for the ellipsis */
+        w -= lv_font_get_glyph_width(LQ_F_BODY, (uint8_t)S.draft[start], (uint8_t)S.draft[start + 1]);
         start++;
     }
     snprintf(out, cap, "...%s", S.draft + start);
@@ -121,7 +120,7 @@ bool lz_messages_key(char c)
 static void open_profile_async(void *p)
 {
     lz_node_rt *n = (lz_node_rt *)p;
-    if(n) { S.contact_sel = n; lz_go(LZ_V_CONTACT); lz_rebuild(); }
+    if(n) { S.contact_sel = n; lz_go(LZ_V_CONTACT); }
 }
 /* long-press an incoming channel message -> open the sender's profile. The
  * bubble text is "SHORT: message"; we recover the sender by short code. */
@@ -195,6 +194,27 @@ static void net_note(lv_obj_t *body)
     lv_obj_set_width(nl, lv_pct(100));
 }
 
+static lv_obj_t *thread_row(lv_obj_t *grp, int i)
+{
+    lz_thread_rt *t = vis_threads[i];
+    char ago[8]; lz_fmt_ago(t->last_ts, ago, sizeof ago);
+    lv_obj_t *row;
+    if(!t->is_channel) {
+        row = lq_row(grp, t->name, t->last_text, i == S.focus, !net_on(t->net));
+        char tag[2] = { t->name[0] ? t->name[0] : '?', 0 };
+        lq_row_lead_avatar(row, tag, t->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
+    } else {
+        row = lq_row(grp, t->name, t->last_text[0] ? t->last_text : "Tap to open the channel",
+                     i == S.focus, !net_on(t->net));
+        lq_row_lead_tile(row, LZ_I_TAG, t->net == LZ_NET_MC ? LQ_TILE_AMBER : LQ_TILE_TEAL);
+    }
+    if(t->muted) mute_moon(row);   /* silenced: a crescent instead of the unread badge */
+    lq_row_time_badge(row, t->last_ts ? ago : "", t->muted ? 0 : t->unread);
+    lv_obj_add_event_cb(row, mute_longpress_cb, LV_EVENT_LONG_PRESSED, t); /* hold = silence */
+    lz_nav_track(row, i);
+    return row;
+}
+
 void lz_scr_messages(lv_obj_t *root)
 {
     lv_obj_t *body = lq_body(root, false);
@@ -234,23 +254,8 @@ void lz_scr_messages(lv_obj_t *root)
     lv_obj_t *grp = vis_thread_count > 0 ? lq_group(body) : NULL;
     lv_obj_t *rows[LZ_MAX_THREADS] = { NULL };
     for(int i = 0; i < vis_thread_count; i++) {
-        lz_thread_rt *t = vis_threads[i];
-        char ago[8]; lz_fmt_ago(t->last_ts, ago, sizeof ago);
-        lv_obj_t *row;
-        if(dms) {
-            row = lq_row(grp, t->name, t->last_text, i == S.focus, !net_on(t->net));
-            char tag[2] = { t->name[0] ? t->name[0] : '?', 0 };
-            lq_row_lead_avatar(row, tag, t->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
-        } else {
-            row = lq_row(grp, t->name, t->last_text[0] ? t->last_text : "Tap to open the channel",
-                         i == S.focus, !net_on(t->net));
-            lq_row_lead_tile(row, LZ_I_TAG, t->net == LZ_NET_MC ? LQ_TILE_AMBER : LQ_TILE_TEAL);
-        }
-        if(t->muted) mute_moon(row);   /* silenced: a crescent instead of the unread badge */
-        lq_row_time_badge(row, t->last_ts ? ago : "", t->muted ? 0 : t->unread);
-        lv_obj_add_event_cb(row, mute_longpress_cb, LV_EVENT_LONG_PRESSED, t); /* hold = silence */
-        lz_nav_track(row, i);
-        rows[i] = row;
+        if(S.hints) rows[i] = thread_row(grp, i);      /* the badges need the real rows */
+        else lz_lazy_row(body, grp, LQ_ROW_H2, i, thread_row);
     }
     if(dms) net_note(body);
     lz_nav_set(1, vis_thread_count, messages_activate);

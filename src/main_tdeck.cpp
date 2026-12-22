@@ -132,7 +132,6 @@ static void touchcal_register(int rx, int ry)
     S.cal_step = 0;
     g_ignore_touch = true;          /* don't let the finishing tap click the Settings screen */
     lz_back();
-    lz_rebuild();
 }
 
 /* ---- LovyanGFX config for the LilyGO T-Deck ST7789V (landscape 320x240) ----
@@ -260,6 +259,30 @@ static void IRAM_ATTR isr_down(void)  { tb_down++; }
 static void IRAM_ATTR isr_left(void)  { tb_left++; }
 static void IRAM_ATTR isr_right(void) { tb_right++; }
 
+/* whole focus steps rolled since the last loop, at most `max`. Pulses that came
+ * in during a slow loop count as well, instead of being thrown away */
+static int tb_take(volatile int *n, int step, int max)
+{
+    noInterrupts();
+    int steps = *n / step;
+    if(steps > max) { steps = max; *n = 0; }
+    else *n -= steps * step;
+    interrupts();
+    return steps;
+}
+
+/* a click that starts and ends between two loops: loop() only samples the level.
+ * Shorter than 8 ms is contact bounce or noise */
+static volatile bool tb_clicked;
+static void IRAM_ATTR isr_click(void)
+{
+    static uint32_t fell;
+    static bool low;
+    uint32_t now = millis();
+    if(digitalRead(TRACKBALL_CLICK) == LOW) { fell = now; low = true; }
+    else { if(low && now - fell >= 8) tb_clicked = true; low = false; }
+}
+
 /* ---- GT911 touch (minimal poll-mode driver) ---- */
 static uint8_t gt911_addr;   /* 0 = not found */
 
@@ -298,7 +321,17 @@ static void gt911_init(void)
     }
 }
 
+static lv_indev_t *g_touch_indev;
+
+static void touch_poll(lv_indev_data_t *data);
 static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
+{
+    (void)drv;
+    touch_poll(data);
+    lz_glide_step(g_touch_indev, data->state == LV_INDEV_STATE_PRESSED);
+}
+
+static void touch_poll(lv_indev_data_t *data)
 {
     static int16_t last_x, last_y;
     data->point.x = last_x;
@@ -327,8 +360,16 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
     if(!gt911_addr) return;
 
     uint8_t status;
-    if(!gt911_read(0x814E, &status, 1)) return;
-    if(!(status & 0x80)) return;                 /* no fresh data */
+    static uint32_t held_ms;                     /* last report with a finger the UI may see */
+    static bool held;
+    if(!gt911_read(0x814E, &status, 1) || !(status & 0x80)) {
+        /* no fresh report: the finger is where it was, not lifted. The timeout
+         * covers a controller that stops reporting */
+        if(held && millis() - held_ms < 100 && !g_ignore_touch && S.view != LZ_V_TOUCHCAL)
+            data->state = LV_INDEV_STATE_PRESSED;
+        return;
+    }
+    held = false;
 
     int points = status & 0x0F;
     if(points > 0) {
@@ -382,6 +423,8 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
                 data->point.x = sx;
                 data->point.y = sy;
                 data->state = LV_INDEV_STATE_PRESSED;
+                held = true;
+                held_ms = millis();
             }
         }
     } else {
@@ -413,28 +456,37 @@ static void kb_set_brightness(uint8_t duty);   /* defined below */
 extern "C" uint8_t temprature_sens_read();   /* legacy fallback */
 static void tdeck_sysinfo(lz_sysinfo_t *o)
 {
-    memset(o, 0, sizeof *o);
-    /* battery via ADC; T-Deck has no charge-detect line, so report voltage */
-    int mv = analogReadMilliVolts(BATTERY_PIN);
-    float v = (mv / 1000.0f) * BATTERY_MULT;
-    o->battery_v = v;
-    /* Li-ion 3.3V(0%)..4.2V(100%) rough curve */
-    int pct = (int)((v - 3.3f) / (4.2f - 3.3f) * 100.0f);
-    if(pct < 0) pct = 0; if(pct > 100) pct = 100;
-    o->battery_pct = (v > 2.5f) ? pct : -1;       /* <2.5V => no/over-USB, unknown */
-    o->usb = (v < 2.5f) || (v > 4.3f);
-    o->charging = false;
+    /* Every status bar asks for this, on every rebuild. Setting up the ADC,
+     * starting the temperature sensor and walking the heap take far longer than
+     * drawing the result, so measure every 2 s and answer from memory. */
+    static lz_sysinfo_t c;
+    static uint32_t at;
+    static bool have;
+    if(!have) {
+        /* cannot change while running. getSketchSize() alone re-reads and
+         * verifies the whole image in flash (~190 ms) */
+        c.ram_total_kb   = ESP.getHeapSize() / 1024;
+        c.flash_total_kb = ESP.getFlashChipSize() / 1024;
+        c.flash_used_kb  = ESP.getSketchSize() / 1024;
+    }
+    if(!have || millis() - at >= 2000) {
+        have = true;
+        at = millis();
+        /* battery via ADC; T-Deck has no charge-detect line, so report voltage */
+        int mv = analogReadMilliVolts(BATTERY_PIN);
+        float v = (mv / 1000.0f) * BATTERY_MULT;
+        c.battery_v = v;
+        /* Li-ion 3.3V(0%)..4.2V(100%) rough curve */
+        int pct = (int)((v - 3.3f) / (4.2f - 3.3f) * 100.0f);
+        if(pct < 0) pct = 0; if(pct > 100) pct = 100;
+        c.battery_pct = (v > 2.5f) ? pct : -1;    /* <2.5V => no/over-USB, unknown */
+        c.usb = (v < 2.5f) || (v > 4.3f);
+        c.charging = false;
+        c.temp_c = (int)temperatureRead();        /* on-die temp (approx) */
+        c.ram_used_kb = c.ram_total_kb - ESP.getFreeHeap() / 1024;
+    }
+    *o = c;
     o->cpu_mhz = getCpuFrequencyMhz();
-    uint32_t heap_total = ESP.getHeapSize(), heap_free = ESP.getFreeHeap();
-    o->ram_total_kb = heap_total / 1024;
-    o->ram_used_kb  = (heap_total - heap_free) / 1024;
-    o->flash_total_kb = ESP.getFlashChipSize() / 1024;
-    /* getSketchSize() re-reads and verifies the whole image in flash (~190 ms):
-     * it cannot change while running, so ask once (the status bar calls this) */
-    static uint32_t sketch_kb;
-    if(!sketch_kb) sketch_kb = ESP.getSketchSize() / 1024;
-    o->flash_used_kb  = sketch_kb;
-    o->temp_c = (int)temperatureRead();           /* on-die temp (approx) */
     o->uptime_s = millis() / 1000;
 }
 
@@ -550,7 +602,9 @@ void setup()
     lv_indev_drv_init(&touch_drv);
     touch_drv.type = LV_INDEV_TYPE_POINTER;
     touch_drv.read_cb = touch_read_cb;
-    lv_indev_drv_register(&touch_drv);
+    touch_drv.scroll_throw = 1;          /* lz_glide_step() slows the glide instead */
+    g_touch_indev = lv_indev_drv_register(&touch_drv);
+    lv_timer_set_period(touch_drv.read_timer, 16);   /* a drag follows the finger every frame */
 
     /* 6) trackball on main-MCU GPIOs (active-low pulse trains) */
     pinMode(TRACKBALL_UP, INPUT_PULLUP);
@@ -562,6 +616,7 @@ void setup()
     attachInterrupt(TRACKBALL_DOWN, isr_down, FALLING);
     attachInterrupt(TRACKBALL_LEFT, isr_left, FALLING);
     attachInterrupt(TRACKBALL_RIGHT, isr_right, FALLING);
+    attachInterrupt(TRACKBALL_CLICK, isr_click, CHANGE);
     Serial.println("[ok] trackball + keyboard input");
 
     /* 7) SD card (shared bus) hosts the message store; RAM-only if absent.
@@ -675,18 +730,21 @@ void loop()
     static const int STEP_V = 2, STEP_H = 3;
     uint32_t t0 = millis();
     bool input = false;
-    if(tb_up >= STEP_V)    { tb_up = 0;    lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
-    if(tb_down >= STEP_V)  { tb_down = 0;  lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_DOWN, 0);  input = true; }
-    if(tb_left >= STEP_H)  { tb_left = 0;  lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_LEFT, 0);  input = true; }
-    if(tb_right >= STEP_H) { tb_right = 0; lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_RIGHT, 0); input = true; }
+    for(int n = tb_take(&tb_up, STEP_V, 3); n > 0; n--)    { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
+    for(int n = tb_take(&tb_down, STEP_V, 3); n > 0; n--)  { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_DOWN, 0);  input = true; }
+    /* sideways one step per loop: left is also "back", one flick must not leave twice */
+    if(tb_take(&tb_left, STEP_H, 1))  { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_LEFT, 0);  input = true; }
+    if(tb_take(&tb_right, STEP_H, 1)) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_RIGHT, 0); input = true; }
 
     static bool click_was = false;
+    bool missed = tb_clicked;
+    tb_clicked = false;
     bool click = digitalRead(TRACKBALL_CLICK) == LOW;
-    if(click && !click_was) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_ENTER, 0); input = true; }
+    if(!click_was && (click || missed)) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_ENTER, 0); input = true; }
     click_was = click;
 
     static uint32_t last_kb = 0;
-    if(millis() - last_kb > 40) {
+    if(millis() - last_kb >= 15) {       /* ~0.3 ms of I2C; the keyboard holds one key at a time */
         last_kb = millis();
         char c = read_kb();
         if(c) { input = true; lz_dbg_set_input_src("keyboard"); }
@@ -756,7 +814,8 @@ void loop()
     lv_timer_handler();
     uint32_t t4 = millis();
     lz_disp_release();                   /* finish display DMA before radio/SD use the bus */
-    lz_mirror_poll(6);                   /* screen mirror: at most ~6 ms per loop */
+    lz_mirror_poll(t4 - t3 >= 5 ? 2 : 6); /* screen mirror: catches up between frames, so that
+                                           * watching the screen does not slow it down */
     lz_dbg_device_tick(t4 - t0, t2 - t1, t4 - t3);
     delay(LZ_DISP_FAST ? 1 : 5);
 }

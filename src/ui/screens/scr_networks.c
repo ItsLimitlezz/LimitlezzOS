@@ -55,8 +55,8 @@ static void mc_activate(int idx)
 
 static void tap_mt_nodes(void)    { if(S.mt_tab != 0) { S.mt_tab = 0; S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); } }
 static void tap_mt_channels(void) { if(S.mt_tab != 1) { S.mt_tab = 1; S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); } }
-static void tap_mc_contacts(void) { if(S.mc_tab != 0) { S.mc_tab = 0; S.focus = 0; lz_rebuild(); } }
-static void tap_mc_rooms(void)    { if(S.mc_tab != 1) { S.mc_tab = 1; S.focus = 0; lz_rebuild(); } }
+static void tap_mc_contacts(void) { if(S.mc_tab != 0) { S.mc_tab = 0; S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); } }
+static void tap_mc_rooms(void)    { if(S.mc_tab != 1) { S.mc_tab = 1; S.focus = 0; lz_vlist_reset_scroll(); lz_rebuild(); } }
 
 bool lz_networks_key(char c)
 {
@@ -231,7 +231,30 @@ void lz_scr_meshtastic(lv_obj_t *root)
 
 /* "Coming soon" state: the single button lands on the Airtime split in
  * Settings (focus 2 = airtime scheduler row). */
-static void mc_soon_activate(int idx) { (void)idx; lz_go(LZ_V_SETTINGS); S.focus = 2; lz_rebuild(); }
+static void mc_soon_activate(int idx) { (void)idx; lz_go_at(LZ_V_SETTINGS, 2); }
+
+static int g_mc_inset;
+
+/* one virtualized contact/room row; ctx = number of rows above the list */
+static lv_obj_t *mc_node_row_cb(lv_obj_t *content, int index, int y, bool focused, void *ctx)
+{
+    lz_node_rt *n = vis_nodes[index];
+    char ago[8]; lz_fmt_ago(n->last_heard, ago, sizeof ago);
+    char meta[56];
+    snprintf(meta, sizeof meta, "%s \xC2\xB7 %s \xC2\xB7 %s", n->role, n->dist, ago);
+    lv_obj_t *row = lq_row(content, n->name, meta, focused, false);
+    lv_obj_set_pos(row, g_mc_inset, y);
+    lv_obj_set_width(row, LZ_W - 2 * (LQ_MARGIN_CONTENT + g_mc_inset));
+    const char *ic = strcmp(n->role, "Repeater") == 0 ? LZ_I_ROUTER
+                   : strcmp(n->role, "Room") == 0     ? LZ_I_FORUM
+                   : strcmp(n->role, "Sensor") == 0   ? LZ_I_SENSORS
+                                                      : LZ_I_PERSON;
+    lq_row_lead_tile(row, ic, LQ_TILE_AMBER);
+    bool online = strcmp(ago, "now") == 0 || strchr(ago, 'm') != NULL;
+    lq_row_value(row, online ? "online" : ago);
+    lz_nav_track(row, index + (int)(intptr_t)ctx);   /* advert rows (if any) come first */
+    return row;
+}
 
 void lz_scr_meshcore(lv_obj_t *root)
 {
@@ -267,8 +290,14 @@ void lz_scr_meshcore(lv_obj_t *root)
 
     lv_obj_t *body = lq_body(root, false);
 
+    /* everything above the list; moves into the list's panel when there is one */
+    lv_obj_t *head = lz_box(body);
+    lv_obj_set_size(head, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(head, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(head, 5, 0);
+
     /* identity glass card: key tile + name/address column + node count */
-    lv_obj_t *card = lq_glass(body, LQ_GLASS_DARK, LQ_R_CARD);
+    lv_obj_t *card = lq_glass(head, LQ_GLASS_DARK, LQ_R_CARD);
     lv_obj_set_width(card, lv_pct(100));
     lv_obj_set_height(card, 46);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
@@ -298,13 +327,13 @@ void lz_scr_meshcore(lv_obj_t *root)
     if(adv) {
         const char *labels[2] = { "Advertise to neighbors", "Flood advert (whole mesh)" };
         const char *ics[2]    = { LZ_I_HUB, LZ_I_LAN };
-        lv_obj_t *grp = lq_group(body);
+        lv_obj_t *grp = lq_group(head);
         for(int b = 0; b < 2; b++) {
             lv_obj_t *row = lq_row(grp, labels[b], NULL, b == S.focus, false);
             lq_row_lead_tile(row, ics[b], LQ_TILE_AMBER);
             lz_nav_track(row, b);
         }
-        if(g_mc_note) lq_label(body, g_mc_note, LQ_F_META, LQ_INK_CORE);
+        if(g_mc_note) lq_label(head, g_mc_note, LQ_F_META, LQ_INK_CORE);
     }
 
     const lz_node_rt *nodes;
@@ -318,23 +347,32 @@ void lz_scr_meshcore(lv_obj_t *root)
         vis_nodes[vis_count++] = (lz_node_rt *)n;
     }
 
-    lq_section(body, S.mc_tab == 1 ? "ROOMS" : "CONTACTS", NULL, LQ_INK_MUTED);
+    lq_section(head, S.mc_tab == 1 ? "ROOMS" : "CONTACTS", NULL, LQ_INK_MUTED);
 
-    lv_obj_t *grp = vis_count > 0 ? lq_group(body) : NULL;
-    for(int i = 0; i < vis_count; i++) {
-        lz_node_rt *n = vis_nodes[i];
-        char ago[8]; lz_fmt_ago(n->last_heard, ago, sizeof ago);
-        char meta[56];
-        snprintf(meta, sizeof meta, "%s \xC2\xB7 %s \xC2\xB7 %s", n->role, n->dist, ago);
-        lv_obj_t *row = lq_row(grp, n->name, meta, i + adv == S.focus, false);
-        const char *ic = strcmp(n->role, "Repeater") == 0 ? LZ_I_ROUTER
-                       : strcmp(n->role, "Room") == 0     ? LZ_I_FORUM
-                       : strcmp(n->role, "Sensor") == 0   ? LZ_I_SENSORS
-                                                          : LZ_I_PERSON;
-        lq_row_lead_tile(row, ic, LQ_TILE_AMBER);
-        bool online = strcmp(ago, "now") == 0 || strchr(ago, 'm') != NULL;
-        lq_row_value(row, online ? "online" : ago);
-        lz_nav_track(row, i + adv);   /* advert rows (if any) come first */
+    /* Virtualized like the Meshtastic nodes: a busy mesh would otherwise build
+     * hundreds of rows on every focus step and exhaust the object pool. */
+    if(vis_count > 0) {
+        /* rows sit in one panel, inset like in an lq_group() */
+        const int stride = LQ_ROW_H2 + LQ_ROW_GAP;
+        g_mc_inset = LQ_GROUP_PAD + lv_obj_get_style_border_width(card, 0);
+        lv_obj_update_layout(body);
+        int top = lv_obj_get_height(head) + 5;
+        int panel_h = vis_count * stride - LQ_ROW_GAP + 2 * g_mc_inset;
+        lv_obj_add_flag(head, LV_OBJ_FLAG_HIDDEN);
+
+        lv_obj_t *content = lz_vlist(body, top + g_mc_inset, vis_count, stride, adv,
+                                     mc_node_row_cb, (void *)(intptr_t)adv);
+        lv_obj_set_height(content, top + panel_h);
+
+        lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, LQ_R_CARD);
+        lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_pos(panel, 0, top);
+        lv_obj_set_size(panel, lv_pct(100), panel_h);
+        lv_obj_move_background(panel);
+
+        lv_obj_set_parent(head, content);
+        lv_obj_set_pos(head, 0, 0);
+        lv_obj_clear_flag(head, LV_OBJ_FLAG_HIDDEN);
     }
     if(vis_count == 0) {
         const char *msg = !S.net_mc ? "MeshCore is off — enable it in Settings."

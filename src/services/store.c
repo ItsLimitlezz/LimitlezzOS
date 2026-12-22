@@ -2325,6 +2325,25 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
     path_for(path, sizeof path, name);
     FILE *f = fopen(path, "rb");
     if(!f) return 0;
+    setvbuf(f, NULL, _IOFBF, 4096);          /* the default buffer is 128 bytes */
+
+    /* Records have no marker to search backwards for, so the first load reads
+     * the whole log. After that start at the oldest record kept last time: logs
+     * only grow at the end. The header bytes there must still match, in case
+     * the card was swapped. */
+    static struct { char name[24]; long off; uint8_t hdr[7]; } known[8];
+    static int known_next;
+    static long offs[LZ_TAIL_MAX];
+    int kn = 0;
+    while(kn < 8 && strcmp(known[kn].name, name) != 0) kn++;
+    long pos = 0;
+    if(kn < 8) {
+        uint8_t h[7];
+        if(fseek(f, known[kn].off, SEEK_SET) == 0 && fread(h, 1, sizeof h, f) == sizeof h &&
+           memcmp(h, known[kn].hdr, sizeof h) == 0)
+            pos = known[kn].off;
+        fseek(f, pos, SEEK_SET);
+    }
 
     int head = 0, count = 0;
     for(;;) {
@@ -2349,6 +2368,8 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
                 if(fread(&fail_reason, 1, 1, f) != 1) break;
             }
         }
+        if(cap <= LZ_TAIL_MAX) offs[head] = pos;
+        pos += 7 + (extended ? 5 : 0) + (extended && meta ? 2 : 0) + len;
         lz_msg_rt *slot = &ring[head];
         head = (head + 1) % cap;
         if(count < cap) count++;
@@ -2363,6 +2384,16 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
         if(fread(slot->text, 1, rd, f) != rd) { count--; break; }
         slot->text[rd] = 0;
         if(rd < len) fseek(f, len - rd, SEEK_CUR);   /* oversized record: skip rest */
+    }
+    if(cap == LZ_TAIL_MAX && count == cap) {     /* a shorter log is read whole anyway */
+        long off = offs[head];
+        uint8_t h[7];
+        if(fseek(f, off, SEEK_SET) == 0 && fread(h, 1, sizeof h, f) == sizeof h) {
+            if(kn == 8) { kn = known_next; known_next = (known_next + 1) % 8; }
+            snprintf(known[kn].name, sizeof known[kn].name, "%s", name);
+            known[kn].off = off;
+            memcpy(known[kn].hdr, h, sizeof h);
+        }
     }
     fclose(f);
 

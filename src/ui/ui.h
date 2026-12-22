@@ -97,7 +97,11 @@ extern lz_state_t S;
 void lz_ui_init(lv_obj_t *root);
 void lz_ui_key(lz_key_t k, char c);
 void lz_go(lz_view_t v);
+void lz_go_at(lz_view_t v, int focus);  /* lz_go() landing on a row, in one build */
 void lz_back(void);
+unsigned lz_nav_visit(void);            /* changes on every lz_go/lz_back: key for what a screen
+                                         * loads once per visit, not on every rebuild */
+void lz_glide_step(lv_indev_t *indev, bool pressed);   /* glide.c */
 void lz_rebuild(void);
 void lz_apply_networks(void);   /* push net_mt/net_mc to the radio TDM scheduler */
 void lz_settings_save(void);    /* persist user-facing settings after a change */
@@ -108,6 +112,13 @@ void lz_nav_set_skip(bool (*is_disabled)(int idx));   /* focus skips these indic
 void lz_nav_set_scroll(lv_obj_t *scroll_container);
 void lz_nav_track(lv_obj_t *obj, int idx);    /* scrolled into view when focused; tap = select */
 void lz_on_click(lv_obj_t *obj, void (*fn)(void));  /* tap handler for chrome elements */
+
+/* Rows built only once they come near the viewport (lazy.c). cb creates the row
+ * in `parent`, `height` px tall, tracks it with lz_nav_track() and returns it. */
+typedef lv_obj_t *(*lz_lazy_cb)(lv_obj_t *parent, int idx);
+void lz_lazy_row(lv_obj_t *body, lv_obj_t *parent, int height, int idx, lz_lazy_cb cb);
+void lz_lazy_fill(void);     /* build what is visible now; scrolling does it by itself */
+void lz_lazy_reset(void);    /* the screen is about to be deleted */
 
 /* read-only view of the engine, for debugging tools (ui_debug, mirror) */
 lv_obj_t *lz_ui_root(void);

@@ -401,6 +401,8 @@ void lz_open_local_app(const lz_local_app_t *app)
     lz_start_local_app();
 }
 
+static bool g_usage_stale;   /* the open app's data changed: measure it again */
+
 static void local_app_detail_activate(int idx)
 {
     lz_local_app_t *a = &S.local_app_sel;
@@ -412,6 +414,7 @@ static void local_app_detail_activate(int idx)
         lz_start_local_app();
     } else if(idx == clear_idx) {
         char err[48];
+        g_usage_stale = true;
         if(lz_svc_clear_app_data(a, err, sizeof err))
             local_app_note_set(a, "Local app data cleared");
         else {
@@ -422,6 +425,7 @@ static void local_app_detail_activate(int idx)
         lz_rebuild();
     } else if(idx == keep_idx || idx == delete_idx) {
         bool keep_data = idx == keep_idx;
+        g_usage_stale = true;
         char err[48];
         if(lz_svc_uninstall_local_app(a, keep_data, err, sizeof err)) {
             local_app_note_clear();
@@ -550,7 +554,14 @@ void lz_scr_local_app(lv_obj_t *root)
     const lz_store_app_t *update = local_app_update_for(a);
     if(update) snprintf(status, sizeof status, "Update available: v%s", update->version);
     else snprintf(status, sizeof status, "Manifest ready");
-    if(a->permissions & LZ_APP_PERM_STORAGE) {
+    /* measuring walks the app's data folder on the card: once per visit, not
+     * on every focus step (each one rebuilds this screen) */
+    static char     known[80], known_path[sizeof a->path];
+    static unsigned known_visit;
+    if((a->permissions & LZ_APP_PERM_STORAGE) && !g_usage_stale &&
+       known_visit == lz_nav_visit() && strcmp(known_path, a->path) == 0) {
+        snprintf(storage, sizeof storage, "%s", known);
+    } else if(a->permissions & LZ_APP_PERM_STORAGE) {
         if(lz_svc_prepare_app_data(a, data_path, sizeof data_path, data_err, sizeof data_err)) {
             uint32_t used = 0, quota = 0;
             if(lz_svc_app_data_usage(a, &used, &quota, data_err, sizeof data_err))
@@ -560,6 +571,10 @@ void lz_scr_local_app(lv_obj_t *root)
         } else {
             snprintf(storage, sizeof storage, "unavailable: %s", data_err[0] ? data_err : "unknown");
         }
+        snprintf(known, sizeof known, "%s", storage);
+        snprintf(known_path, sizeof known_path, "%s", a->path);
+        known_visit = lz_nav_visit();
+        g_usage_stale = false;
     } else {
         snprintf(storage, sizeof storage, "not requested");
     }
@@ -1236,6 +1251,22 @@ static void term_run(const char *cmd)
     }
 }
 
+/* typed text, updated in place: rebuilding lays out up to 80 lines per letter */
+static lv_obj_t *g_term_body, *g_term_typed;
+static void term_input_show(void)
+{
+    char shown[TERM_COLS] = "";
+    if(g_term_in[0]) {
+        lz_term_mask_login(g_term_in, shown, sizeof shown);
+        lv_obj_clear_flag(g_term_typed, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(g_term_typed, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_label_set_text(g_term_typed, shown);
+    lv_obj_update_layout(g_term_body);
+    lv_obj_scroll_to_y(g_term_body, LV_COORD_MAX, LV_ANIM_OFF);
+}
+
 void lz_term_key(lz_key_t k, char c)
 {
     if(k == LZ_K_ENTER) {
@@ -1243,13 +1274,13 @@ void lz_term_key(lz_key_t k, char c)
         g_term_in[0] = 0;
         lz_rebuild();
     } else if(k == LZ_K_DEL) {               /* backspace: delete a char, else back */
-        if(g_term_in[0]) { g_term_in[strlen(g_term_in) - 1] = 0; lz_rebuild(); }
+        if(g_term_in[0]) { g_term_in[strlen(g_term_in) - 1] = 0; term_input_show(); }
         else lz_back();
     } else if(k == LZ_K_BACK) {
         lz_back();
     } else if(k == LZ_K_CHAR && c >= 32 && c < 127) {
         size_t len = strlen(g_term_in);
-        if(len < TERM_COLS - 1) { g_term_in[len] = c; g_term_in[len + 1] = 0; lz_rebuild(); }
+        if(len < TERM_COLS - 1) { g_term_in[len] = c; g_term_in[len + 1] = 0; term_input_show(); }
     } else if(k == LZ_K_UP || k == LZ_K_DOWN) {
         lz_ui_key(k, 0);   /* let the engine scroll the scrollback */
     }
@@ -1299,7 +1330,9 @@ void lz_scr_terminal(lv_obj_t *root)
     lv_obj_set_flex_align(prompt, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(prompt, 1, 0);
     lq_label(prompt, "limitlezz:~$", LZ_F_MONO, LQ_INK_MESH);
-    if(g_term_in[0]) { char shown[TERM_COLS]; lz_term_mask_login(g_term_in, shown, sizeof shown); lq_label(prompt, shown, LZ_F_MONO, LQ_INK_PRIMARY); }
+    g_term_body = body;
+    g_term_typed = lq_label(prompt, "", LZ_F_MONO, LQ_INK_PRIMARY);
+    term_input_show();
     lv_obj_t *cur = lv_obj_create(prompt);
     lv_obj_remove_style_all(cur);
     lv_obj_set_size(cur, 6, 12);
@@ -1467,7 +1500,30 @@ static void files_sort(void)
     }
 }
 
+static bool files_read(void);
+
+/* The folder is read when it is opened, not on every rebuild: moving the focus
+ * rebuilds the screen, and each entry costs a stat() (a walk from the root of
+ * the card). Re-read after 10 s in case the card changed meanwhile. */
 static bool files_load(void)
+{
+    static char     path[sizeof file_path];
+    static unsigned visit;
+    static uint32_t at;
+    static int      roots;
+    static bool     ok;
+    if(!ok || visit != lz_nav_visit() || roots != file_root_n ||
+       strcmp(path, file_path) != 0 || lv_tick_elaps(at) > 10000) {
+        ok = files_read();
+        visit = lz_nav_visit();
+        roots = file_root_n;
+        snprintf(path, sizeof path, "%s", file_path);
+        at = lv_tick_get();
+    }
+    return ok;
+}
+
+static bool files_read(void)
 {
     file_n = 0;
     file_more = false;
@@ -1535,6 +1591,17 @@ static void files_activate(int idx)
     else return;
     S.focus = 0;
     lz_rebuild();
+}
+
+static lv_obj_t *file_row(lv_obj_t *g, int i)
+{
+    file_row_t *f = &file_rows[i];
+    lv_obj_t *row = lq_row(g, f->name, NULL, i == S.focus, false);
+    lq_row_lead_tile(row, f->dir ? LZ_I_FOLDER : LZ_I_DESCRIPTION,
+                     f->parent ? LQ_TILE_GLASS : f->dir ? LQ_TILE_BLUE : LQ_TILE_ORANGE);
+    lq_row_value(row, f->meta);
+    lz_nav_track(row, i);
+    return row;
 }
 
 void lz_scr_files(lv_obj_t *root)
@@ -1605,14 +1672,7 @@ void lz_scr_files(lv_obj_t *root)
 
     /* folder listing */
     lv_obj_t *g = lq_group(body);
-    for(int i = 0; i < file_n; i++) {
-        file_row_t *f = &file_rows[i];
-        lv_obj_t *row = lq_row(g, f->name, NULL, i == S.focus, false);
-        lq_row_lead_tile(row, f->dir ? LZ_I_FOLDER : LZ_I_DESCRIPTION,
-                         f->parent ? LQ_TILE_GLASS : f->dir ? LQ_TILE_BLUE : LQ_TILE_ORANGE);
-        lq_row_value(row, f->meta);
-        lz_nav_track(row, i);
-    }
+    for(int i = 0; i < file_n; i++) lz_lazy_row(body, g, LQ_ROW_H1, i, file_row);
 
     if(file_more)
         lq_label(body, "Showing first 24 entries", LQ_F_META, LQ_INK_MUTED);
