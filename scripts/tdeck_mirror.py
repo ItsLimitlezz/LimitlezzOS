@@ -329,11 +329,12 @@ class SimLink(Link):
     def __init__(self, screen, program, record=None):
         super().__init__(screen, record)
         self.program, self.proc, self.fd = program, None, None
+        self.cwd = ROOT                    # its data folder is created here
 
     def open(self):
         if not Path(self.program).exists():
             raise OSError("simulator not built, run: pio run -e native")
-        self.proc = subprocess.Popen([str(self.program), "--device"], cwd=ROOT, stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen([str(self.program), "--device"], cwd=self.cwd, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         self.q: deque = deque()
         proc, q = self.proc, self.q
