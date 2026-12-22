@@ -739,6 +739,23 @@ static int shots(const char *dir)
     lz_dbg_hud_set(false);
     pump(10);
 
+    /* tap lines name what was hit, but never quote message text */
+    for(int pass = 0; pass < 2; pass++) {
+        int quoted = 0, hit = 0;
+        S.view = pass ? LZ_V_MESSAGES : LZ_V_HOME;
+        S.focus = 0;
+        lz_rebuild(); pump(10);
+        for(int y = 4; y < LZ_H; y += 8)
+            for(int x = 4; x < LZ_W; x += 8) {
+                char d[40];
+                lz_dbg_describe_point(x, y, d, sizeof d);
+                if(d[0] == '\'') quoted++;
+                if(d[0] == '<') hit++;
+            }
+        if(pass) SHOT_CHECK(quoted == 0 && hit > 0, "debug: taps on Messages never quote text");
+        else     SHOT_CHECK(quoted > 0, "debug: taps on Home name the item");
+    }
+
     #undef SHOT_CHECK
     return fails;
 }

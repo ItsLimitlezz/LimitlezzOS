@@ -117,6 +117,10 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `stats`            | Radio and mesh statistics.                              |
 | `rxlog on`         | Log incoming radio packets.                             |
 
+The log never contains typed characters or message text. `dbg screen` does print
+everything visible, including messages and a password being typed, so check its
+output before you share it.
+
 ## When Something Goes Wrong
 
 1. When the problem happens, run `dbg last` and `dbg dump` right away.

@@ -145,13 +145,31 @@ int lz_dbg_screen_dump(void)
 
 /* ---- tap description ---- */
 
-/* depth-first: the first label at or below `o` with non-empty text, or NULL */
+/* Tap lines go into the trace, which outlives a reset. Only quote labels on
+ * screens that never show messages, typed text, file or app contents. */
+static bool labels_are_safe(void)
+{
+    switch(S.view) {
+        case LZ_V_HOME: case LZ_V_MESHTASTIC: case LZ_V_MESHCORE: case LZ_V_APPSTORE:
+        case LZ_V_LOCALAPP: case LZ_V_CONTACTS: case LZ_V_CONTACT: case LZ_V_SETTINGS:
+        case LZ_V_SYSTEM: case LZ_V_SETTIME: case LZ_V_TZPICK: case LZ_V_TOUCHCAL:
+        case LZ_V_CONTROL:
+            return true;
+        case LZ_V_WIFI:
+            return !S.wifi_pw_mode;
+        default:
+            return false;
+    }
+}
+
+/* depth-first: the first label at or below `o` that is words, not an icon
+ * (icons are private-use U+E000..F8FF), or NULL */
 static lv_obj_t *find_first_label(lv_obj_t *o)
 {
     if(!o) return NULL;
     if(lv_obj_check_type(o, &lv_label_class)) {
         const char *t = lv_label_get_text(o);
-        if(t && t[0] != '\0') return o;
+        if(t && t[0] && (unsigned char)t[0] != 0xEE && (unsigned char)t[0] != 0xEF) return o;
     }
     for(int32_t i = 0; i < (int32_t)lv_obj_get_child_cnt(o); i++) {
         lv_obj_t *f = find_first_label(lv_obj_get_child(o, i));
@@ -174,7 +192,7 @@ void lz_dbg_describe_point(int x, int y, char *out, size_t cap)
         snprintf(out, cap, "nothing");
         return;
     }
-    lv_obj_t *lab = find_first_label(o);
+    lv_obj_t *lab = labels_are_safe() ? find_first_label(o) : NULL;
     if(lab) {
         char clean[25];
         clean_label_text(lv_label_get_text(lab), lv_label_get_recolor(lab), clean, sizeof clean);
