@@ -113,6 +113,16 @@ class TestSummarize(unittest.TestCase):
         self.assertEqual(d["tags"], {"UI": 5, "ERR": 1, "SYS": 1})
         self.assertEqual(d["screens"], ["Messages", "Convo", "Messages", "Settings"])
 
+    def test_mirror_recording(self):
+        rec = ["1797899139.000 tdeck 1000 UI   show Home focus 0/8 (12 ms)\x1ek enter 0 x\n",
+               "1797899140.000 tdeck \x1ef 1 abcd AAAA\n",
+               "1797899141.500 sim 9 ERR  not the T-Deck\n",
+               "1797899142.500 tdeck lz> 4500 ERR  low heap: 9K free\n"]
+        d = tm.summarize(tm.from_mirror(line) for line in rec)
+        self.assertEqual(d["screens"], ["Home"])
+        self.assertEqual(d["tags"], {"UI": 1, "ERR": 1})
+        self.assertAlmostEqual(d["duration"], 3.5, places=3)
+
     def test_empty_log(self):
         d = tm.summarize([])
         self.assertIsNone(d["duration"])

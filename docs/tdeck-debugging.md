@@ -95,6 +95,9 @@ device, so you can type the commands below directly. If the T-Deck resets or
 unplugs, the monitor reconnects to the same port every second and re-sends the
 `dbg on` command. Press Ctrl+C to quit.
 
+`python3 scripts/tdeck_monitor.py --summary <log>` sums up a saved log, from this
+tool or from the mirror: screens visited, slowest screens and every error.
+
 ## Useful Commands
 
 | Command            | What it does                                            |

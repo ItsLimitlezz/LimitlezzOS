@@ -128,7 +128,7 @@ def build_arg_parser():
     p.add_argument("--dump-on-start", action="store_true",
                    help="send 'dbg last' then 'dbg dump' after connecting")
     p.add_argument("--summary", metavar="FILE",
-                   help="read a saved log and print a summary, then exit")
+                   help="read a saved log (from this tool or tdeck_mirror.py) and print a summary, then exit")
     p.add_argument("--selftest", action="store_true", help="run the parse_line self-check and exit")
     return p
 
@@ -228,6 +228,18 @@ def run_monitor(args, port, log_path):
                     pass
 
 
+def from_mirror(line):
+    """tdeck_mirror.py recordings hold "<unix time> <source> <device line>": turn
+    a T-Deck line into this tool's format, without the picture data."""
+    m = re.match(r"(\d+\.\d{3}) (tdeck|sim) (.*)", line.rstrip("\r\n"))
+    if not m:
+        return line
+    text = m[3].partition(MIRROR_BYTE)[0]
+    if not text.strip() or m[2] == "sim":
+        return ""
+    return "%s %s" % (datetime.fromtimestamp(float(m[1])).isoformat(timespec="milliseconds"), text)
+
+
 def summarize(lines):
     """Pure summary of a saved monitor log.
 
@@ -316,8 +328,8 @@ def main():
         return 0
 
     if args.summary:
-        with open(args.summary, encoding="utf-8") as f:
-            print_summary(summarize(f.readlines()))
+        with open(args.summary, encoding="utf-8", errors="replace", newline="\n") as f:
+            print_summary(summarize(from_mirror(line) for line in f))
         return 0
 
     port = args.port or detect_port()
