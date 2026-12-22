@@ -19,7 +19,8 @@
 #include <SPI.h>
 
 /* Display speed (Liquid UI 60 FPS work). LZ_DISP_FAST=1: SPI 80 MHz, partial
- * refresh, DMA flush. LZ_DISP_FAST=0: the proven 40 MHz full-frame path.
+ * refresh in internal-RAM bands, DMA flush. LZ_DISP_FAST=0: the proven 40 MHz
+ * full-frame path (two PSRAM framebuffers).
  * Override with -D LZ_DISP_FAST=0 if a panel is unstable at 80 MHz. */
 #ifndef LZ_DISP_FAST
 #define LZ_DISP_FAST 1
@@ -179,7 +180,19 @@ public:
 };
 
 static LGFX lcd;
+#if LZ_DISP_FAST
+/* Two render bands in internal RAM: LVGL draws into one while DMA sends the
+ * other. PSRAM framebuffers cost a cache-line read and write-back for every
+ * layer drawn, and could not be handed to DMA, so each flush was copied and
+ * waited for by the CPU. 48 rows: five bands per full frame (fewer rows = more
+ * widget-tree walks), and one band stays under the 32 KB limit of a single
+ * SPI transfer. Static, so no allocation can fail or split the DMA heap. */
+#define LZ_BAND_ROWS 48
+static_assert(LZ_W * LZ_BAND_ROWS * sizeof(lv_color_t) <= 32768, "band must fit one SPI DMA transfer");
+static WORD_ALIGNED_ATTR lv_color_t band_mem[2][LZ_W * LZ_BAND_ROWS];
+#else
 static lv_color_t draw_buf_mem[LZ_W * 40];   /* internal-RAM fallback */
+#endif
 
 /* ---- render/flush timing for the `perf` serial command (LVGL monitor_cb) ---- */
 static uint32_t g_perf_frames, g_perf_ms, g_perf_px, g_perf_t0, g_perf_max_ms;
@@ -204,7 +217,7 @@ extern "C" int lz_disp_perf(char *buf, int n)
         "display: %s, SPI %u MHz\n"
         "refreshes %u in %u ms (%.1f/s while drawing)\n"
         "avg %.1f ms per refresh (max %u), avg %u px (full frame = %u)\n",
-        LZ_DISP_FAST ? "partial + DMA" : "full-frame",
+        LZ_DISP_FAST ? "internal bands + DMA" : "full-frame",
         (unsigned)(LZ_DISP_SPI_HZ / 1000000), (unsigned)f, (unsigned)win,
         f && g_perf_ms ? 1000.0 * f / g_perf_ms : 0.0,
         f ? (double)g_perf_ms / f : 0.0, (unsigned)g_perf_max_ms,
@@ -224,18 +237,35 @@ extern "C" void lz_mtc_ble_poll(void);
 extern "C" bool lz_mcc_usb_active(void); /* MeshCore companion bridge (mc_companion.cpp) */
 extern "C" void lz_mcc_usb_poll(void);
 
+#if LZ_DISP_FAST
+/* RGB565 to the panel's byte order, in place, two pixels at a time */
+static void swap_px(lv_color_t *px, uint32_t n)
+{
+    typedef uint32_t __attribute__((may_alias)) u32a;
+    u32a *p = (u32a *)px;
+    for(uint32_t i = (n + 1) / 2; i; i--, p++) {      /* band size is even: +1 stays inside */
+        uint32_t v = *p;
+        *p = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+    }
+}
+#endif
+
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 {
     uint32_t w = area->x2 - area->x1 + 1;
     uint32_t h = area->y2 - area->y1 + 1;
+    /* before the swap: the mirror wants native pixels. In fast mode the other band
+     * is still on the wire here, so the compare overlaps that transfer. */
     lz_mirror_flush(area->x1, area->y1, area->x2, area->y2, (const uint16_t *)px);
 #if LZ_DISP_FAST
     /* DMA: start the transfer and return, so LVGL renders the next area into
      * the other buffer meanwhile. The bus stays held until lz_disp_release()
-     * (end of each loop) so SD/LoRa never cut into a transfer. */
+     * (end of each loop) so SD/LoRa never cut into a transfer. The pixels are
+     * already in panel order, so LovyanGFX sends this buffer without a copy. */
+    swap_px(px, w * h);                     /* overlaps the other band's transfer */
     if(lcd.getStartCount() == 0) lcd.startWrite();
     lcd.waitDMA();                          /* the other buffer's transfer must be done */
-    lcd.pushImageDMA(area->x1, area->y1, w, h, (lgfx::rgb565_t *)px);
+    lcd.pushImageDMA(area->x1, area->y1, w, h, (lgfx::swap565_t *)px);
 #else
     lcd.startWrite();
     lcd.setAddrWindow(area->x1, area->y1, w, h);
@@ -507,6 +537,11 @@ void setup()
     static lv_disp_draw_buf_t draw_buf;
     static lv_disp_drv_t disp_drv;
     lv_disp_drv_init(&disp_drv);
+#if LZ_DISP_FAST
+    /* redraw and send only the changed areas, in bands (see band_mem) */
+    lv_disp_draw_buf_init(&draw_buf, band_mem[0], band_mem[1], LZ_W * LZ_BAND_ROWS);
+    Serial.printf("[ok] LVGL draw buffers: 2 x %d rows in internal RAM, DMA flush\n", LZ_BAND_ROWS);
+#else
     /* Two full-frame buffers in PSRAM + full_refresh = each frame is composed
      * whole and pushed in one DMA transfer, so you never see a half-updated
      * frame (the panel has no TE/vsync line, so this is the practical fix for
@@ -516,9 +551,7 @@ void setup()
     lv_color_t *b2 = (lv_color_t *)heap_caps_malloc(fb_px * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
     if(b1 && b2) {
         lv_disp_draw_buf_init(&draw_buf, b1, b2, fb_px);
-        /* fast mode: redraw and send only the changed areas (a focus-lens move
-         * is ~25 KB instead of 153 KB). A full-screen change is still one area. */
-        disp_drv.full_refresh = LZ_DISP_FAST ? 0 : 1;
+        disp_drv.full_refresh = 1;
         Serial.println("[ok] LVGL double full-frame buffers in PSRAM (tear-free)");
     } else {
         if(b1) heap_caps_free(b1);
@@ -526,6 +559,7 @@ void setup()
         lv_disp_draw_buf_init(&draw_buf, draw_buf_mem, NULL, LZ_W * 40);
         Serial.println("[--] PSRAM framebuffers unavailable; partial buffer");
     }
+#endif
     disp_drv.hor_res = LZ_W;
     disp_drv.ver_res = LZ_H;
     disp_drv.flush_cb = flush_cb;

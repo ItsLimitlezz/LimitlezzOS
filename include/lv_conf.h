@@ -13,6 +13,26 @@
 
 #define LV_MEM_CUSTOM 0
 #define LV_MEM_SIZE (96U * 1024U)
+#ifdef LZ_TARGET_TDECK
+/* The widget pool lives in PSRAM: small structs that the data cache serves well.
+ * That frees 96 KB of internal RAM, part of which holds the render bands
+ * (main_tdeck.cpp), where every pixel is written several times per frame. */
+#define LV_MEM_POOL_INCLUDE "esp_heap_caps.h"
+#define LV_MEM_POOL_ALLOC(size) heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+/* pixel, mask and text inner loops in IRAM: they alternate with widget code
+ * thousands of times per frame and would keep falling out of the 16 KB
+ * instruction cache (refill comes from flash) */
+#include "esp_attr.h"
+#define LV_ATTRIBUTE_FAST_MEM IRAM_ATTR
+#endif
+/* libc memcpy copies words even when source and destination are misaligned to
+ * each other; LVGL's own falls back to single bytes */
+#define LV_MEMCPY_MEMSET_STD 1
+/* anti-aliased corner tables, one per radius on screen (default 4 is fewer than
+ * a screen uses, so they were rebuilt on every draw) */
+#define LV_CIRCLE_CACHE_SIZE 16
+/* keep the last blurred shadow corner (focus lens glow: 11 + radius), 1 KB */
+#define LV_SHADOW_CACHE_SIZE 32
 
 #define LV_DISP_DEF_REFR_PERIOD 16      /* up to ~60 refreshes/s (Liquid UI target) */
 #define LV_INDEV_DEF_READ_PERIOD 30

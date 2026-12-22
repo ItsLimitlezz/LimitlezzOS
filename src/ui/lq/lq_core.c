@@ -6,7 +6,11 @@
  */
 #include "lq.h"
 #include "assets/lq_wallpapers.h"
+#include <stdlib.h>
 #include <string.h>
+#ifdef LZ_TARGET_TDECK
+#include "esp_heap_caps.h"
+#endif
 
 /* ---------------- looks ---------------- */
 
@@ -47,6 +51,9 @@ lv_opa_t lq_ink_opa(lq_ink_t ink)
 lv_obj_t *lq_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lq_ink_t ink)
 {
     lv_obj_t *l = lv_label_create(parent);
+    /* a label never scrolls, but while the flag is set LVGL lays out its text on
+     * every draw just to find out that it needs no scrollbar */
+    lv_obj_clear_flag(l, LV_OBJ_FLAG_SCROLLABLE);
     lv_label_set_text(l, text ? text : "");
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lq_ink(ink), 0);
@@ -68,28 +75,6 @@ lv_color_t lq_net_color(lq_net_t net)
 
 /* ---------------- backdrop ---------------- */
 
-static const lv_img_dsc_t *wp_sharp(void) { return g_wp == LQ_WP_HOME ? &lq_wp_home : &lq_wp_app; }
-static const lv_img_dsc_t *wp_blur(void)  { return g_wp == LQ_WP_HOME ? &lq_wp_home_blur : &lq_wp_app_blur; }
-
-void lq_paint_root(lv_obj_t *root, lq_wp_t wp)
-{
-    g_wp = wp;
-    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
-    if(g_look == LQ_LOOK_OUTDOOR) {
-        lv_obj_set_style_bg_color(root, LQ_C_OUT_BG, 0);
-        lv_obj_set_style_bg_img_src(root, NULL, 0);
-    } else if(g_look == LQ_LOOK_SOLID) {
-        lv_obj_set_style_bg_color(root, LQ_C_BG_BASE, 0);
-        lv_obj_set_style_bg_img_src(root, NULL, 0);
-    } else {
-        lv_obj_set_style_bg_color(root, LQ_C_BG_BASE, 0);
-        lv_obj_set_style_bg_img_src(root, wp_sharp(), 0);
-        lv_obj_set_style_bg_img_opa(root, LV_OPA_COVER, 0);
-    }
-}
-
-/* ---------------- glass ---------------- */
-
 static void tint_of(lq_tint_t t, lv_color_t *c, lv_opa_t *o)
 {
     switch(t) {
@@ -100,32 +85,178 @@ static void tint_of(lq_tint_t t, lv_color_t *c, lv_opa_t *o)
     }
 }
 
-/* DRAW_MAIN_BEGIN runs before the object's own background: lay down the blurred
- * wallpaper under the object, clipped to its rounded rect. */
+/* The wallpapers are read on every redraw, so they are copied from flash (QIO,
+ * 4 bits per clock) to PSRAM (octal DDR, 16 bits per clock) at first use: 600 KB.
+ * An image that cannot be copied is simply drawn from flash. */
+static const lv_img_dsc_t *const WP_ROM[4] = { &lq_wp_app, &lq_wp_app_blur, &lq_wp_home, &lq_wp_home_blur };
+static lv_img_dsc_t g_wp_img[4];
+
+/* the blurred pair with each glass tint already mixed in (900 KB of PSRAM), so
+ * the body of a panel is one row copy instead of a copy plus a per-pixel blend */
+#define TINTS 3
+static lv_color_t *g_wp_tinted[2][TINTS];
+
+static void *wp_alloc(size_t n)
+{
+#ifdef LZ_TARGET_TDECK
+    return heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+#else
+    return malloc(n);
+#endif
+}
+
+/* the same arithmetic as LVGL's translucent fill (fill_normal in
+ * lv_draw_sw_blend.c), so the result is the same to the last bit */
+static void tint_px(lv_color_t *out, const lv_color_t *in, uint32_t n, lv_color_t c, lv_opa_t opa)
+{
+    uint16_t pm[3];
+#if LV_COLOR_MIX_ROUND_OFS == 0 && LV_COLOR_DEPTH == 16
+    opa = (lv_opa_t)(((opa + 4) >> 3) << 3);
+#endif
+    lv_color_premult(c, opa, pm);
+    for(uint32_t i = 0; i < n; i++) out[i] = lv_color_mix_premult(pm, in[i], 255 - opa);
+}
+
+static void wp_load(void)
+{
+    if(g_wp_img[0].data) return;
+    for(int i = 0; i < 4; i++) {
+        g_wp_img[i] = *WP_ROM[i];
+        uint8_t *p = (uint8_t *)wp_alloc(WP_ROM[i]->data_size);
+        if(!p) continue;
+        memcpy(p, WP_ROM[i]->data, WP_ROM[i]->data_size);
+        g_wp_img[i].data = p;
+    }
+    for(int w = 0; w < 2; w++) for(int t = 0; t < TINTS; t++) {
+        const lv_img_dsc_t *blur = &g_wp_img[w * 2 + 1];
+        lv_color_t c; lv_opa_t o;
+        tint_of((lq_tint_t)t, &c, &o);
+        g_wp_tinted[w][t] = (lv_color_t *)wp_alloc(blur->data_size);
+        if(g_wp_tinted[w][t])
+            tint_px(g_wp_tinted[w][t], (const lv_color_t *)blur->data, blur->data_size / sizeof(lv_color_t), c, o);
+    }
+}
+
+static const lv_img_dsc_t *wp_sharp(void) { wp_load(); return &g_wp_img[g_wp == LQ_WP_HOME ? 2 : 0]; }
+static const lv_img_dsc_t *wp_blur(void)  { wp_load(); return &g_wp_img[g_wp == LQ_WP_HOME ? 3 : 1]; }
+
+/* The opaque wallpaper covers the whole root, so in Glass the root has no
+ * background fill under it (that was a second full-screen write per frame).
+ * Tell LVGL the root still hides everything behind it. */
+static void root_cover_cb(lv_event_t *e)
+{
+    lv_obj_t *root = lv_event_get_target(e);
+    lv_cover_check_info_t *info = lv_event_get_param(e);
+    if(info->res != LV_COVER_RES_NOT_COVER) return;
+    if(!lv_obj_get_style_bg_img_src(root, LV_PART_MAIN)) return;
+    if(_lv_area_is_in(info->area, &root->coords, 0)) info->res = LV_COVER_RES_COVER;
+}
+
+void lq_paint_root(lv_obj_t *root, lq_wp_t wp)
+{
+    g_wp = wp;
+    lv_obj_remove_event_cb(root, root_cover_cb);      /* the root is repainted, not recreated */
+    lv_obj_add_event_cb(root, root_cover_cb, LV_EVENT_COVER_CHECK, NULL);
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    if(g_look == LQ_LOOK_OUTDOOR) {
+        lv_obj_set_style_bg_color(root, LQ_C_OUT_BG, 0);
+        lv_obj_set_style_bg_img_src(root, NULL, 0);
+    } else if(g_look == LQ_LOOK_SOLID) {
+        lv_obj_set_style_bg_color(root, LQ_C_BG_BASE, 0);
+        lv_obj_set_style_bg_img_src(root, NULL, 0);
+    } else {
+        lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_img_src(root, wp_sharp(), 0);
+        lv_obj_set_style_bg_img_opa(root, LV_OPA_COVER, 0);
+    }
+}
+
+/* ---------------- glass ---------------- */
+
+/* one piece of a wallpaper; screen-fixed: same pixels as the backdrop */
+static void wp_piece(lv_draw_ctx_t *dc, const lv_draw_img_dsc_t *d, const lv_area_t *clip, const void *px,
+                     lv_coord_t x1, lv_coord_t y1, lv_coord_t x2, lv_coord_t y2)
+{
+    static const lv_area_t scr = { 0, 0, 319, 239 };
+    lv_area_t a = { x1, y1, x2, y2 };
+    if(x1 > x2 || y1 > y2 || !_lv_area_intersect(&a, &a, clip)) return;
+    dc->clip_area = &a;
+    lv_draw_img_decoded(dc, d, &scr, (const uint8_t *)px, LV_IMG_CF_TRUE_COLOR);
+}
+
+/* the already tinted wallpaper for this panel, if its background is a plain
+ * full-strength glass tint (not faded, recolored, a gradient or glowing) */
+static const lv_color_t *tinted_for(const lv_draw_rect_dsc_t *rd)
+{
+    if(rd->bg_grad.dir != LV_GRAD_DIR_NONE || rd->shadow_width || rd->border_width > 1
+       || rd->bg_img_src || rd->blend_mode != LV_BLEND_MODE_NORMAL) return NULL;
+    for(int t = 0; t < TINTS; t++) {
+        lv_color_t c; lv_opa_t o;
+        tint_of((lq_tint_t)t, &c, &o);
+        if(rd->bg_opa == o && rd->bg_color.full == c.full) return g_wp_tinted[g_wp == LQ_WP_HOME][t];
+    }
+    return NULL;
+}
+
+/* Runs right before the object's own rectangle: lay down the blurred wallpaper
+ * under the object, clipped to its rounded rect. Only the four corner squares go
+ * through the radius mask (copy, mask, blend per pixel); everything else is a
+ * plain row copy, with the tint already in it where possible. */
 static void glass_backdrop_cb(lv_event_t *e)
 {
     if(g_look != LQ_LOOK_GLASS) return;
+    lv_obj_draw_part_dsc_t *part = lv_event_get_param(e);
+    if(part->class_p != &lv_obj_class || part->type != LV_OBJ_DRAW_PART_RECTANGLE || part->part != LV_PART_MAIN) return;
     lv_obj_t *obj = lv_event_get_target(e);
-    lv_draw_ctx_t *dc = lv_event_get_draw_ctx(e);
+    lv_draw_ctx_t *dc = part->draw_ctx;
+    lv_draw_rect_dsc_t *rd = part->rect_dsc;
     lv_area_t a;
     lv_obj_get_coords(obj, &a);
-    lv_area_t clip;
-    if(!_lv_area_intersect(&clip, dc->clip_area, &a)) return;
+    lv_area_t clip, scr = { 0, 0, 319, 239 };
+    if(!_lv_area_intersect(&clip, dc->clip_area, &a) || !_lv_area_intersect(&clip, &clip, &scr)) return;
 
     const lv_area_t *old_clip = dc->clip_area;
-    dc->clip_area = &clip;
-    lv_draw_mask_radius_param_t mp;
-    lv_draw_mask_radius_init(&mp, &a, lv_obj_get_style_radius(obj, LV_PART_MAIN), false);
-    int16_t mid = lv_draw_mask_add(&mp, NULL);
+    const void *blur = wp_blur()->data;
+    lv_coord_t r = LV_MIN3(rd->radius, lv_area_get_width(&a) / 2, lv_area_get_height(&a) / 2);
 
     lv_draw_img_dsc_t d;
     lv_draw_img_dsc_init(&d);
     d.opa = lv_obj_get_style_opa_recursive(obj, LV_PART_MAIN);
-    lv_area_t scr = { 0, 0, 319, 239 };      /* screen-fixed: same pixels as the wallpaper */
-    lv_draw_img(dc, &d, &scr, wp_blur());
 
-    lv_draw_mask_free_param(&mp);
-    lv_draw_mask_remove_id(mid);
+    /* anything but a plain panel (another mask, resized while drawing) keeps the two steps */
+    const lv_color_t *tinted = NULL;
+    if(d.opa == LV_OPA_COVER && lv_area_get_width(part->draw_area) == lv_area_get_width(&a)
+       && lv_area_get_height(part->draw_area) == lv_area_get_height(&a) && !lv_draw_mask_is_any(&a))
+        tinted = tinted_for(rd);
+
+    wp_piece(dc, &d, &clip, tinted ? tinted : blur, a.x1, a.y1 + r, a.x2, a.y2 - r);   /* middle rows */
+    if(r > 0 && (clip.y1 < a.y1 + r || clip.y2 > a.y2 - r)) {
+        wp_piece(dc, &d, &clip, blur, a.x1 + r, a.y1, a.x2 - r, a.y1 + r - 1);         /* between the corners */
+        wp_piece(dc, &d, &clip, blur, a.x1 + r, a.y2 - r + 1, a.x2 - r, a.y2);
+        lv_draw_mask_radius_param_t mp;
+        lv_draw_mask_radius_init(&mp, &a, r, false);
+        int16_t mid = lv_draw_mask_add(&mp, NULL);
+        wp_piece(dc, &d, &clip, blur, a.x1, a.y1, a.x1 + r - 1, a.y1 + r - 1);
+        wp_piece(dc, &d, &clip, blur, a.x2 - r + 1, a.y1, a.x2, a.y1 + r - 1);
+        wp_piece(dc, &d, &clip, blur, a.x1, a.y2 - r + 1, a.x1 + r - 1, a.y2);
+        wp_piece(dc, &d, &clip, blur, a.x2 - r + 1, a.y2 - r + 1, a.x2, a.y2);
+        lv_draw_mask_remove_id(mid);
+        lv_draw_mask_free_param(&mp);
+    }
+
+    if(tinted) {
+        /* the middle has its tint; draw the rest of the background here, corner
+         * rows only, and leave the border to LVGL */
+        lv_draw_rect_dsc_t bg;
+        lv_draw_rect_dsc_init(&bg);
+        bg.radius = rd->radius;
+        bg.bg_color = rd->bg_color;
+        bg.bg_opa = rd->bg_opa;
+        lv_area_t top = { a.x1, a.y1, a.x2, a.y1 + r - 1 }, bot = { a.x1, a.y2 - r + 1, a.x2, a.y2 };
+        if(r > 0 && _lv_area_intersect(&top, &top, &clip)) { dc->clip_area = &top; lv_draw_rect(dc, &bg, &a); }
+        if(r > 0 && _lv_area_intersect(&bot, &bot, &clip)) { dc->clip_area = &bot; lv_draw_rect(dc, &bg, &a); }
+        rd->bg_opa = LV_OPA_TRANSP;
+    }
     dc->clip_area = old_clip;
 }
 
@@ -172,7 +303,7 @@ void lq_glass_apply(lv_obj_t *obj, lq_tint_t tint, lv_coord_t radius)
         lv_obj_set_style_border_opa(obj, LQ_OPA_GLASS_EDGE, 0);
         lv_obj_set_style_border_width(obj, 1, 0);
     }
-    lv_obj_add_event_cb(obj, glass_backdrop_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+    lv_obj_add_event_cb(obj, glass_backdrop_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
     lv_obj_add_event_cb(obj, glass_hilite_cb, LV_EVENT_DRAW_MAIN_END, NULL);
 }
 
@@ -277,7 +408,10 @@ void lq_lens_commit(void)
     lv_obj_t *t = g_lens_target;
     g_lens_target = NULL;
     g_lens_obj = t;
-    if(t) lv_obj_add_event_cb(t, lens_target_del_cb, LV_EVENT_DELETE, NULL);
+    if(t) {                            /* once per object: LVGL's callback count wraps after 63 */
+        lv_obj_remove_event_cb(t, lens_target_del_cb);
+        lv_obj_add_event_cb(t, lens_target_del_cb, LV_EVENT_DELETE, NULL);
+    }
     if(!t) { lq_lens_hide(); return; }
     if(!g_lens) {
         g_lens = lv_obj_create(lv_layer_top());
