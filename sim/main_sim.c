@@ -42,6 +42,7 @@
 #include "services/emergency_guard.h"
 #include "services/app_catalog_fetch.h"
 #include "services/ota_boot.h"
+#include "services/debug_trace.h"
 #include "services/mtproto.h"
 #include "services/mcproto.h"
 #include "services/mc_x25519.h"
@@ -68,6 +69,8 @@ static SDL_Renderer *ren;
 static SDL_Texture *tex;
 
 uint32_t lz_tick_ms(void) { return SDL_GetTicks(); }
+
+static void dbg_stderr_sink(const char *line) { fprintf(stderr, "%s\n", line); }
 
 /* sim_reset_dir() lives in sim_fs.c (recursive, Windows-safe) — included via sim_fs.h */
 
@@ -2302,6 +2305,8 @@ static int codec_selftest(void)
       lz_term_mask_login("  mc login base pw", m, sizeof m);   bool ok4 = strcmp(m, "  mc login base **") == 0;
       CHECK(ok1 && ok2 && ok3 && ok4, "terminal: login password masked while typing"); }
 
+    { char derr[80] = ""; CHECK(lz_dbg_selftest(derr, sizeof derr) == 0, "debug: trace ring, mask and sink"); }
+
     #undef CHECK
     printf(fails ? "\nCODEC SELFTEST: %d FAILURE(S)\n" : "\nCODEC SELFTEST: all passed\n", fails);
     return fails;
@@ -2364,6 +2369,15 @@ int main(int argc, char **argv)
     lz_svc_init(datadir, true);
     lz_svc_set_time(1781274180);   /* sim: pretend NTP synced so the clock shows */
     lz_wifi_init();
+    lz_dbg_init(dbg_stderr_sink, lz_tick_ms);
+    lz_dbg_set_input_src("sim");
+    {   /* LZ_DEBUG="ui input" overrides the mask; unknown words (-1) ignored */
+        const char *dbgenv = getenv("LZ_DEBUG");
+        if(dbgenv) {
+            long m = lz_dbg_parse_mask(dbgenv);
+            if(m >= 0) lz_dbg_set_mask((uint32_t)m);
+        }
+    }
     lz_ui_init(lv_scr_act());
 
     if(gallery) {

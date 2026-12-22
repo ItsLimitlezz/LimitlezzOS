@@ -35,6 +35,7 @@
 #include "ui/ui.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
+#include "services/debug_trace.h"
 
 /* All pins verified against LilyGO T-Deck (Xinyuan-LilyGO/T-Deck utilities.h)
  * and meshtastic/firmware variants/esp32s3/t-deck/variant.h. */
@@ -383,9 +384,14 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
     o->uptime_s = millis() / 1000;
 }
 
+static void dbg_serial_sink(const char *line) { Serial.println(line); }
+static uint32_t dbg_millis(void) { return millis(); }
+
 void setup()
 {
     Serial.begin(115200);
+    lz_dbg_init(dbg_serial_sink, dbg_millis);
+    lz_dbg_log(LZ_DBG_SYS, NULL, "boot: LimitlezzOS starting");
     /* native USB CDC: give the host a moment to enumerate so the early boot
      * lines aren't lost (don't block forever if running headless on battery) */
     for(int i = 0; i < 40 && !Serial; i++) delay(25);
