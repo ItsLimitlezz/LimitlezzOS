@@ -211,7 +211,7 @@ static lv_obj_t *thread_row(lv_obj_t *grp, int i)
     if(t->muted) mute_moon(row);   /* silenced: a crescent instead of the unread badge */
     lq_row_time_badge(row, t->last_ts ? ago : "", t->muted ? 0 : t->unread);
     lv_obj_add_event_cb(row, mute_longpress_cb, LV_EVENT_LONG_PRESSED, t); /* hold = silence */
-    lz_nav_track(row, i);
+    lz_nav_track_lens(row, i, LQ_R_ROW);
     return row;
 }
 

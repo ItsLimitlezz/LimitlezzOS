@@ -263,7 +263,7 @@ void lz_search_open(const lz_search_result_t *r)
             if(r->ival < 0 || r->ival >= LZ_SEARCH_SETTINGS_N) break;
             const lz_search_setting_t *e = &LZ_SEARCH_SETTINGS[r->ival];
             if(e->view == LZ_V_SETTIME) lz_settime_enter();
-            lz_go_at(e->view, e->focus >= 0 ? e->focus : 0);
+            lz_go_focus(e->view, e->focus >= 0 ? e->focus : 0);
             break;
         }
     }

@@ -30,7 +30,8 @@
  * `--simtest`    runs a deterministic radio scenario and asserts the resulting
  *                inbox state (threads/decode/dedup/self-echo/ACK/TDM), then
  *                exits non-zero on any failure. CI regression value.
- * `--selftest`   runs the codec round-trip tests.
+ * `--selftest`   runs the codec round-trip tests, then the UI in-place update tests
+ *                (sim/focus_test.c); `--focustest` runs only the latter.
  */
 #include "lvgl.h"
 #include "ui/ui.h"
@@ -296,8 +297,11 @@ static void mouse_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
     data->state = m_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
+static unsigned long flushed_px;     /* pixels redrawn, for focus_test.c */
+
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 {
+    flushed_px += lv_area_get_size(area);
     lz_mirror_flush(area->x1, area->y1, area->x2, area->y2, (const uint16_t *)px);
     for(int y = area->y1; y <= area->y2; y++) {
         memcpy(&fb[y * LZ_W + area->x1], px, (area->x2 - area->x1 + 1) * sizeof(lv_color_t));
@@ -2648,11 +2652,12 @@ static int codec_selftest(void)
 
 int main(int argc, char **argv)
 {
-    if(argc >= 2 && strcmp(argv[1], "--selftest") == 0) return codec_selftest();
+    if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
 
+    bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0);
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
-    bool headless = argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery);
+    bool headless = uitest || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery));
     g_headless = headless;
     g_device = argc >= 2 && strcmp(argv[1], "--device") == 0;
     if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
@@ -2718,6 +2723,10 @@ int main(int argc, char **argv)
     }
     lz_ui_init(lv_scr_act());
 
+    if(uitest) {
+        extern int focus_selftest(const lv_color_t *fb, const unsigned long *flushed);
+        return focus_selftest(fb, &flushed_px);
+    }
     if(gallery) {
         extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));
         return lq_gallery_shots(argv[2], write_bmp);

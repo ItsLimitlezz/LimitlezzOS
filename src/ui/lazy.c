@@ -17,9 +17,9 @@ static bool      g_queued;
 
 void lz_lazy_reset(void) { g_wait_n = 0; g_body = NULL; }
 
-void lz_lazy_fill(void)
+bool lz_lazy_fill(void)
 {
-    if(!g_wait_n) return;
+    if(!g_wait_n) return false;
     lv_area_t v, a;
     lv_obj_update_layout(g_body);
     lv_obj_get_coords(g_body, &v);
@@ -28,11 +28,15 @@ void lz_lazy_fill(void)
         lv_obj_t *ph = g_wait[i].ph;
         lv_obj_get_coords(ph, &a);
         if(a.y2 < v.y1 - LAZY_MARGIN || a.y1 > v.y2 + LAZY_MARGIN) { g_wait[keep++] = g_wait[i]; continue; }
+        lz_nav_untrack(ph);                    /* the row takes its place in the focus table */
         lv_obj_t *row = g_wait[i].cb(lv_obj_get_parent(ph), g_wait[i].idx);
         lv_obj_move_to_index(row, (int32_t)lv_obj_get_index(ph));
         lv_obj_del(ph);
     }
+    bool built = keep != g_wait_n;
     g_wait_n = keep;
+    if(built) lv_obj_update_layout(g_body);
+    return built;
 }
 
 /* deferred: the finger may be on the object that gets replaced */
@@ -59,7 +63,8 @@ void lz_lazy_row(lv_obj_t *body, lv_obj_t *parent, int height, int idx, lz_lazy_
     }
     lv_obj_t *ph = lz_box(parent);
     lv_obj_set_size(ph, lv_pct(100), height);
-    lz_nav_track(ph, idx);     /* the rebuild scrolls to the focused one */
+    /* a focus step may scroll to it, but fills it before it aims the lens */
+    lz_nav_track_lens(ph, idx, LQ_R_ROW);
     g_wait[g_wait_n].ph = ph;
     g_wait[g_wait_n].idx = idx;
     g_wait[g_wait_n].cb = cb;

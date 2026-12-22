@@ -77,7 +77,7 @@ static void onboard_sub(lv_obj_t *col, const char *txt)
 }
 
 /* a glass capsule text field: draft (or placeholder) + mesh caret when filled */
-static void text_field(lv_obj_t *parent, const char *value, const char *placeholder, int w)
+static lv_obj_t *text_field(lv_obj_t *parent, const char *value, const char *placeholder, int w)
 {
     lv_obj_t *field = lq_glass(parent, LQ_GLASS_DARKER, LQ_R_CAPSULE);
     lv_obj_set_size(field, w, 30);
@@ -88,8 +88,8 @@ static void text_field(lv_obj_t *parent, const char *value, const char *placehol
     lv_obj_set_flex_align(field, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(field, 2, 0);
     bool empty = !value[0];
-    lq_label(field, empty ? placeholder : value, LQ_F_HEAD,
-             empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
+    lv_obj_t *txt = lq_label(field, empty ? placeholder : value, LQ_F_HEAD,
+                             empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
     if(!empty) {
         lv_obj_t *caret = lv_obj_create(field);
         lv_obj_remove_style_all(caret);
@@ -98,10 +98,21 @@ static void text_field(lv_obj_t *parent, const char *value, const char *placehol
         lv_obj_set_style_bg_color(caret, lq_ink(LQ_INK_MESH), 0);
         lv_obj_set_style_bg_opa(caret, LV_OPA_COVER, 0);
     }
+    return txt;
+}
+
+static lv_obj_t *g_name_label;   /* typed name on step 0, NULL while it shows the placeholder */
+
+bool lz_onboard_name_refresh(void)
+{
+    if(S.view != LZ_V_ONBOARD || S.ob_step != 0 || !g_name_label || !S.draft[0]) return false;
+    lv_label_set_text(g_name_label, S.draft);
+    return true;
 }
 
 void lz_scr_onboard(lv_obj_t *root)
 {
+    g_name_label = NULL;
     /* root is shared with other screens (the hint bar aligns to its bottom),
      * so all step content goes in its own centered column here. */
     lv_obj_t *col = lv_obj_create(root);
@@ -119,7 +130,8 @@ void lz_scr_onboard(lv_obj_t *root)
         onboard_dots(col);
         onboard_title(col, "What should people call you?");
         onboard_sub(col, "Your name on the mesh, shown to everyone nearby.");
-        text_field(col, S.draft, "Type your name", 190);
+        lv_obj_t *txt = text_field(col, S.draft, "Type your name", 190);
+        if(S.draft[0]) g_name_label = txt;
         lv_obj_t *b = lq_button(col, "Continue", true, NULL, "Enter");
         lz_on_click(b, step_continue);
         lq_hintbar(root, HINTS, 2);
@@ -169,17 +181,17 @@ void lz_scr_onboard(lv_obj_t *root)
         lv_obj_t *row = lq_row(g, "Meshtastic", "US \xC2\xB7 LongFast \xC2\xB7 ready", S.focus == 0, false);
         lq_row_lead_tile(row, LZ_I_HUB, LQ_TILE_TEAL);
         lq_row_toggle(row, S.net_mt, false);
-        lz_nav_track(row, 0);
+        lz_nav_track_lens(row, 0, LQ_R_ROW);
 
         bool locked = !LZ_MESHCORE_ENABLED;
         row = lq_row(g, "MeshCore", locked ? "Coming soon" : "Ready", S.focus == 1, locked);
         lq_row_lead_tile(row, LZ_I_LAN, LQ_TILE_AMBER);
         lq_row_toggle(row, S.net_mc, locked);
-        lz_nav_track(row, 1);
+        lz_nav_track_lens(row, 1, LQ_R_ROW);
 
         lv_obj_t *b = lq_button(col, "Continue", true, NULL, "Enter");
         lz_on_click(b, step_continue);
-        lz_nav_track(b, 2);
+        lz_nav_track_lens(b, 2, LQ_R_CAPSULE);
         if(S.focus == 2) lq_lens_target(b, LQ_R_CAPSULE);
 
         lq_hintbar(root, HINTS, 2);
