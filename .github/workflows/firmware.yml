@@ -67,7 +67,7 @@ jobs:
 
       - name: Test debug tools (monitor, screen mirror)
         run: |
-          python -m unittest tests/test_tdeck_monitor.py
+          python -m unittest tests/test_tdeck_monitor.py tests/test_tdeck_bench.py
           python scripts/tdeck_mirror.py --selftest
           python scripts/tdeck_mirror.py --sim --shot .pio/mirror.png
 

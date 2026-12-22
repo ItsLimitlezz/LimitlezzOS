@@ -529,6 +529,7 @@ void lz_core_on_position(uint32_t from, int32_t lat_i, int32_t lon_i,
                          uint8_t precision_bits, float snr);
 void lz_core_on_telemetry(uint32_t from, const lz_node_telemetry_t *telem, float snr);
 void lz_core_on_ack(uint32_t request_id);
+void lz_core_on_tx_failed(uint32_t pkt_id);   /* queued MT message could not be sent */
 void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node);   /* a neighbour rebroadcast our packet */
 /* MeshCore: learn a node from a (signed, unencrypted) ADVERT.
  * adv_type: 1=Chat 2=Repeater 3=Room 4=Sensor */

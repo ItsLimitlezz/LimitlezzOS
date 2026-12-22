@@ -2588,6 +2588,19 @@ static int codec_selftest(void)
                   "boot steps: an early message still gets a fresh packet id");
             CHECK(t->unread == 0, "boot steps: an open chat stays read");
         }
+        {   /* the backend only queues: a later radio failure must reach the message */
+            const lz_msg_rt *tl; int k;
+            lz_svc_open_thread(lz_svc_channel_thread());
+            lz_svc_send_text(lz_svc_channel_thread(), "queued");
+            k = lz_svc_tail(&tl);
+            CHECK(k > 0 && tl[k - 1].pkt_id && tl[k - 1].status == LZ_MSG_NONE, "tx queue: a queued channel message looks sent");
+            lz_core_on_tx_failed(tl[k - 1].pkt_id);
+            CHECK(tl[k - 1].status == LZ_MSG_FAILED && tl[k - 1].fail_reason == LZ_FAIL_RADIO_SEND,
+                  "tx queue: a failed send shows on the message");
+            k = lz_store_load_tail("longfast", ring, LZ_TAIL_MAX);
+            CHECK(k > 0 && ring[k - 1].status == LZ_MSG_FAILED, "tx queue: ...and is stored");
+            lz_core_on_tx_failed(0x12345678);       /* not ours: ignored */
+        }
         lz_svc_init(dir, false);
 
         /* sliced nodes.db: old file stays whole until the last step */

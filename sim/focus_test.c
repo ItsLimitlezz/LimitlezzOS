@@ -46,8 +46,12 @@ static lv_obj_t *scroller(void)
 
 /* u/d/l/r = trackball, < = Del, [ ] = swipe the list by hand, others = typed */
 static bool g_typing;
+#define TEST_TIME 1781274180u
+static uint32_t mid_minute(uint32_t ts) { return ts ? ts + (TEST_TIME - ts) % 60 - 30 : 0; }
+static void same_time(void) { lz_svc_set_time(TEST_TIME); }   /* ages on screen must not tick between runs */
 static void press(char k)
 {
+    same_time();
     lz_note_activity();
     if(g_typing && k != '<') { lz_ui_key(LZ_K_CHAR, k); return; }
     switch(k) {
@@ -156,8 +160,7 @@ static const struct {
 
 static void begin(int c, int look)
 {
-    lz_svc_set_time(1781274210);          /* same minute in every run; the +30 s keeps the demo
-                                           * data's ages ("2m") off a minute boundary */
+    same_time();
     S.focus = 0; S.hints = false; S.wifi_pw_mode = false; S.draft[0] = 0; S.search_q[0] = 0;
     S.nav_depth = 0; S.settings.developer = false; S.msg_filter = LZ_FILT_ALL;
     S.settings.look = look; lq_set_look((lq_look_t)look);
@@ -182,6 +185,21 @@ static bool full_redraw_matches(void)
     return memcmp(snap, g_fb, sizeof snap) == 0;
 }
 
+/* where two frames differ, for the failure message */
+static void print_diff(const lv_color_t *a, const lv_color_t *b)
+{
+    int x1 = LZ_W, y1 = LZ_H, x2 = -1, y2 = -1;
+    for(int i = 0; i < NPX; i++) {
+        if(a[i].full == b[i].full) continue;
+        int x = i % LZ_W, y = i / LZ_W;
+        if(x < x1) x1 = x;
+        if(x > x2) x2 = x;
+        if(y < y1) y1 = y;
+        if(y > y2) y2 = y;
+    }
+    printf("    pixels differ in %d,%d..%d,%d\n", x1, y1, x2, y2);
+}
+
 static int run_case(int c, int look)
 {
     static lv_color_t snap[NPX];
@@ -197,7 +215,7 @@ static int run_case(int c, int look)
     for(int i = 0; i < n; i++) {
         unsigned long p = *g_flushed;
         press(keys[i]);
-        if(g_typing) lz_rebuild();        /* lz_nav_set_fast is about focus only */
+        if(g_typing) { same_time(); lz_rebuild(); }        /* lz_nav_set_fast is about focus only */
         render();
         px_ref += *g_flushed - p;
         memcpy(ref + (size_t)i * NPX, g_fb, sizeof snap);
@@ -215,7 +233,7 @@ static int run_case(int c, int look)
         if(S.focus != f) moved++;
         f = S.focus;
         bool same = memcmp(ref + (size_t)i * NPX, g_fb, sizeof snap) == 0;
-        if(S.focus != ref_focus[i] || !same) { if(!bad++) printf("  %s: step %d '%c' differs from a rebuild (focus %d/%d)\n", CASES[c].name, i, keys[i], S.focus, ref_focus[i]); }
+        if(S.focus != ref_focus[i] || !same) { if(!bad++) printf("  %s: step %d '%c' differs from a rebuild (focus %d/%d)\n", CASES[c].name, i, keys[i], S.focus, ref_focus[i]), print_diff(ref + (size_t)i * NPX, g_fb); }
         else if(!full_redraw_matches()) { if(!bad++) printf("  %s: step %d '%c' left a stale area\n", CASES[c].name, i, keys[i]); }
     }
     rb = lz_rebuild_count() - rb;
@@ -230,12 +248,15 @@ static int run_case(int c, int look)
         lv_obj_t *s = scroller();
         int f = S.focus, y = s ? lv_obj_get_scroll_y(s) : 0;
         memcpy(snap, g_fb, sizeof snap);
-        lz_rebuild(); render();
+        same_time(); lz_rebuild(); render();
         s = scroller();
         int y2 = s ? lv_obj_get_scroll_y(s) : 0;
         if(S.focus != f || y2 != y || memcmp(snap, g_fb, sizeof snap)) {
-            if(!bad++) printf("  %s: step %d '%c': a rebuild moves it (focus %d->%d scroll %d->%d)\n",
-                              CASES[c].name, i, keys[i], f, S.focus, y, y2);
+            if(!bad++) {
+                printf("  %s: step %d '%c': a rebuild moves it (focus %d->%d scroll %d->%d)\n",
+                       CASES[c].name, i, keys[i], f, S.focus, y, y2);
+                print_diff(snap, g_fb);
+            }
         }
     }
     end(c);
@@ -254,6 +275,7 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
     lz_note_activity();
 
     /* long lists (not longer: 64-bit objects fill the 96 KB LVGL heap sooner): more heard nodes, contacts and chats than fit on screen */
+    same_time();
     S.net_mc = true;
     for(int i = 0; i < 32; i++) {
         char id[12], name[24], sc[5];
@@ -268,6 +290,10 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
         uint8_t pub[32] = { (uint8_t)(i + 1), 0x57 };
         if(i < 6) lz_core_on_mc_node(pub, name, 1, 4.0f);
     }
+    /* half a minute away from the next change of any age on screen */
+    const lz_node_rt *nds; int nn = lz_svc_nodes(&nds);
+    for(int i = 0; i < nn; i++) ((lz_node_rt *)nds)[i].last_heard = mid_minute(nds[i].last_heard);
+    for(int i = 0; i < lz_svc_thread_count_all(); i++) lz_svc_thread_at(i)->last_ts = mid_minute(lz_svc_thread_at(i)->last_ts);
     lz_wifi_set_enabled(true);            /* the scan finishes by itself */
     for(int i = 0; i < 100 && lz_wifi_status() == LZ_WIFI_SCANNING; i++) { lz_wifi_loop(); lv_timer_handler(); SDL_Delay(20); }
 
