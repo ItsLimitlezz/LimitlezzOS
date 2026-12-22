@@ -85,6 +85,25 @@ static bool g_convo_force_bottom = true;
 static bool g_convo_skip_capture;
 static bool g_bright_dirty;      /* brightness adjusted but not yet written to SD */
 
+/* tracked objects that exist right now, for focus steps without a rebuild.
+ * Emptied by lz_rebuild; vlist rows leave through lz_nav_untrack. */
+#define TRACK_MAX 64
+typedef struct {
+    lv_obj_t *obj;
+    int16_t   idx;
+    int16_t   radius;      /* focus lens radius, -1 = focusing it needs a rebuild */
+    bool      lensed;      /* already carries the lens's delete callback */
+} track_t;
+static track_t g_track[TRACK_MAX];
+static int     g_track_n;
+static bool    g_track_full;     /* some object did not fit: rebuild as before */
+#ifdef LZ_TARGET_SIM
+static bool     g_fast = true;
+static unsigned g_rebuilds;
+void lz_nav_set_fast(bool on) { g_fast = on; }
+unsigned lz_rebuild_count(void) { return g_rebuilds; }
+#endif
+
 lv_obj_t *lz_ui_root(void) { return g_root; }
 lv_obj_t *lz_nav_focus_obj(void) { return g_focus_obj; }
 int lz_nav_count(void) { return g_count; }
@@ -288,9 +307,24 @@ void lz_on_click(lv_obj_t *obj, void (*fn)(void))
     lv_obj_add_event_cb(obj, tap_fn_cb, LV_EVENT_CLICKED, (void *)fn);
 }
 
-void lz_nav_track(lv_obj_t *obj, int idx)
+static track_t *track_find(int idx)
+{
+    for(int i = 0; i < g_track_n; i++) if(g_track[i].idx == idx) return &g_track[i];
+    return NULL;
+}
+
+void lz_nav_untrack(lv_obj_t *obj)
+{
+    if(g_focus_obj == obj) g_focus_obj = NULL;
+    for(int i = 0; i < g_track_n; i++)
+        if(g_track[i].obj == obj) { g_track[i] = g_track[--g_track_n]; return; }
+}
+
+static void track(lv_obj_t *obj, int idx, int radius)
 {
     if(idx == S.focus) g_focus_obj = obj;
+    if(g_track_n < TRACK_MAX) g_track[g_track_n++] = (track_t){ obj, (int16_t)idx, (int16_t)radius, false };
+    else g_track_full = true;
     lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     /* SHORT_CLICKED (not CLICKED): a tap selects/opens, but a long press is
      * suppressed here so rows can use LONG_PRESSED for their own action
@@ -298,10 +332,74 @@ void lz_nav_track(lv_obj_t *obj, int idx)
     lv_obj_add_event_cb(obj, tap_item_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)idx);
 }
 
+void lz_nav_track(lv_obj_t *obj, int idx) { track(obj, idx, -1); }
+void lz_nav_track_lens(lv_obj_t *obj, int idx, int radius) { track(obj, idx, radius); }
+
+/* Show a focus step (S.focus is already `to`) by scrolling and moving the lens
+ * only. The scroll ends exactly where lz_rebuild() would put it, so a rebuild
+ * right after changes nothing. Returns false when a rebuild is needed. */
+static bool focus_step(int from, int to)
+{
+#ifdef LZ_TARGET_SIM
+    if(!g_fast) return false;
+#endif
+    if(g_track_full) return false;
+    if(S.view == LZ_V_HOME) {          /* tiles carry their own ring instead of the lens */
+        track_t *t = track_find(to);
+        if(!t || !lz_home_move_focus(from, to)) return false;
+        g_focus_obj = t->obj;
+        return true;
+    }
+    if(g_scroll && lv_obj_is_scrolling(g_scroll)) return false;   /* mid-swipe: a rebuild ends it */
+    bool vl = lz_vlist_active(g_scroll);
+    track_t *a = track_find(from), *b = track_find(to);
+    if(a ? a->radius < 0 : !vl) return false;      /* rows of a virtual list may not exist */
+    if(b ? b->radius < 0 : !vl) return false;
+
+    lq_lens_detach();                  /* it must not follow the old target's scroll */
+    if(g_scroll) {
+        lv_disp_t *disp = lv_obj_get_disp(g_scroll);
+        lv_obj_update_layout(g_scroll);
+        lv_coord_t y0 = lv_obj_get_scroll_y(g_scroll);
+        /* replay a rebuild's scrolling (from the top, or from the list's saved
+         * offset) unseen; often it ends where it was and nothing is redrawn */
+        lv_disp_enable_invalidation(disp, false);
+        bool ok = true;
+        if(vl) ok = lz_vlist_focus_begin();
+        else lv_obj_scroll_to_y(g_scroll, 0, LV_ANIM_OFF);
+        b = ok ? track_find(to) : NULL;
+        if(b) {
+            lv_obj_update_layout(g_scroll);
+            lv_obj_scroll_to_view_recursive(b->obj, LV_ANIM_OFF);
+        }
+        lv_disp_enable_invalidation(disp, true);
+        if(!b) return false;
+        if(lv_obj_get_scroll_y(g_scroll) != y0) lv_obj_invalidate(g_scroll);
+        if(vl) {
+            lz_vlist_focus_end();
+            b = track_find(to);        /* recycling rows reorders the table */
+            if(!b) return false;
+        }
+    }
+    g_focus_obj = b->obj;
+    /* lq_lens_commit() adds a delete callback to its target every time, and an
+     * object holds at most 63: keep just one when the focus comes back */
+    uint32_t cbs = b->obj->spec_attr->event_dsc_cnt;
+    lq_lens_target(b->obj, b->radius);
+    lq_lens_commit();
+    if(b->lensed && b->obj->spec_attr->event_dsc_cnt > cbs) b->obj->spec_attr->event_dsc_cnt = cbs;
+    b->lensed = true;
+    return true;
+}
+
 void lz_rebuild(void)
 {
     uint32_t t0 = lz_tick_ms();
     convo_scroll_capture();
+    g_track_n = 0; g_track_full = false;
+#ifdef LZ_TARGET_SIM
+    g_rebuilds++;
+#endif
     g_cols = 1; g_count = 0; g_activate = NULL; g_scroll = NULL; g_focus_obj = NULL; g_skip = NULL;
     lz_vlist_invalidate();   /* body about to be deleted; drop vlist's pointers */
     lq_lens_detach();        /* its target is about to be deleted too */
@@ -361,7 +459,9 @@ void lz_rebuild(void)
     if(ms > 50) lz_dbg_log(LZ_DBG_PERF, NULL, "slow rebuild %s %u ms", lz_view_name(S.view), (unsigned)ms);
 }
 
-void lz_go(lz_view_t v)
+void lz_go(lz_view_t v) { lz_go_focus(v, 0); }
+
+void lz_go_focus(lz_view_t v, int focus)
 {
     lz_settings_flush();
     S.hints = false;
@@ -370,7 +470,7 @@ void lz_go(lz_view_t v)
     if(v == LZ_V_CONVO) convo_scroll_reset();
     lz_dbg_log(LZ_DBG_UI, NULL, "go %s -> %s", lz_view_name(S.view), lz_view_name(v));
     S.view = v;
-    S.focus = 0;
+    S.focus = focus;
     lz_vlist_reset_scroll();    /* fresh screen starts at the top */
     lz_rebuild();
 }
@@ -491,7 +591,7 @@ static void move(lz_key_t dir)
         }
     }
     if(nf != f) { lz_dbg_log(LZ_DBG_UI, NULL, "focus %d -> %d", f, nf); S.focus = nf;
-        if(S.view != LZ_V_HOME || !lz_home_move_focus(f, nf)) lz_rebuild();
+        if(!focus_step(f, nf)) lz_rebuild();
     }
 }
 
@@ -532,7 +632,7 @@ static void onboard_key(lz_key_t k, char c)
     }
     if(k == LZ_K_ENTER) { lz_onboard_advance(); return; }
     if(k == LZ_K_DEL) {                        /* backspace: delete a char first */
-        if(S.draft[0]) { S.draft[strlen(S.draft) - 1] = 0; lz_rebuild(); }
+        if(S.draft[0]) { S.draft[strlen(S.draft) - 1] = 0; if(!lz_onboard_name_refresh()) lz_rebuild(); }
         else if(S.ob_step > 0) { S.ob_step--; lz_rebuild(); }
         return;
     }
@@ -545,7 +645,7 @@ static void onboard_key(lz_key_t k, char c)
         /* Meshtastic short_name is 4 chars max; long_name up to ~39 */
         size_t cap = (S.ob_step == 1) ? 4 : sizeof(S.ob_long) - 1;
         if(S.ob_step == 1 && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');  /* tag uppercases */
-        if(len < cap) { S.draft[len] = c; S.draft[len + 1] = 0; lz_rebuild(); }
+        if(len < cap) { S.draft[len] = c; S.draft[len + 1] = 0; if(!lz_onboard_name_refresh()) lz_rebuild(); }
         return;
     }
 }
@@ -562,13 +662,13 @@ static void wifi_pw_key(lz_key_t k, char c)
     if(k == LZ_K_DEL) {                        /* backspace: delete a char */
         if(S.draft[0]) S.draft[strlen(S.draft) - 1] = 0;
         else { S.wifi_pw_mode = false; S.focus = 0; }
-        lz_rebuild();
+        if(!lz_wifi_pw_refresh()) lz_rebuild();
         return;
     }
     if(k == LZ_K_BACK) { S.wifi_pw_mode = false; S.draft[0] = 0; S.focus = 0; lz_rebuild(); return; }
     if(k == LZ_K_CHAR && c >= 32 && c < 127) {
         size_t len = strlen(S.draft);
-        if(len < LZ_DRAFT_MAX - 1) { S.draft[len] = c; S.draft[len + 1] = 0; lz_rebuild(); }
+        if(len < LZ_DRAFT_MAX - 1) { S.draft[len] = c; S.draft[len + 1] = 0; if(!lz_wifi_pw_refresh()) lz_rebuild(); }
     }
 }
 
@@ -622,7 +722,7 @@ void lz_ui_key(lz_key_t k, char c)
     if(S.view == LZ_V_ONBOARD) { onboard_key(k, c); return; }
     if(S.view == LZ_V_WIFI && S.wifi_pw_mode) { wifi_pw_key(k, c); return; }
     if(S.view == LZ_V_SETTIME) { lz_settime_key(k, c); return; }
-    if(S.view == LZ_V_TERMINAL) { lz_term_key(k, c); return; }
+    if(S.view == LZ_V_TERMINAL && k != LZ_K_UP && k != LZ_K_DOWN) { lz_term_key(k, c); return; }   /* up/down scroll */
     if(S.view == LZ_V_SEARCH && lz_search_key(k, c)) return;
     switch(k) {
         case LZ_K_UP: case LZ_K_DOWN: case LZ_K_LEFT: case LZ_K_RIGHT:

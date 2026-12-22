@@ -50,6 +50,27 @@ static void compute_window(int scroll_y, int *out_first, int *out_last)
     *out_last  = last;
 }
 
+static int content_height(void) { return VL.header_h + (VL.count > 0 ? VL.count * VL.stride : 0); }
+
+/* start from the remembered offset, then nudge so the focused item shows */
+static int start_scroll(void)
+{
+    int view_h = lv_obj_get_height(VL.body);
+    if(view_h <= 0) view_h = 200;
+    int max_scroll = content_height() - view_h;
+    if(max_scroll < 0) max_scroll = 0;
+    int sc = clampi(g_saved_scroll, 0, max_scroll);
+    int fi = S.focus - VL.focus_base;
+    if(fi >= 0 && fi < VL.count) {
+        int top = VL.header_h + fi * VL.stride;
+        int bot = top + VL.stride;
+        if(top < sc)               sc = top;
+        else if(bot > sc + view_h) sc = bot - view_h;
+        sc = clampi(sc, 0, max_scroll);
+    }
+    return sc;
+}
+
 static void build_row(int i)
 {
     if(i < 0 || i >= VL.count || i >= VL_MAX) return;
@@ -66,6 +87,7 @@ static void reconcile(int nf, int nl)
     for(int i = VL.win_first; i <= VL.win_last; i++) {
         if(i < 0 || i >= VL_MAX) continue;
         if((i < nf || i > nl) && VL.rows[i]) {
+            lz_nav_untrack(VL.rows[i]);
             lv_obj_del(VL.rows[i]);
             VL.rows[i] = NULL;
         }
@@ -91,6 +113,27 @@ static void vl_reconcile_async(void *p)
     if(nf != VL.win_first || nl != VL.win_last) reconcile(nf, nl);
 }
 
+bool lz_vlist_active(const lv_obj_t *body) { return body && VL.body == body; }
+
+bool lz_vlist_focus_begin(void)
+{
+    lv_obj_scroll_to_y(VL.body, start_scroll(), LV_ANIM_OFF);
+    int fi = S.focus - VL.focus_base;
+    if(fi < 0) return true;                        /* a header row: always there */
+    build_row(fi);                                 /* no-op when it is */
+    if(fi >= VL.count || fi >= VL_MAX || !VL.rows[fi]) return false;
+    if(fi < VL.win_first) VL.win_first = fi;       /* so the next reconcile sees it */
+    if(fi > VL.win_last)  VL.win_last = fi;
+    return true;
+}
+
+void lz_vlist_focus_end(void)
+{
+    int nf, nl;
+    compute_window(lv_obj_get_scroll_y(VL.body), &nf, &nl);
+    if(nf != VL.win_first || nl != VL.win_last) reconcile(nf, nl);
+}
+
 static void vl_scroll_cb(lv_event_t *e)
 {
     (void)e;
@@ -113,7 +156,7 @@ lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
     VL.win_first = 0;
     VL.win_last = -1;
 
-    int content_h = header_h + (count > 0 ? count * stride : 0);
+    int content_h = content_height();
 
     lv_obj_t *content = lz_box(body);
     VL.content = content;
@@ -121,21 +164,7 @@ lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
     lv_obj_set_height(content, content_h);
 
     lv_obj_update_layout(body);
-    int view_h = lv_obj_get_height(body);
-    if(view_h <= 0) view_h = 200;
-    int max_scroll = content_h - view_h;
-    if(max_scroll < 0) max_scroll = 0;
-
-    /* start from the remembered offset, then nudge so the focused item shows */
-    int sc = clampi(g_saved_scroll, 0, max_scroll);
-    int fi = S.focus - focus_base;
-    if(fi >= 0 && fi < count) {
-        int top = header_h + fi * stride;
-        int bot = top + stride;
-        if(top < sc)               sc = top;
-        else if(bot > sc + view_h) sc = bot - view_h;
-        sc = clampi(sc, 0, max_scroll);
-    }
+    int sc = start_scroll();
 
     int nf, nl;
     compute_window(sc, &nf, &nl);

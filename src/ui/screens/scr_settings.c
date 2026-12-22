@@ -120,7 +120,7 @@ static void settings_activate(int f)
         case 8: cycle(&S.settings.look, 3); lq_set_look((lq_look_t)S.settings.look); break;
         case 9: cycle(&S.settings.kb_light, 3); break;
         case 10: cycle(&S.settings.timeout, 5); break;
-        case 11: lz_go(LZ_V_TZPICK); S.focus = S.settings.tz_idx; lz_rebuild(); return;
+        case 11: lz_go_focus(LZ_V_TZPICK, S.settings.tz_idx); return;
         case 12: lz_settime_enter(); lz_go(LZ_V_SETTIME); return;
         case 13: S.settings.clock24 = !S.settings.clock24; lz_svc_set_clock24(S.settings.clock24); break;
         case 14: S.settings.save = !S.settings.save; break;
@@ -257,7 +257,7 @@ void lz_scr_settings(lv_obj_t *root)
         lv_obj_t *row = lq_row(nets, is_mt ? "Meshtastic" : "MeshCore", sub, S.focus == i, locked);
         lq_row_lead_tile(row, is_mt ? LZ_I_HUB : LZ_I_LAN, is_mt ? LQ_TILE_CYAN : LQ_TILE_AMBER);
         lq_row_toggle(row, locked ? false : on, locked);
-        lz_nav_track(row, i);   /* make the toggle respond to touch, not just the trackball */
+        lz_nav_track_lens(row, i, LQ_R_ROW);   /* make the toggle respond to touch, not just the trackball */
     }
 
     /* --- grouped rows --- */
@@ -330,7 +330,7 @@ void lz_scr_settings(lv_obj_t *root)
                 case 16: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
                 case 17: lq_row_toggle(row, S.settings.developer, false); break;
             }
-            lz_nav_track(row, f);
+            lz_nav_track_lens(row, f, LQ_R_ROW);
         }
     }
     /* --- ABOUT (static) --- */
@@ -485,7 +485,7 @@ void lz_scr_tzpick(lv_obj_t *root)
         else snprintf(ob, sizeof ob, "UTC%+d:%02d%s", oh, om, dst);
         lq_row_value(row, ob);
         if(i == S.settings.tz_idx) lq_label(row, LQ_G_CHECK, LQ_I_ROW, LQ_INK_MESH);
-        lz_nav_track(row, i);
+        lz_nav_track_lens(row, i, LQ_R_ROW);
     }
 
     /* header last so it draws over the scrolling body */
