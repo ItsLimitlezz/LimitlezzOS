@@ -40,6 +40,46 @@ python3 scripts/tdeck_mirror.py --shot now.png   # one screenshot, prints the pa
 
 The protocol is described in `src/services/debug_mirror.h`.
 
+## Measure The Speed
+
+`scripts/tdeck_bench.py` walks a fixed tour of the screens and prints how fast
+each one is. Run it before and after a change, on the same T-Deck with the same
+contacts, messages and settings:
+
+```
+python3 scripts/tdeck_bench.py --json before.json
+python3 scripts/tdeck_bench.py --json after.json --compare before.json
+python3 scripts/tdeck_bench.py --sim        # dry run, no hardware
+```
+
+Close the monitor and the mirror first, and do not touch the T-Deck while it runs.
+
+| Column       | Meaning                                                              |
+|--------------|----------------------------------------------------------------------|
+| `open ms`    | From the key press to the screen drawn: handling it, plus the longest refresh. |
+| `step ms`    | The same for one focus step (in a chat, one scroll step).            |
+| `scroll/s`   | Screen refreshes per second while a flicked list glides.             |
+| `ms/refresh` | Average time to draw and send one refresh during that glide.         |
+| `max ms`     | The slowest of those refreshes.                                      |
+| `stall ms`   | The longest main loop. The firmware reports only those over 200 ms.  |
+
+- **It only navigates.** Enter is pressed only on Home, Lock and the Channels
+  list, after checking the current screen. It opens a channel, not a direct chat,
+  because opening a direct chat can make the radio ask that node for its key.
+  Opening the channel does mark it as read; `--skip Conversation` avoids that.
+- **`@key` needs the mirror.** The firmware ignores it until `@on`. So the mirror
+  is switched on between measurements, and `@off` is sent together with each key:
+  the key is handled and drawn with the mirror off. A flick needs the mirror while
+  the finger is down, so only the glide after it is counted.
+- **The glide moves once per touch read**, every 30 ms (`LV_INDEV_DEF_READ_PERIOD`
+  in `include/lv_conf.h`), so `scroll/s` cannot pass about 33 until that changes.
+- `-` means not measured: the screen does not scroll far enough, is not in this
+  firmware, or it is the simulator, which has no `perf` command.
+- The idle test asks the console a question over and over. A late answer is a busy
+  loop, so it also finds stalls shorter than 200 ms. The questions keep the screen awake.
+- `--rounds N` repeats the tour (default 2) and reports the median, but the worst
+  value for `max ms` and `stall ms`.
+
 ## What The Trace Is
 
 The firmware console runs at 115200 baud over USB serial. Debug trace lines
