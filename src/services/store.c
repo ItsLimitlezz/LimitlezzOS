@@ -2309,9 +2309,10 @@ void lz_store_append(const char *addr, const lz_msg_rt *m)
         }
     }
     memcpy(rec + n, m->text, len); n += len;
-    fwrite(rec, 1, n, f);       /* one record, one write */
-    fclose(f);
-    lz_dbg_log(LZ_DBG_SYS, NULL, "store: msg saved %s", name);
+    bool ok = fwrite(rec, 1, n, f) == (size_t)n;   /* one record, one write */
+    if(fclose(f) != 0) ok = false;
+    lz_dbg_log(ok ? LZ_DBG_SYS : LZ_DBG_ERR, NULL,
+               ok ? "store: msg saved %s" : "store: write failed %s", name);
 }
 
 /* stream the log once, keep the last `cap` records in the caller's ring;
@@ -2439,10 +2440,7 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
     FILE *f = fopen(path, "r+b");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
-        return false;
-    }
+    if(!f) return false;        /* no history saved for this chat: normal */
 
     bool ok = false;
     for(;;) {
