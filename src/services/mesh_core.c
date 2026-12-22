@@ -24,6 +24,7 @@ const char *lz_store_appfs_root(void);
 int  lz_store_file_roots(const char **out, int cap);
 int  lz_store_scan_apps(lz_local_app_t *out, int cap);
 int  lz_store_scan_app_issues(lz_local_app_issue_t *out, int cap);
+void lz_store_apps_changed(void);
 bool lz_store_prepare_app_data(const lz_local_app_t *app, char *path_out, int path_cap,
                                char *err, int err_cap);
 bool lz_store_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t *quota,
@@ -56,6 +57,7 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
 void lz_store_save_threads(const lz_thread_rt *t, int n);
 int  lz_store_load_threads(lz_thread_rt *out, int cap);
 void lz_store_save_nodes(const lz_node_rt *nodes, int n);
+int  lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines);
 int  lz_store_load_nodes(lz_node_rt *out, int cap);
 void lz_store_save_identity(const char *longn, const char *shortn);
 bool lz_store_load_identity(char *longn, int ln, char *shortn, int sn);
@@ -78,7 +80,15 @@ static lz_thread_rt *g_open;
 static void        (*g_dirty)(void);
 static uint32_t      g_pkt_seq;
 static bool          g_nodes_dirty;        /* node DB has unsaved high-freq fields */
-static uint32_t      g_nodes_dirty_ms;     /* tick when it first became dirty */
+static uint32_t      g_nodes_due;          /* tick when they should be saved */
+static bool          g_nodes_writing;      /* a sliced nodes.db save is running */
+static bool          g_threads_dirty;      /* thread index has unsaved changes */
+static uint32_t      g_threads_due;
+static int           g_threads_saved_n;    /* threads the saved index knows about */
+static bool          g_ui_pending;         /* a redraw is owed */
+static uint32_t      g_ui_gap;             /* ms it must stay clear of the last one; 0 = now */
+static uint32_t      g_ui_last;            /* tick of the last redraw */
+static bool          g_ui_busy;            /* finger down / list still moving */
 static uint32_t      g_mc_event_seq;       /* MC0 companion resync/event anchor */
 static uint32_t      g_mc_nodes_rev;       /* MeshCore node snapshot revision */
 static uint32_t      g_mc_messages_rev;    /* MeshCore thread/message snapshot revision */
@@ -377,7 +387,33 @@ const lz_identity_t *lz_svc_identity(void) { return &g_id; }
 bool lz_svc_needs_onboarding(void) { return !g_have_identity; }
 
 void lz_svc_set_dirty_cb(void (*cb)(void)) { g_dirty = cb; }
-static void mark_dirty(void) { if(g_dirty) g_dirty(); }
+
+/* Redraw requests only leave a note here; lz_svc_ui_poll() draws once per loop
+ * at most, so a burst of packets costs one rebuild and the last change is never
+ * lost. Node facts (battery, position...) are less urgent than messages. */
+#define LZ_UI_GAP_MSG_MS  250u
+#define LZ_UI_GAP_NODE_MS 1000u
+static void ui_request(uint32_t gap)
+{
+    if(!g_ui_pending || gap < g_ui_gap) g_ui_gap = gap;
+    g_ui_pending = true;
+}
+static void mark_dirty(void)       { ui_request(LZ_UI_GAP_MSG_MS); }
+static void mark_dirty_node(void)  { ui_request(LZ_UI_GAP_NODE_MS); }
+static void mark_dirty_now(void)   { ui_request(0); }       /* the user did this */
+
+void lz_svc_ui_drawn(void) { g_ui_pending = false; g_ui_last = lz_tick_ms(); }
+
+bool lz_svc_ui_poll(bool busy)
+{
+    g_ui_busy = busy;
+    if(!g_ui_pending || !g_dirty) return false;
+    if(g_ui_gap && (busy || (uint32_t)(lz_tick_ms() - g_ui_last) < g_ui_gap)) return false;
+    lz_svc_ui_drawn();
+    g_dirty();
+    g_ui_last = lz_tick_ms();           /* count the gap from the end of a slow build */
+    return true;
+}
 
 /* Heard-by tracking (RAM only): when a neighbour rebroadcasts a packet we sent,
  * the backend/sim delivers a frame whose from == our num; we count the distinct
@@ -462,16 +498,74 @@ int lz_svc_heard_selftest(char *buf, int n)
     return 0;
 }
 
-/* Position/telemetry/battery arrive far more often than NodeInfo and each used
- * to rewrite the whole nodes.db synchronously from the RX path (flash wear +
- * dropped packets). Coalesce those into one bounded periodic flush. */
-#define LZ_NODES_FLUSH_MS 5000u
-static void nodes_save_now(void)  { lz_store_save_nodes(g_nodes, g_node_count); g_nodes_dirty = false; }
-static void nodes_mark_dirty(void){ if(!g_nodes_dirty) { g_nodes_dirty = true; g_nodes_dirty_ms = lz_tick_ms(); } }
+/* nodes.db and threads.idx are rewritten whole, so the RX path only marks them.
+ * nodes.db (up to ~60 KB) then goes out a few lines per loop. Messages are not
+ * delayed: lz_store_append() writes each one as it arrives. */
+#define LZ_NODES_LATER_MS   30000u    /* battery, position, last heard */
+#define LZ_NODES_SOON_MS     5000u    /* new node, name, key */
+#define LZ_THREADS_LATER_MS  1500u    /* last line, unread count */
+#define LZ_SAVE_BUSY_MAX_MS 10000u    /* a touch can hold a save back this long */
+#define LZ_NODES_STEP_LINES     4
+#define LZ_NODES_STEP_GAP_MS   20u
+
+static void nodes_save_now(void)
+{
+    lz_store_save_nodes(g_nodes, g_node_count);
+    g_nodes_dirty = g_nodes_writing = false;
+}
+
+static void nodes_mark_dirty(uint32_t in_ms)
+{
+    uint32_t due = lz_tick_ms() + in_ms;
+    if(!g_nodes_dirty || (int32_t)(due - g_nodes_due) < 0) g_nodes_due = due;
+    g_nodes_dirty = true;
+}
+
+static bool save_due(uint32_t due)
+{
+    int32_t late = (int32_t)(lz_tick_ms() - due);
+    return late >= 0 && (!g_ui_busy || late >= (int32_t)LZ_SAVE_BUSY_MAX_MS);
+}
+
 static void nodes_flush(void)
 {
-    if(g_nodes_dirty && (uint32_t)(lz_tick_ms() - g_nodes_dirty_ms) >= LZ_NODES_FLUSH_MS)
-        nodes_save_now();
+    static uint32_t last_step;
+    if(!g_nodes_writing) {
+        if(!g_nodes_dirty || !save_due(g_nodes_due)) return;
+        g_nodes_writing = true;
+        g_nodes_dirty = false;          /* changes from here on ask for another save */
+    } else if((uint32_t)(lz_tick_ms() - last_step) < (g_ui_busy ? 200u : LZ_NODES_STEP_GAP_MS)) return;
+    int r = lz_store_save_nodes_step(g_nodes, g_node_count, LZ_NODES_STEP_LINES);
+    last_step = lz_tick_ms();
+    if(r) g_nodes_writing = false;
+    if(r < 0) nodes_mark_dirty(LZ_NODES_LATER_MS);      /* card trouble: try again later */
+}
+
+static void threads_save_now(void)
+{
+    lz_store_save_threads(g_threads, g_thread_count);
+    g_threads_dirty = false;
+    g_threads_saved_n = g_thread_count;
+}
+
+/* A chat missing from the index would hide its saved messages after a power
+ * cut, so a new one is written at once; the rest can wait a moment. */
+static void threads_changed(void)
+{
+    if(g_thread_count != g_threads_saved_n) { threads_save_now(); return; }
+    if(!g_threads_dirty) g_threads_due = lz_tick_ms() + LZ_THREADS_LATER_MS;
+    g_threads_dirty = true;
+}
+
+static void threads_flush(void)
+{
+    if(g_threads_dirty && save_due(g_threads_due)) threads_save_now();
+}
+
+void lz_svc_flush(void)
+{
+    if(g_threads_dirty) threads_save_now();
+    if(g_nodes_dirty || g_nodes_writing) nodes_save_now();
 }
 
 const char *lz_svc_file_root(void)
@@ -493,6 +587,8 @@ int lz_svc_scan_apps(lz_local_app_t *out, int cap)
 {
     return lz_store_scan_apps(out, cap);
 }
+
+void lz_svc_apps_rescan(void) { lz_store_apps_changed(); }
 
 int lz_svc_scan_app_issues(lz_local_app_issue_t *out, int cap)
 {
@@ -795,6 +891,7 @@ static lz_node_rt *ensure_node(uint32_t num, const char *id, lz_net_t net)
         n = &g_nodes[oldest];
     }
     memset(n, 0, sizeof *n);
+    nodes_mark_dirty(LZ_NODES_SOON_MS);
     n->num = num;
     n->net = net;
     n->snr = NAN;
@@ -856,8 +953,8 @@ void lz_svc_add_contact(lz_node_rt *n)
 {
     if(!n || n->contact) return;
     n->contact = true;
-    lz_store_save_nodes(g_nodes, g_node_count);
-    mark_dirty();
+    nodes_mark_dirty(0);
+    mark_dirty_now();
 }
 
 void lz_svc_set_node_num(uint32_t num)
@@ -872,6 +969,7 @@ void lz_svc_set_time(uint32_t epoch)              /* UTC (e.g. from NTP) */
 {
     g_epoch_base = epoch - lz_tick_ms() / 1000;
     g_time_synced = true;
+    mark_dirty();                                 /* the clock on screen */
 }
 bool lz_svc_time_synced(void) { return g_time_synced; }
 uint32_t lz_svc_epoch(void) { return now_epoch(); }   /* current UTC, for advert timestamps */
@@ -949,9 +1047,9 @@ void lz_svc_set_identity(const char *long_name, const char *short_name)
     if(me) {
         snprintf(me->name, sizeof me->name, "%s", g_id.long_name);
         snprintf(me->shortcode, sizeof me->shortcode, "%s", g_id.short_name);
-        lz_store_save_nodes(g_nodes, g_node_count);
+        nodes_save_now();
     }
-    mark_dirty();
+    mark_dirty_now();
 }
 
 /* ---------- threads ---------- */
@@ -1057,7 +1155,7 @@ static lz_thread_rt *ensure_thread(lz_node_rt *n)
 lz_thread_rt *lz_svc_thread_for_node(lz_node_rt *n)
 {
     lz_thread_rt *t = ensure_thread(n);
-    if(t) lz_store_save_threads(g_threads, g_thread_count);
+    if(t && g_thread_count != g_threads_saved_n) threads_save_now();
     return t;
 }
 
@@ -1120,10 +1218,11 @@ void lz_svc_open_thread(lz_thread_rt *t)
 {
     if(!t) return;
     g_open = t;
+    bool was_unread = t->unread != 0;
     t->unread = 0;
     g_tail_count = lz_store_load_tail(t->addr, g_tail, LZ_TAIL_MAX);
     track_loaded_delivery(t);
-    lz_store_save_threads(g_threads, g_thread_count);
+    if(was_unread || g_thread_count != g_threads_saved_n) threads_changed();
     /* opening a Meshtastic DM without the peer's key -> request its NodeInfo so
      * we can PKI-encrypt (the reply carries the key, usually within a second) */
     if(!t->is_channel && t->node_num != LZ_BROADCAST && t->net == LZ_NET_MT) {
@@ -1219,6 +1318,13 @@ static void track_stored_delivery(void)
     for(int t = 0; t < g_thread_count; t++) {
         if(g_threads[t].is_channel) continue;
         int n = lz_store_load_tail(g_threads[t].addr, ring, LZ_TAIL_MAX);
+        /* messages saved just before a power cut may be missing from the index */
+        uint32_t seen = g_threads[t].last_ts;
+        for(int i = n; i > 0 && ring[i - 1].ts > seen; i--) {
+            if(i == n) touch_thread_meta(&g_threads[t], ring[n - 1].text, ring[n - 1].ts, false);
+            if(!ring[i - 1].self) g_threads[t].unread++;
+            g_threads_dirty = true;
+        }
         for(int i = 0; i < n; i++) {
             if(!ring[i].self || !ring[i].pkt_id) continue;
             if(ring[i].pkt_id > g_pkt_seq) g_pkt_seq = ring[i].pkt_id;
@@ -1279,8 +1385,8 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
                                   0, fail);
         touch_thread_meta(t, text, ts, false);
         reorder_threads();
-        lz_store_save_threads(g_threads, g_thread_count);
-        mark_dirty();
+        threads_changed();
+        mark_dirty_now();
         return true;
     }
 
@@ -1307,8 +1413,8 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
     }
 
     reorder_threads();
-    lz_store_save_threads(g_threads, g_thread_count);
-    mark_dirty();
+    threads_changed();
+    mark_dirty_now();
     return true;
 }
 
@@ -1325,7 +1431,7 @@ bool lz_svc_resend(int tail_idx)
             lz_store_update_delivery(g_open->addr, old_pid, old_pid,
                                      LZ_MSG_FAILED, m->retries,
                                      LZ_FAIL_RETRY_LIMIT);
-        mark_dirty();
+        mark_dirty_now();
         return false;
     }
     uint32_t pid = next_packet_id();
@@ -1350,7 +1456,7 @@ bool lz_svc_resend(int tail_idx)
                                      LZ_MSG_FAILED, retries,
                                      LZ_FAIL_RADIO_SEND);
     }
-    mark_dirty();
+    mark_dirty_now();
     return true;
 }
 
@@ -2075,8 +2181,8 @@ void lz_core_on_text(uint32_t from, uint32_t to, const char *text, int hops_used
     touch_thread_meta(t, stored, ts, g_open != t);
 
     reorder_threads();
-    lz_store_save_threads(g_threads, g_thread_count);
-    lz_store_save_nodes(g_nodes, g_node_count);
+    threads_changed();
+    nodes_mark_dirty(LZ_NODES_LATER_MS);
     mark_dirty();
 }
 
@@ -2084,15 +2190,19 @@ void lz_core_on_nodeinfo(uint32_t from, const char *id, const char *long_name,
                          const char *short_name, int role, const char *hw, float snr)
 {
     lz_node_rt *n = ensure_node(from, id, LZ_NET_MT);
+    if(!n) return;                       /* every slot is a saved contact */
+    lz_node_rt was = *n;
     if(long_name && long_name[0])  snprintf(n->name, sizeof n->name, "%s", long_name);
     if(short_name && short_name[0]) snprintf(n->shortcode, sizeof n->shortcode, "%s", short_name);
     if(hw && hw[0]) snprintf(n->hw, sizeof n->hw, "%s", hw);
     if(role >= 0) snprintf(n->role, sizeof n->role, "%s", lz_svc_mt_role_label(role));
     if(!isnan(snr)) n->snr = snr;
     n->last_heard = now_epoch();
-    lz_store_save_nodes(g_nodes, g_node_count);
+    bool renamed = strcmp(was.name, n->name) || strcmp(was.shortcode, n->shortcode) ||
+                   strcmp(was.hw, n->hw) || strcmp(was.role, n->role);
+    nodes_mark_dirty(renamed ? LZ_NODES_SOON_MS : LZ_NODES_LATER_MS);
     mc0_note_node_change(n);
-    mark_dirty();
+    mark_dirty_node();
 }
 
 /* MeshCore advert ingress: learn a node's name + role from a signed (and
@@ -2105,6 +2215,7 @@ void lz_core_on_mc_node(const uint8_t *pubkey, const char *name, int adv_type, f
     snprintf(id, sizeof id, "MC-%02x%02x", pubkey[0], pubkey[1]);
     lz_node_rt *n = ensure_node(num, id, LZ_NET_MC);
     if(!n) return;
+    lz_node_rt was = *n;
     n->net = LZ_NET_MC;
     memcpy(n->pubkey, pubkey, 32);       /* persist the Ed25519 key so DM ECDH survives reboot */
     n->has_key = true;
@@ -2115,8 +2226,10 @@ void lz_core_on_mc_node(const uint8_t *pubkey, const char *name, int adv_type, f
     snprintf(n->role, sizeof n->role, "%s", role);
     if(!isnan(snr)) n->snr = snr;
     n->last_heard = now_epoch();
-    lz_store_save_nodes(g_nodes, g_node_count);
-    mark_dirty();
+    bool changed = !was.has_key || memcmp(was.pubkey, pubkey, 32) || strcmp(was.name, n->name) ||
+                   strcmp(was.role, n->role);
+    nodes_mark_dirty(changed ? LZ_NODES_SOON_MS : LZ_NODES_LATER_MS);
+    mark_dirty_node();
 }
 
 /* append a MeshCore message (inbound or our own send) to a thread + persist */
@@ -2130,12 +2243,12 @@ static void mc_thread_append(lz_thread_rt *t, bool self, const char *text)
     if(g_open == t) tail_push(self, text, ts, LZ_MSG_NONE, 0, 0, LZ_FAIL_NONE);
     touch_thread_meta(t, text, ts, !self && g_open != t);   /* unread only for inbound */
     reorder_threads();
-    lz_store_save_threads(g_threads, g_thread_count);
+    threads_changed();
     if(t->net == LZ_NET_MC) {
         const char *kind = self ? "tx_status" : (t->is_channel ? "rx_public" : "rx_dm");
         mc0_note_message_change(kind, t, text, self);
     }
-    mark_dirty();
+    if(self) mark_dirty_now(); else mark_dirty();
 }
 
 static lz_thread_rt *mc_dm_thread(const uint8_t *pubkey, const char *name, float snr)
@@ -2186,8 +2299,8 @@ void lz_core_on_battery(uint32_t from, int batt)
     if(n) {
         n->batt = batt;
         n->last_heard = now_epoch();
-        nodes_mark_dirty();
-        mark_dirty();
+        nodes_mark_dirty(LZ_NODES_LATER_MS);
+        mark_dirty_node();
     }
 }
 
@@ -2211,8 +2324,8 @@ void lz_core_on_position(uint32_t from, int32_t lat_i, int32_t lon_i,
         n->precision_bits = precision_bits;
     }
     n->pos_time = pos_time ? pos_time : n->last_heard;
-    nodes_mark_dirty();
-    mark_dirty();
+    nodes_mark_dirty(LZ_NODES_LATER_MS);
+    mark_dirty_node();
 }
 
 static uint16_t clamp_u16(float v, float scale)
@@ -2260,8 +2373,8 @@ void lz_core_on_telemetry(uint32_t from, const lz_node_telemetry_t *telem, float
         n->telem_flags |= LZ_NODE_TEL_PRESS;
         n->pressure10 = clamp_u16(telem->pressure_hpa, 10.0f);
     }
-    nodes_mark_dirty();
-    mark_dirty();
+    nodes_mark_dirty(LZ_NODES_LATER_MS);
+    mark_dirty_node();
 }
 
 /* Meshtastic PKI: store a node's X25519 public key learned from its NodeInfo.
@@ -2273,7 +2386,7 @@ void lz_core_on_pubkey(uint32_t from, const uint8_t *pub32)
     if(n->has_key && memcmp(n->pubkey, pub32, 32) == 0) return;   /* unchanged */
     memcpy(n->pubkey, pub32, 32);
     n->has_key = true;
-    lz_store_save_nodes(g_nodes, g_node_count);   /* persist so DMs survive reboot */
+    nodes_mark_dirty(LZ_NODES_SOON_MS);   /* persist so DMs survive reboot */
 }
 
 bool lz_svc_node_pubkey(uint32_t num, uint8_t out32[32])
@@ -2448,6 +2561,7 @@ void lz_svc_init(const char *datadir, bool seed_demo)
     }
 
     lz_store_init(datadir);
+    g_nodes_dirty = g_nodes_writing = g_threads_dirty = false;
 
     /* identity from a prior onboarding; absent -> UI shows onboarding first */
     char ln[24], sn[6];
@@ -2459,6 +2573,7 @@ void lz_svc_init(const char *datadir, bool seed_demo)
 
     g_node_count = lz_store_load_nodes(g_nodes, LZ_MAX_NODES);
     g_thread_count = lz_store_load_threads(g_threads, LZ_MAX_THREADS);
+    g_threads_saved_n = g_thread_count;
 
     /* always have self in the table */
     if(!find_node(g_id.num)) {
@@ -2486,7 +2601,8 @@ void lz_svc_loop(void)
 {
     lz_backend_loop();
     age_sent_status();        /* SENDING -> FAILED after the ack timeout */
-    nodes_flush();            /* commit coalesced position/telemetry/battery */
+    threads_flush();
+    nodes_flush();            /* a few lines of nodes.db per call */
 }
 
 void lz_svc_radio_stats(lz_radio_stats_t *out) { lz_backend_stats(out); }

@@ -294,11 +294,15 @@ typedef struct {
 /* ---- lifecycle ---- */
 void lz_svc_init(const char *datadir, bool seed_demo);  /* datadir NULL = RAM only */
 void lz_svc_loop(void);                                 /* pump backend + timers   */
-void lz_svc_set_dirty_cb(void (*cb)(void));             /* UI refresh request      */
+void lz_svc_set_dirty_cb(void (*cb)(void));             /* draws the screen; run by lz_svc_ui_poll */
+bool lz_svc_ui_poll(bool busy);                         /* once per loop: draw if owed (busy = touch/scroll) */
+void lz_svc_ui_drawn(void);                             /* the UI just rebuilt itself: nothing owed */
+void lz_svc_flush(void);                                /* write delayed saves now (before a reboot) */
 void lz_svc_set_appfs_root(const char *root);           /* optional FAT appfs mount */
 const char *lz_svc_file_root(void);                     /* read-only Files browser root */
 int  lz_svc_file_roots(const char **out, int cap);      /* SD/local + appfs roots */
-int  lz_svc_scan_apps(lz_local_app_t *out, int cap);    /* SD/appfs local manifests */
+int  lz_svc_scan_apps(lz_local_app_t *out, int cap);    /* SD/appfs local manifests (cached) */
+void lz_svc_apps_rescan(void);                          /* next scan reads the card again */
 int  lz_svc_scan_app_issues(lz_local_app_issue_t *out, int cap); /* rejected manifests */
 bool lz_svc_prepare_app_data(const lz_local_app_t *app, char *path_out, int path_cap,
                              char *err, int err_cap);   /* scoped app data dir */

@@ -859,7 +859,7 @@ static void dispatch(char *line)
     else if(!strcmp(line, "power"))   cmd_power();
     else if(!strcmp(line, "id"))      cmd_id();
     else if(!strcmp(line, "dbg"))     lz_dbg_command(args);
-    else if(!strcmp(line, "reboot"))  { Serial.println("[ok] rebooting"); delay(50); ESP.restart(); }
+    else if(!strcmp(line, "reboot"))  { Serial.println("[ok] rebooting"); lz_svc_flush(); delay(50); ESP.restart(); }
     else Serial.printf("[err] unknown command '%s' (try help)\n", line);
 }
 

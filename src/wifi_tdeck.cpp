@@ -226,7 +226,8 @@ extern "C" void lz_wifi_loop(void)
     if(g_status == LZ_WIFI_CONNECTING) {
         if(WiFi.status() == WL_CONNECTED) {
             snprintf(g_connected, sizeof g_connected, "%s", g_pending_ssid);
-            remember(g_pending_ssid, g_pending_pass);   /* confirm saved creds */
+            if(strcmp(g_saved_ssid, g_pending_ssid) || strcmp(g_saved_pass, g_pending_pass))
+                remember(g_pending_ssid, g_pending_pass);   /* skip the flash write if already saved */
             g_status = LZ_WIFI_CONNECTED;
             g_scan_retries = 0;
             lz_dbg_log(LZ_DBG_SYS, NULL, "wifi up %s rssi %d",

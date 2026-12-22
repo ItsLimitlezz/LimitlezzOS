@@ -263,8 +263,10 @@ static void IRAM_ATTR isr_right(void) { tb_right++; }
 /* ---- GT911 touch (minimal poll-mode driver) ---- */
 static uint8_t gt911_addr;   /* 0 = not found */
 
+/* the GT911 runs at 400 kHz; the keyboard's ESP32-C3 stays at the default 100 */
 static bool gt911_read(uint16_t reg, uint8_t *buf, int len)
 {
+    Wire.setClock(400000);
     Wire.beginTransmission(gt911_addr);
     Wire.write(reg >> 8);
     Wire.write(reg & 0xFF);
@@ -279,6 +281,7 @@ static bool gt911_read(uint16_t reg, uint8_t *buf, int len)
 
 static void gt911_write8(uint16_t reg, uint8_t v)
 {
+    Wire.setClock(400000);
     Wire.beginTransmission(gt911_addr);
     Wire.write(reg >> 8);
     Wire.write(reg & 0xFF);
@@ -638,6 +641,7 @@ static uint32_t g_last_input_ms;     /* for the keyboard-light Auto timeout */
  * main-MCU pin. Control it over I2C: command 0x01 then a 0..255 PWM duty. */
 static void kb_set_brightness(uint8_t duty)
 {
+    Wire.setClock(100000);
     Wire.beginTransmission(KEYBOARD_I2C_ADDR);
     Wire.write(0x01);
     Wire.write(duty);
@@ -658,12 +662,37 @@ static void kb_backlight_update(void)
 
 static char read_kb(void)
 {
+    Wire.setClock(100000);
     Wire.requestFrom(KEYBOARD_I2C_ADDR, 1);
     if(Wire.available()) {
         char c = Wire.read();
         if(c != 0) return c;
     }
     return 0;
+}
+
+/* finger down, or a list still gliding after a flick */
+static bool ui_touch_busy(void)
+{
+    for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
+        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) return true;
+    return g_touch_down;
+}
+
+/* SNTP answers in the background; pick the time up once it is there */
+static bool g_ntp_wait;
+static void ntp_poll(void)
+{
+    if(!g_ntp_wait) return;
+    if(lz_svc_time_synced()) { g_ntp_wait = false; return; }   /* set by hand meanwhile */
+    time_t t = time(NULL);
+    if(t < 1700000000) return;                                 /* not answered yet */
+    g_ntp_wait = false;
+    lz_svc_set_time((uint32_t)t);
+    struct tm tmv;
+    gmtime_r(&t, &tmv);
+    Serial.printf("[ok] time synced via NTP: %04d-%02d-%02d %02d:%02d UTC\n",
+                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
 }
 
 void loop()
@@ -711,13 +740,7 @@ void loop()
         /* on first WiFi connect, auto-sync the clock from NTP (UTC) */
         if(now == LZ_WIFI_CONNECTED && last_wifi != LZ_WIFI_CONNECTED && !lz_svc_time_synced()) {
             configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-            struct tm tmv;
-            if(getLocalTime(&tmv, 4000)) {
-                time_t t = mktime(&tmv);
-                lz_svc_set_time((uint32_t)t);
-                Serial.printf("[ok] time synced via NTP: %04d-%02d-%02d %02d:%02d UTC\n",
-                              tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
-            }
+            g_ntp_wait = true;
         }
         lz_dbg_log(LZ_DBG_SYS, NULL, "wifi status %d -> %d", last_wifi, now);
         last_wifi = now;
@@ -751,7 +774,9 @@ void loop()
      * outside LVGL's input processing (touchcal_register may rebuild) */
     if(g_cal_pending) { g_cal_pending = false; touchcal_register(g_cal_px, g_cal_py); }
 
+    ntp_poll();
     lz_idle_tick();                      /* sleep-after: dim + lock when idle */
+    lz_svc_ui_poll(ui_touch_busy());     /* at most one redraw for everything above */
     uint32_t t3 = millis();
     lv_timer_handler();
     uint32_t t4 = millis();

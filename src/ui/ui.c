@@ -301,6 +301,7 @@ void lz_nav_track(lv_obj_t *obj, int idx)
 void lz_rebuild(void)
 {
     uint32_t t0 = lz_tick_ms();
+    lz_svc_ui_drawn();       /* this build shows everything pending */
     convo_scroll_capture();
     g_cols = 1; g_count = 0; g_activate = NULL; g_scroll = NULL; g_focus_obj = NULL; g_skip = NULL;
     lz_vlist_invalidate();   /* body about to be deleted; drop vlist's pointers */
@@ -368,6 +369,7 @@ void lz_go(lz_view_t v)
     if(S.nav_depth < (int)(sizeof(S.nav_stack)/sizeof(S.nav_stack[0])))
         S.nav_stack[S.nav_depth++] = S.view;
     if(v == LZ_V_CONVO) convo_scroll_reset();
+    if(v == LZ_V_APPSTORE) lz_svc_apps_rescan();   /* opening the store re-reads the card */
     lz_dbg_log(LZ_DBG_UI, NULL, "go %s -> %s", lz_view_name(S.view), lz_view_name(v));
     S.view = v;
     S.focus = 0;
