@@ -134,6 +134,7 @@ void lz_onboard_advance(void);              /* commit current step (Enter / Cont
 void lz_scr_lock(lv_obj_t *root);
 void lz_scr_home(lv_obj_t *root);
 bool lz_home_page_key(lz_key_t dir);
+bool lz_home_move_focus(int from, int to);   /* Home: move the ring only; false = rebuild needed */
 void lz_scr_messages(lv_obj_t *root);
 bool lz_messages_key(char c);             /* single-key shortcuts on Messages */
 bool lz_settings_key(char c);             /* Settings: letter jumps */

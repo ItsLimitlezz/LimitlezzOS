@@ -490,7 +490,9 @@ static void move(lz_key_t dir)
             if(cand % g_cols == 0 || cand % g_cols == g_cols - 1) break;
         }
     }
-    if(nf != f) { lz_dbg_log(LZ_DBG_UI, NULL, "focus %d -> %d", f, nf); S.focus = nf; lz_rebuild(); }
+    if(nf != f) { lz_dbg_log(LZ_DBG_UI, NULL, "focus %d -> %d", f, nf); S.focus = nf;
+        if(S.view != LZ_V_HOME || !lz_home_move_focus(f, nf)) lz_rebuild();
+    }
 }
 
 static void activate(void)

@@ -145,6 +145,7 @@ static int g_item_n;
 static int g_page_n;
 static int g_grid_n;          /* grid cells on the current page */
 static int g_dock_start;      /* focus index of the first dock tile */
+static lv_obj_t *g_cells[HOME_PN_CELLS + 4];   /* tile per focus index, NULL = padding */
 
 static bool app_visible(const char *id)
 {
@@ -259,6 +260,17 @@ bool lz_home_page_key(lz_key_t dir)
     return true;
 }
 
+/* move the ring between two tiles of the page on screen; a full rebuild here
+ * costs a whole-screen redraw plus an SD scan per trackball step */
+bool lz_home_move_focus(int from, int to)
+{
+    const int n = (int)(sizeof g_cells / sizeof g_cells[0]);
+    if(from < 0 || to < 0 || from >= n || to >= n || !g_cells[from] || !g_cells[to]) return false;
+    lq_tile_set_focus(g_cells[from], false);
+    lq_tile_set_focus(g_cells[to], true);
+    return true;
+}
+
 static void home_widgets(lv_obj_t *root)
 {
     /* Meshtastic widget: nodes heard + best signal */
@@ -346,6 +358,8 @@ void lz_scr_home(lv_obj_t *root)
     int count = g_dock_start + 4;
     if(S.focus >= count || home_disabled(S.focus)) S.focus = g_dock_start;
 
+    memset(g_cells, 0, sizeof g_cells);
+
     bool p1 = (S.home_page == 0);
     if(p1) home_widgets(root);
     else   home_search_pill(root);
@@ -373,6 +387,7 @@ void lz_scr_home(lv_obj_t *root)
         int cx = 9 + (i % HOME_COLS) * 75 + 75 / 2;
         lv_obj_set_pos(cell, cx - lv_obj_get_width(cell) / 2, grid_y + (i / HOME_COLS) * 55);
         lz_nav_track(cell, i);
+        g_cells[i] = cell;
     }
 
     if(g_page_n > 1) {
@@ -398,6 +413,7 @@ void lz_scr_home(lv_obj_t *root)
         lv_obj_t *cell = lq_tile(dock, LQ_TILE_DOCK, a->icon, lq_tile_for_hue(a->hue), a->name,
                                  S.focus == g_dock_start + i, i == 0 ? unread : 0, false);
         lz_nav_track(cell, g_dock_start + i);
+        g_cells[g_dock_start + i] = cell;
     }
 
     lz_nav_set(HOME_COLS, count, home_activate);

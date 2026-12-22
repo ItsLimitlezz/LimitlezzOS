@@ -9,6 +9,23 @@
 #include <string.h>
 #include <stdio.h>
 
+/* draw or remove a tile's focus ring; cell = what lq_tile() returned */
+void lq_tile_set_focus(lv_obj_t *cell, bool focused)
+{
+    lv_obj_t *tile = lv_obj_get_child(cell, 0);
+    if (!tile) return;
+    if (lq_look() == LQ_LOOK_OUTDOOR) {
+        lv_obj_set_style_border_width(tile, focused ? 3 : LQ_OUT_BORDER_W, 0);
+        return;
+    }
+    lv_obj_set_style_border_color(tile, LQ_C_WHITE, 0);
+    lv_obj_set_style_border_width(tile, focused ? 2 : 0, 0);
+    lv_obj_set_style_border_opa(tile, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_color(tile, LQ_C_MESH, 0);
+    lv_obj_set_style_shadow_width(tile, focused ? 12 : 0, 0);
+    lv_obj_set_style_shadow_opa(tile, 140, 0);
+}
+
 /* ================================================================
  * lq_tile
  * ================================================================ */
@@ -69,19 +86,7 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
         lv_obj_set_style_text_opa(gl, 115, 0);
     }
 
-    /* focused ring */
-    if (focused && !outdoor) {
-        lv_obj_set_style_border_color(tile, LQ_C_WHITE, 0);
-        lv_obj_set_style_border_width(tile, 2, 0);
-        lv_obj_set_style_border_opa(tile, LV_OPA_COVER, 0);
-        lv_obj_set_style_shadow_color(tile, LQ_C_MESH, 0);
-        lv_obj_set_style_shadow_width(tile, 12, 0);
-        lv_obj_set_style_shadow_opa(tile, 140, 0);
-    } else if (focused && outdoor) {
-        lv_obj_set_style_border_color(tile, LQ_C_OUT_TEXT, 0);
-        lv_obj_set_style_border_width(tile, 3, 0);
-        lv_obj_set_style_border_opa(tile, LV_OPA_COVER, 0);
-    }
+    if (focused) lq_tile_set_focus(cell, true);
 
     /* badge */
     if (badge > 0) {

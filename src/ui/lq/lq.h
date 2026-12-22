@@ -138,6 +138,7 @@ lv_obj_t *lq_sheet(lv_obj_t *root, lv_coord_t w, lv_coord_t h);
  * glow (tiles do not use the lens). Returns the outer cell (tile + label). */
 lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph, lq_tile_color_t color,
                   const char *label, bool focused, int badge, bool soon);
+void lq_tile_set_focus(lv_obj_t *cell, bool focused);   /* move the ring without a rebuild */
 
 /* section label above a group: "NETWORKS" style (LABEL font, muted, tracked),
  * optional right text in an ink (e.g. "MESHTASTIC 100%" in MESH). */

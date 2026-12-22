@@ -429,7 +429,11 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
     o->ram_total_kb = heap_total / 1024;
     o->ram_used_kb  = (heap_total - heap_free) / 1024;
     o->flash_total_kb = ESP.getFlashChipSize() / 1024;
-    o->flash_used_kb  = ESP.getSketchSize() / 1024;
+    /* getSketchSize() re-reads and verifies the whole image in flash (~190 ms):
+     * it cannot change while running, so ask once (the status bar calls this) */
+    static uint32_t sketch_kb;
+    if(!sketch_kb) sketch_kb = ESP.getSketchSize() / 1024;
+    o->flash_used_kb  = sketch_kb;
     o->temp_c = (int)temperatureRead();           /* on-die temp (approx) */
     o->uptime_s = millis() / 1000;
 }
