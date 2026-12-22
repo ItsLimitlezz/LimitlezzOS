@@ -642,7 +642,7 @@ def main() -> int:
     if a.replay:
         names = {n for n, _t, _l in read_record(a.replay)}
         for name in sorted(names, reverse=True):
-            add(name, lambda s: ReplayLink(s, a.replay, a.speed))
+            add(name, lambda s: ReplayLink(s, a.replay, 0 if a.shot else a.speed))
     if use_usb:
         dev = add("tdeck", lambda s: SerialLink(s, a.port, record))
     if a.sim or a.compare:
@@ -658,7 +658,7 @@ def main() -> int:
 
     if a.shot:
         s = next(iter(hub.screens.values()))
-        ok = wait_synced(s, 15, bool(a.replay))
+        ok = wait_synced(s, 120 if a.replay else 15, bool(a.replay))   # a replayed shot does not wait in real time
         with s.lock:
             if ok:
                 Path(a.shot).write_bytes(png(bytes(s.fb)))
@@ -666,7 +666,7 @@ def main() -> int:
                 for t in s.texts:
                     print("  [%d,%d %dx%d] %s" % tuple(t))
             else:
-                print("no complete picture within 15 s (%s)" % s.link)
+                print("no complete picture in time (%s)" % s.link)
         for link in hub.links.values():
             link.send("@off")
             link.stopping = True

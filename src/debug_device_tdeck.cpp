@@ -125,7 +125,11 @@ extern "C" void lz_dbg_frame_done(void)
 {
     uint32_t now = millis();
     if(!g_fps_win_start) g_fps_win_start = now;
-    if(now - g_fps_win_start >= 1000) {
+    if(now - g_fps_last_frame > 1000) {         /* first frame after a still screen: count afresh */
+        g_fps_last = 1;
+        g_fps_frames = 0;
+        g_fps_win_start = now;
+    } else if(now - g_fps_win_start >= 1000) {
         g_fps_last = (int)g_fps_frames;
         g_fps_frames = 0;
         g_fps_win_start = now;

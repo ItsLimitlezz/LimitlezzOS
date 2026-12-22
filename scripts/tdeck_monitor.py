@@ -137,12 +137,12 @@ def stdin_writer(get_serial):
     """Background thread: forward typed lines from stdin to the device."""
     for line in sys.stdin:
         ser = get_serial()
-        if ser is None:
-            continue
         try:
+            if ser is None:
+                raise OSError("not connected")
             ser.write(line.encode("utf-8", errors="replace"))
         except (OSError, ValueError):
-            return
+            print("--- not sent: the T-Deck is not connected ---", file=sys.stderr)
 
 
 def connect_commands(cats, dump_on_start):

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/tdeck_monitor.py (stdlib unittest only)."""
+import io
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 import tdeck_monitor as tm  # noqa: E402
@@ -130,6 +132,26 @@ class TestSummarize(unittest.TestCase):
         self.assertEqual(d["screens"], [])
         self.assertEqual(d["slowest"], [])
         self.assertEqual(d["errors"], [])
+
+
+class TestStdinWriter(unittest.TestCase):
+    def test_keeps_sending_after_a_failed_write(self):
+        class Port:
+            def __init__(self, broken):
+                self.broken, self.got = broken, []
+
+            def write(self, data):
+                if self.broken:
+                    raise OSError("unplugged")
+                self.got.append(data)
+
+        good = Port(False)
+        ports = iter([Port(True), None, good])
+        with mock.patch("sys.stdin", io.StringIO("one\ntwo\nthree\n")), \
+                mock.patch("sys.stderr", io.StringIO()) as err:
+            tm.stdin_writer(lambda: next(ports))
+        self.assertEqual(good.got, [b"three\n"])
+        self.assertEqual(err.getvalue().count("not sent"), 2)
 
 
 if __name__ == "__main__":
