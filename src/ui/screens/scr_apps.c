@@ -4,6 +4,7 @@
 #include "../vlist.h"
 #include "../lq/lq.h"
 #include "../../services/app_permissions.h"
+#include "../../services/debug_trace.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <string.h>
@@ -377,18 +378,24 @@ static void app_data_quota_label(uint32_t used, uint32_t quota, char *out, size_
 
 void lz_start_local_app(void)
 {
-    (void)lz_svc_start_local_app(&S.local_app_sel, &S.local_app_run);
+    bool ok = lz_svc_start_local_app(&S.local_app_sel, &S.local_app_run);
+    lz_dbg_log(ok ? LZ_DBG_UI : LZ_DBG_ERR, NULL,
+               ok ? "app start %s" : "app failed %.40s",
+               ok ? S.local_app_sel.id : S.local_app_run.error);
     lz_go(LZ_V_LOCALAPP_RUN);
 }
 
 void lz_stop_local_app(void)
 {
+    if(S.local_app_run.title[0])
+        lz_dbg_log(LZ_DBG_UI, NULL, "app stop %s", S.local_app_run.title);
     lz_svc_stop_local_app(&S.local_app_run);
 }
 
 void lz_open_local_app(const lz_local_app_t *app)
 {
     if(!app) return;
+    lz_dbg_log(LZ_DBG_UI, NULL, "app open %s", app->id);
     S.local_app_sel = *app;
     local_app_note_clear();
     lz_start_local_app();
