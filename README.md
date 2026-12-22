@@ -115,8 +115,10 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
   and the official Android app discovers + connects. Serial `companion` status
   now reports connect/disconnect counts, last GAP disconnect reason, negotiated
   MTU, and characteristic IO counters for phone-app drop captures; the companion
-  handshake reports Meshtastic-compatible firmware metadata (`2.7.15.567b8ea`)
-  so current Android builds do not reject it as too old. 2026-06-17 COM8 photo
+  handshake follows the client API of Meshtastic 2.7.26 (latest stable) and
+  reports `2.7.26.limitlezz`; settings are read-only from the app and app-driven
+  OTA is refused (the 2.7.26 handshake is not yet tested with a phone).
+  2026-06-17 COM8 photo
   evidence shows Android connected to `limitlessdeck`, populated nodes, and
   LongFast send/receive through the app. Remaining checks: reconnect,
   disconnect, and coexistence soak. (Wi-Fi and BLE are mutually exclusive on
@@ -261,9 +263,10 @@ that contract:
 - **`backend_sim.c`** (desktop): a fake radio that delivers sends and produces
   canned replies, so the whole receive pipeline is exercisable without hardware.
 
-All RF/protocol constants are sourced to the Meshtastic firmware (master) and
-cited in `mtproto.c`. `program --selftest` round-trips the codec
-(header + AES-CTR + protobuf) and asserts the LongFast channel hash.
+RF/protocol constants and behaviour follow Meshtastic firmware 2.7.26 (protobufs
+v2.7.25). `program --selftest` round-trips the codec (header + AES-CTR + protobuf),
+asserts the LongFast channel hash, and compares the client API messages with
+vectors from the official protobufs (`sim/gen_mt_vectors.py`).
 
 ### Layout
 
@@ -280,6 +283,7 @@ src/ui/data.{h,c}      mock data model (sample threads, nodes, channels for sim)
 src/services/mesh.{h,c}  mesh service: node table, thread index, send/receive API
 src/services/store.c   persistent store (messages, threads, nodes, settings, apps, catalog)
 src/services/mtproto.c Meshtastic wire codec: header, AES-CTR, channel hash, protobuf
+src/services/mt_api.c  Meshtastic client API messages (config sync, admin, packets)
 src/services/aes_min.h portable AES-128/256-CTR for the simulator
 src/services/mesh_seed.c demo mesh (matches the design's sample data)
 src/services/wifi.{h,c} Wi-Fi scan/connect/status service
@@ -296,7 +300,7 @@ src/main_tdeck.cpp     hardware bring-up: ST7789, GT911 touch, keyboard, trackba
 src/serial_cli.cpp     USB-CDC command shell
 src/mtpki.{h,c}        Meshtastic PKI crypto (X25519 + SHA256 + AES-256-CCM)
 src/ota_boot.c         OTA boot-decision state machine
-src/mt_companion.cpp   Meshtastic companion bridge (USB)
+src/mt_companion.cpp   Meshtastic companion bridge (USB + BLE)
 src/mc_companion.cpp   MeshCore companion bridge (USB, MC0 line protocol)
 examples/local-apps/   SDK 0.1 local app samples (Calculator, Field Notes, LoRa Chess, ...)
 lzdata_appinstall/     install-pipeline test packages

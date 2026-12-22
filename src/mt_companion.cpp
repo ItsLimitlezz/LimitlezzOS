@@ -1,23 +1,22 @@
 /**
- * Meshtastic companion bridge (USB serial Stream API).
+ * Meshtastic companion bridge (USB serial Stream API + Bluetooth LE).
  *
- * When companion mode is on, the USB serial port stops being our text console
- * and instead speaks the Meshtastic Stream API so the official Meshtastic phone
- * / desktop app can drive this radio:
+ * When companion mode is on, the radio speaks the Meshtastic client API so the
+ * official phone / desktop apps can drive it. Over USB each protobuf is framed:
  *
- *   frame = 0x94 0xC3 <len_hi> <len_lo> <protobuf>
- *   app -> radio: ToRadio   { want_config_id=3, packet=1, disconnect=4, heartbeat=7 }
- *   radio -> app: FromRadio { my_info=3, node_info=4, channel=10,
- *                             config_complete_id=7, packet=2 }
+ *   frame = 0x94 0xC3 <len_hi> <len_lo> <protobuf>      (app -> radio: ToRadio,
+ *                                                        radio -> app: FromRadio)
+ * Over BLE the same protobufs go through the three Meshtastic characteristics.
  *
- * On want_config_id the radio replies with MyNodeInfo, a NodeInfo per known
- * node, the primary channel, then config_complete_id (echoing the nonce). After
- * that, received mesh packets are pushed up as FromRadio.packet and packets the
- * app sends (ToRadio.packet) are transmitted on the SX1262.
- *
- * Field numbers verified against meshtastic/protobufs mesh.proto (master).
- * Detailed Config/ModuleConfig messages are omitted for now (the app connects
- * and shows the node DB + messages without them).
+ * The messages themselves are built and parsed in services/mt_api.c, which also
+ * documents the firmware version whose behaviour we follow. This file adds the
+ * transports and the conversation:
+ *   - want_config_id starts the config sync (whole, config only or nodes only);
+ *   - every heartbeat and every packet from the app gets a queueStatus back:
+ *     since 2.7.4 the iOS app drops a link that stays silent after a heartbeat;
+ *   - packets for the mesh are sent with the app's own id, repeated until they
+ *     are acknowledged, and answered with a Routing ACK / error for that id;
+ *   - packets addressed to this radio (settings, telemetry) never go on the air.
  */
 #ifdef LZ_TARGET_TDECK
 
@@ -27,6 +26,8 @@
 #include <stdlib.h>
 #include "services/mesh.h"
 #include "services/mtproto.h"
+#include "services/mt_api.h"
+#include "mtpki.h"
 #include "services/debug_trace.h"
 #include "services/wifi.h"   /* BLE<->WiFi are mutually exclusive (shared internal RAM) */
 
@@ -56,12 +57,8 @@ extern "C" bool lz_mtc_active(void) { return g_companion; }
 #define MTC_BLE_CFG_PER_POLL 2
 #define MTC_BLE_CFG_GAP_MS 20
 #define MTC_BLE_NOTIFY_DELAY_MS 100
-/* Android hard-blocks firmware older than 2.3.15 and warns below 2.5.14.
- * Advertise the current stable Meshtastic firmware line for app compatibility
- * without claiming alpha-only 2.7.18+ capabilities this bridge does not expose. */
-#define MTC_COMPAT_FW_VERSION      "2.7.15.567b8ea"
-#define MTC_COMPAT_MIN_APP_VERSION 30200U
-#define MTC_COMPAT_PIO_ENV         "tdeck"
+
+extern "C" int lz_backend_tx_free(void);      /* backend_sx1262.cpp */
 
 static NimBLEServer *g_ble_server;
 static NimBLECharacteristic *g_ble_fromradio;
@@ -121,20 +118,8 @@ static int g_ble_to_head, g_ble_to_count;
 
 static uint32_t g_fromradio_id = 1;
 
-enum {
-    BLE_CFG_IDLE = 0,
-    BLE_CFG_MY_INFO,
-    BLE_CFG_METADATA,
-    BLE_CFG_CHANNEL,
-    BLE_CFG_CONFIG_DEVICE,
-    BLE_CFG_CONFIG_LORA,
-    BLE_CFG_NODES,
-    BLE_CFG_COMPLETE,
-};
 static volatile bool g_ble_cfg_active;
-static int g_ble_cfg_phase;
-static int g_ble_cfg_node_index;
-static uint32_t g_ble_cfg_nonce;
+static mt_api_sync_t g_ble_cfg;
 static uint32_t g_ble_cfg_next_ms;
 
 extern "C" bool btStarted(void);   /* Arduino core: true while the BT controller is enabled */
@@ -153,67 +138,6 @@ static uint32_t next_fromradio_id(void)
     uint32_t id = g_fromradio_id++;
     if(!g_fromradio_id) g_fromradio_id = 1;
     return id;
-}
-
-/* ---------- protobuf encode helpers ---------- */
-static int pb_varint(uint8_t *b, uint64_t v)
-{
-    int n = 0;
-    do { uint8_t x = v & 0x7F; v >>= 7; if(v) x |= 0x80; b[n++] = x; } while(v);
-    return n;
-}
-static bool pb_room(int n, int cap, int add) { return add >= 0 && n >= 0 && cap >= 0 && n <= cap && add <= cap - n; }
-
-static bool pb_put_varint(uint8_t *b, int cap, int *n, uint64_t v)
-{
-    uint8_t tmp[10]; int tn = pb_varint(tmp, v);
-    if(!pb_room(*n, cap, tn)) return false;
-    memcpy(b + *n, tmp, tn); *n += tn;
-    return true;
-}
-
-static bool pb_put_key(uint8_t *b, int cap, int *n, int field, int wire)
-{
-    return pb_put_varint(b, cap, n, ((uint64_t)field << 3) | wire);
-}
-
-static bool pb_put_uint(uint8_t *b, int cap, int *n, int field, uint64_t v)
-{
-    return pb_put_key(b, cap, n, field, 0) && pb_put_varint(b, cap, n, v);
-}
-
-static bool pb_put_fixed32(uint8_t *b, int cap, int *n, int field, uint32_t v)
-{
-    if(!pb_put_key(b, cap, n, field, 5) || !pb_room(*n, cap, 4)) return false;
-    b[(*n)++] = v & 0xFF; b[(*n)++] = (v >> 8) & 0xFF;
-    b[(*n)++] = (v >> 16) & 0xFF; b[(*n)++] = (v >> 24) & 0xFF;
-    return true;
-}
-
-static bool pb_put_float(uint8_t *b, int cap, int *n, int field, float f)
-{
-    uint32_t v; memcpy(&v, &f, 4);
-    return pb_put_fixed32(b, cap, n, field, v);
-}
-
-static bool pb_put_bytes(uint8_t *b, int cap, int *n, int field, const uint8_t *data, int len)
-{
-    if(len < 0) return false;
-    int before = *n;
-    if(!pb_put_key(b, cap, n, field, 2) || !pb_put_varint(b, cap, n, (uint64_t)len) ||
-       !pb_room(*n, cap, len)) {
-        *n = before;
-        return false;
-    }
-    if(len > 0) memcpy(b + *n, data, len);
-    *n += len;
-    return true;
-}
-
-static bool pb_put_str(uint8_t *b, int cap, int *n, int field, const char *s)
-{
-    if(!s) s = "";
-    return pb_put_bytes(b, cap, n, field, (const uint8_t *)s, (int)strlen(s));
 }
 
 /* ---------- stream framing ---------- */
@@ -341,220 +265,137 @@ static void ble_prepare_fromradio_value(void)
     else         g_ble_fromradio->setValue(tmp, tlen);   /* setValue: outside the lock */
 }
 
-static void send_frame(const uint8_t *pb, int len)
+/* ---------- FromRadio output ---------- */
+static mt_api_self_t g_self;                    /* refreshed by self_update() */
+
+static void *psram_calloc(size_t n, size_t size)
 {
-    if(g_capturing || g_companion) send_usb_frame(pb, len);
-    ble_enqueue_fromradio(pb, len);
+    void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : calloc(n, size);
 }
 
-/* wrap a sub-message as a FromRadio field and send it */
-static void send_fromradio(int field, const uint8_t *sub, int sublen)
+/* Message buffers, main loop only. In PSRAM and allocated once: internal RAM is
+ * what BLE and WiFi are already short of. */
+typedef struct {
+    uint8_t          pb[MT_API_FRAME_MAX];      /* FromRadio being built */
+    mt_api_toradio_t rx;                        /* ToRadio being handled */
+    mt_api_packet_t  tx;
+    mt_data_t        data;
+    mt_api_local_t   local;
+    lz_mt_packet_t   out;
+    uint8_t          enc[300];
+} work_t;
+static work_t *g_w;
+
+static bool work_ready(void)
 {
-    if(sublen < 0 || sublen > MTC_BLE_MAX_PACKET - 16) return;
-    uint8_t buf[MTC_BLE_MAX_PACKET]; int n = 0;
-    if(!pb_put_uint(buf, sizeof buf, &n, 1, next_fromradio_id())) return;       /* FromRadio.id */
-    if(!pb_put_bytes(buf, sizeof buf, &n, field, sub, sublen)) return;
-    send_frame(buf, n);
+    if(!g_w) g_w = (work_t *)psram_calloc(1, sizeof *g_w);
+    return g_w != NULL;
 }
 
-static void send_fromradio_uint(int field, uint32_t v)
+/* Packets that arrive during a BLE config sync wait here: the app only expects
+ * them after config_complete_id. */
+#define MTC_HOLD_N 8
+typedef struct { uint16_t len; uint8_t data[MT_API_FRAME_MAX]; } held_t;
+static held_t *g_hold;
+static int g_hold_count;
+
+/* send g_w->pb[0..len) to whichever app is connected */
+static void emit(int len)
 {
-    uint8_t buf[MTC_BLE_MAX_PACKET]; int n = 0;
-    if(!pb_put_uint(buf, sizeof buf, &n, 1, next_fromradio_id())) return;       /* FromRadio.id */
-    if(!pb_put_uint(buf, sizeof buf, &n, field, v)) return;
-    send_frame(buf, n);
+    if(len <= 0) return;
+    if(g_capturing || g_companion) send_usb_frame(g_w->pb, len);
+    if(!g_ble_connected) return;
+    if(!g_ble_cfg_active) { ble_enqueue_fromradio(g_w->pb, len); return; }
+    if(!g_hold) g_hold = (held_t *)psram_calloc(MTC_HOLD_N, sizeof *g_hold);
+    if(!g_hold) return;
+    if(g_hold_count == MTC_HOLD_N) {                 /* full: drop the oldest */
+        memmove(g_hold, g_hold + 1, (MTC_HOLD_N - 1) * sizeof *g_hold);
+        g_hold_count--;
+    }
+    g_hold[g_hold_count].len = (uint16_t)len;
+    memcpy(g_hold[g_hold_count].data, g_w->pb, (size_t)len);
+    g_hold_count++;
 }
 
-/* ---------- FromRadio builders ---------- */
-static void send_my_info(void)
+static void self_update(void)
 {
-    uint8_t m[48]; int n = 0;
-    if(!pb_put_uint(m, sizeof m, &n, 1, lz_svc_identity()->num)) return;   /* my_node_num */
-    if(!pb_put_uint(m, sizeof m, &n, 8, 0)) return;                        /* reboot_count */
-    if(!pb_put_uint(m, sizeof m, &n, 11, MTC_COMPAT_MIN_APP_VERSION)) return;
-    if(!pb_put_str(m, sizeof m, &n, 13, MTC_COMPAT_PIO_ENV)) return;       /* pio_env */
-    send_fromradio(3, m, n);
+    static uint8_t key[8];
+    static bool have_key;
+    if(!have_key) { esp_fill_random(key, sizeof key); have_key = true; }
+    const lz_identity_t *id = lz_svc_identity();
+    lz_sysinfo_t si;
+    memset(&si, 0, sizeof si);
+    lz_svc_sysinfo(&si);
+    memset(&g_self, 0, sizeof g_self);
+    g_self.num = id->num;
+    g_self.long_name = id->long_name;
+    g_self.short_name = id->short_name;
+    g_self.pubkey = lz_mtpki_ready() ? lz_mtpki_pubkey() : NULL;
+    g_self.now = lz_svc_epoch();
+    g_self.batt = si.battery_pct > 100 ? 100 : si.battery_pct;
+    g_self.voltage = si.battery_v;
+    g_self.uptime_s = si.uptime_s;
+    g_self.nodeinfo_secs = MT_NODEINFO_SECS;
+    memcpy(g_self.session_key, key, sizeof key);
 }
 
-static void send_node_info(const lz_node_rt *nd, uint32_t snr_unused)
+static void send_queue_status(int res, uint32_t packet_id)
 {
-    (void)snr_unused;
-    /* User sub-message */
-    uint8_t user[80]; int un = 0;
-    if(!pb_put_str(user, sizeof user, &un, 1, nd->id)) return;
-    if(!pb_put_str(user, sizeof user, &un, 2, nd->name)) return;
-    if(!pb_put_str(user, sizeof user, &un, 3, nd->shortcode)) return;
-    /* NodeInfo */
-    uint8_t ni[140]; int n = 0;
-    if(!pb_put_uint(ni, sizeof ni, &n, 1, nd->num)) return;                 /* num */
-    if(!pb_put_bytes(ni, sizeof ni, &n, 2, user, un)) return;               /* user */
-    if(nd->snr == nd->snr && !pb_put_float(ni, sizeof ni, &n, 4, nd->snr)) return;   /* snr (skip NaN) */
-    if(!pb_put_fixed32(ni, sizeof ni, &n, 5, nd->last_heard)) return;       /* last_heard */
-    send_fromradio(4, ni, n);
+    emit(mt_api_queue_status(next_fromradio_id(), res, lz_backend_tx_free(), packet_id,
+                             g_w->pb, sizeof g_w->pb));
 }
 
-static void send_channel_primary(void)
+/* a packet this radio itself addresses to the app: an answer or a delivery report */
+static void send_local_packet(const mt_data_t *d)
 {
-    /* ChannelSettings: name="" (=> LongFast), psk=0x01 (default key) */
-    uint8_t cs[16]; int csn = 0;
-    uint8_t psk1 = 0x01;
-    if(!pb_put_bytes(cs, sizeof cs, &csn, 2, &psk1, 1)) return;             /* psk */
-    /* Channel: index=1(0), settings=2, role=3(PRIMARY=1) */
-    uint8_t ch[40]; int n = 0;
-    if(!pb_put_uint(ch, sizeof ch, &n, 1, 0)) return;                       /* index 0 */
-    if(!pb_put_bytes(ch, sizeof ch, &n, 2, cs, csn)) return;                /* settings */
-    if(!pb_put_uint(ch, sizeof ch, &n, 3, 1)) return;                       /* role PRIMARY */
-    send_fromradio(10, ch, n);
+    mt_api_packet_t &p = g_w->tx;
+    memset(&p, 0, sizeof p);
+    p.from = p.to = g_self.num;
+    p.id = (uint32_t)(esp_random() | 1);
+    p.rx_time = lz_svc_epoch();
+    p.data = *d;
+    emit(mt_api_packet(next_fromradio_id(), &p, g_w->pb, sizeof g_w->pb));
 }
 
-/* DeviceMetadata (FromRadio.metadata=13): firmware, role, hw_model */
-static void send_metadata(void)
+/* tell the app what became of its packet: MT_ROUTE_NONE = acknowledged */
+static void send_routing(uint32_t request_id, int error)
 {
-    uint8_t m[64]; int n = 0;
-    if(!pb_put_str(m, sizeof m, &n, 1, MTC_COMPAT_FW_VERSION)) return;     /* firmware_version */
-    if(!pb_put_uint(m, sizeof m, &n, 4, 1)) return;                        /* hasWifi */
-    if(!pb_put_uint(m, sizeof m, &n, 5, 1)) return;                        /* hasBluetooth */
-    if(!pb_put_uint(m, sizeof m, &n, 7, 0)) return;                        /* role = CLIENT */
-    if(!pb_put_uint(m, sizeof m, &n, 9, 50)) return;                       /* hw_model = T_DECK */
-    send_fromradio(13, m, n);
+    mt_data_t &d = g_w->data;
+    memset(&d, 0, sizeof d);
+    d.portnum = MT_PORT_ROUTING;
+    d.request_id = request_id;
+    d.plen = (uint8_t)mt_routing_encode(d.payload, sizeof d.payload, error);
+    send_local_packet(&d);
 }
 
-/* Config (FromRadio.config=5): device (empty = defaults) + lora (US / LongFast) */
-static void send_config_device(void)
+/* ---------- config sync ---------- */
+static void usb_config_sync(uint32_t nonce)
 {
-    uint8_t cfg[8]; int n = 0;
-    if(!pb_put_bytes(cfg, sizeof cfg, &n, 1, NULL, 0)) return;   /* Config.device = {} */
-    send_fromradio(5, cfg, n);
-}
-
-static void send_config_lora(void)
-{
-    uint8_t lc[16]; int ln = 0;
-    if(!pb_put_uint(lc, sizeof lc, &ln, 1, 1)) return;                     /* use_preset = true */
-    if(!pb_put_uint(lc, sizeof lc, &ln, 2, 0)) return;                     /* modem_preset = LONG_FAST */
-    if(!pb_put_uint(lc, sizeof lc, &ln, 7, 1)) return;                     /* region = US */
-    uint8_t c2[24]; int cn = 0;
-    if(!pb_put_bytes(c2, sizeof c2, &cn, 6, lc, ln)) return;               /* Config.lora */
-    send_fromradio(5, c2, cn);
-}
-
-static void send_configs(void)
-{
-    send_config_device();
-    send_config_lora();
-}
-
-static void send_config_complete(uint32_t nonce)
-{
-    send_fromradio_uint(7, nonce);                    /* FromRadio.config_complete_id */
-}
-
-/* push a received mesh packet up to the app */
-extern "C" void lz_mtc_forward(uint32_t from, uint32_t to, uint32_t id, uint32_t chan,
-                    uint8_t portnum, const uint8_t *payload, int plen,
-                    float snr, uint32_t rxtime, int hop_limit)
-{
-    if(!g_companion && !g_ble_connected) return;   /* forward over USB or BLE */
-    /* Data sub-message: portnum=1(varint), payload=2(bytes) */
-    uint8_t data[256]; int dn = 0;
-    if(!pb_put_uint(data, sizeof data, &dn, 1, portnum)) return;
-    if(plen > 0 && !pb_put_bytes(data, sizeof data, &dn, 2, payload, plen)) return;
-    /* MeshPacket */
-    uint8_t mp[300]; int n = 0;
-    if(!pb_put_fixed32(mp, sizeof mp, &n, 1, from)) return;
-    if(!pb_put_fixed32(mp, sizeof mp, &n, 2, to)) return;
-    if(!pb_put_uint(mp, sizeof mp, &n, 3, chan)) return;
-    if(!pb_put_bytes(mp, sizeof mp, &n, 4, data, dn)) return;              /* decoded */
-    if(!pb_put_fixed32(mp, sizeof mp, &n, 6, id)) return;
-    if(!pb_put_fixed32(mp, sizeof mp, &n, 7, rxtime)) return;
-    if(!pb_put_float(mp, sizeof mp, &n, 8, snr)) return;
-    if(!pb_put_uint(mp, sizeof mp, &n, 9, hop_limit)) return;
-    send_fromradio(2, mp, n);                         /* FromRadio.packet */
-}
-
-/* ---------- ToRadio handling ---------- */
-static void do_want_config(uint32_t nonce)
-{
-    /* the order the official app's PhoneAPI uses: my_info, metadata, channel,
-     * config, then node DB, then config_complete */
-    send_my_info();
-    send_metadata();
-    send_channel_primary();
-    send_configs();
     const lz_node_rt *nodes;
-    int nn = lz_svc_nodes(&nodes);
-    for(int i = 0; i < nn; i++)
-        if(nodes[i].net == LZ_NET_MT) send_node_info(&nodes[i], 0);
-    send_config_complete(nonce);
+    mt_api_sync_t s;
+    self_update();
+    mt_api_sync_start(&s, nonce);
+    for(;;) {
+        int nn = lz_svc_nodes(&nodes);
+        int n = mt_api_sync_next(&s, next_fromradio_id(), &g_self, nodes, nn, g_w->pb, sizeof g_w->pb);
+        if(n == 0) break;
+        if(n > 0) send_usb_frame(g_w->pb, n);
+    }
 }
 
 static void ble_config_start(uint32_t nonce)
 {
     if(!g_ble_ready || !g_ble_enabled || !g_ble_connected) return;
+    self_update();
+    mt_api_sync_start(&g_ble_cfg, nonce);
     taskENTER_CRITICAL(&g_ble_mux);
     g_ble_head = g_ble_count = 0;
     g_ble_read_num = g_ble_next_num;
     g_ble_notify_pending = false;
     g_ble_cfg_active = true;
-    g_ble_cfg_phase = BLE_CFG_MY_INFO;
-    g_ble_cfg_node_index = 0;
-    g_ble_cfg_nonce = nonce;
     taskEXIT_CRITICAL(&g_ble_mux);
     g_ble_cfg_next_ms = millis() + MTC_BLE_CFG_GAP_MS;
-}
-
-static bool ble_config_send_one(void)
-{
-    if(!g_ble_cfg_active) return false;
-    if(!g_ble_ready || !g_ble_enabled || !g_ble_connected) {
-        g_ble_cfg_active = false;
-        return false;
-    }
-
-    switch(g_ble_cfg_phase) {
-        case BLE_CFG_MY_INFO:
-            send_my_info();
-            g_ble_cfg_phase = BLE_CFG_METADATA;
-            return true;
-        case BLE_CFG_METADATA:
-            send_metadata();
-            g_ble_cfg_phase = BLE_CFG_CHANNEL;
-            return true;
-        case BLE_CFG_CHANNEL:
-            send_channel_primary();
-            g_ble_cfg_phase = BLE_CFG_CONFIG_DEVICE;
-            return true;
-        case BLE_CFG_CONFIG_DEVICE:
-            send_config_device();
-            g_ble_cfg_phase = BLE_CFG_CONFIG_LORA;
-            return true;
-        case BLE_CFG_CONFIG_LORA:
-            send_config_lora();
-            g_ble_cfg_phase = BLE_CFG_NODES;
-            return true;
-        case BLE_CFG_NODES: {
-            const lz_node_rt *nodes;
-            int nn = lz_svc_nodes(&nodes);
-            while(g_ble_cfg_node_index < nn) {
-                const lz_node_rt *nd = &nodes[g_ble_cfg_node_index++];
-                if(nd->net == LZ_NET_MT) {
-                    send_node_info(nd, 0);
-                    return true;
-                }
-            }
-            g_ble_cfg_phase = BLE_CFG_COMPLETE;
-            return true;
-        }
-        case BLE_CFG_COMPLETE:
-            send_config_complete(g_ble_cfg_nonce);
-            g_ble_cfg_active = false;
-            g_ble_cfg_phase = BLE_CFG_IDLE;
-            return true;
-        default:
-            g_ble_cfg_active = false;
-            g_ble_cfg_phase = BLE_CFG_IDLE;
-            return false;
-    }
 }
 
 static void ble_config_poll(void)
@@ -562,158 +403,276 @@ static void ble_config_poll(void)
     if(!g_ble_cfg_active) return;
     uint32_t now = millis();
     if((int32_t)(now - g_ble_cfg_next_ms) < 0) return;
-    for(int i = 0; i < MTC_BLE_CFG_PER_POLL; i++)
-        if(!ble_config_send_one()) break;
+    for(int i = 0; i < MTC_BLE_CFG_PER_POLL; i++) {
+        /* wait for the app to read: a full ring would drop the oldest frames */
+        if(g_ble_count > MTC_BLE_QUEUE_N - MTC_HOLD_N - 1) break;
+        const lz_node_rt *nodes;
+        int nn = lz_svc_nodes(&nodes);
+        int n = mt_api_sync_next(&g_ble_cfg, next_fromradio_id(), &g_self, nodes, nn,
+                                 g_w->pb, sizeof g_w->pb);
+        if(n > 0) ble_enqueue_fromradio(g_w->pb, n);
+        if(n == 0) {
+            g_ble_cfg_active = false;
+            for(int k = 0; k < g_hold_count; k++)
+                ble_enqueue_fromradio(g_hold[k].data, g_hold[k].len);
+            g_hold_count = 0;
+            break;
+        }
+    }
     g_ble_cfg_next_ms = millis() + MTC_BLE_CFG_GAP_MS;
 }
 
-static bool pb_read_varint(const uint8_t *b, int len, int *pos, uint64_t *out)
+/* ---------- packets from the app: delivery tracking ----------
+ * lz_backend_send() only queues a packet; lz_mtc_note_tx() tells when it really
+ * went out or failed, and only then does the wait for an ack start. A packet the
+ * app wants acknowledged is repeated (same id, so receivers drop the copies)
+ * until the ack arrives or a neighbour is heard relaying it, which stock firmware
+ * also counts as acknowledged. The app learns the outcome from the Routing packets
+ * we return for its id. */
+#define MTC_PEND_N        16
+#define MTC_MAX_SENDS     3
+#define MTC_QUEUED_MAX_MS 60000u      /* still not sent (queue, missing key, network off): give up */
+static const uint32_t ACK_WAIT_MS[MTC_MAX_SENDS] = { 6000, 8000, 10000 };   /* after each send */
+
+typedef struct {
+    bool     used;
+    bool     want_ack;
+    bool     queued;                  /* in the backend, not on the air yet */
+    uint8_t  sends;                   /* times it really was transmitted */
+    uint32_t since;                   /* queued: since then; else: time of the last send or try */
+    lz_mt_packet_t pkt;
+} mtc_pend_t;
+static mtc_pend_t *g_pend;
+
+#define MTC_RECENT_N 16
+static uint32_t g_recent[MTC_RECENT_N];   /* ids already taken from the app */
+static int g_recent_head;
+
+static bool recent_seen(uint32_t id)
 {
-    uint64_t v = 0;
-    int sh = 0;
-    while(*pos < len && sh <= 63) {
-        uint8_t x = b[(*pos)++];
-        v |= (uint64_t)(x & 0x7F) << sh;
-        if(!(x & 0x80)) {
-            *out = v;
-            return true;
-        }
-        sh += 7;
-    }
+    for(int i = 0; i < MTC_RECENT_N; i++) if(g_recent[i] == id) return true;
+    g_recent[g_recent_head] = id;
+    g_recent_head = (g_recent_head + 1) % MTC_RECENT_N;
     return false;
 }
 
-static bool pb_read_len(const uint8_t *b, int len, int *pos, int *out_len)
+static void recent_forget(uint32_t id)    /* it failed: let the app try again */
 {
-    uint64_t l = 0;
-    if(!pb_read_varint(b, len, pos, &l)) return false;
-    if(l > (uint64_t)(len - *pos)) return false;
-    *out_len = (int)l;
-    return true;
+    for(int i = 0; i < MTC_RECENT_N; i++) if(g_recent[i] == id) g_recent[i] = 0;
 }
 
-static bool pb_skip_field(const uint8_t *b, int len, int *pos, int wire)
+static mtc_pend_t *pend_find(uint32_t id)
 {
-    uint64_t ignored = 0;
-    int l = 0;
-    switch(wire) {
-        case 0:
-            return pb_read_varint(b, len, pos, &ignored);
-        case 1:
-            if(len - *pos < 8) return false;
-            *pos += 8;
-            return true;
-        case 2:
-            if(!pb_read_len(b, len, pos, &l)) return false;
-            *pos += l;
-            return true;
-        case 5:
-            if(len - *pos < 4) return false;
-            *pos += 4;
-            return true;
-        default:
-            return false;
+    for(int i = 0; g_pend && i < MTC_PEND_N; i++)
+        if(g_pend[i].used && g_pend[i].pkt.id == id) return &g_pend[i];
+    return NULL;
+}
+
+static void pend_fail(mtc_pend_t *e, int error)
+{
+    e->used = false;
+    recent_forget(e->pkt.id);
+    send_routing(e->pkt.id, error);
+}
+
+static void pend_add(const lz_mt_packet_t *p, bool want_ack)
+{
+    if(!g_pend) g_pend = (mtc_pend_t *)psram_calloc(MTC_PEND_N, sizeof *g_pend);
+    if(!g_pend) return;
+    mtc_pend_t *e = NULL;
+    for(int i = 0; i < MTC_PEND_N && !e; i++) if(!g_pend[i].used) e = &g_pend[i];
+    if(!e) {                                             /* full: give up on the oldest */
+        e = &g_pend[0];
+        for(int i = 1; i < MTC_PEND_N; i++)
+            if((int32_t)(g_pend[i].since - e->since) < 0) e = &g_pend[i];
+        if(e->want_ack) pend_fail(e, MT_ROUTE_MAX_RETRANSMIT);
     }
+    e->pkt = *p;
+    e->want_ack = want_ack;
+    e->queued = true;
+    e->sends = 0;
+    e->since = millis();
+    e->used = true;
 }
 
-static uint32_t read_le32(const uint8_t *b)
+/* why a packet never left the radio */
+static int not_sent_reason(const lz_mt_packet_t *p)
 {
-    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
-           ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+    uint8_t k[32];
+    bool no_key = p->to != LZ_BROADCAST && mt_port_uses_pki(p->portnum) &&
+                  lz_mtpki_ready() && !lz_svc_node_pubkey(p->to, k);
+    return no_key ? MT_ROUTE_PKI_SEND_NO_KEY : MT_ROUTE_NO_INTERFACE;
 }
 
-static bool decode_data(const uint8_t *data, int dlen, uint8_t *portnum,
-                        const uint8_t **payload, int *payload_len)
+/* the backend is done with a queued packet: it was transmitted, or it never will be */
+extern "C" void lz_mtc_note_tx(uint32_t id, bool sent)
 {
-    int q = 0;
-    while(q < dlen) {
-        uint64_t key = 0;
-        if(!pb_read_varint(data, dlen, &q, &key)) return false;
-        int field = (int)(key >> 3), wire = (int)(key & 7);
-        if(field == 1 && wire == 0) {
-            uint64_t v = 0;
-            if(!pb_read_varint(data, dlen, &q, &v)) return false;
-            *portnum = (uint8_t)v;
-        } else if(field == 2 && wire == 2) {
-            int l = 0;
-            if(!pb_read_len(data, dlen, &q, &l)) return false;
-            *payload = data + q;
-            *payload_len = l;
-            q += l;
-        } else if(!pb_skip_field(data, dlen, &q, wire)) {
-            return false;
+    mtc_pend_t *e = pend_find(id);
+    if(!e || !e->queued) return;
+    if(!sent) { pend_fail(e, not_sent_reason(&e->pkt)); return; }
+    e->queued = false;
+    e->sends++;
+    e->since = millis();
+    if(!e->want_ack) e->used = false;                    /* nothing more to wait for */
+}
+
+static void pend_poll(void)
+{
+    uint32_t now = millis();
+    for(int i = 0; g_pend && i < MTC_PEND_N; i++) {
+        mtc_pend_t *e = &g_pend[i];
+        if(!e->used) continue;
+        uint32_t age = now - e->since;
+        if(e->queued) {
+            if(age > MTC_QUEUED_MAX_MS) pend_fail(e, not_sent_reason(&e->pkt));
+        } else if(age > ACK_WAIT_MS[e->sends - 1]) {
+            if(e->sends >= MTC_MAX_SENDS) { pend_fail(e, MT_ROUTE_MAX_RETRANSMIT); continue; }
+            lz_mt_packet_t again = e->pkt;
+            if(lz_backend_send(&again)) { e->queued = true; e->since = now; }
+            else if(lz_backend_tx_free() == 0) e->since += 1000;         /* queue full: a bit later */
+            else pend_fail(e, not_sent_reason(&e->pkt));
         }
     }
-    return true;
 }
 
-static bool decode_meshpacket(const uint8_t *mp, int mlen, uint32_t *to,
-                              const uint8_t **data, int *dlen)
+/* the radio heard a neighbour relay one of our packets */
+extern "C" void lz_mtc_note_echo(uint32_t id)
 {
-    int p = 0;
-    while(p < mlen) {
-        uint64_t key = 0;
-        if(!pb_read_varint(mp, mlen, &p, &key)) return false;
-        int field = (int)(key >> 3), wire = (int)(key & 7);
-        if(field == 2 && wire == 5) {
-            if(mlen - p < 4) return false;
-            *to = read_le32(mp + p);
-            p += 4;
-        } else if(field == 4 && wire == 2) {
-            int l = 0;
-            if(!pb_read_len(mp, mlen, &p, &l)) return false;
-            *data = mp + p;
-            *dlen = l;
-            p += l;
-        } else if(!pb_skip_field(mp, mlen, &p, wire)) {
-            return false;
+    mtc_pend_t *e = pend_find(id);
+    if(!e) return;
+    e->used = false;
+    send_routing(id, MT_ROUTE_NONE);
+}
+
+/* A received, decrypted packet. d->want_response already includes the bitfield. */
+extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float snr, int rssi,
+                                 uint32_t rx_time, bool pki)
+{
+    if(d->portnum == MT_PORT_ROUTING && d->request_id && f->to == lz_svc_identity()->num) {
+        mtc_pend_t *e = pend_find(d->request_id);        /* ack or error: stop repeating */
+        if(e) {
+            e->used = false;
+            if(mt_routing_error(d->payload, d->plen) != MT_ROUTE_NONE) recent_forget(d->request_id);
         }
     }
-    return true;
+    if((!g_companion && !g_ble_connected) || !work_ready()) return;
+    mt_api_packet_t &p = g_w->tx;
+    uint8_t pub[32];
+    memset(&p, 0, sizeof p);
+    p.from = f->from; p.to = f->to; p.id = f->id;
+    p.hop_limit = f->hop_limit; p.hop_start = f->hop_start;
+    p.next_hop = f->next_hop; p.relay_node = f->relay_node;
+    p.want_ack = f->want_ack; p.via_mqtt = f->via_mqtt;
+    p.pki = pki;
+    p.pubkey = pki && lz_svc_node_pubkey(f->from, pub) ? pub : NULL;
+    p.over_lora = true;
+    p.rx_time = rx_time;
+    p.snr = snr; p.rssi = rssi;
+    p.data = *d;
+    if(p.data.plen == 0 && d->portnum == MT_PORT_ROUTING) /* older LimitlezzOS acks are empty */
+        p.data.plen = (uint8_t)mt_routing_encode(p.data.payload, sizeof p.data.payload, MT_ROUTE_NONE);
+    emit(mt_api_packet(next_fromradio_id(), &p, g_w->pb, sizeof g_w->pb));
 }
 
-static void transmit_toradio_packet(const uint8_t *mp, int mlen)
+/* ---------- ToRadio handling ---------- */
+#define QUEUE_NO_INTERFACE 33                            /* queueStatus.res of stock firmware */
+
+static void app_packet_failed(const mt_api_packet_t *p, int queue_res, int error)
 {
-    uint32_t to = LZ_BROADCAST;
-    const uint8_t *data = NULL, *pl = NULL;
-    int dlen = 0, pll = 0;
-    uint8_t portnum = 1;
-    if(!decode_meshpacket(mp, mlen, &to, &data, &dlen) || !data) return;
-    if(!decode_data(data, dlen, &portnum, &pl, &pll)) return;
-    if(!pl || pll <= 0) return;
-
-    lz_mt_packet_t p2; memset(&p2, 0, sizeof p2);
-    p2.to = to; p2.from = lz_svc_identity()->num;
-    p2.id = (uint32_t)(esp_random() | 1);
-    p2.hop_limit = 3; p2.hop_start = 3;
-    p2.portnum = portnum;
-    int c = pll < (int)sizeof p2.payload ? pll : (int)sizeof p2.payload;
-    memcpy(p2.payload, pl, c); p2.plen = (uint8_t)c;
-    lz_backend_send(&p2);
+    recent_forget(p->id);
+    send_queue_status(queue_res, p->id);
+    if(p->want_ack || p->data.want_response) send_routing(p->id, error);
 }
 
-/* decode a ToRadio: extract a varint field, a packet, or want_config */
+/* the app addresses this radio itself: answer here, nothing goes on the air */
+static void app_local_packet(const mt_api_packet_t *p)
+{
+    mt_api_local_t &r = g_w->local;
+    self_update();
+    mt_api_local_request(&g_self, &p->data, &r);
+    if(r.set_time) lz_svc_set_time(r.set_time);
+    if(r.favorite || r.toggle_mute) {
+        lz_node_rt *n = lz_svc_node_by_num(r.favorite ? r.favorite : r.toggle_mute);
+        if(!n) r.error = MT_ROUTE_BAD_REQUEST;
+        else if(r.favorite) lz_svc_add_contact(n);
+        else {
+            lz_thread_rt *t = lz_svc_thread_for_node(n);
+            if(t) lz_svc_toggle_mute(t);
+        }
+    }
+    send_queue_status(0, p->id);
+    if(r.has_reply) {
+        r.reply.request_id = p->id;
+        send_local_packet(&r.reply);
+    }
+    if(p->want_ack || r.error != MT_ROUTE_NONE) send_routing(p->id, r.error);
+}
+
+static void app_packet(mt_api_packet_t *p)
+{
+    if(!p->has_data) return;                             /* already encrypted: not supported */
+    if(!p->id) p->id = (uint32_t)(esp_random() | 1);
+    g_self.num = lz_svc_identity()->num;
+    if(recent_seen(p->id)) { send_queue_status(0, p->id); return; }
+    if(p->to == g_self.num) { app_local_packet(p); return; }
+    if(p->to == 0) { app_packet_failed(p, 0, MT_ROUTE_BAD_REQUEST); return; }
+    if(p->channel != 0 && !p->pki) {                     /* we only have the primary channel */
+        app_packet_failed(p, 0, MT_ROUTE_NO_CHANNEL);
+        return;
+    }
+
+    lz_mt_packet_t &out = g_w->out;
+    memset(&out, 0, sizeof out);
+    out.to = p->to;
+    out.from = g_self.num;
+    out.id = p->id;
+    out.hop_limit = p->hop_limit || !p->want_ack ? p->hop_limit : MT_HOP_DEFAULT;
+    out.hop_start = out.hop_limit;
+    out.want_ack = p->want_ack && p->to != LZ_BROADCAST; /* nobody acks a broadcast */
+    out.want_response = p->data.want_response;
+    out.portnum = p->data.portnum;
+    out.request_id = p->data.request_id;
+    out.reply_id = p->data.reply_id;
+    out.emoji = p->data.emoji;
+    memcpy(out.payload, p->data.payload, p->data.plen);
+    out.plen = p->data.plen;
+
+    p->data.has_bitfield = true;                         /* as the backend will send it */
+    int n = mt_data_encode(g_w->enc, sizeof g_w->enc, &p->data);
+    int crypt = out.to != LZ_BROADCAST && mt_port_uses_pki(out.portnum) ? 12 : 0;
+    if(n < 0 || out.plen > MT_DATA_PAYLOAD_MAX || MT_HEADER_LEN + n + crypt > MT_LORA_MAX) {
+        app_packet_failed(p, 0, MT_ROUTE_TOO_LARGE);
+        return;
+    }
+    pend_add(&out, p->want_ack);                         /* before sending: the result may come at once */
+    if(!lz_backend_send(&out)) {
+        mtc_pend_t *e = pend_find(out.id);
+        if(e) e->used = false;
+        app_packet_failed(p, QUEUE_NO_INTERFACE, MT_ROUTE_NO_INTERFACE);
+        return;
+    }
+    send_queue_status(0, p->id);                         /* accepted; the outcome follows */
+}
+
 static void handle_toradio(const uint8_t *b, int len, bool from_ble)
 {
-    if(!b || len <= 0 || len > MTC_BLE_MAX_PACKET) return;
-    int pos = 0;
-    while(pos < len) {
-        uint64_t key = 0;
-        if(!pb_read_varint(b, len, &pos, &key)) break;
-        int field = (int)(key >> 3), wire = (int)(key & 7);
-        if(wire == 0) {                               /* varint */
-            uint64_t v = 0;
-            if(!pb_read_varint(b, len, &pos, &v)) break;
-            if(field == 3) {                              /* want_config_id */
-                if(from_ble) ble_config_start((uint32_t)v);
-                else         do_want_config((uint32_t)v);
-            }
-        } else if(wire == 2) {                        /* length-delimited */
-            int l = 0;
-            if(!pb_read_len(b, len, &pos, &l)) break;
-            if(field == 1) transmit_toradio_packet(b + pos, l);  /* ToRadio.packet -> transmit */
-            pos += l;
-        } else if(!pb_skip_field(b, len, &pos, wire)) break;
+    if(!b || len <= 0 || len > MTC_BLE_MAX_PACKET || !work_ready()) return;
+    mt_api_toradio_t &m = g_w->rx;
+    if(!mt_api_toradio(b, len, &m)) return;
+    switch(m.kind) {
+        case MT_TORADIO_WANT_CONFIG:
+            if(from_ble) ble_config_start(m.nonce);
+            else         usb_config_sync(m.nonce);
+            break;
+        case MT_TORADIO_HEARTBEAT:
+            send_queue_status(0, 0);
+            if(m.nonce == 1) lz_backend_nodeinfo_ping();
+            break;
+        case MT_TORADIO_PACKET: app_packet(&m.packet); break;
+        case MT_TORADIO_DISCONNECT:
+            if(from_ble) { g_ble_cfg_active = false; g_hold_count = 0; }
+            break;
+        default: break;
     }
 }
 
@@ -729,7 +688,6 @@ class MtcBleServerCallbacks : public NimBLEServerCallbacks {
         g_ble_read_num = 1;
         g_ble_notify_pending = false;
         g_ble_cfg_active = false;
-        g_ble_cfg_phase = BLE_CFG_IDLE;
         g_ble_connected = true;
         g_ble_connect_count++;
         g_ble_connected_since_ms = now;
@@ -758,7 +716,6 @@ class MtcBleServerCallbacks : public NimBLEServerCallbacks {
         g_ble_to_head = g_ble_to_count = 0;
         g_ble_notify_pending = false;
         g_ble_cfg_active = false;
-        g_ble_cfg_phase = BLE_CFG_IDLE;
         g_ble_disconnect_count++;
         g_ble_last_disconnect_reason = reason;
         g_ble_last_disconnect_ms = now;
@@ -881,14 +838,10 @@ extern "C" void lz_mtc_ble_begin(void)
      * a fallback). They persist across BLE on/off toggles (the controller is
      * deinited but the PSRAM rings are reused), so only allocate if not present. */
     if(!g_ble_q) {
-        g_ble_q = (ble_from_t *)heap_caps_calloc(MTC_BLE_QUEUE_N, sizeof(ble_from_t),
-                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if(!g_ble_q) g_ble_q = (ble_from_t *)calloc(MTC_BLE_QUEUE_N, sizeof(ble_from_t));
+        g_ble_q = (ble_from_t *)psram_calloc(MTC_BLE_QUEUE_N, sizeof(ble_from_t));
     }
     if(!g_ble_to_q) {
-        g_ble_to_q = (ble_to_t *)heap_caps_calloc(MTC_BLE_QUEUE_N, sizeof(ble_to_t),
-                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if(!g_ble_to_q) g_ble_to_q = (ble_to_t *)calloc(MTC_BLE_QUEUE_N, sizeof(ble_to_t));
+        g_ble_to_q = (ble_to_t *)psram_calloc(MTC_BLE_QUEUE_N, sizeof(ble_to_t));
     }
 
     g_ble_server->start();
@@ -936,7 +889,6 @@ extern "C" void lz_mtc_ble_set_enabled(bool on)
         g_ble_to_head = g_ble_to_count = 0;
         g_ble_notify_pending = false;
         g_ble_cfg_active = false;
-        g_ble_cfg_phase = BLE_CFG_IDLE;
         taskEXIT_CRITICAL(&g_ble_mux);
         vTaskDelay(pdMS_TO_TICKS(100));        /* ...let disconnect/host events fire */
         /* ...then fully deinit: NimBLEDevice::deinit(true) runs
@@ -963,6 +915,7 @@ extern "C" void lz_mtc_ble_poll(void)
         s_last_ble_connected = g_ble_connected;
         lz_dbg_log(LZ_DBG_SYS, NULL,
                    g_ble_connected ? "ble client connected" : "ble client disconnected");
+        if(!g_ble_connected) g_hold_count = 0;
     }
 
     /* Drain phone->radio writes here, on the main loop, so the SX1262 is only
@@ -986,6 +939,7 @@ extern "C" void lz_mtc_ble_poll(void)
         }
     }
 
+    pend_poll();                         /* called every loop, so it also serves USB */
     ble_config_poll();
     ble_notify_poll();
 
@@ -1107,9 +1061,9 @@ extern "C" void lz_mtc_set_active(bool on)
     if(on && g_ble_enabled) lz_mtc_ble_set_enabled(false);
     if(g_companion != on) lz_dbg_log(LZ_DBG_SYS, NULL, on ? "mt companion on" : "mt companion off");
     g_companion = on;
-    if(on) {
+    if(on && work_ready()) {
         reset_fromradio_ids();
-        send_fromradio_uint(8, 1);          /* FromRadio{rebooted=true} */
+        emit(mt_api_rebooted(next_fromradio_id(), g_w->pb, sizeof g_w->pb));
     }
 }
 
@@ -1118,16 +1072,19 @@ extern "C" void lz_mtc_set_active(bool on)
  * Captures send_frame output to a buffer instead of the wire. */
 extern "C" int lz_mtc_selftest(char *out, int n)
 {
+    if(!work_ready()) return snprintf(out, n, "out of memory -> FAIL");
     /* temporarily capture frames */
     g_cap = NULL; g_caplen = 0; g_capcap = 0; g_cap_overflow = false; g_capturing = true;
     bool was = g_companion; g_companion = true;
     reset_fromradio_ids();
-    do_want_config(0x1234abcd);
+    usb_config_sync(0x1234abcd);
+    static const uint8_t heartbeat[2] = { (7 << 3) | 2, 0 };
+    handle_toradio(heartbeat, sizeof heartbeat, false);
     g_companion = was; g_capturing = false;
 
     /* walk frames, confirm the full handshake content the app needs is present */
     int p = 0, frames = 0; uint32_t nonce = 0;
-    bool my_info = false, meta = false, cfg = false, chan = false, complete = false;
+    bool my_info = false, meta = false, cfg = false, chan = false, complete = false, alive = false;
     while(p + 4 <= g_caplen) {
         if(g_cap[p] != 0x94 || g_cap[p+1] != 0xC3) break;
         int len = (g_cap[p+2] << 8) | g_cap[p+3]; p += 4;
@@ -1158,12 +1115,13 @@ extern "C" int lz_mtc_selftest(char *out, int n)
         if(field == 5)  cfg = true;
         if(field == 10) chan = true;
         if(field == 7)  complete = true;
+        if(field == 11) alive = complete;      /* heartbeat answered after the sync */
         frames++; p += len;
     }
-    bool ok = !g_cap_overflow && my_info && meta && cfg && chan && complete && nonce == 0x1234abcd;
-    int written = snprintf(out, n, "%d frames | my_info=%d metadata=%d fw=%s min_app=%u config=%d channel=%d complete=%d nonce=%08x%s -> %s",
-                           frames, my_info, meta, MTC_COMPAT_FW_VERSION,
-                           (unsigned)MTC_COMPAT_MIN_APP_VERSION, cfg, chan, complete,
+    bool ok = !g_cap_overflow && my_info && meta && cfg && chan && complete && alive && nonce == 0x1234abcd;
+    int written = snprintf(out, n, "%d frames | my_info=%d metadata=%d fw=%s min_app=%u config=%d channel=%d complete=%d heartbeat=%d nonce=%08x%s -> %s",
+                           frames, my_info, meta, MT_API_FW_VERSION,
+                           (unsigned)MT_API_MIN_APP_VERSION, cfg, chan, complete, alive,
                            (unsigned)nonce,
                            g_cap_overflow ? " overflow" : "", ok ? "PASS" : "FAIL");
     free(g_cap);

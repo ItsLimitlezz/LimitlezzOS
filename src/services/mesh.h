@@ -476,7 +476,9 @@ typedef struct {
     uint32_t to, from, id;
     uint8_t  hop_limit, hop_start;
     bool     want_ack;
-    uint8_t  portnum;
+    bool     want_response;              /* ask the peer's app layer to answer (not an ack) */
+    uint16_t portnum;                    /* Meshtastic PortNum, up to 511 */
+    uint32_t request_id, reply_id, emoji;
     uint8_t  payload[237];
     uint8_t  plen;
 } lz_mt_packet_t;
@@ -491,6 +493,7 @@ void lz_backend_set_tx_power(int dbm);  /* live TX power change */
 void lz_backend_set_networks(bool mt, bool mc);  /* drive the TDM schedule */
 void lz_backend_set_airtime(int mode);  /* choose the both-networks split */
 void lz_backend_request_nodeinfo(uint32_t to);   /* ask a node for its NodeInfo (PKI key) */
+void lz_backend_nodeinfo_ping(void);             /* broadcast our NodeInfo now (max once a minute) */
 bool lz_backend_mc_advert_now(bool flood);       /* send a MeshCore self-advert (flood/zero-hop) */
 void lz_backend_mc_addr(char *buf, int n);       /* our MeshCore address, e.g. "MC-978bbe5f" */
 int  lz_backend_mc_peers(char *buf, int n);      /* list MeshCore peers with keys; returns count */

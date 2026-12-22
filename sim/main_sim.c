@@ -798,6 +798,7 @@ static int shots(const char *dir)
 static int g_redraws;
 static void count_redraw(void) { g_redraws++; }
 
+int mt_api_selftest(void);
 static int codec_selftest(void)
 {
     int fails = 0;
@@ -954,6 +955,9 @@ static int codec_selftest(void)
               dd.want_response && dd.request_id == 0x12345678u,
               "Data protobuf fixed vector decodes");
     }
+
+    /* 4c. client API + routing rules, against the official protobufs (mt_api_test.c) */
+    fails += mt_api_selftest();
 
     /* 5. POSITION decode: lat/lon fixed32, altitude varint, precision_bits */
     {
