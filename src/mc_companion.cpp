@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "services/mesh.h"
+#include "services/debug_trace.h"
 #include "ui/ui.h"
 
 #define MC_USB_LINE_MAX 512
@@ -29,6 +30,7 @@ extern "C" void lz_mcc_usb_set_active(bool on)
             return;
         }
     }
+    if(g_mc_usb != on) lz_dbg_log(LZ_DBG_SYS, NULL, on ? "mc companion on" : "mc companion off");
     g_mc_usb = on;
     g_mc_len = 0;
 }
@@ -60,6 +62,7 @@ static void mc_usb_handle_line(void)
     if(out[0]) Serial.print(out);
     g_mc_len = 0;
     if(exit_mode) {
+        if(g_mc_usb) lz_dbg_log(LZ_DBG_SYS, NULL, "mc companion off");
         g_mc_usb = false;
         Serial.print("\nlz> ");
     }

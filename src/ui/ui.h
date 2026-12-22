@@ -109,6 +109,12 @@ void lz_nav_set_scroll(lv_obj_t *scroll_container);
 void lz_nav_track(lv_obj_t *obj, int idx);    /* scrolled into view when focused; tap = select */
 void lz_on_click(lv_obj_t *obj, void (*fn)(void));  /* tap handler for chrome elements */
 
+/* read-only view of the engine, for debugging tools (ui_debug, mirror) */
+lv_obj_t *lz_ui_root(void);
+lv_obj_t *lz_nav_focus_obj(void);             /* focused object, or NULL */
+int  lz_nav_count(void);
+int  lz_nav_cols(void);
+
 /* --- shared widgets / helpers --- */
 lv_obj_t *lz_box(lv_obj_t *parent);                       /* plain styleless container */
 lv_obj_t *lz_text(lv_obj_t *parent, const char *txt, const lv_font_t *font, lv_color_t color);

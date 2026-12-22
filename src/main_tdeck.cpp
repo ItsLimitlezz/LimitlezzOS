@@ -35,6 +35,16 @@
 #include "ui/ui.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
+#include "services/debug_trace.h"
+#include "services/debug_mirror.h"
+
+/* device debug hooks (debug_device_tdeck.cpp) */
+extern "C" void lz_dbg_device_begin(void);
+extern "C" void lz_dbg_frame_done(void);
+extern "C" int  lz_dbg_fps(void);
+extern "C" int  lz_dbg_free_heap_kb(void);
+extern "C" void lz_dbg_device_tick(uint32_t loop_ms, uint32_t svc_ms, uint32_t lvgl_ms);
+extern "C" void lz_dbg_describe_point(int x, int y, char *out, size_t cap) __attribute__((weak));
 
 /* All pins verified against LilyGO T-Deck (Xinyuan-LilyGO/T-Deck utilities.h)
  * and meshtastic/firmware variants/esp32s3/t-deck/variant.h. */
@@ -178,6 +188,7 @@ static void monitor_cb(lv_disp_drv_t *drv, uint32_t time_ms, uint32_t px)
     (void)drv;
     if(!g_perf_t0) g_perf_t0 = millis();
     g_perf_frames++;
+    lz_dbg_frame_done();
     g_perf_ms += time_ms;
     g_perf_px += px;
     if(time_ms > g_perf_max_ms) g_perf_max_ms = time_ms;
@@ -217,6 +228,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 {
     uint32_t w = area->x2 - area->x1 + 1;
     uint32_t h = area->y2 - area->y1 + 1;
+    lz_mirror_flush(area->x1, area->y1, area->x2, area->y2, (const uint16_t *)px);
 #if LZ_DISP_FAST
     /* DMA: start the transfer and return, so LVGL renders the next area into
      * the other buffer meanwhile. The bus stays held until lz_disp_release()
@@ -292,6 +304,26 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
     data->point.x = last_x;
     data->point.y = last_y;
     data->state = LV_INDEV_STATE_RELEASED;
+    {   /* the USB mirror's mouse acts as a finger; like a real one, the touch
+         * that wakes the screen does nothing else */
+        static bool mir_down, mir_wake;
+        int mx, my; bool down;
+        if(lz_mirror_pointer(&mx, &my, &down)) {
+            if(down && !mir_down) mir_wake = lz_is_dimmed();
+            if(down != mir_down) {
+                lz_dbg_set_input_src("mirror");
+                lz_dbg_log(LZ_DBG_INPUT, "TCH ", "%s %d,%d (mirror)", down ? "press" : "release", mx, my);
+                lz_mirror_note_touch(down, mx, my);
+                mir_down = down;
+            }
+            lz_note_activity();
+            last_x = mx; last_y = my;
+            data->point.x = mx; data->point.y = my;
+            if(down && !mir_wake && S.view != LZ_V_TOUCHCAL) data->state = LV_INDEV_STATE_PRESSED;
+            return;
+        }
+        mir_down = false;
+    }
     if(!gt911_addr) return;
 
     uint8_t status;
@@ -322,6 +354,19 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             if(cal && !g_touch_down && !g_cal_pending) {
                 g_cal_px = tx; g_cal_py = ty; g_cal_pending = true;
             }
+            if(!g_touch_down) {                  /* press edge */
+                lz_mirror_note_touch(true, sx, sy);
+                lz_dbg_set_input_src("touch");
+                if(lz_is_dimmed()) {
+                    lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d (wake)", sx, sy);
+                } else {
+                    char desc[40] = "?";
+                    if(lz_dbg_describe_point) lz_dbg_describe_point(sx, sy, desc, sizeof desc);
+                    lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d -> %s", sx, sy, desc);
+                }
+            } else {
+                lz_mirror_note_move(sx, sy);
+            }
             g_touch_down = true;
             /* tap-to-wake: if the screen is asleep, swallow this ENTIRE gesture
              * (until the finger lifts), not just the first frame — otherwise the
@@ -340,6 +385,12 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
             }
         }
     } else {
+        if(g_touch_down) {                          /* release edge */
+            char desc[40] = "?";
+            if(lz_dbg_describe_point) lz_dbg_describe_point(g_touch_map_x, g_touch_map_y, desc, sizeof desc);
+            lz_dbg_log(LZ_DBG_INPUT, "TCH ", "release %d,%d -> %s", g_touch_map_x, g_touch_map_y, desc);
+        }
+        if(g_touch_down) lz_mirror_note_touch(false, g_touch_map_x, g_touch_map_y);
         g_touch_down = false;                    /* finger lifted */
         g_ignore_touch = false;                  /* clear the post-cal swallow */
     }
@@ -383,9 +434,34 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
     o->uptime_s = millis() / 1000;
 }
 
+/* in companion mode the USB link carries a binary protocol (MC0 / Stream API):
+ * text lines would corrupt it, so the sink goes silent (the ring still keeps
+ * every event). Prototypes for both modes are visible via services/mesh.h. */
+static void dbg_serial_sink(const char *line)
+{
+    if(lz_mcc_usb_active() || lz_mtc_active()) return;
+    Serial.println(line);
+}
+static uint32_t dbg_millis(void) { return millis(); }
+
+/* screen mirror over the same port; false (stop) once the host stops reading
+ * or a companion app owns the USB stream */
+static bool mirror_write(const char *b, size_t n)
+{
+    if(lz_mcc_usb_active() || lz_mtc_active()) return false;
+    return Serial.write((const uint8_t *)b, n) == n;
+}
+static void *mirror_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
+
 void setup()
 {
+    Serial.setTxBufferSize(2048);        /* the mirror sends bursts; default is 256 */
     Serial.begin(115200);
+    lz_dbg_init(dbg_serial_sink, dbg_millis);
+    static const lz_mirror_io_t mirror_io = { mirror_write, dbg_millis, mirror_alloc };
+    lz_mirror_init(&mirror_io);
+    lz_dbg_device_begin();
+    lz_dbg_log(LZ_DBG_SYS, NULL, "boot: LimitlezzOS starting");
     /* native USB CDC: give the host a moment to enumerate so the early boot
      * lines aren't lost (don't block forever if running headless on battery) */
     for(int i = 0; i < 40 && !Serial; i++) delay(25);
@@ -459,11 +535,13 @@ void setup()
     kb_present = Wire.available() > 0;
     Wire.read();
     Serial.printf("[%s] keyboard @0x55\n", kb_present ? "ok" : "--");
+    if(!kb_present) lz_dbg_log(LZ_DBG_ERR, NULL, "keyboard not found");
 
     pinMode(TOUCH_INT, INPUT);
     gt911_init();
     Serial.printf("[%s] GT911 touch%s\n", gt911_addr ? "ok" : "--",
                   gt911_addr ? (gt911_addr == 0x5D ? " @0x5D" : " @0x14") : " (not found)");
+    if(!gt911_addr) lz_dbg_log(LZ_DBG_ERR, NULL, "touch controller not found");
     static lv_indev_drv_t touch_drv;
     lv_indev_drv_init(&touch_drv);
     touch_drv.type = LV_INDEV_TYPE_POINTER;
@@ -495,6 +573,7 @@ void setup()
     }
     Serial.printf("[%s] microSD %s\n", datadir ? "ok" : "--",
                   datadir ? datadir : "absent (RAM-only this session)");
+    lz_dbg_log(LZ_DBG_SYS, NULL, "sd %s", datadir ? "ok" : "absent");
 
     bool appfs_ok = FFat.begin(false, "/appfs", 3, "appfs");
     if(appfs_ok && !FFat.exists("/apps")) FFat.mkdir("/apps");
@@ -511,6 +590,7 @@ void setup()
         bool read_ok = rf && fread(rb, 1, 2, rf) == 2 && rb[0] == 'L' && rb[1] == 'Z';
         if(rf) fclose(rf);
         Serial.printf("[%s] message store read/write\n", (wrote && read_ok) ? "ok" : "FAIL");
+        if(!wrote || !read_ok) lz_dbg_log(LZ_DBG_ERR, NULL, "sd read/write probe failed");
     }
 
     /* 8) services. Real device: node id from the chip MAC (low 4 bytes, like
@@ -533,6 +613,7 @@ void setup()
     lz_wifi_init();
     Serial.printf("[%s] SX1262 radio (RadioLib begin=%d)\n",
                   lz_backend_ok() ? "ok" : "FAIL", lz_backend_begin_state());
+    if(!lz_backend_ok()) lz_dbg_log(LZ_DBG_ERR, NULL, "radio init failed (%d)", lz_backend_begin_state());
     Serial.printf("[ok] node id !%08x\n", (unsigned)nodenum);
 
     kb_set_brightness(200);              /* keyboard backlight on (via I2C to the C3) */
@@ -588,22 +669,23 @@ void loop()
     /* vertical is responsive; horizontal has a bigger deadzone so left/right
      * (tab switch / back / column move) isn't twitchy */
     static const int STEP_V = 2, STEP_H = 3;
+    uint32_t t0 = millis();
     bool input = false;
-    if(tb_up >= STEP_V)    { tb_up = 0;    lz_ui_key(LZ_K_UP, 0);    input = true; }
-    if(tb_down >= STEP_V)  { tb_down = 0;  lz_ui_key(LZ_K_DOWN, 0);  input = true; }
-    if(tb_left >= STEP_H)  { tb_left = 0;  lz_ui_key(LZ_K_LEFT, 0);  input = true; }
-    if(tb_right >= STEP_H) { tb_right = 0; lz_ui_key(LZ_K_RIGHT, 0); input = true; }
+    if(tb_up >= STEP_V)    { tb_up = 0;    lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
+    if(tb_down >= STEP_V)  { tb_down = 0;  lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_DOWN, 0);  input = true; }
+    if(tb_left >= STEP_H)  { tb_left = 0;  lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_LEFT, 0);  input = true; }
+    if(tb_right >= STEP_H) { tb_right = 0; lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_RIGHT, 0); input = true; }
 
     static bool click_was = false;
     bool click = digitalRead(TRACKBALL_CLICK) == LOW;
-    if(click && !click_was) { lz_ui_key(LZ_K_ENTER, 0); input = true; }
+    if(click && !click_was) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_ENTER, 0); input = true; }
     click_was = click;
 
     static uint32_t last_kb = 0;
     if(millis() - last_kb > 40) {
         last_kb = millis();
         char c = read_kb();
-        if(c) input = true;
+        if(c) { input = true; lz_dbg_set_input_src("keyboard"); }
         if(c == '\r' || c == '\n') lz_ui_key(LZ_K_ENTER, 0);
         else if(c == 8 || c == 127) lz_ui_key(LZ_K_DEL, 0);   /* backspace = delete char / back */
         else if(c) lz_ui_key(LZ_K_CHAR, c);
@@ -615,7 +697,9 @@ void loop()
     if(lz_mcc_usb_active()) lz_mcc_usb_poll(); /* MeshCore companion mode: USB speaks MC0 text */
     else if(lz_mtc_active()) lz_mtc_poll();    /* Meshtastic companion mode: USB speaks Stream API */
     else lz_cli_poll();                        /* otherwise: the text command console */
+    uint32_t t1 = millis();
     lz_svc_loop();
+    uint32_t t2 = millis();
     static int last_wifi = -1;
     lz_wifi_loop();
     if(lz_wifi_status() != last_wifi) {
@@ -631,6 +715,7 @@ void loop()
                               tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
             }
         }
+        lz_dbg_log(LZ_DBG_SYS, NULL, "wifi status %d -> %d", last_wifi, now);
         last_wifi = now;
         if(S.view == LZ_V_WIFI && !S.wifi_pw_mode) lz_rebuild();
     }
@@ -655,6 +740,7 @@ void loop()
     if((int)S.settings.save != last_save) {
         last_save = S.settings.save;
         setCpuFrequencyMhz(S.settings.save ? 80 : 240);
+        lz_dbg_log(LZ_DBG_SYS, NULL, "cpu %d MHz", S.settings.save ? 80 : 240);
     }
 
     /* touch-calibration tap captured in the input callback — apply it here,
@@ -662,8 +748,12 @@ void loop()
     if(g_cal_pending) { g_cal_pending = false; touchcal_register(g_cal_px, g_cal_py); }
 
     lz_idle_tick();                      /* sleep-after: dim + lock when idle */
+    uint32_t t3 = millis();
     lv_timer_handler();
+    uint32_t t4 = millis();
     lz_disp_release();                   /* finish display DMA before radio/SD use the bus */
+    lz_mirror_poll(6);                   /* screen mirror: at most ~6 ms per loop */
+    lz_dbg_device_tick(t4 - t0, t2 - t1, t4 - t3);
     delay(LZ_DISP_FAST ? 1 : 5);
 }
 

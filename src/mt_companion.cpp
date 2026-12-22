@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include "services/mesh.h"
 #include "services/mtproto.h"
+#include "services/debug_trace.h"
 #include "services/wifi.h"   /* BLE<->WiFi are mutually exclusive (shared internal RAM) */
 
 static bool g_companion;          /* USB serial companion mode */
@@ -904,16 +905,21 @@ extern "C" void lz_mtc_ble_set_enabled(bool on)
         /* BLE controller and the WiFi driver both need internal DMA RAM and can't
          * both be resident — free WiFi first so the controller can init. */
         if(lz_wifi_enabled()) lz_wifi_set_enabled(false);
-        if(g_companion) g_companion = false;   /* one external app bridge at a time */
+        if(g_companion) {                     /* one external app bridge at a time */
+            lz_dbg_log(LZ_DBG_SYS, NULL, "mt companion off");
+            g_companion = false;
+        }
         if(lz_mcc_usb_active()) lz_mcc_usb_set_active(false);
         if(!g_ble_ready) lz_mtc_ble_begin();
         if(!g_ble_ready) {                     /* controller init failed (out of RAM): */
             lz_wifi_set_enabled(true);         /* don't strand the user — restore WiFi */
             return;
         }
+        if(!g_ble_enabled) lz_dbg_log(LZ_DBG_SYS, NULL, "ble on");
         g_ble_enabled = true;
         NimBLEDevice::startAdvertising();
     } else {
+        if(g_ble_enabled) lz_dbg_log(LZ_DBG_SYS, NULL, "ble off");
         g_ble_enabled = false;
         if(!g_ble_ready) return;
         /* Graceful GAP teardown first: stop advertising, drop the phone, and let
@@ -950,6 +956,15 @@ extern "C" void lz_mtc_ble_set_enabled(bool on)
 
 extern "C" void lz_mtc_ble_poll(void)
 {
+    /* Client connect/disconnect happens in NimBLE callbacks on the BLE task;
+     * notice the change here on the main loop instead (trace is not thread-safe). */
+    static bool s_last_ble_connected;
+    if(g_ble_connected != s_last_ble_connected) {
+        s_last_ble_connected = g_ble_connected;
+        lz_dbg_log(LZ_DBG_SYS, NULL,
+                   g_ble_connected ? "ble client connected" : "ble client disconnected");
+    }
+
     /* Drain phone->radio writes here, on the main loop, so the SX1262 is only
      * ever driven from one task (never the BLE host task alongside the TDM
      * scheduler). Copy each frame out under the lock, then transmit unlocked. */
@@ -1090,6 +1105,7 @@ extern "C" void lz_mtc_set_active(bool on)
 {
     if(on && lz_mcc_usb_active()) lz_mcc_usb_set_active(false);
     if(on && g_ble_enabled) lz_mtc_ble_set_enabled(false);
+    if(g_companion != on) lz_dbg_log(LZ_DBG_SYS, NULL, on ? "mt companion on" : "mt companion off");
     g_companion = on;
     if(on) {
         reset_fromradio_ids();

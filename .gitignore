@@ -6,7 +6,9 @@ __pycache__/
 *.bmp
 lzdata/
 lzdata_shots/
+lzdata_device/
 lzdata_simtest/
 lzdata_nodeschema/
 .claude/
 .serena/
+logs/

@@ -16,6 +16,8 @@
 #include "services/power_policy.h"
 #include "services/ota_boot.h"
 #include "services/wifi.h"
+#include "services/debug_trace.h"
+#include "services/debug_mirror.h"
 #include "ui/ui.h"
 
 /* TDM / radio-profile hooks (implemented in backend_sx1262.cpp). Declared weak
@@ -102,6 +104,9 @@ static void cmd_help(void)
         "  sys                  battery, uptime, memory\n"
         "  power                battery warning policy and current action\n"
         "  id                   this node's identity\n"
+        "  dbg [on|off <cats>]  debug trace (cats: ui input radio perf mem err sys all)\n"
+        "  dbg dump|clear       recent debug events | clear them\n"
+        "  dbg screen|hud|last  what's on screen | on-screen HUD | events before last reset\n"
         "  reboot               restart the device"));
 }
 
@@ -853,6 +858,7 @@ static void dispatch(char *line)
     else if(!strcmp(line, "sys"))     cmd_sys();
     else if(!strcmp(line, "power"))   cmd_power();
     else if(!strcmp(line, "id"))      cmd_id();
+    else if(!strcmp(line, "dbg"))     lz_dbg_command(args);
     else if(!strcmp(line, "reboot"))  { Serial.println("[ok] rebooting"); delay(50); ESP.restart(); }
     else Serial.printf("[err] unknown command '%s' (try help)\n", line);
 }
@@ -866,9 +872,16 @@ void lz_cli_begin(void)
 void lz_cli_poll(void)
 {
     while(Serial.available()) {
-        lz_note_activity();                /* serial use keeps the device awake */
         char c = (char)Serial.read();
         if(c == '\r') continue;
+        /* '@' lines come from the screen mirror (tdeck_mirror.py): no echo, no
+         * prompt, and its keep-alive must not hold the screen awake */
+        if(g_len ? g_line[0] == '@' : c == '@') {
+            if(c == '\n') { g_line[g_len] = 0; g_len = 0; lz_mirror_line(g_line); }
+            else if(g_len < sizeof g_line - 1) g_line[g_len++] = c;
+            continue;
+        }
+        lz_note_activity();                /* serial use keeps the device awake */
         if(c == '\n') {
             Serial.println();
             g_line[g_len] = 0;

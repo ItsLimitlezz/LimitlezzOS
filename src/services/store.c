@@ -18,6 +18,7 @@
  */
 #include "mesh.h"
 #include "mc_crypto.h"
+#include "debug_trace.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <string.h>
@@ -47,6 +48,13 @@
 static char g_dir[96];
 static char g_appfs_dir[96];
 static bool g_persist;
+
+/* file name without its folder, for debug log lines */
+static const char *dbg_base(const char *path)
+{
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
 
 static bool path_is_dir(const char *path);
 
@@ -436,18 +444,21 @@ bool lz_store_save_app_catalog_cache(const char *json, int len, char *err, int e
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "wb");
     if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
         set_err(err, err_cap, "catalog write failed");
         return false;
     }
     bool ok = fwrite(json, 1, (size_t)len, f) == (size_t)len;
     if(fclose(f) != 0) ok = false;
     if(!ok) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: write failed %s", dbg_base(tmp));
         remove(tmp);
         set_err(err, err_cap, "catalog write failed");
         return false;
     }
     remove(path);
     if(rename(tmp, path) != 0) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
         remove(tmp);
         set_err(err, err_cap, "catalog commit failed");
         return false;
@@ -1376,7 +1387,10 @@ static bool counter_read_write(const char *data_path, const char *key, uint32_t 
     if(count < UINT32_MAX) count++;
 
     FILE *w = fopen(path, "wb");
-    if(!w) return false;
+    if(!w) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
+        return false;
+    }
     fprintf(w, "%lu\n", (unsigned long)count);
     fclose(w);
     if(value) *value = count;
@@ -1666,10 +1680,12 @@ bool lz_store_promote_app_install(const char *id, char *err, int err_cap)
 
     bool had_live = path_is_dir(live);
     if(had_live && rename(live, backup) != 0) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(live));
         set_err(err, err_cap, "backup failed");
         return false;
     }
     if(rename(staging, live) != 0) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(staging));
         if(had_live) rename(backup, live);
         set_err(err, err_cap, "promote failed");
         return false;
@@ -1984,6 +2000,7 @@ bool lz_store_prepare_app_data(const lz_local_app_t *app, char *path_out, int pa
                               restore_err, sizeof restore_err) &&
            path_is_dir(retained_data)) {
             if(rename(retained_data, data) != 0) {
+                lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(data));
                 if(err && err_cap > 0) snprintf(err, (size_t)err_cap, "data restore failed");
                 return false;
             }
@@ -2029,6 +2046,7 @@ bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
             return false;
         }
         if(rename(data, retained_data) != 0) {
+            lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(data));
             set_err(err, err_cap, "retain failed");
             return false;
         }
@@ -2262,7 +2280,10 @@ void lz_store_append(const char *addr, const lz_msg_rt *m)
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
     FILE *f = fopen(path, "ab");
-    if(!f) return;
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
+        return;
+    }
 
     /* Pack the whole record [u8 self][u32 ts][u16 len][text] and write it in a
      * single fwrite: a short write then leaves at most a clean truncation at
@@ -2288,8 +2309,10 @@ void lz_store_append(const char *addr, const lz_msg_rt *m)
         }
     }
     memcpy(rec + n, m->text, len); n += len;
-    fwrite(rec, 1, n, f);       /* one record, one write */
-    fclose(f);
+    bool ok = fwrite(rec, 1, n, f) == (size_t)n;   /* one record, one write */
+    if(fclose(f) != 0) ok = false;
+    lz_dbg_log(ok ? LZ_DBG_SYS : LZ_DBG_ERR, NULL,
+               ok ? "store: msg saved %s" : "store: write failed %s", name);
 }
 
 /* stream the log once, keep the last `cap` records in the caller's ring;
@@ -2349,6 +2372,7 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
         for(int i = 0; i < count; i++) tmp[i] = ring[(head + i) % cap];
         memcpy(ring, tmp, sizeof(lz_msg_rt) * count);
     }
+    lz_dbg_log(LZ_DBG_SYS, NULL, "store: loaded %d msgs %s", count, name);
     return count;
 }
 
@@ -2416,7 +2440,7 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
     FILE *f = fopen(path, "r+b");
-    if(!f) return false;
+    if(!f) return false;        /* no history saved for this chat: normal */
 
     bool ok = false;
     for(;;) {
@@ -2466,7 +2490,10 @@ void lz_store_save_threads(const lz_thread_rt *t, int n)
     path_for(path, sizeof path, "threads.idx");
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "w");
-    if(!f) return;
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
+        return;
+    }
     for(int i = 0; i < n; i++) {
         fprintf(f, "%s|%d|%u|%u|%d|%d|%s|%s|%s\n",
                 t[i].addr, (int)t[i].net, (unsigned)t[i].node_num,
@@ -2475,7 +2502,8 @@ void lz_store_save_threads(const lz_thread_rt *t, int n)
     }
     fclose(f);
     remove(path);
-    rename(tmp, path);
+    if(rename(tmp, path) != 0)
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
 }
 
 static char *field(char **cur)
@@ -2689,6 +2717,7 @@ bool lz_store_security_set_pin(const char *pin, char *err, int err_cap)
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "w");
     if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
         set_security_err(err, err_cap, "verifier write failed");
         return false;
     }
@@ -2697,6 +2726,7 @@ bool lz_store_security_set_pin(const char *pin, char *err, int err_cap)
     fclose(f);
     remove(path);
     if(rename(tmp, path) != 0) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
         remove(tmp);
         set_security_err(err, err_cap, "verifier save failed");
         return false;
@@ -2798,7 +2828,10 @@ void lz_store_save_identity(const char *longn, const char *shortn)
     char path[128];
     path_for(path, sizeof path, "identity.txt");
     FILE *f = fopen(path, "w");
-    if(!f) return;
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
+        return;
+    }
     fprintf(f, "%s|%s\n", longn, shortn);
     fclose(f);
 }
@@ -2835,7 +2868,10 @@ void lz_store_save_settings(const lz_user_settings_t *s)
     path_for(path, sizeof path, "settings.cfg");
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "w");
-    if(!f) return;
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
+        return;
+    }
     fprintf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
             LZ_SETTINGS_SCHEMA_VERSION,
             s->net_mt ? 1 : 0, s->net_mc ? 1 : 0, lz_airtime_mode_clamp(s->airtime),
@@ -2846,7 +2882,8 @@ void lz_store_save_settings(const lz_user_settings_t *s)
             (s->look >= 0 && s->look <= 2) ? s->look : 0);
     fclose(f);
     remove(path);
-    rename(tmp, path);
+    if(rename(tmp, path) != 0)
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
 }
 
 static bool settings_parse_line(const char *line, lz_user_settings_t *s)
@@ -2996,7 +3033,10 @@ void lz_store_save_wifi(const char *ssid, const char *pass, int autoconnect)
     char path[128];
     path_for(path, sizeof path, "wifi.cfg");
     FILE *f = fopen(path, "w");
-    if(!f) return;
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
+        return;
+    }
     fprintf(f, "%s|%s|%d\n", ssid ? ssid : "", pass ? pass : "", autoconnect);
     fclose(f);
 }
@@ -3039,7 +3079,10 @@ void lz_store_save_mc_key(const uint8_t *prv32)
     char path[128];
     path_for(path, sizeof path, "mc_id.txt");
     FILE *f = fopen(path, "w");
-    if(!f) return;
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
+        return;
+    }
     for(int i = 0; i < 32; i++) fprintf(f, "%02x", prv32[i]);
     fputc('\n', f);
     fclose(f);
@@ -3074,7 +3117,10 @@ void lz_store_save_mt_key(const uint8_t *prv32)
     char path[128];
     path_for(path, sizeof path, "mt_pki.txt");
     FILE *f = fopen(path, "w");
-    if(!f) return;
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
+        return;
+    }
     for(int i = 0; i < 32; i++) fprintf(f, "%02x", prv32[i]);
     fputc('\n', f);
     fclose(f);
@@ -3109,7 +3155,10 @@ void lz_store_save_touch(int swap, int invx, int invy)
     char path[128];
     path_for(path, sizeof path, "touch.cfg");
     FILE *f = fopen(path, "w");
-    if(!f) return;
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
+        return;
+    }
     fprintf(f, "%d %d %d\n", swap, invx, invy);
     fclose(f);
 }
@@ -3137,7 +3186,10 @@ void lz_store_save_nodes(const lz_node_rt *nodes, int n)
     path_for(path, sizeof path, "nodes.db");
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "w");
-    if(!f) return;
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
+        return;
+    }
     for(int i = 0; i < n; i++) {
         char pk[66];                         /* X25519 pubkey hex, or "-" */
         if(nodes[i].has_key) { for(int j = 0; j < 32; j++) sprintf(pk + j * 2, "%02x", nodes[i].pubkey[j]); }
@@ -3157,7 +3209,8 @@ void lz_store_save_nodes(const lz_node_rt *nodes, int n)
     }
     fclose(f);
     remove(path);
-    rename(tmp, path);
+    if(rename(tmp, path) != 0)
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
 }
 
 static bool node_parse_line(char *line, lz_node_rt *nd)

@@ -22,6 +22,7 @@
 #include "services/mcproto.h"
 #include "services/mc_x25519.h"
 #include "mtpki.h"
+#include "services/debug_trace.h"
 
 /* MeshCore identity persistence (store.c) */
 extern "C" void lz_store_save_mc_key(const uint8_t *prv32);
@@ -207,6 +208,8 @@ static void retune_guarded(int target, uint32_t now)
     } else {
         apply_profile(target);                     /* single-net edge: retune, keep sentinel */
     }
+    if(lz_dbg_on(LZ_DBG_RADIO))
+        lz_dbg_log(LZ_DBG_RADIO, NULL, "retune -> %s", target == PROF_MT ? "mt" : "mc");
 }
 
 /* dedup ring of recently-seen (from,id) so we don't reprocess/rebroadcast */
@@ -326,11 +329,16 @@ static bool tx_frame(const uint8_t *frame, int len)
     }
     int st = radio.transmit((uint8_t *)frame, len);
     radio.startReceive();                   /* back to RX immediately */
+    if(lz_dbg_on(LZ_DBG_RADIO))
+        lz_dbg_log(LZ_DBG_RADIO, NULL, "tx %s len %d %s",
+                   g_active == PROF_MT ? "mt" : "mc", len,
+                   st == RADIOLIB_ERR_NONE ? "ok" : "FAIL");
     if(st == RADIOLIB_ERR_NONE) {
         g_stats.tx_count++;
         g_airtime_ms += airtime_ms(len);
         return true;
     }
+    lz_dbg_log(LZ_DBG_ERR, NULL, "radio tx failed (%d)", st);
     return false;
 }
 
@@ -362,10 +370,23 @@ static void handle_rx_mt(void)
 
     mt_frame_t f;
     if(!mt_header_read(buf, len, &f)) return;
+    if(lz_dbg_on(LZ_DBG_RADIO))
+        lz_dbg_log(LZ_DBG_RADIO, NULL, "rx mt from !%08x to !%08x id 0x%08x hop %d/%d snr %.1f len %d",
+                   (unsigned)f.from, (unsigned)f.to, (unsigned)f.id,
+                   (int)f.hop_start, (int)f.hop_limit, snr, (int)f.plen);
 
     uint32_t me = lz_svc_identity()->num;
-    if(f.from == me) { lz_core_on_echo(f.id, f.relay_node); return; }   /* our own packet, rebroadcast by a neighbour */
-    if(seen_before(f.from, f.id)) return;        /* dup: ignore + don't rebroadcast */
+    if(f.from == me) {                           /* our own packet, rebroadcast by a neighbour */
+        if(lz_dbg_on(LZ_DBG_RADIO))
+            lz_dbg_log(LZ_DBG_RADIO, NULL, "echo of 0x%08x via relay 0x%02x", (unsigned)f.id, f.relay_node);
+        lz_core_on_echo(f.id, f.relay_node);
+        return;
+    }
+    if(seen_before(f.from, f.id)) {              /* dup: ignore + don't rebroadcast */
+        if(lz_dbg_on(LZ_DBG_RADIO))
+            lz_dbg_log(LZ_DBG_RADIO, NULL, "dup 0x%08x", (unsigned)f.id);
+        return;
+    }
 
     lz_core_on_heard(f.from, snr);
 
@@ -451,13 +472,20 @@ static void handle_rx_mt(void)
                     lz_core_on_telemetry(f.from, &tel, snr);
                 }
             } else if(d.portnum == MT_PORT_ROUTING && d.request_id) {
+                if(lz_dbg_on(LZ_DBG_RADIO))
+                    lz_dbg_log(LZ_DBG_RADIO, NULL, "ack for 0x%08x from !%08x",
+                               (unsigned)d.request_id, (unsigned)f.from);
                 lz_core_on_ack(d.request_id);   /* delivery ack for one of our DMs */
             }
         }
     }
 
     /* managed flood: rebroadcast packets not addressed to us */
-    if(f.to != me) rebroadcast(buf, len, &f);
+    if(f.to != me) {
+        if(f.hop_limit > 0 && lz_dbg_on(LZ_DBG_RADIO))
+            lz_dbg_log(LZ_DBG_RADIO, NULL, "relay 0x%08x hop %d", (unsigned)f.id, (int)f.hop_limit - 1);
+        rebroadcast(buf, len, &f);
+    }
 }
 
 /* ---- MeshCore RX (active profile == PROF_MC) ----
@@ -507,6 +535,9 @@ static void handle_rx_mc(void)
 
     mc_pkt_t p;
     if(!mc_parse(buf, len, &p)) return;
+    if(lz_dbg_on(LZ_DBG_RADIO))
+        lz_dbg_log(LZ_DBG_RADIO, NULL, "rx mc type %d len %d snr %.1f",
+                   (int)p.payload_type, p.payload_len, snr);
     if(p.payload_type == MC_PAYLOAD_ADVERT) {
         mc_advert_t a;
         if(mc_advert_decode(&p, &a)) {
@@ -534,7 +565,10 @@ static void handle_rx_mc(void)
         /* V0.6: try the default Public channel. MAC mismatch => some other channel. */
         mc_group_msg_t g;
         if(mc_group_decode(&p, MC_PUBLIC_SECRET, &g)) {
-            if(mc_seen_before(p.payload, p.payload_len)) return;   /* dup reflood */
+            if(mc_seen_before(p.payload, p.payload_len)) {         /* dup reflood */
+                if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "dup");
+                return;
+            }
             const char *me = lz_svc_identity()->long_name;
             bool mine = g.sender[0] && me[0] && strcmp(g.sender, me) == 0;
             Serial.printf("[mc] Public  %s: %s  (snr %.1f)%s\n",
@@ -545,7 +579,10 @@ static void handle_rx_mc(void)
                           mc_group_channel_hash(&p));
         }
     } else if(p.payload_type == MC_PAYLOAD_TXT_MSG) {
-        if(mc_seen_before(p.payload, p.payload_len)) return;       /* dup reflood */
+        if(mc_seen_before(p.payload, p.payload_len)) {             /* dup reflood */
+            if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "dup");
+            return;
+        }
         handle_mc_dm(&p, snr);
     } else if(p.payload_type == MC_PAYLOAD_ACK) {
         if(p.payload_len >= 4) handle_mc_ack(p.payload);
@@ -553,7 +590,10 @@ static void handle_rx_mc(void)
         /* a flood DM is ACKed via a PATH packet carrying the ack as 'extra' */
         handle_mc_path(&p);
     } else if(p.payload_type == MC_PAYLOAD_RESPONSE) {
-        if(mc_seen_before(p.payload, p.payload_len)) return;       /* dup reflood */
+        if(mc_seen_before(p.payload, p.payload_len)) {             /* dup reflood */
+            if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "dup");
+            return;
+        }
         handle_mc_response(&p);
     } else {
         Serial.printf("[mc] %s (encrypted, snr %.1f)\n", mc_type_name(p.payload_type), snr);
@@ -1227,6 +1267,11 @@ bool lz_backend_send(lz_mt_packet_t *p)
      * MeshCore right now, retune to MT for the transmit (the scheduler resumes
      * round-robin on its next tick) */
     retune_guarded(PROF_MT, millis());
+
+    if(lz_dbg_on(LZ_DBG_RADIO))
+        lz_dbg_log(LZ_DBG_RADIO, NULL, "tx mt to !%08x id 0x%08x port %d len %d hop %d%s",
+                   (unsigned)p->to, (unsigned)p->id, (int)p->portnum, (int)p->plen,
+                   (int)p->hop_limit, p->want_ack ? " want_ack" : "");
 
     /* wrap the service payload in a Data protobuf, encrypt, frame, transmit */
     mt_data_t d;
