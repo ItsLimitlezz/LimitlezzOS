@@ -357,7 +357,9 @@ static void sc_send(const lz_sc_rect_t *r, int n)
     }
     sc_left = 3;
 }
-static bool sc_busy(void) { return sc_left > 0 && sc_left--; }
+static bool sc_queued(void) { return !getenv("LZ_SC_OLD"); }     /* both orders are tested */
+static bool sc_busy(int buf) { (void)buf; return sc_left > 0 && sc_left--; }
+static int  sc_left_us(int buf) { (void)buf; return 2000; }
 static void sc_finish(void) { }
 static void sc_frame(uint32_t us, uint32_t px)
 {
@@ -369,7 +371,7 @@ static void sc_frame(uint32_t us, uint32_t px)
     SDL_RenderPresent(ren);
 }
 static uint32_t sc_us(void) { return (uint32_t)(SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency()); }
-static const lz_sc_ops_t SC_OPS = { { sc_buf[0], sc_buf[1] }, sc_begin, sc_send, sc_busy, sc_finish, sc_frame, sc_us, malloc, malloc };
+static const lz_sc_ops_t SC_OPS = { { sc_buf[0], sc_buf[1] }, sc_begin, sc_send, sc_queued, sc_busy, sc_left_us, sc_finish, sc_frame, sc_us, malloc, malloc };
 static void sc_monitor(lv_disp_drv_t *d, uint32_t ms, uint32_t px)
 {
     (void)d; (void)px;

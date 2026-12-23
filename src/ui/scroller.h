@@ -19,10 +19,14 @@ typedef struct { int16_t x, y, w, h; lv_color_t *px; } lz_sc_rect_t;   /* px by 
 typedef struct {
     lv_color_t *buf[2];               /* one is filled while the other is on the wire */
     void     (*begin)(void);
-    /* start sending n rectangles that lie in one buffer. Waits for the transfer
-     * before it; may return while the last rectangle is still on the wire */
+    /* send n rectangles that lie in one buffer; those in the same columns follow
+     * each other. Queued: returns at once, and a buffer may be filled again when
+     * it is no longer busy. Not queued: waits for the transfer before it and may
+     * return while the last rectangle is still on the wire */
     void     (*send)(const lz_sc_rect_t *r, int n);
-    bool     (*busy)(void);           /* a transfer is running */
+    bool     (*queued)(void);
+    bool     (*busy)(int buf);        /* not queued: a transfer is running, whichever */
+    int      (*left_us)(int buf);     /* about how long it will be */
     void     (*finish)(void);         /* wait, hand the panel back to the normal path */
     void     (*frame)(uint32_t us, uint32_t px);   /* a frame went out (statistics) */
     uint32_t (*us)(void);
