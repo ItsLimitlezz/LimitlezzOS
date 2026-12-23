@@ -136,6 +136,14 @@ bool sim_main(std::function<void()> body)
     return true;
 }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return me; }
+UBaseType_t uxTaskPriorityGet(TaskHandle_t t) { return (t ? t : me)->prio; }
+void vTaskPrioritySet(TaskHandle_t t, UBaseType_t p)
+{
+    if(!t) t = me;
+    if(t->prio == t->base || (int)p > t->prio) t->prio = p;      /* keeps what it inherited */
+    t->base = p;
+    resched();
+}
 void noInterrupts(void) { me->alone = true; }
 void interrupts(void) { me->alone = false; resched(); }
 SpiDev GPSPI2;

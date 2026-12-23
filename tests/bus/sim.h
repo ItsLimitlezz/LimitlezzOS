@@ -38,6 +38,8 @@ int  xTaskCreatePinnedToCore(void (*f)(void *), const char *name, int stack, voi
 void xTaskNotifyGive(TaskHandle_t);
 uint32_t ulTaskNotifyTake(int clear, TickType_t);
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
+UBaseType_t uxTaskPriorityGet(TaskHandle_t);
+void vTaskPrioritySet(TaskHandle_t, UBaseType_t);
 int  uxTaskGetStackHighWaterMark(TaskHandle_t);
 void vTaskDelay(TickType_t);
 

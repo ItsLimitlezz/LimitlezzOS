@@ -706,6 +706,8 @@ static int guard_test(int secs, char *buf, int n)
     const int was = g_send;
     char want[200], is[200];
     if(!g_snd_task) return snprintf(buf, n, "[--] no display task\n");
+    /* the radio's own task would talk to it while the card is selected as well */
+    if(lz_radio_shares_bus) return snprintf(buf, n, "[--] turn one of the two networks off first\n");
     send_mode(DS_PACED);
     test_colour(0, 0);
     test_colour(1, 0);

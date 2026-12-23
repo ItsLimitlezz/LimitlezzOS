@@ -513,8 +513,12 @@ The traffic of the neighbourhood is enough for a first answer. It changes with t
 
 1. Both networks on, then `rf reset`. `rf` says "sharing: slots (learning)" until 20 packets of each network are measured. At 140 Meshtastic packets an hour that takes about 20 minutes. Slots hear about 56 % of both networks, so the packets counted until then tell how much there is to hear.
 2. When it says "sharing: hopping", `rf reset` again and wait an hour. `rx` per network should be about 1.1 to 1.7 times what slots gave per hour for Meshtastic, 1.0 to 1.4 times for MeshCore.
-3. `rf` afterwards: "radio chip: ok, reset 0 times", "refused 0 times", late hops under 1 %, 0 chip faults, failed reads and slow-downs, and "stack free" above 500.
-4. If in doubt, `rf slots` and `rf hop` in turn, 15 minutes each, for two hours.
+3. Meanwhile `rf dump` once a minute: 0x38 and 0x96, or "(change pending)". Scroll a list for ten minutes of that hour.
+4. `rf` afterwards: "radio chip: ok, reset 0 times", "refused 0 times", late hops under 1 %, 0 chip faults, failed reads and slow-downs, and "stack free" above 500.
+5. `rf crash` three times, more than ten minutes apart. The log says "radio: SX1262 lost its settings, resetting it" and within a second "radio: SX1262 is back". Sooner after each other the resets wait on purpose: 1, 10 and 60 seconds.
+6. If in doubt, `rf slots` and `rf hop` in turn, 15 minutes each, for two hours.
+
+A reset that no `rf crash` explains is a fault. If the log says "radio: SX1262 hangs, resetting it", the chip kept BUSY high for longer than `LZ_BUSY_MS` (20 ms). Look at that limit first: it may be too short for a chip that is only slow.
 
 ## 10. Fallback
 

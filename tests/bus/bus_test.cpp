@@ -68,6 +68,7 @@ static void lz_mirror_flush(int, int, int, int, const uint16_t *) {}
 static uint32_t g_frames;
 static void perf_frame(uint32_t, uint32_t) { g_frames++; }
 extern "C" void lz_disp_release(void);
+static bool lz_radio_shares_bus;             /* no radio task here: only `disp guard` asks */
 #include "lgfx_device.inc"
 static WORD_ALIGNED_ATTR lv_color_t band_mem[2][LZ_W * LZ_BAND_ROWS];
 #include "scroller.inc"
@@ -647,6 +648,12 @@ static void guard(int secs, bool broken)
     char cmd[20], b[1200];
     start(DS_PACED);
     faults_clear();
+#if GUARD_ASKS
+    lz_radio_shares_bus = true;              /* both networks on: it must not even begin */
+    lz_disp_cmd("guard 1", b, sizeof b);
+    lz_radio_shares_bus = false;
+    if(strncmp(b, "[--]", 4)) { g_fail = true; printf("both networks on, and it ran: %s", b); }
+#endif
     g_no_cut = broken;
     snprintf(cmd, sizeof cmd, "guard %d", secs);
     lz_disp_cmd(cmd, b, sizeof b);

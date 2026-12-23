@@ -211,7 +211,9 @@ one is low before a block of pixels, the display waits for up to 5 ms, then rais
 `disp` shows how often that happened, and the log gets a line. All of it should be 0;
 "not kept off the pixels" must be. `disp guard 60` proves the guard on the device: it
 selects both chips at the wrong moment, thousands of times, and reads the radio's
-settings each time. It ends with `[ok]`, or at the first fault with `[!!] STOP`.
+settings each time. It ends with `[ok]`, or at the first fault with `[!!] STOP`. It only
+runs with one network on. With both, the radio has a task of its own, and the commands
+that task sends would reach the card while the test has it selected.
 
 `tests/bus/run.sh` runs the display code, the radio class, RadioLib and the SD library
 on a simulated bus with real select lines; see `usage()` in `bus_test.cpp`.

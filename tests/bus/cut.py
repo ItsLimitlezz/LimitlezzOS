@@ -24,6 +24,8 @@ if '#include "disp_send.h"' in m:            # when the next frame begins, and w
         "static void frame_over(uint32_t now) { next_frame(now%s); }\nstatic void loop_pause(uint32_t t0)\n{\n" % (", false" if "bool still)" in sc else "") +
         part(m, "    uint32_t due = lvgl_due_ms();", "#else\n    delay(5);") + "}\n")
 put("scroller.inc", part(sh, "#define LZ_SC_TILE_PX", "} lz_sc_ops_t;", True))
-put("radio.inc", ('#include "lz_radio_hal.h"\n' if "lz_radio_hal.h" in r else "") + part(r, "#define PIN_LORA_NSS", "static volatile bool g_dio_flag;") +
-    part(r, "typedef struct { float freq", "static bool     g_net_mt") + part(r, "static const uint32_t RX_SETTLE_MS", "/* tune to a profile and (re)start"))
-put("flags.h", "#define HOLE_COLS %d\n#define HAS_SENDER %d\n#define HAS_GUARD %d\n" % (2 if "g_hole[x >> 1]" in sc else 1, '#include "disp_send.h"' in m, "g_snd_sel" in (read("disp_send.h") if os.path.exists(os.path.join(src, "disp_send.h")) else "")))
+rx = r.index("static const uint32_t RX_SETTLE_MS")          # up to the end of apply_profile()
+rx = r[rx:r.index("\n}\n", r.index("static void apply_profile(", rx)) + 3]
+put("radio.inc", "".join('#include "%s"\n' % h for h in ("lz_radio_hal.h", "lz_radio.h") if '#include "%s"' % h in r) + part(r, "#define PIN_LORA_NSS", "static volatile bool g_dio_flag;") +
+    part(r, "typedef struct { float freq", "static bool     g_net_mt") + rx)
+put("flags.h", "#define HOLE_COLS %d\n#define HAS_SENDER %d\n#define HAS_GUARD %d\n#define GUARD_ASKS %d\n" % (2 if "g_hole[x >> 1]" in sc else 1, '#include "disp_send.h"' in m, "g_snd_sel" in (read("disp_send.h") if os.path.exists(os.path.join(src, "disp_send.h")) else ""), "lz_radio_shares_bus" in m))
