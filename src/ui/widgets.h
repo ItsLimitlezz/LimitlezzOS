@@ -22,8 +22,8 @@ typedef struct {
     int         cols;                /* width in Home columns, 1 or 2 */
     void      (*build)(lv_obj_t *card);
     lz_view_t   open;                /* a tap goes there */
-    uint32_t  (*version)(void);      /* optional: asked once a second, another value redraws the
-                                      * card. New messages and nodes redraw Home by themselves. */
+    uint32_t  (*version)(void);      /* asked once a second and when the radio brought something
+                                      * in: another value redraws the card, nothing else does */
 } lz_widget_t;
 
 extern const lz_widget_t LZ_WIDGETS[];

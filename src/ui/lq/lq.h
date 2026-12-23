@@ -63,6 +63,10 @@ void       lq_build_begin(void);
 void       lq_build_lay(lv_obj_t *tree);
 void       lq_build_end(void);
 bool       lq_building(void);
+/* one tree outside of lz_rebuild(), which does all this for the whole screen: laid
+ * out in one pass too, and redrawn as a whole. Pass on what begin() returned. */
+bool       lq_part_begin(void);
+void       lq_part_end(bool mine, lv_obj_t *tree);
 #define LQ_NO_DOTS 0xFFFFFFFFu                /* lv_label_t.dot_end, LV_LABEL_DOT_END_INV in lv_label.c */
 
 /* networks, for dots / chips / avatars */
@@ -123,14 +127,13 @@ lv_obj_t *lq_header_right(lv_obj_t *header);  /* right slot: flex row, gap 5 */
 /* 23px circle button: glass LIGHT, or the action gradient when primary */
 lv_obj_t *lq_circle_btn(lv_obj_t *parent, const char *glyph, bool primary);
 
-/* status pill (§5.1): capsule h18, glass LIGHT: Meshtastic dot + node count,
- * MeshCore ring (hollow amber when off), signal bars, battery % + glyph.
- * Placed by the caller (top right: x = 320 - 6 - w, y = 5). */
-lv_obj_t *lq_status_pill(lv_obj_t *parent);
-void      lq_status_pill_pulse(bool tx);      /* idea 05: 150ms teal (rx) / violet (tx) flash */
-
-/* status row for Home/Lock: time (TITLE font, left at x=10) + status pill (right) */
+/* status row for Home/Lock: time (TITLE font, left at x=10) + status pill (right).
+ * The pill (§5.1): capsule h18, glass LIGHT: Meshtastic dot + node count, MeshCore
+ * ring (hollow amber when off), signal bars, battery % + glyph. */
 void lq_status_row(lv_obj_t *root);
+void lq_status_live(void);                    /* bring it up to date in place, if there is one */
+void lq_status_pill_pulse(bool tx);           /* idea 05: 150ms teal (rx) / violet (tx) flash */
+void lq_label_set(lv_obj_t *label, const char *text);       /* only if it is another text */
 
 /* composer capsule at bottom (y = 240-7-33), glass DARKER: '+' circle, text or
  * placeholder, "<n> left" pill, primary send circle. */

@@ -214,6 +214,11 @@ lv_obj_t *lq_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lq
     return l;
 }
 
+void lq_label_set(lv_obj_t *label, const char *text)
+{
+    if(strcmp(text, lv_label_get_text(label)) != 0) lv_label_set_text(label, text);
+}
+
 lv_obj_t *lq_icon(lv_obj_t *parent, const char *glyph, const lv_font_t *icon_font, lq_ink_t ink)
 {
     return lq_label(parent, glyph, icon_font, ink);

@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-void lz_mirror_ui_invalidate(void) { lv_obj_invalidate(lv_scr_act()); }
+void lz_mirror_ui_invalidate(void) { lz_ui_watched(); lv_obj_invalidate(lv_scr_act()); }
 
 void lz_mirror_ui_key(const char *name, int ch)
 {

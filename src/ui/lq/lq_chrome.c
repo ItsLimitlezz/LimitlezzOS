@@ -207,15 +207,47 @@ static void dot_delete_cb(lv_event_t *e)
         g_pill_dot = NULL;
 }
 
-/* Forward: lq_status_pill calls lz_on_click(pill, lq_pill_open_cc) */
+/* Forward: status_pill calls lz_on_click(pill, lq_pill_open_cc) */
 static void lq_pill_open_cc(void);
 
+/* what the pill shows (ints only: compared as a whole) */
+typedef struct { int nodes, lit, batt, usb, mc; } status_t;
+
+static status_t status_now(void)
+{
+    status_t s = { .nodes = lz_svc_node_count(LZ_NET_MT), .mc = S.net_mc };
+
+    /* lit bars from the strongest heard Meshtastic link (same as lz_status_bar) */
+    bool any = false;
+    float best = -1000.0f;
+    const lz_node_rt *ns;
+    int nc = lz_svc_nodes(&ns);
+    const lz_identity_t *me = lz_svc_identity();
+    for (int i = 0; i < nc; i++) {
+        if (ns[i].num == me->num || ns[i].net != LZ_NET_MT)
+            continue;
+        float snr = ns[i].snr;
+        if (snr == snr) {
+            any = true;
+            if (snr > best)
+                best = snr;
+        }
+    }
+    s.lit = !any ? 0 : best >= 5.0f ? 4 : best >= -2.0f ? 3 : best >= -8.0f ? 2 : 1;
+
+    lz_sysinfo_t si;
+    lz_svc_sysinfo(&si);
+    s.batt = si.battery_pct;
+    s.usb = si.usb;
+    return s;
+}
+
 /* ================================================================
- * lq_status_pill — glass LIGHT capsule, node count, MeshCore ring,
+ * status_pill — glass LIGHT capsule, node count, MeshCore ring,
  * signal bars, battery
  * ================================================================ */
 
-lv_obj_t *lq_status_pill(lv_obj_t *parent)
+static lv_obj_t *status_pill(lv_obj_t *parent, const status_t *s)
 {
     lv_obj_t *pill = lq_glass(parent, LQ_GLASS_LIGHT, LQ_R_CAPSULE);
     lv_obj_set_size(pill, LV_SIZE_CONTENT, LQ_PILL_H);
@@ -237,9 +269,8 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
     lv_obj_add_event_cb(dot, dot_delete_cb, LV_EVENT_DELETE, NULL);
 
     /* 2. Node count label */
-    int n = lz_svc_node_count(LZ_NET_MT);
     char nbuf[8];
-    snprintf(nbuf, sizeof nbuf, "%d", n);
+    snprintf(nbuf, sizeof nbuf, "%d", s->nodes);
     lq_label(pill, nbuf, LQ_F_LABEL, LQ_INK_PRIMARY);
 
     /* 3. MeshCore ring */
@@ -250,7 +281,7 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
     lv_obj_set_style_border_width(ring, 1, 0);
     lv_obj_set_style_border_color(ring, LQ_C_CORE, 0);
     lv_obj_set_style_border_opa(ring, LV_OPA_COVER, 0);
-    if (S.net_mc) {
+    if (s->mc) {
         lv_obj_set_style_bg_color(ring, LQ_C_CORE, 0);
         lv_obj_set_style_bg_opa(ring, LV_OPA_COVER, 0);
     }
@@ -263,41 +294,21 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
                           LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_column(bars, 1, 0);
 
-    /* lit count from the strongest heard Meshtastic link (same as lz_status_bar) */
-    bool any = false;
-    float best = -1000.0f;
-    const lz_node_rt *ns;
-    int nc = lz_svc_nodes(&ns);
-    const lz_identity_t *me = lz_svc_identity();
-    for (int i = 0; i < nc; i++) {
-        if (ns[i].num == me->num || ns[i].net != LZ_NET_MT)
-            continue;
-        float s = ns[i].snr;
-        if (s == s) {
-            any = true;
-            if (s > best)
-                best = s;
-        }
-    }
-    int lit = !any ? 0 : best >= 5.0f ? 4 : best >= -2.0f ? 3 : best >= -8.0f ? 2 : 1;
-
     static const int bar_h[4] = { 3, 5, 7, 9 };
     for (int i = 0; i < 4; i++) {
         lv_obj_t *b = lq_obj(bars);
         lv_obj_set_size(b, 2, bar_h[i]);
         lv_obj_set_style_radius(b, 1, 0);
         lv_obj_set_style_bg_color(b, lq_ink(LQ_INK_PRIMARY), 0);
-        lv_obj_set_style_bg_opa(b, i < lit ? LV_OPA_COVER : LV_OPA_30, 0);
+        lv_obj_set_style_bg_opa(b, i < s->lit ? LV_OPA_COVER : LV_OPA_30, 0);
     }
 
     /* 5. Battery percent + glyph */
-    lz_sysinfo_t si;
-    lz_svc_sysinfo(&si);
-    if (si.battery_pct < 0)
+    if (s->batt < 0)
         lq_label(pill, "--", LQ_F_LABEL, LQ_INK_PRIMARY);
     else {
         char pctbuf[8];
-        snprintf(pctbuf, sizeof pctbuf, "%d%%", si.battery_pct);
+        snprintf(pctbuf, sizeof pctbuf, "%d%%", s->batt);
         lq_label(pill, pctbuf, LQ_F_LABEL, LQ_INK_PRIMARY);
     }
     lz_battery_glyph(pill);
@@ -353,22 +364,33 @@ static void lq_pill_open_cc(void)
  * lq_status_row — time label + status pill for Home / Lock
  * ================================================================ */
 
-void lq_status_row(lv_obj_t *root)
-{
-    char clk[16];
-    memset(clk, 0, sizeof clk);
-    lz_fmt_now(clk, sizeof clk);
-    char *sp = strchr(clk, ' ');
-    if (sp)
-        *sp = '\0';
+static struct { lv_obj_t *time, *right; status_t shown; } g_row;
 
-    lv_obj_t *time_lbl = lq_label(root, clk, LQ_F_TITLE, LQ_INK_PRIMARY);
-    lv_obj_set_pos(time_lbl, 10, 4);
+static void row_delete_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_target(e);
+    if (o == g_row.time)
+        g_row.time = NULL;
+    if (o == g_row.right)
+        g_row.right = NULL;
+}
+
+static void time_text(char out[16])
+{
+    lz_fmt_now(out, 16);
+    out[strcspn(out, " ")] = '\0';
+}
+
+/* pill, or its Outdoor form */
+static void status_right(lv_obj_t *root)
+{
+    const status_t s = status_now();
+    lv_obj_t *right;
 
     if (lq_look() == LQ_LOOK_OUTDOOR) {
         /* Outdoor: no glass pill — a plain transparent row of black-on-white
          * elements (high contrast in sunlight) plus a full-width divider. */
-        lv_obj_t *row = lq_obj(root);
+        lv_obj_t *row = right = lq_obj(root);
         lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
@@ -397,32 +419,62 @@ void lq_status_row(lv_obj_t *root)
 
         /* node count */
         char nbuf[16];
-        snprintf(nbuf, sizeof nbuf, "%d nodes", lz_svc_node_count(LZ_NET_MT));
+        snprintf(nbuf, sizeof nbuf, "%d nodes", s.nodes);
         lq_label(row, nbuf, LQ_F_ROW, LQ_INK_PRIMARY);
 
         /* battery */
-        lz_sysinfo_t si;
-        lz_svc_sysinfo(&si);
-        if (si.battery_pct < 0)
+        if (s.batt < 0)
             lq_label(row, "USB", LQ_F_ROW, LQ_INK_PRIMARY);
         else {
             char bbuf[8];
-            snprintf(bbuf, sizeof bbuf, "%d%%", si.battery_pct);
+            snprintf(bbuf, sizeof bbuf, "%d%%", s.batt);
             lq_label(row, bbuf, LQ_F_ROW, LQ_INK_PRIMARY);
         }
+    } else {
+        /* Status pill aligned to top-right */
+        right = status_pill(root, &s);
+        lv_obj_align(right, LV_ALIGN_TOP_RIGHT, -LQ_MARGIN_CHROME, 4);
+    }
+    g_row.right = right;
+    g_row.shown = s;
+    lv_obj_add_event_cb(right, row_delete_cb, LV_EVENT_DELETE, NULL);
+}
 
+void lq_status_row(lv_obj_t *root)
+{
+    char clk[16];
+    time_text(clk);
+    g_row.time = lq_label(root, clk, LQ_F_TITLE, LQ_INK_PRIMARY);
+    lv_obj_set_pos(g_row.time, 10, 4);
+    lv_obj_add_event_cb(g_row.time, row_delete_cb, LV_EVENT_DELETE, NULL);
+    status_right(root);
+    if (lq_look() == LQ_LOOK_OUTDOOR) {
         /* 1 px full-width divider under the status row */
         lv_obj_t *div = lq_obj(root);
         lv_obj_set_size(div, 320, 1);
         lv_obj_set_pos(div, 0, 24);
         lv_obj_set_style_bg_color(div, LQ_C_OUT_TEXT, 0);
         lv_obj_set_style_bg_opa(div, LV_OPA_COVER, 0);
-        return;
     }
+}
 
-    /* Status pill aligned to top-right */
-    lv_obj_t *pill = lq_status_pill(root);
-    lv_obj_align(pill, LV_ALIGN_TOP_RIGHT, -LQ_MARGIN_CHROME, 4);
+void lq_status_live(void)
+{
+    if (!g_row.time || !g_row.right)
+        return;
+    char clk[16];
+    time_text(clk);
+    lq_label_set(g_row.time, clk);
+    status_t s = status_now();
+    if (memcmp(&s, &g_row.shown, sizeof s) == 0)
+        return;
+    lv_obj_t *root = lv_obj_get_parent(g_row.right);
+    int32_t at = (int32_t)lv_obj_get_index(g_row.right);
+    lv_obj_del(g_row.right);
+    bool mine = lq_part_begin();
+    status_right(root);
+    lv_obj_move_to_index(g_row.right, at);
+    lq_part_end(mine, g_row.right);
 }
 
 /* ================================================================

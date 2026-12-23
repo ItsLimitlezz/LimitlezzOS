@@ -77,6 +77,17 @@ bool lz_lazy_pump(void)
     return true;
 }
 
+void lz_lazy_again(lv_obj_t *parent, int child, int idx, lz_lazy_cb cb)
+{
+    lv_obj_t *row = lv_obj_get_child(parent, child);
+    if(!row || !lv_obj_get_child_cnt(row)) return;      /* not built yet */
+    int h = lv_obj_get_height(row);
+    lz_nav_untrack(row);
+    lv_obj_del(row);
+    lz_lazy_row(g_body, parent, h, idx, cb);
+    lv_obj_move_to_index(lv_obj_get_child(parent, -1), child);
+}
+
 void lz_lazy_row(lv_obj_t *body, lv_obj_t *parent, int height, int idx, lz_lazy_cb cb)
 {
     if(g_wait_n >= LAZY_MAX) { cb(parent, idx); return; }

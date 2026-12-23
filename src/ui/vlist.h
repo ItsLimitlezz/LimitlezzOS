@@ -34,10 +34,14 @@ typedef lv_obj_t *(*lz_vlist_row_cb)(lv_obj_t *content, int index, int y, bool f
  *   stride     : per-item vertical step in px (row height incl. the gap)
  *   focus_base : nav focus index of item 0 (header rows occupy 0..focus_base-1)
  *   cb, ctx    : row builder + opaque context
+ *   look       : what an item shows, as a number (see lz_vlist_refresh)
  * Returns the content panel; the caller draws header rows into it at y<header_h
  * (and calls lz_nav_track on them). */
 lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
-                   int focus_base, lz_vlist_row_cb cb, void *ctx);
+                   int focus_base, lz_vlist_row_cb cb, void *ctx, uint32_t (*look)(int index));
+
+/* news: build the rows again whose look() is another one than when they were built */
+void lz_vlist_refresh(void);
 
 /* Drop references to the scroll container — call right before the screen is
  * wiped (lz_rebuild), so a deferred reconcile can't touch a deleted body. */

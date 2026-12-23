@@ -6,6 +6,7 @@
 #include "ui/ui.h"
 #include "ui/home_layout.h"
 #include "ui/widgets.h"
+#include "ui/scroller.h"
 #include "ui/lq/lq.h"
 #include "services/mesh.h"
 #include "sim_fs.h"
@@ -261,7 +262,7 @@ int home_layout_selftest(void)
 static void (*g_finger)(int x, int y, bool down);
 static void run(int ms)
 {
-    for(uint32_t t0 = SDL_GetTicks(); SDL_GetTicks() - t0 < (uint32_t)ms; SDL_Delay(2)) lv_timer_handler();
+    for(uint32_t t0 = SDL_GetTicks(); SDL_GetTicks() - t0 < (uint32_t)ms; SDL_Delay(2)) { lv_timer_handler(); lz_sc_run(); }
 }
 static void swipe(int x1, int y1, int x2, int y2)
 {

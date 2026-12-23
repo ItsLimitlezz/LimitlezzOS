@@ -448,15 +448,18 @@ void lz_svc_set_dirty_cb(void (*cb)(void)) { g_dirty = cb; }
  * lost. Node facts (battery, position...) are less urgent than messages. */
 #define LZ_UI_GAP_MSG_MS  250u
 #define LZ_UI_GAP_NODE_MS 1000u
-static void ui_request(uint32_t gap)
+static bool g_ui_news;               /* all of it is what the radio brought in */
+static void ui_request(uint32_t gap, bool news)
 {
     if(!g_ui_pending || gap < g_ui_gap) g_ui_gap = gap;
+    g_ui_news = news && (g_ui_news || !g_ui_pending);
     g_ui_pending = true;
 }
-static void mark_dirty(void)       { ui_request(LZ_UI_GAP_MSG_MS); }
-static void mark_dirty_node(void)  { ui_request(LZ_UI_GAP_NODE_MS); }
-static void mark_dirty_now(void)   { ui_request(0); }       /* the user did this */
-void lz_svc_ui_later(void)         { ui_request(1); }
+static void mark_dirty(void)       { ui_request(LZ_UI_GAP_MSG_MS, true); }
+static void mark_dirty_node(void)  { ui_request(LZ_UI_GAP_NODE_MS, true); }
+static void mark_dirty_now(void)   { ui_request(0, false); }       /* the user did this */
+void lz_svc_ui_later(void)         { ui_request(1, false); }
+bool lz_svc_ui_news(void)          { return g_ui_news; }
 
 void lz_svc_ui_drawn(void) { g_ui_pending = false; g_ui_last = lz_tick_ms(); }
 
@@ -1045,7 +1048,7 @@ static void time_changed(uint32_t was)
             }
         reorder_threads();
     }
-    mark_dirty();                                 /* the clock on screen */
+    ui_request(LZ_UI_GAP_MSG_MS, false);          /* every time on the screen */
 }
 
 void lz_svc_set_time_from(uint32_t epoch, lz_time_src_t src)

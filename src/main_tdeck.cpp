@@ -1483,7 +1483,7 @@ static void boot_core(void)
     digitalWrite(SDCARD_CS, HIGH);
 
     lz_svc_init_core(g_datadir, false);         /* false = no demo contacts/messages */
-    lz_svc_set_dirty_cb(lz_rebuild);
+    lz_svc_set_dirty_cb(lz_ui_refresh);
     int sw, ix, iy;                      /* apply a saved touch calibration, if any */
     if(lz_store_load_touch(&sw, &ix, &iy)) {
         lz_touch_set_transform(sw, ix, iy);

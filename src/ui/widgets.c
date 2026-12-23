@@ -29,9 +29,8 @@ static void hero(lv_obj_t *card, const char *value, const char *unit)
 }
 
 /* nodes heard on one network, and the best signal among them */
-static void build_net(lv_obj_t *card, lz_net_t net, const char *head, lq_ink_t ink, bool on, const char *off)
+static int net_facts(lz_net_t net, bool on, const char *off, char sub[48])
 {
-    line(card, head, LQ_F_LABEL, ink);
     const lz_node_rt *nodes, *best = NULL;
     int nn = lz_svc_nodes(&nodes), heard = 0;
     for(int i = 0; i < nn; i++) {
@@ -39,13 +38,27 @@ static void build_net(lv_obj_t *card, lz_net_t net, const char *head, lq_ink_t i
         heard++;
         if(!isnan(nodes[i].snr) && (!best || nodes[i].snr > best->snr)) best = &nodes[i];
     }
+    if(best) snprintf(sub, 48, "Best %+.0f SNR \xC2\xB7 %s", best->snr, best->name);
+    else     snprintf(sub, 48, "%s", on ? "Listening\xE2\x80\xA6" : off);
+    return heard;
+}
+static void build_net(lv_obj_t *card, lz_net_t net, const char *head, lq_ink_t ink, bool on, const char *off)
+{
     char nb[8], sub[48];
+    int heard = net_facts(net, on, off, sub);
+    line(card, head, LQ_F_LABEL, ink);
     snprintf(nb, sizeof nb, "%d", heard);
     hero(card, nb, heard == 1 ? "node nearby" : "nodes nearby");
-    if(best) snprintf(sub, sizeof sub, "Best %+.0f SNR \xC2\xB7 %s", best->snr, best->name);
-    else     snprintf(sub, sizeof sub, "%s", on ? "Listening\xE2\x80\xA6" : off);
     line(card, sub, LQ_F_META, LQ_INK_MUTED);
 }
+static uint32_t ver_net(lz_net_t net, bool on)
+{
+    char sub[48];
+    int heard = net_facts(net, on, "", sub);
+    return lz_hash(lz_hash(0, sub, strlen(sub)), &heard, sizeof heard);
+}
+static uint32_t ver_meshtastic(void) { return ver_net(LZ_NET_MT, S.net_mt); }
+static uint32_t ver_meshcore(void)   { return ver_net(LZ_NET_MC, S.net_mc); }
 
 static void build_meshtastic(lv_obj_t *card)
 {
@@ -76,6 +89,13 @@ static void build_messages(lv_obj_t *card)
     char mb[24];
     snprintf(mb, sizeof mb, more > 0 ? "+%d more unread" : t ? "Unread" : "All read", more);
     line(card, mb, LQ_F_META, LQ_INK_MUTED);
+}
+
+static uint32_t ver_messages(void)
+{
+    lz_thread_rt *t = lz_svc_top_unread();
+    int n = lz_svc_unread_total();
+    return lz_hash(t ? lz_hash(0, t, sizeof *t) : 0, &n, sizeof n);
 }
 
 static void build_clock(lv_obj_t *card)
@@ -126,10 +146,10 @@ static void build_radio(lv_obj_t *card)
 }
 
 const lz_widget_t LZ_WIDGETS[] = {
-    { "meshtastic", "Meshtastic",  "Nodes heard and the best signal", LZ_I_HUB,        205, 2, build_meshtastic, LZ_V_MESHTASTIC, NULL },
-    { "messages",   "New message", "The newest unread chat",          LZ_I_FORUM,      165, 2, build_messages,   LZ_V_MESSAGES,   NULL },
+    { "meshtastic", "Meshtastic",  "Nodes heard and the best signal", LZ_I_HUB,        205, 2, build_meshtastic, LZ_V_MESHTASTIC, ver_meshtastic },
+    { "messages",   "New message", "The newest unread chat",          LZ_I_FORUM,      165, 2, build_messages,   LZ_V_MESSAGES,   ver_messages },
     { "clock",      "Clock",       "Time and date",                   LZ_I_SCHEDULE,   242, 2, build_clock,      LZ_V_SETTINGS,    ver_clock },
-    { "meshcore",   "MeshCore",    "Nodes heard and the best signal", LZ_I_LAN,         72, 2, build_meshcore,   LZ_V_MESHCORE,   NULL },
+    { "meshcore",   "MeshCore",    "Nodes heard and the best signal", LZ_I_LAN,         72, 2, build_meshcore,   LZ_V_MESHCORE,   ver_meshcore },
     { "battery",    "Battery",     "Charge and power source",         LZ_I_BOLT,       110, 1, build_battery,    LZ_V_SYSTEM,     ver_battery },
     { "radio",      "Airtime",     "How busy the radio channel is",   LZ_I_MONITORING,  18, 1, build_radio,      LZ_V_CONTROL,    ver_radio },
 };

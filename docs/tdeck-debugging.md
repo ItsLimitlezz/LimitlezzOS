@@ -173,6 +173,13 @@ News from the radio never rebuilds the screen under a finger or while a list mov
 it waits until both are over. If `scrolltest` still says "the screen was rebuilt",
 something calls `lz_rebuild()` directly and should call `lz_svc_ui_later()`.
 
+Most news does not rebuild the screen at all: the row, the pill or the tile that
+changed is replaced in place (`lz_ui_refresh()` in `ui.c`), and while the T-Deck is
+asleep a change is only noted, unless a mirror is connected: that one shows it at
+once. So `show Lock` in the trace means a message, not a packet. After `wake on
+Lock`, `light on (15 ms)` says how long it took to bring the screen up to date
+before the light went on.
+
 ### Torn Pictures
 
 The display does not tell when it refreshes. So the picture of a moving list is sent at
@@ -327,7 +334,7 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `dbg last`         | Print events saved from before the last reset or crash. |
 | `sys`              | System status (versions, uptime, reset reason).         |
 | `perf`             | Performance counters.                                   |
-| `scroll`           | The compositor for lists, the last flick and its longest gap; `scroll old\|new` switches it. |
+| `scroll`           | The compositor for lists and Home's pages, the last flick and its longest gap; `scroll old\|new` switches it. |
 | `scrolltest`       | Scrolls the open list and measures it; `scrolltest [old\|new\|jump] [seconds] [pixels per frame]`. |
 | `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp strobe [s]`, `disp line <ns>`, `disp tear paced\|fast [s]`, `disp read`, `disp guard [s]`. |
 | `stats`            | Radio and mesh statistics.                              |

@@ -198,9 +198,20 @@ static void net_note(lv_obj_t *body)
     lv_obj_set_width(nl, lv_pct(100));
 }
 
+static lv_obj_t *g_rows;                    /* their card */
+static uint32_t  g_look[LZ_MAX_THREADS];    /* thread_look() when a row was built */
+
+static uint32_t thread_look(const lz_thread_rt *t)
+{
+    char ago[8] = { 0 };
+    lz_fmt_ago(t->last_ts, ago, sizeof ago);
+    return lz_hash(lz_hash(0, t, sizeof *t), ago, strlen(ago));
+}
+
 static lv_obj_t *thread_row(lv_obj_t *grp, int i)
 {
     lz_thread_rt *t = vis_threads[i];
+    g_look[i] = thread_look(t);
     char ago[8]; lz_fmt_ago(t->last_ts, ago, sizeof ago);
     lv_obj_t *row;
     if(!t->is_channel) {
@@ -217,6 +228,36 @@ static lv_obj_t *thread_row(lv_obj_t *grp, int i)
     lv_obj_add_event_cb(row, mute_longpress_cb, LV_EVENT_LONG_PRESSED, t); /* hold = silence */
     lz_nav_track_lens(row, i, LQ_R_ROW);
     return row;
+}
+
+/* the chats of this tab, newest first (DMs and channels live on separate tabs) */
+static int visible_threads(lz_thread_rt **out)
+{
+    int n = 0, all = lz_svc_thread_count_all();
+    for(int i = 0; i < all; i++) {
+        lz_thread_rt *th = lz_svc_thread_at(i);
+        if(th->is_channel == (S.msg_tab != LZ_TAB_DMS) && filter_match(th->net)) out[n++] = th;
+    }
+    return n;
+}
+
+bool lz_messages_live(void)
+{
+    lz_thread_rt *now[LZ_MAX_THREADS];
+    int n = visible_threads(now);
+    if(n != vis_thread_count) return false;
+    bool order = false, any = false, news[LZ_MAX_THREADS];
+    for(int i = 0; i < n; i++) {
+        order |= now[i] != vis_threads[i];
+        any |= news[i] = now[i] != vis_threads[i] || thread_look(now[i]) != g_look[i];
+    }
+    if(!any) return true;
+    /* scrolled, and the order changes: the rows on the screen stay in their place, see lz_nav_follow() */
+    if(S.hints || (order && lv_obj_get_scroll_y(lz_nav_scroll()) >= (LQ_ROW_H2 + LQ_ROW_GAP) / 2)) return false;
+    memcpy(vis_threads, now, (size_t)n * sizeof *now);
+    for(int i = 0; i < n; i++) if(news[i]) lz_lazy_again(g_rows, i, i, thread_row);
+    if(lz_lazy_fill()) lq_lens_flush();
+    return true;
 }
 
 void lz_scr_messages(lv_obj_t *root)
@@ -251,15 +292,10 @@ void lz_scr_messages(lv_obj_t *root)
     else lv_obj_set_style_opa(mc_chip, LV_OPA_70, 0);   /* locked, but still legible */
 
     bool dms = (S.msg_tab == LZ_TAB_DMS);
-    int tn = lz_svc_thread_count_all(), was_n = vis_thread_count;
+    int was_n = vis_thread_count;
     lz_thread_rt *was[LZ_MAX_THREADS];
     memcpy(was, vis_threads, sizeof was);
-    vis_thread_count = 0;
-    for(int i = 0; i < tn; i++) {
-        lz_thread_rt *th = lz_svc_thread_at(i);   /* newest-first */
-        if(th->is_channel != !dms) continue;      /* DMs and channels live on separate tabs */
-        if(filter_match(th->net)) vis_threads[vis_thread_count++] = th;
-    }
+    vis_thread_count = visible_threads(vis_threads);
     lz_nav_follow((void *const *)was, was_n, (void *const *)vis_threads, vis_thread_count, LQ_ROW_H2 + LQ_ROW_GAP);
 
     /* a reply moves the chat to the top: follow it instead of its old place */
@@ -267,7 +303,7 @@ void lz_scr_messages(lv_obj_t *root)
         for(int i = 0; i < vis_thread_count; i++) if(vis_threads[i] == g_opened) S.focus = i;
     g_opened = NULL;
 
-    lv_obj_t *grp = vis_thread_count > 0 ? lq_group(body) : NULL;
+    lv_obj_t *grp = g_rows = vis_thread_count > 0 ? lq_group(body) : NULL;
     lv_obj_t *rows[LZ_MAX_THREADS] = { NULL };
     for(int i = 0; i < vis_thread_count; i++) {
         if(S.hints) rows[i] = thread_row(grp, i);      /* the badges need the real rows */
@@ -302,6 +338,30 @@ void lz_scr_messages(lv_obj_t *root)
 
 /* ===== Conversation ===== */
 
+/* DM header is tappable -> the contact's profile (Message / Add contact).
+ * Channels have no single peer, so only wire it for direct threads. */
+static lz_node_rt *convo_peer(const lz_thread_rt *t)
+{
+    return (!t->is_channel && t->node_num != LZ_BROADCAST) ? lz_svc_node_by_num(t->node_num) : NULL;
+}
+
+static uint32_t convo_look(const lz_thread_rt *t, const lz_node_rt *peer)
+{
+    const lz_msg_rt *m;
+    int n = lz_svc_tail(&m), heard = lz_svc_heard_count(t);
+    uint32_t h = lz_hash(lz_hash(0, t, sizeof *t), m, (size_t)n * sizeof *m);
+    h = lz_hash(lz_hash(h, &heard, sizeof heard), &peer, sizeof peer);
+    return peer ? lz_hash(h, peer->shortcode, sizeof peer->shortcode) : h;
+}
+static uint32_t g_convo_look;
+
+/* what is new in this chat takes a rebuild; everything else shows nowhere in it */
+bool lz_convo_live(void)
+{
+    lz_thread_rt *t = S.convo ? S.convo : lz_svc_thread_at(0);
+    return t && convo_look(t, convo_peer(t)) == g_convo_look;
+}
+
 void lz_scr_convo(lv_obj_t *root)
 {
     g_draft_label = NULL;
@@ -310,11 +370,8 @@ void lz_scr_convo(lv_obj_t *root)
     lz_thread_rt *t = S.convo;
     if(!t) t = lz_svc_thread_at(0);
     if(!t) return;
-
-    /* DM header is tappable -> the contact's profile (Message / Add contact).
-     * Channels have no single peer, so only wire it for direct threads. */
-    lz_node_rt *peer = (!t->is_channel && t->node_num != LZ_BROADCAST)
-                       ? lz_svc_node_by_num(t->node_num) : NULL;
+    lz_node_rt *peer = convo_peer(t);
+    g_convo_look = convo_look(t, peer);
 
     /* thread */
     lv_obj_t *body = lq_body(root, true);

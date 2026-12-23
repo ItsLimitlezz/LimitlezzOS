@@ -23,6 +23,22 @@ bool lq_building(void) { return g_building; }
 void lq_build_begin(void) { g_building = true;  lv_obj_enable_style_refresh(false); }
 void lq_build_end(void)   { g_building = false; lv_obj_enable_style_refresh(true); }
 
+bool lq_part_begin(void)
+{
+    if(g_building) return false;
+    lv_disp_enable_invalidation(NULL, false);
+    lq_build_begin();
+    return true;
+}
+void lq_part_end(bool mine, lv_obj_t *tree)
+{
+    if(!mine) return;
+    lq_build_lay(tree);
+    lq_build_end();
+    lv_disp_enable_invalidation(NULL, true);
+    lv_obj_invalidate(tree);
+}
+
 #define ST(o, prop) lv_obj_get_style_##prop(o, LV_PART_MAIN)
 #define HIDES (LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING)
 
