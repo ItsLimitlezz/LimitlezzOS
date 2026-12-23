@@ -582,7 +582,11 @@ static void pump(uint32_t sent_at, uint32_t sent_px, bool wait)
     LZ_STAGE(WIRE);
     while(O->busy()) {
         int32_t left = (int32_t)(sent_px / 5) - (int32_t)(O->us() - sent_at);       /* 0.2 us per pixel */
-        if(tried || left < (int32_t)g_slice_us / 2) { if(wait) continue; break; }
+        if(tried || left < (int32_t)g_slice_us / 2) {
+            if(!wait) break;
+            if(O->nap) O->nap();
+            continue;
+        }
         t1 = O->us();
         LZ_STAGE(WALK);
         if(lz_vlist_pump() || lz_lazy_pump()) T.rows += O->us() - t1;
