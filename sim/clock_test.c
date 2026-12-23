@@ -68,8 +68,9 @@ static void saved_time(void)
     check(near_s(lz_tk_now(), BUILD, 2), "nothing saved: messages are stamped from the build date on");
     check(lz_svc_epoch() < BUILD, "nothing saved: packets carry a time that no node takes for real");
     run(3600);
-    check(g_writes == 0, "never set: nothing is saved");
+    check(g_writes == 1, "never set: saved at the start only");
 
+    g_writes = 0;
     lz_svc_set_time(T);
     check(g_writes == 1, "saved when it is set");
     run(3600);
@@ -115,10 +116,104 @@ static void saved_time(void)
     g_flash = ~0ull;
     power_cycle();
     check(unset() && lz_svc_epoch() < BUILD, "damaged saved time: like a first start");
-    run(3600);
-    check(g_flash == ~0ull, "... and nothing is saved until the time is set");
+    check(g_flash != ~0ull, "... and it is replaced");
+}
+
+/* gives out a time for a packet; false = a peer would ignore it */
+static uint32_t g_sent;
+static bool packet(void) { uint32_t was = g_sent; g_sent = lz_svc_epoch(); return g_sent > was; }
+
+/* switched on and off again and again, and nobody tells the time */
+static void starts(void)
+{
     lz_svc_set_time(T);
-    check(g_flash != ~0ull, "... then it is replaced");
+    g_sent = lz_svc_epoch();
+    g_writes = 0;
+    bool ok = true;
+    for(int i = 0; i < 5; i++) {                       /* three minutes each */
+        power_cycle();
+        for(int k = 0; k < 12; k++) { ok &= packet(); pass(15); lz_tk_poll(); }
+    }
+    check(ok, "five times on and off in 15 minutes: every start begins after all packets of the one before");
+    check(g_writes == 5, "... it is saved once each");
+    check(g_sent < T + 900 + 5 * 60, "... and packets are minutes further ahead than after one start, not hours");
+    g_writes = 0;
+    for(int i = 0; i < 3; i++) { restart(2000); ok &= packet(); }
+    check(ok && g_writes == 0, "... restarts in between save nothing");
+    lz_svc_set_time(T + 910);
+    check(near_s(lz_tk_now(), T + 910, 2), "... then the real time comes, and the screen shows it");
+    for(int i = 0; i < 10; i++) { ok &= packet(); pass(60); lz_tk_poll(); }
+    check(ok && near_s(lz_svc_epoch(), T + 1510, 2), "... packets still never go back, and follow it once it has caught up");
+
+    power_cycle();
+    g_writes = 0;
+    for(int i = 0; i < 200; i++) ok &= packet();
+    power_cycle();
+    check(ok && packet() && g_writes <= 5, "200 packets in one start: the next one still begins after them");
+    g_flash = 0;
+    power_cycle();
+    g_sent = lz_svc_epoch();
+    for(int i = 0; i < 5; i++) { pass(20); power_cycle(); ok &= packet(); }
+    check(ok && g_sent < BUILD, "the same if it never knew the time");
+
+    /* no time for years */
+    lz_svc_set_time(T);
+    uint32_t floor = lz_tk_floor();
+    g_sent = lz_svc_epoch();
+    for(int i = 0; i < 3000; i++) { lz_tk_test_restart(BUILD); lz_tk_start(0); ok &= packet(); if(i == 999) floor = lz_tk_floor() - floor; }
+    check(ok && floor < 5, "3000 starts: packets never go back; after 1000 the earliest possible time is still right");
+
+    /* restarted by an update: the entry of the version before has no count */
+    power_cycle();
+    run(500);
+    lz_tk_save();
+    uint32_t was = g_mem.trust, h = 2166136261u ^ sizeof g_mem;
+    g_mem.hold = 0;
+    g_mem.upto = 1;
+    for(size_t i = 0; i < offsetof(lz_clock_kept_t, check); i++) h = (h ^ ((uint8_t *)&g_mem)[i]) * 16777619u;
+    g_mem.check = h;
+    restart(2000);
+    check(lz_svc_epoch() > was && lz_svc_epoch() < was + 10, "restart by an update: packets count on");
+}
+
+/* everything in any order: no packet is ever older than one before */
+static void any_order(void)
+{
+    int64_t t0 = real_ms();
+    uint32_t rnd = 1, n = 0, bad = 0, before = 0;
+    lz_tk_set(T, LZ_TIME_WIFI);
+    g_sent = 0;
+    for(int i = 0; i < 20000; i++) {
+        rnd = rnd * 1103515245u + 12345u;
+        uint32_t r = rnd >> 16 & 0x7FFF, k = r >> 3;
+        lz_clock_kept_t mem = g_mem;
+        switch(r % 8) {
+        case 0:                                        /* off, for up to 4 hours or a moment */
+            pass(k % 4 ? k % 5 : k * 4);
+            lz_tk_test_restart(BUILD);
+            g_power_ms = real_ms();
+            pass(1);
+            lz_tk_start(0);
+            before = 0;
+            break;
+        case 1:
+            lz_tk_test_restart(BUILD);
+            g_mem = mem;
+            pass(1 + k % 100);
+            lz_tk_start(0);
+            lz_tk_poll();                              /* as the main loop: a save may be due */
+            before = 0;
+            break;
+        case 2: if(k % 16 == 0) lz_tk_set(T + (uint32_t)((real_ms() - t0) / 1000), LZ_TIME_WIFI); break;
+        case 3: run(k % 2000); break;
+        default: {
+            uint32_t e = lz_tk_epoch();
+            if(e < g_sent || (e == g_sent && !before)) bad++;      /* the same second twice: only without a start in between */
+            before = g_sent = e;
+            n++;
+        } }
+    }
+    check(n > 9000 && bad == 0, "on, off, restarts, packets and Wi-Fi in any order: packets never go back");
 }
 
 static void zones(void)
@@ -411,6 +506,8 @@ int clock_selftest(void)
     g_fails = 0;
     sim_reset_dir(DIR);
     saved_time();
+    starts();
+    any_order();
     zones();
     chats();
     mesh_time();
