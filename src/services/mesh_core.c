@@ -54,7 +54,7 @@ bool lz_store_find_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *out);
 bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
                               uint32_t new_pkt_id, uint8_t status,
                               uint8_t retries, uint8_t fail_reason);
-void lz_store_save_threads(const lz_thread_rt *t, int n);
+bool lz_store_save_threads(const lz_thread_rt *t, int n);
 int  lz_store_load_threads(lz_thread_rt *out, int cap);
 void lz_store_save_nodes(const lz_node_rt *nodes, int n);
 int  lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines);
@@ -545,8 +545,9 @@ static void nodes_flush(void)
 
 static void threads_save_now(void)
 {
-    lz_store_save_threads(g_threads, g_thread_count);
-    g_threads_dirty = false;
+    bool ok = lz_store_save_threads(g_threads, g_thread_count);
+    g_threads_dirty = !ok;               /* card trouble: try again later */
+    if(!ok) g_threads_due = lz_tick_ms() + LZ_NODES_LATER_MS;
     g_threads_saved_n = g_thread_count;
 }
 

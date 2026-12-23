@@ -56,6 +56,7 @@
 #include "services/mcproto.h"
 #include "services/mc_x25519.h"
 #include "sim_fs.h"
+#include "sd_write.h"
 #include "sim_radio.h"
 #include <SDL.h>
 #include <dirent.h>
@@ -67,6 +68,10 @@
 #include <direct.h>
 #else
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/resource.h>
+#endif
 #endif
 
 #define SCALE 2
@@ -880,6 +885,92 @@ static int disp_phase_selftest(char *err, int cap)
     if(lz_phase_calibrate(z, us, 80, &c) || lz_phase_calibrate(o, us, 80, &c) || lz_phase_calibrate(r, us, 80, &c)) {
         snprintf(err, cap, "accepted a dead line"); return 3; }
     return 0;
+}
+
+static long path_size(const char *path)       /* -1 = no such file */
+{
+    struct stat st;
+    return stat(path, &st) == 0 ? (long)st.st_size : -1;
+}
+
+/* ---- a fake SD card for sd_write.h ----
+ * Answers like the real thing, byte by byte, and only keeps what it accepted. */
+static struct {
+    int  spoil;                 /* the next n blocks arrive with a bad checksum */
+    int  answer;                /* -1 = by the checksum, else this (0xFF = none) */
+    int  late;                  /* 0xFF bytes before the card shows it is busy */
+    int  busy, busy_len;        /* bytes it stays busy, -1 = for ever */
+    int  float_n;               /* bytes the line floats high after select */
+    uint8_t status, cmd24;      /* what CMD13 and CMD24 say */
+    bool bus, sel, early;       /* early = a command came while it was busy */
+    int  phase, sent, answers;  /* 0 idle, 1 wants the start byte, 2 data, 3-4 checksum, 5 answer */
+    int  floating, late_left;
+    uint16_t crc;
+    uint8_t in[512], disk[512];
+    uint32_t ms;
+} CARD;
+static uint16_t card_crc(const uint8_t *p, int n)
+{
+    uint16_t c = 0;
+    while(n--) { c ^= (uint16_t)(*p++ << 8); for(int i = 0; i < 8; i++) c = (uint16_t)(c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1); }
+    return c;
+}
+static uint16_t host_crc(const uint8_t *p, int n)
+{
+    uint16_t c = card_crc(p, n);
+    if(CARD.spoil > 0) { CARD.spoil--; c ^= 1; }
+    return c;
+}
+static void card_bus(bool take) { CARD.bus = take; }
+static void card_select(bool on) { CARD.sel = on; CARD.floating = CARD.float_n; }
+static uint8_t card_xfer(uint8_t out)
+{
+    CARD.ms++;                                               /* slow bus: time passes */
+    if(!CARD.sel) { if(CARD.busy > 0) CARD.busy--; return 0xFF; }
+    switch(CARD.phase) {
+    case 1: if(out == 0xFE) { CARD.phase = 2; CARD.sent = 0; } return 0xFF;
+    case 3: CARD.crc = (uint16_t)(out << 8); CARD.phase = 4; return 0xFF;
+    case 4: CARD.crc |= out; CARD.phase = 5; return 0xFF;
+    case 5: {
+        CARD.phase = 0;
+        CARD.answers++;
+        int a = CARD.answer >= 0 ? CARD.answer : CARD.crc == card_crc(CARD.in, 512) ? 0xE5 : 0xEB;
+        if((a & 0x1F) == 0x05) { memcpy(CARD.disk, CARD.in, 512); CARD.busy = CARD.busy_len; CARD.late_left = CARD.late; }
+        return (uint8_t)a; }
+    }
+    if(CARD.late_left > 0) { CARD.late_left--; return 0xFF; }
+    if(CARD.floating > 0)  { CARD.floating--; return 0xFF; }
+    if(CARD.busy < 0) return 0;
+    if(CARD.busy > 0) return --CARD.busy ? 0 : 0x0F;          /* the last byte is a mix */
+    return 0xFF;
+}
+static void card_send(const uint8_t *p, int n)
+{
+    if(CARD.phase == 2 && n == 512) { memcpy(CARD.in, p, 512); CARD.phase = 3; }
+}
+static uint8_t card_cmd(uint8_t cmd, uint32_t arg, uint8_t *extra)
+{
+    (void)arg;
+    if(CARD.busy) CARD.early = true;
+    if(cmd == 24) { if(!CARD.cmd24) CARD.phase = 1; return CARD.cmd24; }
+    if(extra) *extra = CARD.status;
+    return 0;
+}
+static uint32_t card_ms(void) { return CARD.ms; }
+static const lz_sd_io_t CARD_IO = { card_bus, card_select, card_xfer, card_send, card_cmd, host_crc, card_ms };
+
+/* one write of a fresh block; true if the result and the card agree */
+static bool card_try(bool want, int want_answers, lz_sd_wstat_t *st)
+{
+    static uint8_t n;
+    uint8_t buf[512];
+    memset(CARD.disk, 0, sizeof CARD.disk);
+    n++;
+    for(int i = 0; i < 512; i++) buf[i] = (uint8_t)(i * 7 + n);
+    CARD.answers = 0; CARD.early = false; CARD.phase = 0;
+    bool ok = lz_sd_write_sector(&CARD_IO, 5, buf, st);
+    bool there = memcmp(CARD.disk, buf, 512) == 0;
+    return ok == want && (!ok || there) && CARD.answers == want_answers && !CARD.early && !CARD.bus && !CARD.sel;
 }
 
 static int codec_selftest(void)
@@ -2725,6 +2816,77 @@ static int codec_selftest(void)
         sim_reset_dir(dir);
         lz_dbg_ring_clear();            /* the trace selftest below needs room in the ring */
     }
+
+    /* 19. SD writes: a block the card did not take is never reported as saved */
+    {
+        lz_sd_wstat_t st;
+        memset(&st, 0, sizeof st);
+        memset(&CARD, 0, sizeof CARD);
+        CARD.answer = -1; CARD.busy_len = 20;
+        CHECK(card_try(true, 1, &st), "sd write: a good block is written once");
+        CARD.spoil = 2;
+        CHECK(card_try(true, 3, &st) && st.resent == 2, "sd write: a garbled block is sent again");
+        CARD.spoil = 9;
+        CHECK(card_try(false, 1 + LZ_SD_RESENDS, &st), "sd write: ...but not for ever, then it is an error");
+        CARD.spoil = 0;
+        CARD.answer = 0xED; CHECK(card_try(false, 1, &st) && st.refused == 1, "sd write: a write error is an error");
+        CARD.answer = 0xFF; CHECK(card_try(false, 1, &st) && st.no_answer == 1, "sd write: no answer is an error");
+        CARD.answer = 0x00; CHECK(card_try(false, 1, &st), "sd write: nonsense is an error");
+        CARD.answer = -1;
+        CARD.status = 0x04; CHECK(card_try(false, 1, &st), "sd write: a failed programming is an error"); CARD.status = 0;
+        CARD.cmd24 = 0x20;  CHECK(card_try(false, 0, &st), "sd write: a refused command is an error");    CARD.cmd24 = 0;
+        CARD.late = 2; CARD.float_n = 2; CARD.busy_len = 300;
+        CHECK(card_try(true, 1, &st), "sd write: a line that floats high is not taken for ready");
+        CARD.late = CARD.float_n = 0;
+        CARD.busy = 50;
+        CHECK(card_try(true, 1, &st), "sd write: waits for a card that is still busy");
+        uint32_t t = st.timeouts;
+        CARD.busy_len = -1;
+        CHECK(card_try(false, 1, &st) && st.timeouts == t + 1, "sd write: a card that stays busy is an error");
+        CHECK(card_try(false, 0, &st) && st.timeouts == t + 2, "sd write: ...and gets no command meanwhile");
+    }
+
+#ifndef _WIN32
+    /* 20. a write that fails half way: the history before it stays readable */
+    {
+        extern void lz_store_init(const char *datadir);
+        extern int  lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap);
+        extern void lz_store_append(const char *addr, const lz_msg_rt *m);
+        extern bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id, uint32_t new_pkt_id,
+                                             uint8_t status, uint8_t retries, uint8_t fail_reason);
+        static lz_msg_rt ring[LZ_TAIL_MAX];
+        const char *dir = "lzdata_full";
+        sim_reset_dir(dir); sim_mkdirs(dir);
+        lz_store_init(dir);
+        lz_msg_rt m = { .self = true, .ts = 1000, .status = LZ_MSG_SENDING, .pkt_id = 0x77 };
+        snprintf(m.text, sizeof m.text, "before");
+        lz_store_append("x", &m);
+        long size = path_size("lzdata_full/m_x.log");
+        struct rlimit old, lim;
+        getrlimit(RLIMIT_FSIZE, &old);
+        void (*sig)(int) = signal(SIGXFSZ, SIG_IGN);
+        lim = old; lim.rlim_cur = (rlim_t)size + 5;               /* "card full" inside the record */
+        setrlimit(RLIMIT_FSIZE, &lim);
+        lz_msg_rt lost = { .ts = 1001 };
+        snprintf(lost.text, sizeof lost.text, "does not fit");
+        lz_store_append("x", &lost);
+        long after = path_size("lzdata_full/m_x.log");
+        lim.rlim_cur = 0;
+        setrlimit(RLIMIT_FSIZE, &lim);
+        bool refused = !lz_store_update_delivery("x", 0x77, 0x77, LZ_MSG_DELIVERED, 0, 0);
+        setrlimit(RLIMIT_FSIZE, &old);
+        signal(SIGXFSZ, sig);
+        CHECK(size > 0 && after == size, "store: half a record is taken off again");
+        lost.ts = 1002; snprintf(lost.text, sizeof lost.text, "after");
+        lz_store_append("x", &lost);
+        CHECK(lz_store_load_tail("x", ring, LZ_TAIL_MAX) == 2 && !strcmp(ring[0].text, "before") && !strcmp(ring[1].text, "after"),
+              "store: messages around a failed write are intact");
+        CHECK(refused || ring[0].status == LZ_MSG_DELIVERED, "store: a delivery state is saved or reported as failed");
+        lz_store_init(NULL);
+        sim_reset_dir(dir);
+        lz_dbg_ring_clear();
+    }
+#endif
 
     { char herr[64] = ""; CHECK(lz_svc_heard_selftest(herr, sizeof herr) == 0, "mesh: heard-by relay counting"); }
 

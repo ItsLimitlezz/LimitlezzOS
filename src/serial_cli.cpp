@@ -19,6 +19,7 @@
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
 #include "ui/ui.h"
+#include "sd_bus.h"
 
 /* TDM / radio-profile hooks (implemented in backend_sx1262.cpp). Declared weak
  * so the console links even on builds without the scheduler. */
@@ -105,6 +106,8 @@ static void cmd_help(void)
         "  settings [test]      persisted settings schema diagnostics\n"
         "  ota boot-policy|boot-test  OTA rollback policy diagnostics\n"
         "  sys                  battery, uptime, memory\n"
+        "  sd [reset]           card errors and bus time\n"
+        "  sd bench [n|crc|fail]  n x 256 KB in a test file | with spoiled blocks | with a refused one\n"
         "  power                battery warning policy and current action\n"
         "  id                   this node's identity\n"
         "  dbg [on|off <cats>]  debug trace (cats: ui input radio perf mem err sys all)\n"
@@ -863,6 +866,7 @@ static void dispatch(char *line)
     else if(!strcmp(line, "wifi"))    cmd_wifi(args);
     else if(!strcmp(line, "settings")) cmd_settings(args);
     else if(!strcmp(line, "sys"))     cmd_sys();
+    else if(!strcmp(line, "sd"))      lz_sd_command(args);
     else if(!strcmp(line, "power"))   cmd_power();
     else if(!strcmp(line, "id"))      cmd_id();
     else if(!strcmp(line, "dbg"))     lz_dbg_command(args);

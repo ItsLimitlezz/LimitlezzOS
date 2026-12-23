@@ -31,6 +31,7 @@
 #include <SD.h>
 #include <FFat.h>
 #include <Preferences.h>
+#include "sd_bus.h"
 #include <esp_ota_ops.h>
 #include <esp_image_format.h>
 #define LGFX_USE_V1
@@ -200,7 +201,6 @@ static lv_color_t draw_buf_mem[LZ_W * 40];   /* internal-RAM fallback */
 
 /* ---- render/flush timing for the `perf` serial command (LVGL monitor_cb) ---- */
 static uint32_t g_perf_frames, g_perf_ms, g_perf_px, g_perf_t0, g_perf_max_ms;
-static void lz_disp_release(void);
 
 static void monitor_cb(lv_disp_drv_t *drv, uint32_t time_ms, uint32_t px)
 {
@@ -463,7 +463,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 
 /* finish any display DMA and free the shared SPI bus (SD, LoRa). Runs after every
  * refresh (monitor_cb), so nothing outside a refresh ever finds the bus taken. */
-static void lz_disp_release(void)
+extern "C" void lz_disp_release(void)
 {
 #if LZ_DISP_FAST
     disp_bus_drop();
@@ -907,13 +907,9 @@ static void boot_core(void)
      * ("/sd/limitlezz/..."). Getting this wrong = writes silently fail and
      * messages vanish on reopen. RAM-only if the card is absent. */
     digitalWrite(BOARD_TFT_CS, HIGH); digitalWrite(RADIO_CS, HIGH);
-    /* a card can still be powering up this early, and giving up on it would
-     * show onboarding and hide the user's messages for the whole session */
-    bool card = false;
-    for(int i = 0; i < 4 && !card; i++) {
-        if(i) { SD.end(); delay(100); }
-        card = SD.begin(SDCARD_CS, SPI, 4000000U);
-    }
+    /* it tries more than once: giving up on a slow card would show onboarding
+     * and hide the user's messages for the whole session */
+    bool card = lz_sd_start(SDCARD_CS);
     if(card) {
         if(SD.exists("/limitlezz") || SD.mkdir("/limitlezz")) g_datadir = "/sd/limitlezz";
         else g_datadir = "/sd";                 /* fall back to the card root */
@@ -1159,6 +1155,7 @@ void loop()
     if(g_cal_pending) { g_cal_pending = false; touchcal_register(g_cal_px, g_cal_py); }
 
     ntp_poll();
+    lz_sd_poll(g_datadir);
     static uint32_t look_ms;             /* keep the first frame's copy of the settings fresh */
     if(g_boot_stage == BOOT_DONE && millis() - look_ms > 5000) { look_ms = millis(); boot_look_save(); }
     lz_idle_tick();                      /* sleep-after: dim + lock when idle */
