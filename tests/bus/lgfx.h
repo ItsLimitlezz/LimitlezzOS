@@ -25,12 +25,6 @@ struct Panel_ST7789 {
     void config(const config_t &c) { cfg = c; }
     void setBus(Bus_SPI *b) { bus = b; }
     uint32_t readCommand(int, int, int) { return 0; }
-    static constexpr uint8_t CMD_SWRESET = 0x01, CMD_INIT_DELAY = 0x80;
-    virtual const uint8_t *getInitCommands(uint8_t n) const       /* the end of the library's list */
-    {
-        static constexpr uint8_t list[] = { 0xB0, 2, 0x00, 0xC0, 0x11, 0 + CMD_INIT_DELAY, 130, 0x38, 0, 0x29, 0, 0xFF, 0xFF };
-        return n ? nullptr : list;
-    }
 };
 class LGFX_Device {
     Panel_ST7789 *p = nullptr;
@@ -39,20 +33,6 @@ class LGFX_Device {
 public:
     void setPanel(Panel_ST7789 *x) { p = x; }
     Panel_ST7789 *getPanel(void) { return p; }
-    void init(void)
-    {
-        startWrite();
-        for(int i = 0; const uint8_t *c = p->getInitCommands(i); i++) while(c[0] != 0xFF || c[1] != 0xFF) {
-            p->bus->writeCommand(*c++, 8);
-            const int n = *c++;
-            for(int k = n & 0x7F; k; k--) p->bus->writeData(*c++, 8);
-            spi_wait();
-            if(n & 0x80) delay(*c++);
-        }
-        p->bus->writeCommand(0x3A, 8); p->bus->writeData(0x55, 8);
-        endWrite();
-        setRotation(0);
-    }
     void startWrite(void)
     {
         one_task();
