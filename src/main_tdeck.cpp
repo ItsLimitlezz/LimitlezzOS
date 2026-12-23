@@ -28,6 +28,8 @@
 #ifndef LZ_DISP_SPI_HZ
 #define LZ_DISP_SPI_HZ (LZ_DISP_FAST ? 80000000 : 40000000)
 #endif
+#include <errno.h>
+#include <sys/stat.h>
 #include <SD.h>
 #include <FFat.h>
 #include <Preferences.h>
@@ -1061,6 +1063,7 @@ static void boot_look_save(void)         /* cheap to call often: writes only on 
 {
     static int look = -1, bright = -1;
     if(look == S.settings.look && bright == S.settings.bright) return;
+    if(lz_store_held() & LZ_FILE_SETTINGS) return;      /* these are only the defaults */
     look = S.settings.look; bright = S.settings.bright;
     Preferences p;
     if(!p.begin("lzboot", false)) return;
@@ -1227,8 +1230,15 @@ static void boot_core(void)
      * and hide the user's messages for the whole session */
     bool card = lz_sd_start(SDCARD_CS);
     if(card) {
-        if(SD.exists("/limitlezz") || SD.mkdir("/limitlezz")) g_datadir = "/sd/limitlezz";
-        else g_datadir = "/sd";                 /* fall back to the card root */
+        g_datadir = "/sd/limitlezz";
+        struct stat st;
+        for(int i = 0; i < 3 && stat(g_datadir, &st) != 0; i++) {
+            if(errno == ENOENT && lz_store_card_state() == LZ_CARD_OK) {      /* really not there */
+                if(!SD.mkdir("/limitlezz")) g_datadir = "/sd";     /* fall back to the card root */
+                break;
+            }
+            lz_store_card_restart();     /* cannot be read: no reason to start over elsewhere */
+        }
     }
     Serial.printf("[%s] microSD %s\n", g_datadir ? "ok" : "--",
                   g_datadir ? g_datadir : "absent (RAM-only this session)");

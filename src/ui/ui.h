@@ -178,6 +178,7 @@ bool lz_home_key(lz_key_t k, char c);        /* Home does its own focus steps an
 bool lz_home_back(void);                     /* leaves the picker / edit mode; false = plain Home */
 bool lz_home_editing(void);
 void lz_home_storage_ready(void);            /* read the saved layout (again) */
+void lz_home_storage_again(void);
 void lz_scr_messages(lv_obj_t *root);
 bool lz_messages_key(char c);             /* single-key shortcuts on Messages */
 bool lz_settings_key(char c);             /* Settings: letter jumps */

@@ -433,6 +433,24 @@ typedef struct {
 void lz_store_save_settings(const lz_user_settings_t *s);
 bool lz_store_load_settings(lz_user_settings_t *s);
 bool lz_store_settings_selftest(char *err, int err_cap);
+/* Files that are saved as a whole. One that is there but could not be read is
+ * held: nothing is saved over it until it was read again. */
+enum { LZ_FILE_SETTINGS = 1, LZ_FILE_IDENTITY = 2, LZ_FILE_MC_KEY = 4, LZ_FILE_MT_KEY = 8,
+       LZ_FILE_THREADS = 16, LZ_FILE_NODES = 32, LZ_FILE_HOME = 64 };
+unsigned lz_store_held(void);
+void lz_store_hold(unsigned file, bool on, const char *name);
+void lz_store_damaged(unsigned file, const char *name);    /* the next save keeps it as <name>.bad */
+bool lz_store_aside_note(bool clear);                      /* a damaged file was found since the start */
+bool lz_store_card_again(void);                            /* start the card again; false = it does not answer */
+/* from the platform (sd_bus.cpp, or sim/card_fault.c) */
+enum { LZ_CARD_OK, LZ_CARD_GONE, LZ_CARD_OTHER /* not the one from the start: left alone */ };
+int  lz_store_card_state(void);
+bool lz_store_card_restart(void);
+/* try to read held files again, and bring in what changed meanwhile */
+bool lz_svc_storage_retry(void);
+void lz_svc_set_storage_cb(void (*cb)(void));              /* the UI's share of that */
+const char *lz_svc_storage_note(void);                     /* one line for the user, NULL = all well */
+void lz_backend_keys_again(void);                          /* the backend's: load held keys */
 /* a small file next to settings.cfg, replaced as a whole or not at all */
 enum { LZ_STORE_NO_FILE = -1, LZ_STORE_UNREADABLE = -2 /* no storage, or it failed */ };
 bool lz_store_save_file(const char *name, const char *buf, int len);

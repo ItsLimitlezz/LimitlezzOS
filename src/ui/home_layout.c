@@ -408,6 +408,7 @@ hl_load_t hl_load(hl_t *l)
     hl_load_t r = n == LZ_STORE_NO_FILE ? HL_NO_FILE : n < 0 ? HL_NO_STORAGE
                 : hl_parse(l, buf, n) ? HL_LOADED : HL_DAMAGED;
     free(buf);
+    if(r == HL_DAMAGED) lz_store_damaged(LZ_FILE_HOME, HL_FILE);
     return r;
 }
 

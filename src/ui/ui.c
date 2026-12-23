@@ -180,28 +180,26 @@ static void settings_sanitize(void)
     S.settings.look = clamp_i(S.settings.look, LQ_LOOK_GLASS, LQ_LOOK_OUTDOOR);
 }
 
-static void settings_load(void)
+static void settings_put(const lz_user_settings_t *p)
 {
-    lz_user_settings_t p;
-    if(!lz_store_load_settings(&p)) return;
-    S.net_mt = p.net_mt;
-    S.net_mc = p.net_mc;
-    S.settings.airtime = p.airtime;
-    S.settings.tx = p.tx;
-    S.settings.gps = p.gps;
-    S.settings.bright = p.bright;
-    S.settings.timeout = p.timeout;
-    S.settings.kb_light = p.kb_light;
-    S.settings.tz_idx = p.tz_idx;
-    S.settings.clock24 = p.clock24;
-    S.settings.save = p.save;
-    S.settings.developer = p.developer;
-    S.settings.app_source = p.app_source;
-    S.settings.look = p.look;
+    S.net_mt = p->net_mt;
+    S.net_mc = p->net_mc;
+    S.settings.airtime = p->airtime;
+    S.settings.tx = p->tx;
+    S.settings.gps = p->gps;
+    S.settings.bright = p->bright;
+    S.settings.timeout = p->timeout;
+    S.settings.kb_light = p->kb_light;
+    S.settings.tz_idx = p->tz_idx;
+    S.settings.clock24 = p->clock24;
+    S.settings.save = p->save;
+    S.settings.developer = p->developer;
+    S.settings.app_source = p->app_source;
+    S.settings.look = p->look;
     settings_sanitize();
 }
 
-void lz_settings_save(void)
+static lz_user_settings_t settings_get(void)
 {
     settings_sanitize();
     lz_user_settings_t p = {
@@ -210,9 +208,29 @@ void lz_settings_save(void)
         S.settings.tz_idx, S.settings.clock24, S.settings.save,
         S.settings.developer, S.settings.app_source, S.settings.look,
     };
+    return p;
+}
+
+static lz_user_settings_t g_unread_base;     /* what the session began with while settings.cfg was unreadable */
+
+static void settings_load(void)
+{
+    lz_user_settings_t p;
+    for(int i = 0; i < 3; i++) {
+        if(i) lz_store_card_again();
+        if(lz_store_load_settings(&p)) { settings_put(&p); return; }
+        if(!(lz_store_held() & LZ_FILE_SETTINGS)) return;
+    }
+    g_unread_base = settings_get();
+}
+
+void lz_settings_save(void)
+{
+    lz_user_settings_t p = settings_get();
     lz_store_save_settings(&p);
     g_bright_dirty = false;      /* any full save also commits brightness */
-    lz_dbg_log(LZ_DBG_SYS, NULL, "settings saved: mt %d mc %d airtime %d tx %d bright %d",
+    lz_dbg_log(LZ_DBG_SYS, NULL, "settings %s: mt %d mc %d airtime %d tx %d bright %d",
+               lz_store_held() & LZ_FILE_SETTINGS ? "kept in memory" : "saved",
                (int)S.net_mt, (int)S.net_mc, S.settings.airtime, S.settings.tx, S.settings.bright);
 }
 
@@ -248,9 +266,33 @@ static void radio_watch_cb(lv_timer_t *t)
     last_tx = st.tx_count; last_rx = st.rx_count; primed = true;
 }
 
+/* The card answers again: the saved settings, with what the user changed since. */
+static void storage_again(void)
+{
+    if(lz_store_held() & LZ_FILE_SETTINGS) {
+        lz_user_settings_t p, mine = settings_get();
+        const lz_user_settings_t *b = &g_unread_base;
+        bool got = lz_store_load_settings(&p);
+        if(!(lz_store_held() & LZ_FILE_SETTINGS)) {
+            if(!got) p = mine;                       /* missing or damaged after all */
+            #define KEEP(f) if(mine.f != b->f) p.f = mine.f
+            KEEP(net_mt); KEEP(net_mc); KEEP(airtime); KEEP(tx); KEEP(gps); KEEP(bright); KEEP(timeout);
+            KEEP(kb_light); KEEP(tz_idx); KEEP(clock24); KEEP(save); KEEP(developer); KEEP(app_source); KEEP(look);
+            #undef KEEP
+            settings_put(&p);
+            settings_apply_runtime();
+            lz_apply_brightness();
+            lz_settings_save();
+        }
+    }
+    lz_home_storage_again();
+    if(lz_svc_needs_onboarding() && S.view != LZ_V_ONBOARD) S.view = LZ_V_ONBOARD;
+}
+
 /* storage is up: real settings, names and chats replace the first frame's defaults */
 void lz_ui_ready(void)
 {
+    lz_svc_set_storage_cb(storage_again);
     settings_load();
     settings_apply_runtime();
     lz_home_storage_ready();
@@ -671,6 +713,7 @@ void lz_back(void)
 
 static void unlock(void)
 {
+    lz_store_aside_note(true);           /* it was on the lock screen */
     lz_settings_flush();
     lz_dbg_log(LZ_DBG_UI, NULL, "unlock -> Home");
     S.nav_depth = 0;

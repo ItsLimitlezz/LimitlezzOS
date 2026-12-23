@@ -61,7 +61,7 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
                               uint8_t retries, uint8_t fail_reason);
 bool lz_store_save_threads(const lz_thread_rt *t, int n);
 int  lz_store_load_threads(lz_thread_rt *out, int cap);
-void lz_store_save_nodes(const lz_node_rt *nodes, int n);
+bool lz_store_save_nodes(const lz_node_rt *nodes, int n);
 int  lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines);
 int  lz_store_load_nodes(lz_node_rt *out, int cap);
 void lz_store_save_identity(const char *longn, const char *shortn);
@@ -108,6 +108,7 @@ static uint8_t       g_mc_event_count;
 /* placeholder until onboarding sets the real name (and MAC sets the num) */
 static lz_identity_t g_id = { 0x7c3af1d0, "!7c3af1d0", "Node", "NODE" };
 static bool          g_have_identity;            /* false until onboarding done */
+static bool          g_id_new;                   /* set by the user in this session */
 static uint32_t      g_newest;                   /* latest stamp the chats and nodes had at the start */
 static int           g_tz_std_min;               /* standard-time offset, minutes */
 static int           g_dst_rule;                 /* LZ_DST_NONE / _US / _EU */
@@ -432,7 +433,8 @@ static uint32_t now_local(void) { return now_epoch() + eff_tz_min() * 60; }
 
 const lz_identity_t *lz_svc_identity(void) { return &g_id; }
 
-bool lz_svc_needs_onboarding(void) { return !g_have_identity; }
+/* a name that is there but cannot be read just now is no first start */
+bool lz_svc_needs_onboarding(void) { return !g_have_identity && !(lz_store_held() & LZ_FILE_IDENTITY); }
 
 void lz_svc_set_dirty_cb(void (*cb)(void)) { g_dirty = cb; }
 
@@ -558,8 +560,10 @@ int lz_svc_heard_selftest(char *buf, int n)
 
 static void nodes_save_now(void)
 {
-    lz_store_save_nodes(g_nodes, g_node_count);
-    g_nodes_dirty = g_nodes_writing = false;
+    bool ok = lz_store_save_nodes(g_nodes, g_node_count);
+    g_nodes_dirty = !ok;                 /* card trouble: try again later */
+    if(!ok) g_nodes_due = lz_tick_ms() + LZ_NODES_LATER_MS;
+    g_nodes_writing = false;
 }
 
 static void nodes_mark_dirty(uint32_t in_ms)
@@ -1129,7 +1133,7 @@ void lz_svc_set_identity(const char *long_name, const char *short_name)
         snprintf(g_id.long_name, sizeof g_id.long_name, "%s", long_name);
     if(short_name && short_name[0])
         snprintf(g_id.short_name, sizeof g_id.short_name, "%s", short_name);
-    g_have_identity = true;
+    g_have_identity = g_id_new = true;
     lz_store_save_identity(g_id.long_name, g_id.short_name);
 
     /* reflect the name onto our own node-table entry */
@@ -2695,6 +2699,147 @@ void lz_seed_demo(void);   /* in mesh_seed.c */
 
 /* Everything the UI needs to be usable. The device runs the rest (history,
  * radio) as later boot steps; lz_svc_init() does it all at once. */
+static bool load_identity(void)
+{
+    char ln[24], sn[6];
+    if(!lz_store_load_identity(ln, sizeof ln, sn, sizeof sn)) return false;
+    snprintf(g_id.long_name, sizeof g_id.long_name, "%s", ln);
+    snprintf(g_id.short_name, sizeof g_id.short_name, "%s", sn);
+    return g_have_identity = true;
+}
+
+/* ---- after a failed read ----
+ * The files are held (store.c) and the session goes on with what there is. Once
+ * the card answers again, a held file is read, merged with that, and saved. */
+
+static void merge_node(const lz_node_rt *f)
+{
+    lz_node_rt *n = find_node(f->num);
+    if(!n) {
+        n = ensure_node(f->num, f->id, f->net);     /* full: takes the place of the stalest */
+        if(n) *n = *f;
+        return;
+    }
+    lz_node_rt now = *n;
+    char blank[8];
+    snprintf(blank, sizeof blank, "%.4s", now.id + 1);       /* what ensure_node() gives */
+    *n = *f;
+    n->contact = f->contact || now.contact;
+    if(now.last_heard > f->last_heard) n->last_heard = now.last_heard;
+    if(strcmp(now.name, blank) != 0 || now.num == g_id.num) {
+        memcpy(n->name, now.name, sizeof n->name);
+        memcpy(n->shortcode, now.shortcode, sizeof n->shortcode);
+        memcpy(n->role, now.role, sizeof n->role);
+    }
+    if(!isnan(now.snr)) n->snr = now.snr;
+    if(now.batt >= 0) n->batt = now.batt;
+    if(now.hw[0]) memcpy(n->hw, now.hw, sizeof n->hw);
+    if(now.dist[0] && now.dist[0] != '-') memcpy(n->dist, now.dist, sizeof n->dist);
+    if(now.has_key) { n->has_key = true; memcpy(n->pubkey, now.pubkey, sizeof n->pubkey); }
+    if(now.pos_flags) {
+        n->pos_flags = now.pos_flags; n->lat_i = now.lat_i; n->lon_i = now.lon_i;
+        n->alt_m = now.alt_m; n->pos_time = now.pos_time; n->precision_bits = now.precision_bits;
+    }
+    if(now.telem_flags) {
+        n->telem_flags = now.telem_flags; n->voltage_mv = now.voltage_mv; n->temp_c10 = now.temp_c10;
+        n->humidity10 = now.humidity10; n->pressure10 = now.pressure10; n->uptime_s = now.uptime_s;
+    }
+}
+
+static void nodes_again(void)
+{
+    lz_node_rt *f = (lz_node_rt *)lz_cold_calloc(LZ_MAX_NODES, sizeof *f);
+    if(!f) return;
+    int n = lz_store_load_nodes(f, LZ_MAX_NODES);
+    if(!(lz_store_held() & LZ_FILE_NODES)) {
+        /* contacts first, they never have to make room */
+        for(int i = 0; i < n; i++) if(f[i].contact) merge_node(&f[i]);
+        for(int i = 0; i < n; i++) if(!f[i].contact) merge_node(&f[i]);
+        g_nodes_writing = false;
+        nodes_mark_dirty(0);
+    }
+    free(f);
+}
+
+static lz_thread_rt *thread_by_addr(const char *addr)
+{
+    for(int i = 0; i < g_thread_count; i++) if(strcmp(g_threads[i].addr, addr) == 0) return &g_threads[i];
+    return NULL;
+}
+
+static void threads_again(void)
+{
+    lz_thread_rt *f = (lz_thread_rt *)lz_cold_calloc(LZ_MAX_THREADS, sizeof *f);
+    if(!f) return;
+    int n = lz_store_load_threads(f, LZ_MAX_THREADS), more = 0;
+    if(!(lz_store_held() & LZ_FILE_THREADS)) {
+        for(int i = 0; i < n; i++) more += !thread_by_addr(f[i].addr);
+        if(g_thread_count + more > LZ_MAX_THREADS) {
+            lz_store_hold(LZ_FILE_THREADS, true, "threads.idx (too many chats to merge)");
+        } else {
+            for(int i = 0; i < n; i++) {
+                lz_thread_rt *t = thread_by_addr(f[i].addr);
+                if(!t) { g_threads[g_thread_count++] = f[i]; continue; }
+                snprintf(t->name, sizeof t->name, "%s", f[i].name);
+                if(f[i].last_ts > t->last_ts) touch_thread_meta(t, f[i].last_text, f[i].last_ts, false);
+                if(t != g_open && f[i].unread > t->unread) t->unread = f[i].unread;
+            }
+            reorder_threads();
+            threads_save_now();
+        }
+    }
+    free(f);
+}
+
+static void (*g_storage_cb)(void);
+static uint32_t g_retry_at, g_retry_gap;
+static int g_card_state;
+
+void lz_svc_set_storage_cb(void (*cb)(void)) { g_storage_cb = cb; }
+
+bool lz_svc_storage_retry(void)
+{
+    unsigned held = lz_store_held();
+    if(!held) return true;
+    if(g_nodes_writing) { g_nodes_writing = false; nodes_mark_dirty(LZ_NODES_SOON_MS); }
+    if(!lz_store_card_again()) return false;
+    if(held & LZ_FILE_NODES) nodes_again();
+    if(held & LZ_FILE_THREADS) threads_again();
+    if(held & LZ_FILE_IDENTITY) {
+        lz_identity_t mine = g_id;
+        load_identity();
+        if(!(lz_store_held() & LZ_FILE_IDENTITY)) {
+            if(g_id_new) lz_svc_set_identity(mine.long_name, mine.short_name);
+            else if(g_have_identity) lz_svc_set_identity(g_id.long_name, g_id.short_name);
+        }
+    }
+    if(held & (LZ_FILE_MC_KEY | LZ_FILE_MT_KEY)) lz_backend_keys_again();
+    if(g_storage_cb) g_storage_cb();
+    if(!lz_store_held()) lz_dbg_log(LZ_DBG_SYS, NULL, "store: all files read, saving again");
+    mark_dirty();
+    return !lz_store_held();
+}
+
+static void storage_poll(void)
+{
+    int st = lz_store_card_state();
+    if(st != g_card_state) { g_card_state = st; mark_dirty(); }     /* the note changes */
+    if(!lz_store_held()) { g_retry_gap = 0; return; }
+    if(!g_retry_gap) { g_retry_gap = 10000; g_retry_at = lz_tick_ms() + g_retry_gap; }
+    if(!save_due(g_retry_at)) return;
+    lz_svc_storage_retry();
+    if(g_retry_gap < 60000) g_retry_gap *= 2;
+    g_retry_at = lz_tick_ms() + g_retry_gap;
+}
+
+const char *lz_svc_storage_note(void)
+{
+    if(lz_store_card_state() == LZ_CARD_OTHER) return "Different SD card. Restart to use it";
+    if(lz_store_held()) return "SD card trouble. Your saved data is untouched";
+    if(lz_store_aside_note(false)) return "A damaged file was found and kept";
+    return NULL;
+}
+
 void lz_svc_init_core(const char *datadir, bool seed_demo)
 {
     /* Node DB (45 KB) lives in PSRAM on the T-Deck to keep internal DRAM free for
@@ -2713,16 +2858,15 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
     lz_store_init(datadir);
     g_nodes_dirty = g_nodes_writing = g_threads_dirty = false;
 
-    /* identity from a prior onboarding; absent -> UI shows onboarding first */
-    char ln[24], sn[6];
-    if(lz_store_load_identity(ln, sizeof ln, sn, sizeof sn)) {
-        snprintf(g_id.long_name, sizeof g_id.long_name, "%s", ln);
-        snprintf(g_id.short_name, sizeof g_id.short_name, "%s", sn);
-        g_have_identity = true;
+    g_have_identity = g_id_new = false;
+    g_retry_gap = 0;
+    for(int i = 0; i < 3; i++) {
+        if(i) lz_store_card_again();
+        load_identity();                  /* absent -> UI shows onboarding first */
+        g_node_count = lz_store_load_nodes(g_nodes, LZ_MAX_NODES);
+        g_thread_count = lz_store_load_threads(g_threads, LZ_MAX_THREADS);
+        if(!lz_store_held()) break;
     }
-
-    g_node_count = lz_store_load_nodes(g_nodes, LZ_MAX_NODES);
-    g_thread_count = lz_store_load_threads(g_threads, LZ_MAX_THREADS);
     g_threads_saved_n = g_thread_count;
     g_newest = 0;
     for(int i = 0; i < g_thread_count; i++) if(g_threads[i].last_ts > g_newest) g_newest = g_threads[i].last_ts;
@@ -2736,7 +2880,7 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
         snprintf(me->shortcode, sizeof me->shortcode, "%s", g_id.short_name);
     }
 
-    if(seed_demo && g_thread_count == 0) lz_seed_demo();
+    if(seed_demo && g_thread_count == 0 && !lz_store_held()) lz_seed_demo();
     lz_svc_channel_thread();              /* LongFast always present, even on a clean device */
     if(LZ_MESHCORE_ENABLED) lz_svc_mc_channel_thread();   /* MeshCore Public always in Channels too */
     memset(g_delivery, 0, sizeof g_delivery);
@@ -2775,6 +2919,7 @@ void lz_svc_loop(void)
     threads_flush();
     nodes_flush();            /* a few lines of nodes.db per call */
     lz_tk_poll();
+    storage_poll();
 }
 
 void lz_svc_radio_stats(lz_radio_stats_t *out) { lz_backend_stats(out); }

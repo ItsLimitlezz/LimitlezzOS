@@ -35,6 +35,10 @@
 #else
 #include <unistd.h>
 #endif
+#ifdef LZ_TARGET_SIM
+#define CF_REPLACE
+#include "../../sim/card_fault.h"      /* a card that fails on demand, for the selftest */
+#endif
 
 #if !defined(S_IFMT) && defined(_S_IFMT)
 #define S_IFMT _S_IFMT
@@ -66,14 +70,63 @@ static bool path_is_dir(const char *path);
 /* Forget the cached app list: call from everything that changes an apps folder. */
 void lz_store_apps_changed(void) { g_scan_valid = false; }
 
+/* ---- files that could not be read ----
+ * A file that is there but was not read, or only in part, is held: nothing is
+ * saved over it until a later load got all of it. Whoever loads it then has to
+ * bring in what changed meanwhile, see lz_svc_storage_retry(). */
+static unsigned g_held, g_damaged;     /* LZ_FILE_* */
+static bool     g_aside;               /* a damaged file was found and is kept */
+
+unsigned lz_store_held(void) { return g_held; }
+
+void lz_store_hold(unsigned file, bool on, const char *name)
+{
+    if(on && !(g_held & file)) lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s cannot be read, it will not be replaced", name);
+    if(!on && (g_held & file)) lz_dbg_log(LZ_DBG_SYS, NULL, "store: %s can be read again", name);
+    g_held = on ? g_held | file : g_held & ~file;
+}
+
+/* the next save keeps the file that is there now as <name>.bad */
+void lz_store_damaged(unsigned file, const char *name)
+{
+    if(!(g_damaged & file)) lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s is damaged", name);
+    g_damaged |= file;
+    g_aside = true;
+}
+
+bool lz_store_aside_note(bool clear)
+{
+    bool was = g_aside;
+    if(clear) g_aside = false;
+    return was;
+}
+
+/* after a failed open: really no such file? Without a card everything is missing. */
+static bool not_there(void) { return errno == ENOENT && lz_store_card_state() == LZ_CARD_OK; }
+
 static void nodes_write_abort(void)
 {
     if(g_nodes_f) fclose(g_nodes_f);        /* nodes.db is untouched; the .tmp is rewritten */
     g_nodes_f = NULL;
 }
 
+/* The first damaged version of a file is kept as <name>.bad. */
+static void set_aside(const char *path)
+{
+    char bad[180];
+    struct stat st;
+    snprintf(bad, sizeof bad, "%s.bad", path);
+    g_aside = true;
+    if(stat(path, &st) == 0 && st.st_size > 0 && stat(bad, &st) != 0) {
+        if(rename(path, bad) == 0)
+            lz_dbg_log(LZ_DBG_ERR, NULL, "store: damaged file kept as %s", dbg_base(bad));
+    } else {
+        remove(path);                                  /* empty, or an earlier one is kept already */
+    }
+}
+
 /* Swap a finished .tmp in. A failed write (card full) keeps the old file. */
-static bool commit_tmp(FILE *f, const char *tmp, const char *path)
+static bool commit_tmp(FILE *f, const char *tmp, const char *path, unsigned file)
 {
     bool ok = !ferror(f);
     if(fclose(f) != 0) ok = false;
@@ -82,24 +135,32 @@ static bool commit_tmp(FILE *f, const char *tmp, const char *path)
         remove(tmp);
         return false;
     }
-    remove(path);
+    if(g_damaged & file) set_aside(path);
+    else remove(path);
     if(rename(tmp, path) != 0) {
         lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
         return false;
     }
+    g_damaged &= ~file;
     return true;
 }
 
 /* Power lost between that remove and rename leaves only a complete .tmp. Put it
  * in place first: the next save starts by overwriting the .tmp. */
-static FILE *open_or_tmp(const char *path)
+static FILE *open_or_tmp(const char *path, bool *failed)      /* failed: NULL is not "no such file" */
 {
     FILE *f = fopen(path, "r");
-    if(f) return f;
-    char tmp[132];
+    *failed = !f && !not_there();
+    if(f || *failed) return f;                 /* a .tmp may be older than a file that is there */
+    char tmp[180];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if(rename(tmp, path) == 0) return fopen(path, "r");
-    return fopen(tmp, "r");
+    f = fopen(tmp, "r");
+    *failed = !f && !not_there();
+    if(!f) return NULL;
+    fclose(f);
+    f = fopen(rename(tmp, path) == 0 ? path : tmp, "r");
+    *failed = !f;
+    return f;
 }
 
 /* ---- one-line files: settings, identity, keys, PIN verifier ----
@@ -119,28 +180,16 @@ static inline bool power_cut(void) { return false; }
 static int line_read(const char *path, bool is_tmp, lz_line_fn parse, void *out)
 {
     FILE *f = fopen(path, "r");
-    if(!f) return errno == ENOENT ? LINE_NONE : LINE_ERROR;
+    if(!f) return not_there() ? LINE_NONE : LINE_ERROR;
     char line[LZ_LINE_MAX];
     bool ok = fgets(line, sizeof line, f) != NULL, failed = ferror(f) != 0;
     fclose(f);
-    if(!ok) return failed ? LINE_ERROR : LINE_BAD;
+    if(failed) return LINE_ERROR;                      /* also with half a line in hand */
+    if(!ok) return LINE_BAD;
     size_t n = strcspn(line, "\r\n");
     if(is_tmp && !line[n]) return LINE_BAD;            /* cut off while it was written */
     line[n] = 0;
     return parse(line, out) ? LINE_GOOD : LINE_BAD;
-}
-
-static void line_set_aside(const char *path)           /* a damaged file */
-{
-    char bad[132];
-    struct stat st;
-    snprintf(bad, sizeof bad, "%s.bad", path);
-    if(stat(path, &st) == 0 && st.st_size > 0 && stat(bad, &st) != 0) {
-        if(rename(path, bad) == 0)
-            lz_dbg_log(LZ_DBG_ERR, NULL, "store: damaged file kept as %s", dbg_base(bad));
-    } else {
-        remove(path);                                  /* empty, or an earlier one is kept already */
-    }
 }
 
 /* Read <name>; if it is missing or damaged but its .tmp is whole, a save was
@@ -152,18 +201,29 @@ static int line_load(const char *name, lz_line_fn parse, void *out)
     snprintf(path, sizeof path, "%s/%s", g_dir, name);
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     int st = line_read(path, false, parse, out);
-    if(st == LINE_GOOD || st == LINE_ERROR || line_read(tmp, true, parse, out) != LINE_GOOD) return st;
-    if(st == LINE_BAD) line_set_aside(path);
+    if(st == LINE_GOOD || st == LINE_ERROR) return st;
+    int st2 = line_read(tmp, true, parse, out);
+    if(st2 == LINE_ERROR) return LINE_ERROR;           /* it may be the only good copy */
+    if(st2 != LINE_GOOD) return st;
+    if(st == LINE_BAD) set_aside(path);
     if(rename(tmp, path) != 0) lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
     else                       lz_dbg_log(LZ_DBG_SYS, NULL, "store: finished an interrupted save of %s", name);
     return LINE_GOOD;
 }
 
+static bool line_get(unsigned file, const char *name, lz_line_fn parse, void *out)
+{
+    int st = line_load(name, parse, out);
+    lz_store_hold(file, st == LINE_ERROR, name);
+    if(st == LINE_BAD) g_aside = true;                 /* line_save() keeps it */
+    return st == LINE_GOOD;
+}
+
 /* `text` ends with a newline. The old file goes only after the new one was
  * written, closed and read back. */
-static bool line_save(const char *name, const char *text, lz_line_fn parse)
+static bool line_save(unsigned file, const char *name, const char *text, lz_line_fn parse)
 {
-    if(!g_persist) return false;
+    if(!g_persist || (g_held & file)) return false;
     char path[128], tmp[132], back[LZ_LINE_MAX];
     snprintf(path, sizeof path, "%s/%s", g_dir, name);
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -195,7 +255,7 @@ static bool line_save(const char *name, const char *text, lz_line_fn parse)
         remove(tmp);
         return false;
     }
-    if(line_read(path, false, parse, NULL) == LINE_BAD) line_set_aside(path);
+    if(line_read(path, false, parse, NULL) == LINE_BAD) set_aside(path);
     else remove(path);
     if(power_cut()) return false;
     if(rename(tmp, path) != 0) {
@@ -254,10 +314,19 @@ void lz_store_init(const char *datadir)
     lz_store_apps_changed();
     nodes_write_abort();
     log_hints_reset();
+    g_held = g_damaged = 0;
+    g_aside = false;
     g_persist = datadir && datadir[0];
     if(g_persist) {
         snprintf(g_dir, sizeof g_dir, "%s", datadir);
     }
+}
+
+/* start the card again, slower if that is possible. Ends a save that is running. */
+bool lz_store_card_again(void)
+{
+    nodes_write_abort();
+    return lz_store_card_restart();
 }
 
 const char *lz_store_file_root(void)
@@ -1570,27 +1639,33 @@ static bool counter_read_write(const char *data_path, const char *key, uint32_t 
     path_join(path, sizeof path, data_path, name);
 
     uint32_t count = 0;
-    FILE *r = fopen(path, "rb");
+    bool failed;
+    FILE *r = open_or_tmp(path, &failed);
     if(r) {
-        char buf[24];
+        char buf[24], *end;
         size_t n = fread(buf, 1, sizeof buf - 1, r);
+        failed = ferror(r) != 0;
         fclose(r);
         buf[n] = 0;
-        unsigned long raw = strtoul(buf, NULL, 10);
+        unsigned long raw = strtoul(buf, &end, 10);
         count = raw > UINT32_MAX ? UINT32_MAX : (uint32_t)raw;
+        if(!failed && end == buf) set_aside(path);     /* no number in it */
+    }
+    if(failed) {                                       /* do not start again from 0 */
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s cannot be read, not changed", dbg_base(path));
+        return false;
     }
     if(count < UINT32_MAX) count++;
 
-    FILE *w = fopen(path, "wb");
+    char tmp[180];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *w = fopen(tmp, "wb");
     if(!w) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
         return false;
     }
-    bool ok = fprintf(w, "%lu\n", (unsigned long)count) > 0;
-    if(fclose(w) != 0 || !ok) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: write failed %s", dbg_base(path));
-        return false;
-    }
+    fprintf(w, "%lu\n", (unsigned long)count);
+    if(!commit_tmp(w, tmp, path, 0)) return false;
     if(value) *value = count;
     return true;
 }
@@ -2761,6 +2836,7 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
 bool lz_store_save_threads(const lz_thread_rt *t, int n)
 {
     if(!g_persist) return true;
+    if(g_held & LZ_FILE_THREADS) return false;
     char path[128], tmp[132];
     path_for(path, sizeof path, "threads.idx");
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -2770,12 +2846,15 @@ bool lz_store_save_threads(const lz_thread_rt *t, int n)
         return false;
     }
     for(int i = 0; i < n; i++) {
+        char text[sizeof t[i].last_text];
+        snprintf(text, sizeof text, "%s", t[i].last_text);
+        for(char *p = text; *p; p++) if((unsigned char)*p < 32) *p = ' ';      /* one line per chat */
         fprintf(f, "%s|%d|%u|%u|%d|%d|%s|%s|%s\n",
                 t[i].addr, (int)t[i].net, (unsigned)t[i].node_num,
                 (unsigned)t[i].last_ts, t[i].unread, t[i].messageable ? 1 : 0,
-                t[i].path, t[i].name, t[i].last_text);
+                t[i].path, t[i].name, text);
     }
-    return commit_tmp(f, tmp, path);
+    return commit_tmp(f, tmp, path, LZ_FILE_THREADS);
 }
 
 static char *field(char **cur)
@@ -2993,7 +3072,7 @@ bool lz_store_security_set_pin(const char *pin, char *err, int err_cap)
     char line[LZ_LINE_MAX];
     snprintf(line, sizeof line, "1|pin-sha256|%u|%s|%s\n",
              (unsigned)LZ_SECURITY_KDF_ROUNDS, salt, verifier);
-    if(!line_save("security.cfg", line, security_parse)) {
+    if(!line_save(0, "security.cfg", line, security_parse)) {
         set_security_err(err, err_cap, "verifier save failed");
         return false;
     }
@@ -3054,23 +3133,47 @@ int lz_store_security_selftest(char *buf, int n)
                     LZ_SECURITY_PIN_MAX, (unsigned)LZ_SECURITY_KDF_ROUNDS);
 }
 
+/* A line that was not understood: damage, or the rest of a text with a line break
+ * in it, which older versions wrote as it was? */
+static bool line_broken(const char *line)
+{
+    unsigned char c = (unsigned char)line[0];
+    return strchr(line, '|') || c == 0 || c >= 0xF8;
+}
+
+/* zeros inside a line hide the rest of it */
+static bool line_cut(const char *line, int cap, FILE *f)
+{
+    int n = (int)strlen(line);
+    return n < cap - 1 && (!n || line[n - 1] != '\n') && !feof(f);
+}
+
+/* What could be read is returned in any case; lz_store_held() tells if that is all. */
 int lz_store_load_threads(lz_thread_rt *out, int cap)
 {
     if(!g_persist) return 0;
     char path[128];
     path_for(path, sizeof path, "threads.idx");
-    FILE *f = open_or_tmp(path);
+    bool failed, bad = false;
+    FILE *f = open_or_tmp(path, &failed);
+    lz_store_hold(LZ_FILE_THREADS, failed, "threads.idx");
     if(!f) return 0;
-    char line[256];
+    char line[256], copy[256];
     int n = 0;
-    while(n < cap && fgets(line, sizeof line, f)) {
+    while(n < cap && fgets(line, sizeof line, f) && !ferror(f)) {
+        bool blank = line[0] == '\n' || line[0] == '\r';
+        bad = bad || line_cut(line, sizeof line, f);
         line[strcspn(line, "\r\n")] = 0;
+        if(blank) continue;
+        memcpy(copy, line, sizeof copy);
         char *cur = line;
         char *addr = field(&cur), *net = field(&cur), *num = field(&cur),
              *ts = field(&cur), *unread = field(&cur), *msgable = field(&cur),
              *pathf = field(&cur), *name = field(&cur), *text = cur;
-        if(!addr || !net || !num || !ts || !unread || !msgable || !pathf || !name || !text)
+        if(!addr || !net || !num || !ts || !unread || !msgable || !pathf || !name || !text) {
+            bad = bad || line_broken(copy);
             continue;
+        }
         lz_thread_rt *t = &out[n++];
         memset(t, 0, sizeof *t);
         snprintf(t->addr, sizeof t->addr, "%s", addr);
@@ -3084,7 +3187,9 @@ int lz_store_load_threads(lz_thread_rt *out, int cap)
         snprintf(t->name, sizeof t->name, "%s", name);
         snprintf(t->last_text, sizeof t->last_text, "%s", text);
     }
+    lz_store_hold(LZ_FILE_THREADS, ferror(f) != 0, "threads.idx");
     fclose(f);
+    if(bad) lz_store_damaged(LZ_FILE_THREADS, "threads.idx");
     return n;
 }
 
@@ -3110,13 +3215,13 @@ void lz_store_save_identity(const char *longn, const char *shortn)
     snprintf(line, sizeof line, "%s|%s", longn, shortn);
     for(char *p = line; *p; p++) if((unsigned char)*p < 32) *p = ' ';      /* it has to stay one line */
     snprintf(line + strlen(line), sizeof line - strlen(line), "\n");
-    line_save("identity.txt", line, identity_parse);
+    line_save(LZ_FILE_IDENTITY, "identity.txt", line, identity_parse);
 }
 
 bool lz_store_load_identity(char *longn, int ln, char *shortn, int sn)
 {
     identity_out_t o = { longn, shortn, ln, sn };
-    return line_load("identity.txt", identity_parse, &o) == LINE_GOOD;
+    return line_get(LZ_FILE_IDENTITY, "identity.txt", identity_parse, &o);
 }
 
 /* ---- user settings ---- */
@@ -3140,14 +3245,14 @@ void lz_store_save_settings(const lz_user_settings_t *s)
             s->clock24 ? 1 : 0, s->save ? 1 : 0, s->developer ? 1 : 0,
             lz_app_source_clamp(s->app_source),
             (s->look >= 0 && s->look <= 2) ? s->look : 0);
-    line_save("settings.cfg", line, settings_parse);
+    line_save(LZ_FILE_SETTINGS, "settings.cfg", line, settings_parse);
 }
 
 /* ---- small text files next to the settings ---- */
 
 bool lz_store_save_file(const char *name, const char *buf, int len)
 {
-    if(!g_persist) return false;
+    if(!g_persist || (g_held & LZ_FILE_HOME)) return false;
     char path[128], tmp[132];
     path_for(path, sizeof path, name);
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -3157,7 +3262,7 @@ bool lz_store_save_file(const char *name, const char *buf, int len)
         return false;
     }
     fwrite(buf, 1, (size_t)len, f);
-    return commit_tmp(f, tmp, path);
+    return commit_tmp(f, tmp, path, LZ_FILE_HOME);
 }
 
 int lz_store_load_file(const char *name, char *buf, int cap)
@@ -3165,12 +3270,15 @@ int lz_store_load_file(const char *name, char *buf, int cap)
     if(!g_persist) return LZ_STORE_UNREADABLE;
     char path[128];
     path_for(path, sizeof path, name);
-    errno = 0;
-    FILE *f = open_or_tmp(path);
-    if(!f) return errno == ENOENT ? LZ_STORE_NO_FILE : LZ_STORE_UNREADABLE;
-    int n = (int)fread(buf, 1, (size_t)cap, f);
-    if(ferror(f)) n = LZ_STORE_UNREADABLE;
-    fclose(f);
+    bool failed;
+    FILE *f = open_or_tmp(path, &failed);
+    int n = failed ? LZ_STORE_UNREADABLE : LZ_STORE_NO_FILE;
+    if(f) {
+        n = (int)fread(buf, 1, (size_t)cap, f);
+        if(ferror(f)) n = LZ_STORE_UNREADABLE;
+        fclose(f);
+    }
+    lz_store_hold(LZ_FILE_HOME, n == LZ_STORE_UNREADABLE, name);
     return n;
 }
 
@@ -3223,7 +3331,7 @@ static bool settings_parse_line(const char *line, lz_user_settings_t *s)
 
 bool lz_store_load_settings(lz_user_settings_t *s)
 {
-    return s && line_load("settings.cfg", settings_parse, s) == LINE_GOOD;
+    return s && line_get(LZ_FILE_SETTINGS, "settings.cfg", settings_parse, s);
 }
 
 static bool settings_test_check(bool ok, char *err, int err_cap, const char *msg)
@@ -3367,9 +3475,9 @@ static bool key_parse(const char *hex, void *out)
 
 /* A new key is only made when none could be read. If a good one turns up after
  * all (the card stumbled for a moment), it stays: it is who the user is. */
-static void key_save(const char *name, const uint8_t *prv32)
+static void key_save(unsigned file, const char *name, const uint8_t *prv32)
 {
-    if(!g_persist) return;
+    if(!g_persist || (g_held & file)) return;
     if(line_load(name, key_parse, NULL) == LINE_GOOD) {
         lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s already holds a key, kept it", name);
         return;
@@ -3378,13 +3486,13 @@ static void key_save(const char *name, const uint8_t *prv32)
     for(int i = 0; i < 32; i++) snprintf(line + i * 2, 3, "%02x", prv32[i]);
     line[64] = '\n';
     line[65] = 0;
-    line_save(name, line, key_parse);
+    line_save(file, name, line, key_parse);
 }
 
-void lz_store_save_mc_key(const uint8_t *prv32) { key_save("mc_id.txt", prv32); }
-void lz_store_save_mt_key(const uint8_t *prv32) { key_save("mt_pki.txt", prv32); }
-bool lz_store_load_mc_key(uint8_t *prv32) { return line_load("mc_id.txt", key_parse, prv32) == LINE_GOOD; }
-bool lz_store_load_mt_key(uint8_t *prv32) { return line_load("mt_pki.txt", key_parse, prv32) == LINE_GOOD; }
+void lz_store_save_mc_key(const uint8_t *prv32) { key_save(LZ_FILE_MC_KEY, "mc_id.txt", prv32); }
+void lz_store_save_mt_key(const uint8_t *prv32) { key_save(LZ_FILE_MT_KEY, "mt_pki.txt", prv32); }
+bool lz_store_load_mc_key(uint8_t *prv32) { return line_get(LZ_FILE_MC_KEY, "mc_id.txt", key_parse, prv32); }
+bool lz_store_load_mt_key(uint8_t *prv32) { return line_get(LZ_FILE_MT_KEY, "mt_pki.txt", key_parse, prv32); }
 
 /* ---- touch calibration transform (swap/invx/invy) ---- */
 
@@ -3443,6 +3551,7 @@ static void node_write_line(FILE *f, const lz_node_rt *nd)
 int lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines)
 {
     if(!g_persist) return 1;
+    if(g_held & LZ_FILE_NODES) { nodes_write_abort(); return -1; }
     char path[128], tmp[132];
     path_for(path, sizeof path, "nodes.db");
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -3460,13 +3569,15 @@ int lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines)
     }
     FILE *f = g_nodes_f;
     g_nodes_f = NULL;
-    return commit_tmp(f, tmp, path) ? 1 : -1;
+    return commit_tmp(f, tmp, path, LZ_FILE_NODES) ? 1 : -1;
 }
 
-void lz_store_save_nodes(const lz_node_rt *nodes, int n)
+bool lz_store_save_nodes(const lz_node_rt *nodes, int n)
 {
+    int r;
     nodes_write_abort();
-    while(lz_store_save_nodes_step(nodes, n, n) == 0) { }
+    while((r = lz_store_save_nodes_step(nodes, n, n)) == 0) { }
+    return r > 0;
 }
 
 static bool node_parse_line(char *line, lz_node_rt *nd)
@@ -3530,15 +3641,24 @@ int lz_store_load_nodes(lz_node_rt *out, int cap)
     if(!g_persist) return 0;
     char path[128];
     path_for(path, sizeof path, "nodes.db");
-    FILE *f = open_or_tmp(path);
+    bool failed, bad = false;
+    FILE *f = open_or_tmp(path, &failed);
+    lz_store_hold(LZ_FILE_NODES, failed, "nodes.db");
     if(!f) return 0;
-    char line[560];     /* room for pubkey plus optional position/telemetry fields */
+    char line[560], copy[560];     /* room for pubkey plus optional position/telemetry fields */
     int n = 0;
-    while(n < cap && fgets(line, sizeof line, f)) {
+    while(n < cap && fgets(line, sizeof line, f) && !ferror(f)) {
+        bool blank = line[0] == '\n' || line[0] == '\r' || line[0] == '#';
+        bad = bad || line_cut(line, sizeof line, f);
         line[strcspn(line, "\r\n")] = 0;
+        if(blank) continue;
+        memcpy(copy, line, sizeof copy);
         if(node_parse_line(line, &out[n])) n++;
+        else bad = bad || line_broken(copy);
     }
+    lz_store_hold(LZ_FILE_NODES, ferror(f) != 0, "nodes.db");
     fclose(f);
+    if(bad) lz_store_damaged(LZ_FILE_NODES, "nodes.db");
     return n;
 }
 

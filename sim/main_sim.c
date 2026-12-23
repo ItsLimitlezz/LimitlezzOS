@@ -59,6 +59,7 @@
 #include "services/mcproto.h"
 #include "services/mc_x25519.h"
 #include "sim_fs.h"
+#include "card_fault.h"
 #include "sd_write.h"
 #include "sim_radio.h"
 #include "ui/pix/lz_pix.h"
@@ -1607,7 +1608,7 @@ static int codec_selftest(void)
      * untagged legacy rows still load for field-preserving upgrades. */
     {
         extern void lz_store_init(const char *datadir);
-        extern void lz_store_save_nodes(const lz_node_rt *nodes, int n);
+        extern bool lz_store_save_nodes(const lz_node_rt *nodes, int n);
         extern int  lz_store_load_nodes(lz_node_rt *out, int cap);
         sim_reset_dir("lzdata_nodeschema");
         lz_store_init("lzdata_nodeschema");
@@ -1702,7 +1703,7 @@ static int codec_selftest(void)
         extern void lz_store_save_wifi(const char *ssid, const char *pass, int autoconnect);
         extern bool lz_store_load_wifi(char *ssid, int sn, char *pass, int pn, int *autoconnect);
         extern bool lz_store_settings_selftest(char *err, int err_cap);
-        extern void lz_store_save_nodes(const lz_node_rt *nodes, int n);
+        extern bool lz_store_save_nodes(const lz_node_rt *nodes, int n);
         extern int  lz_store_load_nodes(lz_node_rt *out, int cap);
         extern bool lz_store_nodes_selftest(char *err, int err_cap);
         remove("./wifi.cfg");
@@ -2286,6 +2287,15 @@ static int codec_selftest(void)
         CHECK(action_recover_ok && action_fault.fault[0] == 0 &&
                   strcmp(action_fault.status, "Forecast refreshed #3") == 0,
               "local app foreground clears recovered action faults");
+        cf_set(".count", -1, 0);
+        lz_store_local_app_action(&run, 0);
+        cf_set(".count", 0, 0);
+        lz_store_local_app_action(&run, 0);
+        bool said = strcmp(run.fault, "action: storage write failed") == 0;
+        cf_clear();
+        lz_store_local_app_action(&run, 0);
+        CHECK(said && strcmp(run.status, "Forecast refreshed #4") == 0,
+              "local app counter that cannot be read does not start again from 0");
         lz_store_stop_local_app(&run);
         CHECK(!run.entry_loaded && run.action_count == 0 && run.data_path[0] == 0,
               "local app foreground session terminates cleanly");
@@ -3474,7 +3484,9 @@ int main(int argc, char **argv)
         bad += home_touch_test(sim_finger);
         if(lz_sc_frames() != sc) { printf("FAIL: scroll: Home's page swipes went through the list compositor\n"); bad++; }
         bad += focus_selftest(fb, &flushed_px);
-        return bad + scroll_selftest(fb, true);
+        bad += scroll_selftest(fb, true);
+        extern int card_selftest(void);           /* last: it starts the services again and again */
+        return strcmp(argv[1], "--selftest") == 0 ? bad + card_selftest() : bad;
     }
     if(gallery) {
         extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));

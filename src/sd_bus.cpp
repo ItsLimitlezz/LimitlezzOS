@@ -5,6 +5,9 @@
  * our own (sd_write.h): the library reports sectors the card refused as saved.
  * They go out one sector at a time and the bus is free in between. Errors and
  * bus times are counted (console command `sd`).
+ *
+ * Only the card from the start is used. Another one put in while running is left
+ * alone until a restart, or this card's settings and chats would be written to it.
  */
 #ifdef LZ_TARGET_TDECK
 
@@ -24,6 +27,7 @@ extern "C" {
 #include "sd_bus.h"
 #include "sd_write.h"
 #include "services/debug_trace.h"
+#include "services/mesh.h"
 
 /* the SD library's own driver (sd_diskio.cpp); it has no header for these */
 DSTATUS ff_sd_initialize(uint8_t pdrv);
@@ -31,6 +35,9 @@ DSTATUS ff_sd_status(uint8_t pdrv);
 DRESULT ff_sd_read(uint8_t pdrv, uint8_t *buffer, DWORD sector, UINT count);
 DRESULT ff_sd_ioctl(uint8_t pdrv, uint8_t cmd, void *buff);
 char sdCommand(uint8_t pdrv, char cmd, unsigned int arg, unsigned int *resp);
+bool sdSelectCard(uint8_t pdrv);
+void sdDeselectCard(uint8_t pdrv);
+bool sdReadBytes(uint8_t pdrv, char *buffer, int length);
 extern "C" unsigned short CRC16(const char *data, int length);
 
 #define CHUNK_SECTORS  8           /* 4 KB */
@@ -40,6 +47,9 @@ static bool         g_on;          /* a card is mounted */
 static int          g_cs;
 static uint8_t      g_pdrv;
 static bool         g_lost;        /* the card stopped answering: FatFs has to start it again */
+static bool         g_known;       /* g_cid is set */
+static bool         g_other;       /* the card in there now is not that one */
+static uint8_t      g_cid[16];     /* serial number and so on of the card from the start */
 static bool         g_stuck;       /* the last write never finished */
 static TaskHandle_t g_ui_task;     /* the only task that draws */
 
@@ -120,7 +130,7 @@ static bool still_stuck(void)
 static DRESULT bus_read(unsigned char pdrv, unsigned char *buf, uint32_t sector, unsigned count)
 {
     display_off_bus();
-    if(still_stuck()) return RES_ERROR;
+    if(g_lost || still_stuck()) return RES_ERROR;
     while(count) {
         unsigned n = count < CHUNK_SECTORS ? count : CHUNK_SECTORS;
         /* The library takes the bus itself, so the hold is timed around its call;
@@ -161,10 +171,39 @@ static DRESULT bus_write(unsigned char pdrv, const unsigned char *buf, uint32_t 
     return RES_OK;
 }
 
+static bool read_cid(uint8_t pdrv, uint8_t cid[16])
+{
+    bool ok = false;
+    for(int i = 0; i < 3 && !ok; i++) {
+        io_bus(true);
+        if(sdSelectCard(pdrv)) {
+            ok = sdCommand(pdrv, 10 /* SEND_CID */, 0, NULL) == 0 && sdReadBytes(pdrv, (char *)cid, 16);
+            sdDeselectCard(pdrv);
+        }
+        io_bus(false);
+    }
+    return ok;
+}
+
+/* the card has just been started: is it still the same one? */
+static bool same_card(uint8_t pdrv)
+{
+    uint8_t cid[16];
+    if(!read_cid(pdrv, cid)) return !g_known;           /* no answer: trust nothing for now */
+    if(!g_known) { memcpy(g_cid, cid, sizeof g_cid); g_known = true; }
+    bool same = memcmp(cid, g_cid, sizeof cid) == 0;
+    if(same == g_other)
+        lz_dbg_log(same ? LZ_DBG_SYS : LZ_DBG_ERR, NULL, same ? "sd: the first card is back" : "sd: another card, not used until a restart");
+    g_other = !same;
+    return same;
+}
+
 static DSTATUS bus_init(unsigned char pdrv)
 {
     display_off_bus();
+    if(g_lost) ff_sd_status(pdrv);           /* notices a card that was changed since */
     DSTATUS s = ff_sd_initialize(pdrv);
+    if(!(s & STA_NOINIT) && !same_card(pdrv)) s = STA_NOINIT;
     g_lost = (s & STA_NOINIT) != 0;
     return s;
 }
@@ -172,6 +211,7 @@ static DSTATUS bus_init(unsigned char pdrv)
 static DSTATUS bus_status(unsigned char pdrv)
 {
     display_off_bus();
+    if(g_other) return STA_NOINIT;           /* FatFs then asks bus_init() each time */
     if(still_stuck()) return 0;              /* there, but busy: reads and writes will say so */
     DSTATUS s = ff_sd_status(pdrv);
     g_lost = (s & STA_NOINIT) != 0;
@@ -185,23 +225,45 @@ static DRESULT bus_ioctl(unsigned char pdrv, unsigned char cmd, void *b)
     return ff_sd_ioctl(pdrv, cmd, b);
 }
 
+static bool card_begin(void)
+{
+    unsigned char pdrv = 0xFF;
+    if(ff_diskio_get_drive(&pdrv) != ESP_OK) return false;      /* SD.begin() takes the same one */
+    if(!SD.begin(g_cs, SPI, SD_MHZ * 1000000u)) return false;   /* this only reads */
+    g_pdrv = pdrv;
+    g_ui_task = xTaskGetCurrentTaskHandle();
+    if(!same_card(pdrv)) { SD.end(); return false; }            /* nothing was written to it */
+    static const ff_diskio_impl_t impl = { bus_init, bus_status, bus_read, bus_write, bus_ioctl };
+    ff_diskio_register(pdrv, &impl);
+    g_lost = g_stuck = false;
+    return g_on = true;
+}
+
 bool lz_sd_start(int cs)
 {
+    g_cs = cs;
     /* more than once: a card can still be powering up this early */
     for(int i = 0; i < 4; i++) {
         if(i) { SD.end(); delay(100); }
-        unsigned char pdrv = 0xFF;
-        if(ff_diskio_get_drive(&pdrv) != ESP_OK) return false;      /* SD.begin() takes the same one */
-        if(!SD.begin(cs, SPI, SD_MHZ * 1000000u)) continue;         /* this only reads */
-        g_cs = cs;
-        g_pdrv = pdrv;
-        g_on = true;
-        g_ui_task = xTaskGetCurrentTaskHandle();
-        static const ff_diskio_impl_t impl = { bus_init, bus_status, bus_read, bus_write, bus_ioctl };
-        ff_diskio_register(pdrv, &impl);
-        return true;
+        if(card_begin()) return true;
     }
     return false;
+}
+
+extern "C" int lz_store_card_state(void)
+{
+    return g_other ? LZ_CARD_OTHER : g_on ? LZ_CARD_OK : LZ_CARD_GONE;
+}
+
+/* From the UI task, with no file open. Until it works again nothing is mounted. */
+extern "C" bool lz_store_card_restart(void)
+{
+    if(!g_cs) return false;
+    g_on = false;
+    display_off_bus();
+    SD.end();
+    delay(20);
+    return card_begin();
 }
 
 /* ---- bench ---- */

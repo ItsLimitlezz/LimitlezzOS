@@ -991,6 +991,7 @@ static uint32_t g_last_mc_advert;
 static void mc_identity_init(void)
 {
     if(!lz_store_load_mc_key(g_mc_prv)) {
+        if(lz_store_held() & LZ_FILE_MC_KEY) return;      /* as in lz_mtpki_init() */
         do {
             for(int i = 0; i < 32; i++) g_mc_prv[i] = (uint8_t)(esp_random() & 0xFF);
             Ed25519::derivePublicKey(g_mc_pub, g_mc_prv);
@@ -1002,6 +1003,12 @@ static void mc_identity_init(void)
         Ed25519::derivePublicKey(g_mc_pub, g_mc_prv);
     }
     g_mc_id_ok = true;
+}
+
+extern "C" void lz_backend_keys_again(void)
+{
+    if(!g_mc_id_ok) mc_identity_init();
+    if(!lz_mtpki_ready()) lz_mtpki_init();
 }
 
 /* assemble an ADVERT into `frame`. flood=true -> ROUTE_TYPE_FLOOD (propagates
@@ -1301,7 +1308,7 @@ static void handle_mc_response(const mc_pkt_t *p)
  * as a Terminal line via lz_backend_mc_cli_pop. */
 extern "C" bool lz_backend_mc_login(const char *name, const char *password)
 {
-    if(!g_ok || !g_net_mc || !name || !name[0] || !password) return false;
+    if(!g_ok || !g_mc_id_ok || !g_net_mc || !name || !name[0] || !password) return false;
     uint8_t ppub[32]; char pname[24]; bool room = false;
     if(!mc_find_peer(name, ppub, pname, sizeof pname, &room)) return false;
 
@@ -1396,7 +1403,7 @@ extern "C" int lz_backend_mc_sessions(char *buf, int n)
 /* send a direct message to a known MeshCore peer (matched by node-name substring). */
 extern "C" bool lz_backend_mc_dm(const char *name, const char *text)
 {
-    if(!g_ok || !g_net_mc || !name || !text || !text[0]) return false;
+    if(!g_ok || !g_mc_id_ok || !g_net_mc || !name || !text || !text[0]) return false;
     const lz_node_rt *nodes; int nn = lz_svc_nodes(&nodes);
     uint8_t ppub[32]; char pname[24]; bool found = false;
     for(int i = 0; i < nn; i++)
@@ -1650,6 +1657,8 @@ bool lz_backend_send(lz_mt_packet_t *p)
      * Otherwise (broadcast/channel, or no key yet) -> legacy PSK channel crypt. */
     uint8_t peer_pub[32];
     bool is_dm = p->to != MT_BROADCAST && p->to != p->from;
+    /* our own key is on a card that fails: a DM must not go out readable for all */
+    if(is_dm && !lz_mtpki_ready()) return false;
     bool pki = is_dm && lz_mtpki_ready() && lz_svc_node_pubkey(p->to, peer_pub);
     /* DM but we don't have the peer's key yet: queue it + request the key
      * (retried in the loop), then send for real when the key lands */
