@@ -4,7 +4,7 @@
  *
  * For tests (tests/test_appstore.py):
  *   LZ_STORE_CUT=n    the power goes at the n-th step on the card (exit code 77)
- *   LZ_STORE_FREE=n   pretend that many bytes are free
+ *   LZ_STORE_FREE=n   pretend that many bytes are free; -1 = not known
  *   LZ_STORE_SLOW=n   n ms per step
  *   LZ_STORE_FAST=1   do not wait between tries
  */
@@ -71,11 +71,11 @@ void lz_port_breathe(void)
 void lz_port_sleep(uint32_t ms) { SDL_Delay(getenv("LZ_STORE_FAST") ? 1 : ms); }
 void lz_port_stats(uint32_t *stack_left, uint32_t *heap_min) { *stack_left = *heap_min = 0; }
 
-bool lz_port_free_space(uint64_t *bytes)
+int lz_port_room(uint64_t *bytes)
 {
-    *bytes = 1u << 30;
-    if(getenv("LZ_STORE_FREE")) *bytes = strtoull(getenv("LZ_STORE_FREE"), NULL, 10);
-    return true;
+    long n = getenv("LZ_STORE_FREE") ? env("LZ_STORE_FREE") : 1L << 30;
+    *bytes = (uint64_t)n;
+    return n < 0 ? LZ_ROOM_UNKNOWN : LZ_ROOM_KNOWN;
 }
 
 bool lz_net_online(void) { return true; }

@@ -2682,6 +2682,7 @@ static int store_ui(void)
     UI_CHECK(S.view == LZ_V_STOREAPP, "Enter opens the app's page");
     lz_ui_key(LZ_K_ENTER, 0);
     UI_CHECK(lz_as_installing("test.app"), "Enter on Get starts the download");
+    UI_CHECK(!lz_as_app_opened(), "no app opens during an install");
     lz_go(LZ_V_HOME);
     WAIT(lz_as_phase() == LZ_AS_IDLE);
     pump(300);
@@ -2693,7 +2694,7 @@ static int store_ui(void)
     UI_CHECK(S.view == LZ_V_LOCALAPP_RUN && !S.local_app_run.error[0], "Get became Open, and Open runs the app");
     UI_CHECK(!lz_as_install(lz_as_find("test.app")) && lz_as_app_error("test.app") == LZ_AS_E_OPEN, "a running app is not replaced");
     lz_ui_key(LZ_K_BACK, 0);
-    UI_CHECK(lz_as_app_opened("test.app"), "closing it allows that again");
+    UI_CHECK(lz_as_app_opened(), "closing it allows that again");
     lz_as_app_closed();
     S.focus = lz_nav_count() - 1; lz_rebuild();
     lz_ui_key(LZ_K_ENTER, 0);

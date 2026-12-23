@@ -375,7 +375,10 @@ class AppStoreTest(unittest.TestCase):
         self.expect(NO_SPACE, "get", "test.app", LZ_STORE_FREE=600_000)
         self.assertNotIn("/p.lzapp", [r[0] for r in self.site.requests])
         # room was promised, but writing fails
-        self.expect(CARD, "get", "test.app", LZ_STORE_FULL=100_000)
+        self.expect(NO_SPACE, "get", "test.app", LZ_STORE_FULL=100_000)
+        self.assertEqual((self.state(), self.leftovers()), ("1.0", []))
+        # the free space is not known, and there is none
+        self.expect(NO_SPACE, "get", "test.app", LZ_STORE_FREE=-1, LZ_STORE_FULL=100_000)
         self.assertEqual((self.state(), self.leftovers()), ("1.0", []))
         self.assertTrue(self.data_ok())
 

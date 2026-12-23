@@ -56,7 +56,7 @@ typedef enum {
     LZ_AS_E_PACKAGE,        /* contents not allowed, or not the app it claims to be */
     LZ_AS_E_CARD,           /* the card would not write or read */
     LZ_AS_E_TOO_MANY,
-    LZ_AS_E_OPEN,           /* the app is running */
+    LZ_AS_E_OPEN,           /* an app is running */
     LZ_AS_E_TOO_NEW,
     LZ_AS_E_COUNT
 } lz_as_err_t;
@@ -84,8 +84,10 @@ lz_as_err_t lz_as_app_error(const char *id);        /* how the last try for this
 const char *lz_as_error_title(lz_as_err_t e);
 const char *lz_as_error_text(lz_as_err_t e);
 
-/* An app may not be swapped while it runs. False = it is being swapped now. */
-bool lz_as_app_opened(const char *id);
+/* Apps and installs exclude each other: internal RAM is too small for both, and an
+ * app must not be swapped while it runs. Whatever starts an app calls this first;
+ * false = something is being installed, don't start it. UI task. */
+bool lz_as_app_opened(void);
 void lz_as_app_closed(void);
 
 int  lz_as_version_cmp(const char *a, const char *b);

@@ -257,7 +257,7 @@ int appstore_cli(int argc, char **argv)
     }
     const lz_as_app_t *app = lz_as_find(id);
     if(!app) { outcome(lz_as_list_error()); printf("not in the list\n"); return 1; }
-    if(getenv("LZ_STORE_OPEN")) lz_as_app_opened(id);
+    if(getenv("LZ_STORE_OPEN")) lz_as_app_opened();
     lz_as_install(app);
     bool cancel = getenv("LZ_STORE_CANCEL") != NULL;
     wait_job();

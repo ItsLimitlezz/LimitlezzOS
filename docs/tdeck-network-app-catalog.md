@@ -108,7 +108,10 @@ Limits you should know:
 
 ## Installing, step by step
 
-1. **Room.** Package, unpacked files and 256 KB to spare must fit.
+1. **Room.** Package, unpacked files and 256 KB to spare must fit. If the card
+   doesn't say how much is free, the store doesn't count it, because that would
+   lock the card for seconds. A full card then shows while writing, and the
+   install is undone.
 2. **Download** to `apps/.dl-<id>-<hash>.part`, 512 bytes at a time. After a lost
    connection it tries again by itself, and gives up after five tries without progress. If that fails, the part
    stays, and the next try goes on from there, also after a power cut.
@@ -136,6 +139,9 @@ aren't kept either. The store asks for a card instead.
 The work runs in its own task on core 0, one job at a time. It touches the card
 one sector at a time and then sleeps a tick, because card, display and LoRa radio
 share one SPI bus. Large TLS buffers are kept in PSRAM. BLE is not touched.
+
+Installs and running apps exclude each other: internal RAM is too small for both.
+Code that starts an app must ask `lz_as_app_opened()` first.
 
 Serial console:
 

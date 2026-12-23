@@ -101,8 +101,13 @@ void lz_open_app_details(const lz_local_app_t *app)
 
 void lz_start_local_app(void)
 {
-    if(!lz_as_app_opened(S.local_app_sel.id)) return;    /* being updated this very moment */
-    bool ok = lz_svc_start_local_app(&S.local_app_sel, &S.local_app_run);
+    bool ok = lz_as_app_opened();
+    if(ok) ok = lz_svc_start_local_app(&S.local_app_sel, &S.local_app_run);
+    else {
+        memset(&S.local_app_run, 0, sizeof S.local_app_run);
+        snprintf(S.local_app_run.title, sizeof S.local_app_run.title, "%s", S.local_app_sel.name);
+        snprintf(S.local_app_run.error, sizeof S.local_app_run.error, "Wait until the install is done");
+    }
     lz_dbg_log(ok ? LZ_DBG_UI : LZ_DBG_ERR, NULL,
                ok ? "app start %s" : "app failed %.40s",
                ok ? S.local_app_sel.id : S.local_app_run.error);

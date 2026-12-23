@@ -126,7 +126,7 @@ static int unpack(int in, const char *dest, uint32_t max_bytes, uint8_t *b, cons
             else if(read(in, b, BLOCK) != BLOCK) e = refuse(why, cap, "ends too early");
             else {
                 lz_port_breathe();
-                if(write(out, b, (unsigned)n) != n) e = LZPKG_WRITE;
+                if(!lz_port_write(out, b, n)) e = LZPKG_WRITE;
                 *progress += (uint32_t)n;
                 lz_port_breathe();
             }

@@ -9,6 +9,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_heap_caps.h>
+#include <ff.h>
 #include <mbedtls/platform.h>
 #include "services/appstore_port.h"
 #include "services/appstore_store.h"
@@ -73,12 +74,23 @@ void lz_port_stats(uint32_t *stack_left, uint32_t *heap_min)
     *heap_min = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 }
 
-bool lz_port_free_space(uint64_t *bytes)
+/* SD.usedBytes() is not used: if FatFs does not know the free space yet, it reads
+ * the whole FAT (8 s for 32 GB) with the card locked, and a message arriving then
+ * would stop the UI. So only ask what it already knows; most cards store it. */
+int lz_port_room(uint64_t *bytes)
 {
-    uint64_t total = SD.totalBytes();
-    if(!total) return false;
-    *bytes = total - SD.usedBytes();
-    return true;
+    for(char drive = '0'; drive <= '1'; drive++) {      /* the internal appfs is FAT too */
+        const char path[] = { drive, ':', '/', 'l', 'i', 'm', 'i', 't', 'l', 'e', 'z', 'z', 0 };
+        FF_DIR d;
+        if(f_opendir(&d, path) != FR_OK) continue;
+        const FATFS *fs = d.obj.fs;
+        uint32_t clusters = fs->free_clst, all = fs->n_fatent - 2, size = fs->csize * 512u;
+        f_closedir(&d);
+        if(clusters > all) return LZ_ROOM_UNKNOWN;
+        *bytes = (uint64_t)clusters * size;
+        return LZ_ROOM_KNOWN;
+    }
+    return LZ_ROOM_NO_CARD;
 }
 
 /* ---- network ---- */

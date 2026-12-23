@@ -6,8 +6,14 @@
 #ifndef LZ_APPSTORE_PORT_H
 #define LZ_APPSTORE_PORT_H
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,7 +27,19 @@ bool lz_port_memory_ok(void);                           /* room for the task and
 void lz_port_breathe(void);         /* after every card access: lets display and radio at the bus */
 void lz_port_sleep(uint32_t ms);
 void lz_port_stats(uint32_t *stack_left, uint32_t *heap_min);
-bool lz_port_free_space(uint64_t *bytes);
+/* LZ_ROOM_UNKNOWN when only counting would tell: that locks the card for seconds. */
+enum { LZ_ROOM_NO_CARD, LZ_ROOM_UNKNOWN, LZ_ROOM_KNOWN };
+int  lz_port_room(uint64_t *bytes);
+
+/* FatFs reports a full card as a short write. Afterwards lz_card_full() says why. */
+static inline bool lz_port_write(int fd, const void *p, int n)
+{
+    int k = (int)write(fd, p, (unsigned)n);
+    if(k >= 0 && k < n) errno = ENOSPC;
+    return k == n;
+}
+/* EACCES: no room for a new file or folder; EFBIG: how the simulator plays it */
+static inline bool lz_card_full(void) { return errno == ENOSPC || errno == EACCES || errno == EFBIG; }
 
 /* ---- network ---- */
 enum { LZ_NET_WAIT = -2, LZ_NET_LOST = -1, LZ_NET_CLOSED = 0 };

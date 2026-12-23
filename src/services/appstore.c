@@ -76,14 +76,7 @@ static lz_as_err_t      g_list_err;
 static struct { char id[24]; lz_as_err_t err; } g_app_err;
 static uint32_t         g_fresh_ms;
 static bool             g_fresh;
-static uint32_t         g_open;         /* hash of the running app's id; also read by the task */
-
-static uint32_t id_hash(const char *s)
-{
-    uint32_t h = 2166136261u;
-    while(*s) h = (h ^ (unsigned char)*s++) * 16777619u;
-    return h ? h : 1;
-}
+static bool             g_open;         /* an app runs */
 
 /* ===== on the background task (no lz_dbg_log, no UI) ===== */
 
@@ -159,7 +152,7 @@ static bool write_all(job_t *j, int fd, const uint8_t *p, int n)
     for(int off = 0; off < n; off += SECTOR) {
         int k = n - off < SECTOR ? n - off : SECTOR;
         memcpy(j->sec, p + off, (size_t)k);
-        if(write(fd, j->sec, (unsigned)k) != k) return false;
+        if(!lz_port_write(fd, j->sec, k)) return false;
         lz_port_breathe();
     }
     return true;
@@ -273,9 +266,12 @@ static void clean_up(job_t *j)
 
 static lz_as_err_t card_err(job_t *j, const char *why)
 {
+    bool full = lz_card_full();         /* before errno changes */
     uint64_t room;
-    if(!lz_port_free_space(&room)) return fail(j, LZ_AS_E_NO_CARD, why);
-    return fail(j, room < SPARE_BYTES / 2 ? LZ_AS_E_NO_SPACE : LZ_AS_E_CARD, why);
+    int known = lz_port_room(&room);
+    if(known == LZ_ROOM_NO_CARD) return fail(j, LZ_AS_E_NO_CARD, why);
+    if(known == LZ_ROOM_KNOWN && room < SPARE_BYTES / 2) full = true;
+    return fail(j, full ? LZ_AS_E_NO_SPACE : LZ_AS_E_CARD, why);
 }
 
 /* from the server into the open part file, starting at *have */
@@ -298,7 +294,7 @@ static int download_run(job_t *j, int fd, uint32_t *have, lz_as_err_t *err)
         /* packages are whole sectors, so a short one only comes with an error: drop it */
         if(e || got == 0) { fsync(fd); lz_port_breathe(); return e ? e : LZ_HTTP_LOST; }
         if(got != SECTOR) { *err = fail(j, LZ_AS_E_DAMAGED, "cut short"); return 0; }
-        if(write(fd, j->sec, SECTOR) != SECTOR) { *err = card_err(j, "write failed"); return 0; }
+        if(!lz_port_write(fd, j->sec, SECTOR)) { *err = card_err(j, "write failed"); return 0; }
         lz_port_breathe();
         j->done = *have += SECTOR;
         if(*have - synced >= SYNC_BYTES) {
@@ -392,8 +388,7 @@ static lz_as_err_t unpack(job_t *j)
 static lz_as_err_t swap_in(job_t *j)
 {
     char err[48];
-    __atomic_store_n(&j->phase, LZ_AS_INSTALL, __ATOMIC_SEQ_CST);   /* pairs with lz_as_app_opened() */
-    if(__atomic_load_n(&g_open, __ATOMIC_SEQ_CST) == id_hash(j->app.id)) return LZ_AS_E_OPEN;
+    j->phase = LZ_AS_INSTALL;
     if(j->cancel) return LZ_AS_E_CANCELLED;
     if(!lz_store_promote_app_install(j->app.id, err, sizeof err)) return fail(j, LZ_AS_E_CARD, err);
     return LZ_AS_OK;
@@ -414,8 +409,9 @@ static lz_as_err_t run_install(job_t *j)
     struct stat st;
     uint32_t have = stat(j->part, &st) == 0 ? (uint32_t)st.st_size : 0;
     if(have > a->bytes) have = 0;
-    if(!lz_port_free_space(&room)) return LZ_AS_E_NO_CARD;
-    if(room < (uint64_t)(a->bytes - have) + a->unpacked + (uint64_t)(a->files + 4) * CLUSTER + SPARE_BYTES)
+    int known = lz_port_room(&room);    /* not known: a full card shows when writing, and is cleaned up */
+    if(known == LZ_ROOM_NO_CARD) return LZ_AS_E_NO_CARD;
+    if(known == LZ_ROOM_KNOWN && room < (uint64_t)(a->bytes - have) + a->unpacked + (uint64_t)(a->files + 4) * CLUSTER + SPARE_BYTES)
         return LZ_AS_E_NO_SPACE;
 
     bool resumed;
@@ -433,8 +429,7 @@ static lz_as_err_t run_install(job_t *j)
     char err[48];
     if(e && j->cancel) e = LZ_AS_E_CANCELLED;
     if(e && j->phase >= LZ_AS_UNPACK) lz_store_discard_app_install(a->id, err, sizeof err);
-    /* a checked package is worth keeping when only the app was in the way */
-    if(e != LZ_AS_E_LOST && e != LZ_AS_E_OPEN && e != LZ_AS_E_SERVER) remove(j->part);
+    if(e != LZ_AS_E_LOST && e != LZ_AS_E_SERVER) remove(j->part);
     lz_port_breathe();
     return e;
 }
@@ -464,6 +459,7 @@ static lz_as_err_t start(job_t *j)
 static bool list_job(int source, bool online)
 {
     if(g_job || source == LZ_APP_SOURCE_LOCAL_ONLY) return false;
+    if(g_open) { g_list_err = LZ_AS_E_OPEN; return false; }
     if(source != g_source) {
         free(g_list);
         g_list = NULL;
@@ -517,7 +513,7 @@ bool lz_as_install(const lz_as_app_t *app)
     if(app->too_new) e = LZ_AS_E_TOO_NEW;
     else if(!lz_store_apps_dir(dir, sizeof dir)) e = LZ_AS_E_NO_CARD;
     else if(lz_wifi_status() != LZ_WIFI_CONNECTED) e = LZ_AS_E_NO_WIFI;
-    else if(g_open == id_hash(app->id)) e = LZ_AS_E_OPEN;
+    else if(g_open) e = LZ_AS_E_OPEN;
     else if(too_many(app->id)) e = LZ_AS_E_TOO_MANY;
     job_t *j = e ? NULL : calloc(1, sizeof *j);
     if(!e && !j) e = LZ_AS_E_MEMORY;
@@ -554,7 +550,7 @@ bool lz_as_poll(void)
         lz_store_apps_changed();
         g_app_err.err = j->err == LZ_AS_E_CANCELLED ? LZ_AS_OK : j->err;
     } else {
-        g_list_err = j->err;
+        g_list_err = j->err == LZ_AS_E_CANCELLED ? LZ_AS_OK : j->err;
         if(j->list) { free(g_list); g_list = j->list; }
         if(j->fetched) { g_fresh = true; g_fresh_ms = lz_tick_ms(); }
     }
@@ -598,16 +594,13 @@ lz_as_err_t lz_as_app_error(const char *id)
     return strcmp(id, g_app_err.id) == 0 ? g_app_err.err : LZ_AS_OK;
 }
 
-bool lz_as_app_opened(const char *id)
+bool lz_as_app_opened(void)
 {
-    __atomic_store_n(&g_open, id_hash(id), __ATOMIC_SEQ_CST);
-    if(lz_as_installing(id) && __atomic_load_n(&g_job->phase, __ATOMIC_SEQ_CST) == LZ_AS_INSTALL) {
-        lz_as_app_closed();
-        return false;
-    }
-    return true;
+    if(lz_as_installing(NULL)) return false;
+    lz_as_cancel();                     /* a refresh of the list can wait */
+    return g_open = true;
 }
-void lz_as_app_closed(void) { __atomic_store_n(&g_open, 0, __ATOMIC_SEQ_CST); }
+void lz_as_app_closed(void) { g_open = false; }
 
 static const struct { const char *title, *text; } TEXTS[LZ_AS_E_COUNT] = {
     [LZ_AS_OK]            = { "", "" },
@@ -629,7 +622,7 @@ static const struct { const char *title, *text; } TEXTS[LZ_AS_E_COUNT] = {
     [LZ_AS_E_PACKAGE]     = { "App can't be installed", "Its package is not made correctly. Nothing was changed." },
     [LZ_AS_E_CARD]        = { "SD card problem", "The card could not be read or written. Nothing was changed." },
     [LZ_AS_E_TOO_MANY]    = { "Too many apps", "Remove an app you no longer use, then try again." },
-    [LZ_AS_E_OPEN]        = { "App is open", "Close the app, then try again." },
+    [LZ_AS_E_OPEN]        = { "An app is open", "Close it, then try again." },
     [LZ_AS_E_TOO_NEW]     = { "Needs an update", "This app needs a newer version of LimitlezzOS." },
 };
 const char *lz_as_error_title(lz_as_err_t e) { return TEXTS[e < LZ_AS_E_COUNT ? e : 0].title; }
