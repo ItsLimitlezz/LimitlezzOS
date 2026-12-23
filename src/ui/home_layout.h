@@ -23,13 +23,14 @@ extern "C" {
 #define HL_CELLS   8                 /* per page */
 #define HL_DOCK    4
 #define HL_BUILTIN 8                 /* LZ_APPS */
-/* every app that can exist, plus "Get apps", plus room for gaps and widgets */
+/* every app that can exist, plus room for gaps and widgets. Saved files rely on
+ * these limits: do not make them smaller */
 #define HL_PAGES   ((HL_BUILTIN + 1 + LZ_MAX_LOCAL_APPS + HL_CELLS - 1) / HL_CELLS + 5)
 #define HL_HIDDEN  (HL_BUILTIN + 1 + LZ_MAX_LOCAL_APPS + 4)
 #define HL_PLACES  (HL_DOCK + HL_PAGES * HL_CELLS)
 #define HL_TEXT_MAX ((HL_PLACES + HL_HIDDEN) * 34 + 32)
 
-typedef enum { HL_EMPTY = 0, HL_APP, HL_LOCAL, HL_GET, HL_WIDGET, HL_SPAN } hl_kind_t;
+typedef enum { HL_EMPTY = 0, HL_APP, HL_LOCAL, HL_WIDGET, HL_SPAN } hl_kind_t;
 
 typedef struct {
     uint8_t kind;                    /* hl_kind_t */
@@ -58,7 +59,7 @@ typedef struct {
 static inline int hl_at(int page, int slot) { return HL_DOCK + page * HL_CELLS + slot; }
 static inline int hl_page(int at) { return at < HL_DOCK ? -1 : (at - HL_DOCK) / HL_CELLS; }
 static inline int hl_slot(int at) { return at < HL_DOCK ? at : (at - HL_DOCK) % HL_CELLS; }
-static inline bool hl_is_app(const hl_item_t *it) { return it->kind >= HL_APP && it->kind <= HL_GET; }
+static inline bool hl_is_app(const hl_item_t *it) { return it->kind == HL_APP || it->kind == HL_LOCAL; }
 
 int  hl_width(const hl_item_t *it);                    /* columns it covers */
 int  hl_head(const hl_t *l, int at);                   /* the item covering this cell, -1 = empty */

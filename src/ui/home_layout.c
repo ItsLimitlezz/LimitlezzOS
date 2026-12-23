@@ -170,10 +170,6 @@ static bool append_new(hl_t *l, const hl_env_t *env)
         hl_item_t it = local_item(&env->apps[i], env);
         if(place(l, &it, 0) >= 0) changed = true;
     }
-    if(!known(l, HL_GET, "store")) {
-        hl_item_t it = item(HL_GET, "store");
-        if(place(l, &it, 0) >= 0) changed = true;
-    }
     return changed;
 }
 
@@ -312,7 +308,6 @@ static char kind_char(const hl_item_t *it)
     switch(it->kind) {
         case HL_APP:    return 'b';
         case HL_LOCAL:  return it->appfs ? 'f' : 'p';
-        case HL_GET:    return 'g';
         case HL_WIDGET: return 'w';
         default:        return 0;
     }
@@ -342,7 +337,8 @@ static bool parse_item(hl_t *l, const char *line)
     int slot, used = 0;
     if(sscanf(line, "%3s %d %c %24s%n", where, &slot, &k, id, &used) != 4 || line[used]) return false;
     if(strlen(id) >= sizeof l->cell[0].id) return false;
-    hl_item_t it = item(k == 'b' ? HL_APP : k == 'p' || k == 'f' ? HL_LOCAL : k == 'g' ? HL_GET
+    if(k == 'g') return true;                    /* "Get apps", a second App Store tile: gone since */
+    hl_item_t it = item(k == 'b' ? HL_APP : k == 'p' || k == 'f' ? HL_LOCAL
                         : k == 'w' ? HL_WIDGET : HL_EMPTY, id);
     if(it.kind == HL_EMPTY || known(l, it.kind, id)) return false;
     it.appfs = k == 'f';
@@ -391,13 +387,15 @@ bool hl_parse(hl_t *l, const char *text, int len)
         line[n] = 0;
         if(strlen(line) != (size_t)n) break;
         if(strncmp(line, "end ", 4) == 0) {
-            ok = strtoul(line + 4, NULL, 16) == hl_crc(text, at) && at + n + 1 == len;
+            char want[16];
+            snprintf(want, sizeof want, "%08lx", (unsigned long)hl_crc(text, at));
+            ok = strcmp(line + 4, want) == 0 && at + n + 1 == len;
             break;
         }
         if(!parse_item(t, line)) break;
         at += n + 1;
     }
-    if(ok) *l = *t;
+    if(ok) { hl_prune(t); *l = *t; }             /* something dropped above may leave a page empty */
     free(t);
     return ok;
 }

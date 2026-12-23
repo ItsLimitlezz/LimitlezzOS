@@ -211,7 +211,7 @@ void lz_scr_appstore(lv_obj_t *root)
         lv_obj_set_style_radius(ftile, 11, 0);
         lv_obj_set_style_bg_color(ftile, lz_tile_color(150), 0);
         lv_obj_set_style_bg_opa(ftile, LV_OPA_COVER, 0);
-        lv_obj_t *fic = lz_icon(ftile, LZ_I_MAP, &lz_icons_24, lv_color_white());
+        lv_obj_t *fic = lz_icon(ftile, LZ_I_MAP, LQ_I_TILE, lv_color_white());
         lv_obj_center(fic);
         lv_obj_t *fcol = lz_box(frow);
         lv_obj_set_flex_grow(fcol, 1);
@@ -257,7 +257,7 @@ void lz_scr_appstore(lv_obj_t *root)
             lv_obj_set_flex_flow(meta, LV_FLEX_FLOW_ROW);
             lv_obj_set_flex_align(meta, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
             lv_obj_set_style_pad_column(meta, 4, 0);
-            lz_icon(meta, LZ_I_FOLDER, &lz_icons_14, LZ_TEXT_3);
+            lz_icon(meta, LZ_I_FOLDER, LQ_I_SMALL, LZ_TEXT_3);
             char cs[56];
             if(update) snprintf(cs, sizeof cs, "v%s -> %s - %s", a->version, update->version, a->author);
             else snprintf(cs, sizeof cs, "v%s - %s", a->version, a->author);

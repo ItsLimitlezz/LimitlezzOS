@@ -383,11 +383,14 @@ void vcheck_init(void);
 void vcheck_scan(const char *shot);
 void vcheck_states(void (*pump)(int), void (*shot)(const char *));
 int  vcheck_report(void);
+int  glyph_check(const char *shot);
+static int g_no_glyph;           /* labels with characters their font does not have */
 static const char *g_vcheck;     /* --vcheck: the directory for the pictures */
 
 static void write_bmp(const char *path)
 {
     lv_refr_now(NULL);          /* force a synchronous redraw into fb */
+    g_no_glyph = glyph_check(strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
     if(g_vcheck) vcheck_scan(strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
     /* RGB565 -> 24-bit BMP */
     FILE *f = fopen(path, "wb");
@@ -462,6 +465,14 @@ static void vcheck_shot(const char *name)
     char path[512];
     snprintf(path, sizeof path, "%s/%s.bmp", g_vcheck, name);
     write_bmp(path);
+}
+
+/* a label that starts with this text */
+static bool on_screen(const lv_obj_t *o, const char *text)
+{
+    if(lv_obj_has_class(o, &lv_label_class) && strncmp(lv_label_get_text(o), text, strlen(text)) == 0) return true;
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) if(on_screen(lv_obj_get_child(o, (int32_t)i), text)) return true;
+    return false;
 }
 
 static int shots(const char *dir)
@@ -617,10 +628,10 @@ static int shots(const char *dir)
 
     S.focus = 7; lz_rebuild(); pump(30);
     lz_ui_key(LZ_K_RIGHT, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 1 && S.focus == 4,
+    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 1 && S.focus == 0,
                "INPUT: Home right pages from row edge");
     lz_ui_key(LZ_K_LEFT, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 7,
+    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 2,
                "INPUT: Home left pages back from first column");
 
     lz_ui_key(LZ_K_DOWN, 0); lz_ui_key(LZ_K_DOWN, 0); lz_ui_key(LZ_K_RIGHT, 0); pump(30);
@@ -903,6 +914,19 @@ static int shots(const char *dir)
         m_x = 90; pump(60);
         HOME_SHOT("k-swipe");
         m_down = false; pump(300);
+
+        /* no time yet: Lock and the clock widget; then it arrives while Lock is shown */
+        extern void lz_svc_forget_time(void);
+        uint32_t now = lz_svc_epoch();
+        lz_svc_forget_time();
+        S.view = LZ_V_HOME; S.home_page = 1; lz_rebuild(); HOME_SHOT("l-no-time");
+        S.view = LZ_V_LOCK; lz_rebuild(); HOME_SHOT("m-lock-no-time");
+        SHOT_CHECK(on_screen(lz_ui_root(), "--:--"), "lock: dashes while no time is set");
+        lz_svc_set_time(now);
+        pump(1500);
+        SHOT_CHECK(!on_screen(lz_ui_root(), "--:--") && !on_screen(lz_ui_root(), "Time not set"), "lock: the time shows once it is set");
+        HOME_SHOT("n-lock-time");
+        S.view = LZ_V_HOME;
         #undef HOME_SHOT
         #undef KEYS
     }
@@ -3015,9 +3039,10 @@ int main(int argc, char **argv)
             vcheck_init();
             int fails = shots(argv[2]);
             vcheck_states(pump, vcheck_shot);
-            return vcheck_report() || fails;
+            return vcheck_report() || fails || g_no_glyph;
         }
-        return shots(argv[2]);
+        int fails = shots(argv[2]);
+        return fails + g_no_glyph;
     }
 
     if(g_device) {

@@ -114,7 +114,7 @@ typedef struct { const char *name, *glyph; lq_tile_color_t color; int badge; boo
 
 static face_t face(const hl_item_t *it)
 {
-    face_t f = { "Get apps", LQ_G_ADD, LQ_TILE_GLASS, 0, false, false };
+    face_t f = { it->id, lz_app_icon_glyph(NULL), LQ_TILE_SLATE, 0, false, false };
     if(it->kind == HL_APP) {
         const lz_app_t *a = builtin(it->id);
         f = (face_t){ a->name, a->icon, lq_tile_for_hue(a->hue), 0, !enabled(it), false };
@@ -795,7 +795,6 @@ static void activate(int f)
     const hl_item_t *it = &H.l->cell[at];
     switch(it->kind) {
         case HL_APP: lz_go(app_view(it->id)); break;
-        case HL_GET: lz_go(LZ_V_APPSTORE); break;
         case HL_LOCAL: {
             const lz_local_app_t *a = local_app(it->id);
             if(a) lz_open_local_app(a);
@@ -1082,7 +1081,6 @@ static void build_picker(lv_obj_t *root)
     for(int i = 0; i < HL_BUILTIN; i++)
         if(strcmp(LZ_APPS[i].id, "terminal") != 0 || S.settings.developer) pick(HL_APP, LZ_APPS[i].id);
     for(int i = 0; i < H.local_n; i++) pick(HL_LOCAL, lz_app_lists()->apps[i].id);
-    pick(HL_GET, "store");
     if(S.focus >= g_pick_n) S.focus = g_pick_n ? g_pick_n - 1 : 0;
 
     lv_obj_t *body = lq_body(root, false);

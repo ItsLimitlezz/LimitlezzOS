@@ -975,6 +975,9 @@ void lz_svc_set_time(uint32_t epoch)              /* UTC (e.g. from NTP) */
     mark_dirty();                                 /* the clock on screen */
 }
 bool lz_svc_time_synced(void) { return g_time_synced; }
+#ifdef LZ_TARGET_SIM
+void lz_svc_forget_time(void) { g_time_synced = false; }   /* as after a start without a time source */
+#endif
 uint32_t lz_svc_epoch(void) { return now_epoch(); }   /* current UTC, for advert timestamps */
 
 void lz_svc_set_tz(int offset_min)               /* fixed offset, no DST */
@@ -1014,7 +1017,7 @@ const char *lz_fmt_now(char *buf, size_t n)
 }
 const char *lz_fmt_date(char *buf, size_t n)
 {
-    if(!g_time_synced) { snprintf(buf, n, "Set time in Settings"); return buf; }
+    if(!g_time_synced) { snprintf(buf, n, "Time not set"); return buf; }
     time_t t = (time_t)now_local();
     struct tm tmv;
     lz_gmtime(&t, &tmv);
