@@ -503,7 +503,7 @@ static void nochip(void)
     radio_power(false);
     faults_clear();
     printf("radio start without a chip: %d\n", radio_begin());
-    for(int i = 0; i < 20; i++) { scroll_frame(25); check("scroll"); }
+    for(int i = 0; i < 20; i++) { scroll_frame(25); lz_disp_release(); check("scroll"); }
     card_round(1000);
     faults_print("  ");
     if(panel_dark()) { printf("  the display's clock and data pin are cut off\n"); g_fail = true; }
