@@ -122,8 +122,7 @@ stay open: it lets go of the T-Deck during the test.
   is switched on between measurements, and `@off` is sent together with each key:
   the key is handled and drawn with the mirror off. A flick needs the mirror while
   the finger is down, so only the glide after it is counted.
-- **The glide moves once per touch read**, every 30 ms (`LV_INDEV_DEF_READ_PERIOD`
-  in `include/lv_conf.h`), so `scroll/s` cannot pass about 33 until that changes.
+- **The glide moves once per touch read**, every 16 ms.
 - `-` means not measured: the screen does not scroll far enough, is not in this
   firmware, or it is the simulator, which has no `perf` command.
 - The idle test asks the console a question over and over. A late answer is a busy
@@ -149,6 +148,20 @@ drawn" is what the object tree, the styles and the text layout cost by themselve
 
 The cache misses are counted by the chip, for both cores together. "about ms" is
 calculated: 1.05 us for a line from flash, 0.45 us from PSRAM.
+
+## Measure The Touch Screen
+
+Type these on the serial console:
+
+| Command       | What it does                                                         |
+|---------------|----------------------------------------------------------------------|
+| `touch age`   | Keep one finger moving in circles for 10 s. It first measures whether the touch chip holds old reports, then how old the positions are that the screens get. |
+| `touch chip`  | Shows the settings of the touch chip, and how much stack the input task has left. |
+| `touch poll`  | Reads the touch chip once per frame, as before, to feel the difference. Until the next restart. |
+| `touch queue` | Collects every report again (normal).                                 |
+| `touch awake on` | Keeps the touch chip at full speed for 15 s after a touch, instead of the time shown by `touch chip`. Saved, and applied at every start. It changes one value in the settings of the chip, checks them, and puts the old ones back if the chip refuses. |
+| `touch awake off` | Back to the value from before.                                    |
+| `touch kbd`   | Asks the keyboard whether its program knows the raw mode (key positions instead of letters). Nothing uses that mode yet. |
 
 ## What The Trace Is
 

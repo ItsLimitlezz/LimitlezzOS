@@ -90,7 +90,7 @@ lv_obj_t *lq_header(lv_obj_t *root, const char *title, const char *subtitle, boo
     lv_obj_t *btn = NULL;
     if (back) {
         btn = lq_circle_btn(hdr, LZ_I_CHEV_L, false);
-        lz_on_click(btn, lz_back);
+        lz_on_press(btn, lz_back);
     } else {
         lv_obj_set_style_pad_left(hdr, 12, 0);
     }

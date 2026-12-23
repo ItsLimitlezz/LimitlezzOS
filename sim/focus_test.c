@@ -395,6 +395,8 @@ const char *focus_case_open(int c, int look)
 void focus_case_close(int c) { end(c); }
 void focus_case_key(char k)  { press(k); }
 
+int press_tests(const lv_color_t *fb);     /* press_test.c */
+
 int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
 {
     static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
@@ -433,6 +435,7 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
     printf("ok  : ui: trackball in the Terminal returns\n");
 
     fails += place_tests();
+    fails += press_tests(fb);
 
     lz_sc_enable(true);
     printf(fails ? "\nUI SELFTEST: %d FAILURE(S)\n" : "\nUI SELFTEST: all passed\n", fails);

@@ -23,26 +23,29 @@ static float s_px, s_py;       /* the finger's speed, px per ms */
 static float s_prev_dt;
 
 /* Call from the pointer's read callback. The driver's scroll_throw must be 1:
- * LVGL then turns n+1 into exactly n (0 would hang its snap prediction). */
-void lz_glide_step(lv_indev_t *indev, bool pressed)
+ * LVGL then turns n+1 into exactly n (0 would hang its snap prediction).
+ * `now` is when the position was measured, in ms; the same time again means
+ * that the finger has not been measured since. */
+void lz_glide_step(lv_indev_t *indev, bool pressed, uint32_t now)
 {
     static uint32_t last;
-    uint32_t now = lv_tick_get();
-    float dt = (float)(now - last);
+    bool again = pressed && s_down && now == last;
+    float dt = (float)(int32_t)(now - last);
     last = now;
     if(dt < 1) dt = 1;
     if(dt > 100) dt = 100;
     if(!indev) return;
 
-    if(s_down) {               /* `vect` is the finger's move at the previous read */
+    if(s_down && s_prev_dt > 0) {   /* `vect` is the finger's move at the previous read */
         /* LVGL averages the speed over the last few reads, which made short
          * flicks gentler; average over the same time, whatever the read rate */
         float w = 1 - powf(0.5f, s_prev_dt / PRESS_HALF_MS);
         s_px += (indev->proc.types.pointer.vect.x / s_prev_dt - s_px) * w;
         s_py += (indev->proc.types.pointer.vect.y / s_prev_dt - s_py) * w;
-    } else {
+    } else if(!s_down) {
         s_px = s_py = 0;
     }
+    if(again) { s_prev_dt = 0; return; }
     s_prev_dt = dt;
     s_down = pressed;
     if(pressed) { s_gliding = false; return; }

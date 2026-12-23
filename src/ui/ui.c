@@ -331,14 +331,35 @@ static void tap_fn_cb(lv_event_t *e)
 
 void lz_on_click(lv_obj_t *obj, void (*fn)(void))
 {
-    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
     lv_obj_add_event_cb(obj, tap_fn_cb, LV_EVENT_CLICKED, (void *)fn);
+}
+
+/* The rest of the touch is ignored: the finger still lies there when the next
+ * screen comes, and must not press what is under it then. */
+static void press_fn_cb(lv_event_t *e)
+{
+    lv_indev_t *finger = lv_indev_get_act();
+    if(finger) lv_indev_wait_release(finger);
+    lv_async_call(tap_fn_async, lv_event_get_user_data(e));
+}
+
+void lz_on_press(lv_obj_t *obj, void (*fn)(void))
+{
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
+    lv_obj_add_event_cb(obj, press_fn_cb, LV_EVENT_PRESSED, (void *)fn);
 }
 
 static track_t *track_find(int idx)
 {
     for(int i = 0; i < g_track_n; i++) if(g_track[i].idx == idx) return &g_track[i];
     return NULL;
+}
+
+int lz_nav_radius(const lv_obj_t *obj)
+{
+    for(int i = 0; i < g_track_n; i++) if(g_track[i].obj == obj) return g_track[i].radius;
+    return -1;
 }
 
 void lz_nav_untrack(lv_obj_t *obj)
@@ -353,7 +374,7 @@ static void track(lv_obj_t *obj, int idx, int radius)
     if(idx == S.focus) g_focus_obj = obj;
     if(g_track_n < TRACK_MAX) g_track[g_track_n++] = (track_t){ obj, (int16_t)idx, (int16_t)radius, false };
     else g_track_full = true;
-    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
     /* SHORT_CLICKED (not CLICKED): a tap selects/opens, but a long press is
      * suppressed here so rows can use LONG_PRESSED for their own action
      * (e.g. hold a chat to silence it) without also triggering the tap. */
@@ -976,7 +997,7 @@ lv_obj_t *lz_navbar(lv_obj_t *parent, const char *title, const char *back_label)
 
     lv_obj_t *back = lq_circle_btn(cap, LZ_I_CHEV_L, false);
     lv_obj_align(back, LV_ALIGN_LEFT_MID, 5, 0);
-    lz_on_click(back, lz_back);
+    lz_on_press(back, lz_back);
     if(title) {
         lv_obj_t *t = lq_label(cap, title, LQ_F_TITLE, LQ_INK_PRIMARY);
         lv_obj_align(t, LV_ALIGN_LEFT_MID, 5 + LQ_CIRCLE_BTN + 8, 0);

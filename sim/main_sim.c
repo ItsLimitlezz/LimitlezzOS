@@ -53,6 +53,7 @@
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
 #include "services/disp_phase.h"
+#include "services/touch_queue.h"
 #include <math.h>
 #include "services/mtproto.h"
 #include "services/mcproto.h"
@@ -301,6 +302,7 @@ static void on_dirty(void) { lz_rebuild(); }
 static int32_t m_x, m_y;
 static bool m_down;
 
+static lv_indev_t *g_mouse;
 static void mouse_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
     (void)drv;
@@ -316,6 +318,7 @@ static void mouse_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
     data->point.x = m_x;
     data->point.y = m_y;
     data->state = m_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    lz_press_aim(g_mouse, data);
 }
 
 static unsigned long flushed_px;     /* pixels redrawn, for focus_test.c */
@@ -960,6 +963,36 @@ static int disp_phase_selftest(char *err, int cap)
     for(int i = 0; i < 80; i++) { us[i] = i * 710u; z[i] = 0; o[i] = 0xFFFFFFFFu; r[i] = (i * 2654435761u) & 0x00FF0000u; }
     if(lz_phase_calibrate(z, us, 80, &c) || lz_phase_calibrate(o, us, 80, &c) || lz_phase_calibrate(r, us, 80, &c)) {
         snprintf(err, cap, "accepted a dead line"); return 3; }
+    return 0;
+}
+
+/* touch_queue.c: whatever the UI misses, presses and releases come out complete and in order */
+static int touchq_selftest(char *err, int cap)
+{
+    static lz_touchq_t q; lz_touch_t t;
+    #define WANT(k, px, at) do { if(!lz_touchq_get(&q, &t) || t.kind != (k) || t.x != (px) || t.ms != (at)) { \
+        snprintf(err, cap, "line %d: kind %d x %d ms %u", __LINE__, t.kind, t.x, (unsigned)t.ms); return 1; } } while(0)
+    memset(&q, 0, sizeof q);
+    lz_touchq_put(&q, false, 0, 0, 1);                       /* nothing was down */
+    for(int i = 0; i < 100; i++) lz_touchq_put(&q, true, i, 0, 10 + i);   /* a long drag while the UI is busy */
+    lz_touchq_put(&q, false, 0, 0, 200);
+    lz_touchq_put(&q, true, 7, 0, 210); lz_touchq_put(&q, false, 0, 0, 220);
+    WANT(LZ_TOUCH_PRESS, 0, 10); WANT(LZ_TOUCH_MOVE, 99, 109); WANT(LZ_TOUCH_RELEASE, 99, 200);
+    WANT(LZ_TOUCH_PRESS, 7, 210); WANT(LZ_TOUCH_RELEASE, 7, 220);
+    if(lz_touchq_get(&q, &t)) { snprintf(err, cap, "not empty"); return 2; }
+    for(int i = 0; i < 50; i++) {                            /* more taps than fit: the late ones go, whole */
+        lz_touchq_put(&q, true, i, 0, i * 10); lz_touchq_put(&q, true, i, 1, i * 10 + 3); lz_touchq_put(&q, false, 0, 0, i * 10 + 6);
+    }
+    int taps = 0; bool down = false;
+    while(lz_touchq_get(&q, &t)) {
+        if((t.kind == LZ_TOUCH_PRESS) == down || t.x != taps) { snprintf(err, cap, "order at tap %d", taps); return 3; }
+        down = t.kind != LZ_TOUCH_RELEASE;
+        if(!down) taps++;
+    }
+    if(down || taps < 10 || q.lost != (uint32_t)(50 - taps)) { snprintf(err, cap, "%d taps, %u lost", taps, (unsigned)q.lost); return 4; }
+    lz_touchq_put(&q, true, 1, 0, 900); lz_touchq_clear(&q); lz_touchq_put(&q, false, 0, 0, 910);
+    WANT(LZ_TOUCH_RELEASE, 1, 910);
+    #undef WANT
     return 0;
 }
 
@@ -2822,6 +2855,8 @@ static int codec_selftest(void)
     { char merr[80] = ""; int mr = lz_mirror_selftest(merr, sizeof merr); if(mr) printf("  mirror: %s\n", merr);
       CHECK(mr == 0, "debug: screen mirror encoder, tiles, pointer, timeouts"); }
 
+    { char perr[80] = ""; CHECK(touchq_selftest(perr, sizeof perr) == 0, "touch: no press or release lost");
+      if(perr[0]) printf("      %s\n", perr); }
     { char perr[80] = ""; CHECK(disp_phase_selftest(perr, sizeof perr) == 0, "display: tear-free start window");
       if(perr[0]) printf("  phase: %s\n", perr); }
 
@@ -2908,7 +2943,9 @@ int main(int argc, char **argv)
     lv_indev_drv_init(&indev_drv);
     indev_drv.type = LV_INDEV_TYPE_POINTER;
     indev_drv.read_cb = mouse_read_cb;
-    lv_indev_drv_register(&indev_drv);
+    indev_drv.feedback_cb = lz_press_feedback;
+    indev_drv.scroll_limit = 6;          /* as on the device */
+    g_mouse = lv_indev_drv_register(&indev_drv);
 
     if(!headless && !g_device) {
         win = SDL_CreateWindow("LimitlezzOS — T-Deck simulator",
