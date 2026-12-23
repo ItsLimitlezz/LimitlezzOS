@@ -3,6 +3,10 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <string.h>
+#include <esp_attr.h>
+#include <esp_private/esp_clk.h>
+#include <soc/rtc.h>
+#include "services/timekeep.h"
 
 extern "C" bool lz_store_secret_save_wifi(const char *ssid, const char *pass, int autoconnect)
 {
@@ -67,5 +71,11 @@ extern "C" void lz_clock_flash_save(uint64_t v)
     p.putULong64("t", v);
     p.end();
 }
+
+/* the clocks over a restart: in memory that no reset clears */
+static RTC_NOINIT_ATTR lz_clock_kept_t g_clock_kept;
+extern "C" lz_clock_kept_t *lz_clock_kept(void) { return &g_clock_kept; }
+extern "C" uint64_t lz_clock_rtc(void) { return rtc_time_get(); }
+extern "C" uint64_t lz_clock_rtc_ms(uint64_t ticks) { return rtc_time_slowclk_to_us(ticks, esp_clk_slowclk_cal_get()) / 1000; }
 
 #endif /* LZ_TARGET_TDECK */

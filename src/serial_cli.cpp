@@ -165,10 +165,10 @@ static void cmd_time(void)
     lz_fmt_date(d, sizeof d);
     lz_fmt_now(t, sizeof t);
     int off = lz_svc_tz();
-    Serial.printf("%s  %s  %s (UTC%+d:%02d)%s  [%s]\n",
+    Serial.printf("%s  %s  %s (UTC%+d:%02d)%s  [%s%s]\n",
                   d, t, lz_svc_tz_abbrev(), off / 60, (off < 0 ? -off : off) % 60,
                   lz_svc_dst_active() ? " DST" : "",
-                  lz_svc_time_source_name());
+                  lz_svc_time_source_name(), lz_svc_time_kept() ? ", kept over the restart" : "");
 }
 
 static void cmd_settime(char *args)

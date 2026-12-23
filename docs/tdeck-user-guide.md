@@ -199,10 +199,11 @@ Settings includes common device preferences:
 - network toggles
 - power saving
 
-The T-Deck has no clock that runs while it is off. After a start it shows
-"--:--" and "Time not set" until Wi-Fi brings the time or you set it in
-Settings > Set time. Until then it counts on from the last time it knew, only to
-keep new messages above older chats in the list.
+The T-Deck has no clock that runs while it is off. A restart, a crash or an update
+keeps the time, but after you switch it on it shows "--:--" and "Time not set"
+until Wi-Fi brings the time or you set it in Settings > Set time. Until then it
+counts on from the last time it knew, only to keep new messages above older chats in
+the list.
 
 Without Wi-Fi the mesh can help out: when two different nodes agree on the time,
 it is shown as "Mesh" in Settings. That is good enough to read the clock, but it

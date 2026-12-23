@@ -460,6 +460,8 @@ void lz_svc_set_time_from(uint32_t epoch, lz_time_src_t src);   /* src: a truste
 lz_time_src_t lz_svc_time_source(void);
 const char *lz_svc_time_source_name(void);                /* "Wi-Fi", "Mesh"...; "Not set" */
 bool lz_svc_time_synced(void);                            /* from a trusted source; false while only the mesh gave a time */
+bool lz_svc_time_kept(void);                              /* set before the last restart, and by nothing since */
+bool lz_svc_time_wants_ntp(void);                         /* not synced, or only kept; never over a time set by hand */
 /* a node said what time it is (services/timekeep.h). id: MeshCore key or Meshtastic number, 8 bytes */
 void lz_core_on_mesh_time(lz_net_t net, const uint8_t *id, uint32_t epoch);
 uint32_t lz_svc_epoch(void);                              /* UTC for packets we send: never goes back, never the

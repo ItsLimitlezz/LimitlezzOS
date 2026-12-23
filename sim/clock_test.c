@@ -1,6 +1,7 @@
 /**
- * Clock tests (part of `--selftest`): the time kept in flash and what it does to
- * chats, node ages and the packets we send. "T" is the real time of the test.
+ * Clock tests (part of `--selftest`): the time kept in flash and over a restart, and
+ * what it does to chats, node ages and the packets we send. "T" is the real time of
+ * the test.
  */
 #include "services/mesh.h"
 #include "services/timekeep.h"
@@ -18,6 +19,15 @@ static int g_writes;
 bool lz_clock_flash_load(uint64_t *v) { *v = g_flash; return g_flash != 0; }
 void lz_clock_flash_save(uint64_t v) { g_flash = v; g_writes++; }
 
+/* its RTC memory, and its counter: 2 % fast, starts again with the power */
+static lz_clock_kept_t g_mem;
+static int64_t g_power_ms;
+extern uint32_t lz_tick_ms(void);
+static int64_t real_ms(void) { return lz_tick_ms() + lz_tk_test_skip_ms; }
+lz_clock_kept_t *lz_clock_kept(void) { return &g_mem; }
+uint64_t lz_clock_rtc(void) { return (uint64_t)(real_ms() - g_power_ms) * 136 * 102 / 100; }
+uint64_t lz_clock_rtc_ms(uint64_t ticks) { return ticks / 136; }
+
 static int g_fails;
 static void check(bool ok, const char *what)
 {
@@ -25,9 +35,23 @@ static void check(bool ok, const char *what)
     if(!ok) g_fails++;
 }
 static bool near_s(uint32_t a, uint32_t b, uint32_t within) { return a - b + within <= 2 * within; }
-static void pass(uint32_t s) { lz_tk_test_skip_s += s; }
+static void pass(uint32_t s) { lz_tk_test_skip_ms += s * 1000LL; }
 static void run(uint32_t s) { while(s) { uint32_t n = s > 60 ? 60 : s; pass(n); lz_tk_poll(); s -= n; } }
-static void power_cycle(void) { lz_tk_test_restart(BUILD); lz_svc_init(DIR, false); }
+static void start(const lz_clock_kept_t *mem, uint32_t ms)      /* what RTC memory holds; how long it takes */
+{
+    lz_tk_test_restart(BUILD);
+    g_mem = *mem;
+    lz_tk_test_skip_ms += ms;
+    lz_svc_init(DIR, false);
+}
+static void power_cycle(void)
+{
+    lz_clock_kept_t noise;
+    for(size_t i = 0; i < sizeof noise; i++) ((uint8_t *)&noise)[i] = (uint8_t)(i * i * 37 + 91);
+    g_power_ms = real_ms();
+    start(&noise, 0);
+}
+static void restart(uint32_t ms) { lz_clock_kept_t was = g_mem; start(&was, ms); }
 static bool shows(const char *time, const char *date)
 {
     char t[16], d[40];
@@ -260,10 +284,129 @@ static void mesh_time(void)
     check(chat(0x72)->unread == 1 && chat(0x72)->last_ts <= T + D, "false mesh time: gone after a restart too");
 }
 
+/* the shown clock before the real one, in ms: waits until its next second begins */
+static int64_t lead_ms(void)
+{
+    uint32_t s = lz_tk_now();
+    while(lz_tk_now() == s) lz_tk_test_skip_ms++;
+    return (s + 1) * 1000LL - real_ms();
+}
+static bool same_lead(int64_t lead) { int64_t d = lead_ms() - lead; return d > -1000 && d < 1000; }
+
+static void restarts(void)
+{
+    uint32_t me = lz_svc_identity()->num;
+    char ago[16];
+    lz_svc_set_clock24(true);
+    sim_reset_dir(DIR); g_flash = 0; power_cycle();
+    restart(2000);
+    check(unset() && !lz_svc_time_kept() && lz_svc_time_wants_ntp(), "restart: a time that is not set stays not set");
+
+    lz_svc_set_time(T);
+    check(!lz_svc_time_wants_ntp(), "restart: before it, Wi-Fi is not asked again");
+    run(3600);                                         /* an hour after the last set */
+    lz_core_on_text(0x81, me, "before", 0, 1.0f);
+    lz_svc_flush();
+    int64_t lead = lead_ms();
+    pass(9);                                           /* since the last entry */
+    restart(2600);
+    check(shows("15:13", "Monday, Sep 21") && lz_svc_time_kept(), "restart: the time is there again");
+    check(lz_svc_time_source() == LZ_TIME_WIFI && lz_svc_time_synced(), "restart: ... with its source");
+    check(same_lead(lead), "restart: ... right to a second");
+    lz_core_on_text(0x82, me, "after", 0, 1.0f);
+    check(chat(0x82)->last_ts > chat(0x81)->last_ts && strcmp(lz_fmt_ago(chat(0x81)->last_ts, ago, sizeof ago), "now") == 0,
+          "restart: messages from before are older, and their age is known");
+    bool back = false;
+    for(int i = 0; i < 3; i++) {
+        lz_tk_test_skip_ms += 700;                     /* in the middle of a second */
+        uint32_t sent = lz_svc_epoch(), shown = lz_tk_now();
+        restart(1000 + i * 1000);
+        if(lz_svc_epoch() < sent || lz_tk_now() < shown) back = true;
+    }
+    check(same_lead(lead) && !back && lz_svc_time_synced(), "three restarts in a row: still right to a second, never back in time");
+    check(lz_svc_time_wants_ntp(), "restart: Wi-Fi is asked again");
+    lz_svc_set_time(lz_tk_now());
+    check(!lz_svc_time_kept() && !lz_svc_time_wants_ntp(), "restart: ... until it has answered");
+
+    g_writes = 0;
+    for(int i = 0; i < 12; i++) { run(298); restart(2000); }
+    check(g_writes == 3 || g_writes == 4, "a restart every five minutes: saved in flash as often as without");
+
+    /* not over a loss of power */
+    power_cycle();
+    check(unset() && !lz_svc_time_kept(), "power off: not kept");
+    pass(3);
+    lz_svc_set_time(T);
+    g_power_ms = real_ms();
+    restart(2000);
+    check(unset(), "power off, but the memory is still good: the counter has started again");
+    restart(2000);                                     /* now it is past the old entry */
+    check(unset(), "... nor does the old entry come back at the next restart");
+    uint32_t sent = lz_svc_epoch();
+    for(int i = 0; i < 3; i++) restart(2000);
+    check(lz_svc_epoch() > sent && lz_svc_epoch() < sent + 10, "restarts without the time: packets count on, nothing is added");
+
+    lz_svc_set_time(T);
+    pass(5);
+    lz_clock_kept_t good = g_mem;
+    int n = (int)(offsetof(lz_clock_kept_t, check) + sizeof good.check) * 8, bad = 0;
+    for(int i = 0; i <= n + 2; i++) {
+        lz_tk_test_restart(BUILD);
+        g_mem = good;
+        if(i < n) ((uint8_t *)&g_mem)[i / 8] ^= (uint8_t)(1u << i % 8);
+        else if(i < n + 2) memset(&g_mem, i == n ? 0 : 0xFF, sizeof g_mem);
+        lz_tk_start(0);
+        if(lz_tk_kept() != (i == n + 2)) bad++;        /* the last one is not damaged */
+    }
+    check(bad == 0, "damaged entry: one wrong bit is noticed");
+    lz_svc_set_time_from(T, (lz_time_src_t)(LZ_TIME_MANUAL + 1));
+    restart(2000);
+    check(unset(), "a source this firmware does not know: not kept");
+
+    saved_restart();                                   /* packets are 15 minutes ahead */
+    lz_svc_set_time(T + 5);
+    sent = lz_svc_epoch();
+    restart(2000);
+    lz_svc_set_time(T + 8);
+    check(lz_svc_epoch() > sent && near_s(lz_tk_now(), T + 8, 2), "restart while packets wait for the real time: they still count up");
+
+    /* the main loop was stuck, or it was being flashed */
+    lz_svc_set_time(T);
+    pass(14 * 60);
+    restart(2000);
+    sent = lz_svc_epoch();
+    check(lz_svc_time_kept() && near_s(lz_tk_now(), T + 842, 20) && lz_tk_floor() <= T + 842, "14 minutes since the last entry: kept, a little off");
+    lz_svc_set_time(T + 843);
+    check(near_s(lz_tk_now(), T + 843, 2) && lz_svc_epoch() > sent, "... when the real time is behind it, packets still count up");
+    sent = lz_svc_epoch();
+    restart(2000);
+    check(lz_svc_epoch() > sent, "... over a restart too");
+    pass(16 * 60);
+    restart(2000);
+    check(unset(), "16 minutes: not kept");
+
+    /* the other sources */
+    saved_restart();
+    sent = lz_svc_epoch();
+    advert(0xA1, T + D); advert(0xA2, T + D);
+    restart(2000);
+    check(mesh(T + D + 2) && lz_svc_time_kept(), "restart: a time from the mesh is kept");
+    check(!lz_svc_time_synced() && lz_svc_time_wants_ntp() && lz_svc_epoch() < sent + 10, "restart: ... and still not trusted, not in packets");
+    lz_svc_set_time(T + D + 60);
+    restart(2000);
+    advert(0xB1, T + 9 * D); advert(0xB2, T + 9 * D); advert(0xB3, T + 9 * D);
+    check(lz_svc_time_source() == LZ_TIME_WIFI && near_s(lz_tk_now(), T + D + 62, 2), "restart: the mesh still cannot change what Wi-Fi has set");
+    lz_svc_set_clock(2026, 9, 25, 12, 0);
+    restart(2000);
+    advert(0xB1, T + 10 * D); advert(0xB2, T + 10 * D);
+    check(shows("12:00", "Friday, Sep 25") && lz_svc_time_source() == LZ_TIME_MANUAL && !lz_svc_time_wants_ntp(),
+          "restart: nor does anything change what the user has set");
+}
+
 int clock_selftest(void)
 {
     uint64_t flash = g_flash;
-    uint32_t skip = lz_tk_test_skip_s;
+    int64_t skip = lz_tk_test_skip_ms;
     bool h24 = lz_svc_clock24();
     g_fails = 0;
     sim_reset_dir(DIR);
@@ -271,9 +414,11 @@ int clock_selftest(void)
     zones();
     chats();
     mesh_time();
+    restarts();
     lz_svc_set_clock24(h24);
     g_flash = flash;
-    lz_tk_test_skip_s = skip;
+    g_power_ms = 0;
+    lz_tk_test_skip_ms = skip;
     lz_tk_test_restart(0);
     return g_fails;
 }
