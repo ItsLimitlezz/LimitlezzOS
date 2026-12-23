@@ -56,7 +56,8 @@ Each app entry is bounded and fail-closed:
 Validation rules:
 
 - `id` uses the same safe token rules as local app manifests.
-- `api_version` must be supported by the local SDK compatibility gate.
+- `api_version` must be supported by the local SDK compatibility gate: `0.1`, or
+  `0.2` for Lua programs.
 - `permissions` must use the existing allowlist.
 - `package_url` and screenshot URLs must be HTTPS in published catalogs.
 - `package_sha256` must be exactly 64 lowercase hex characters.

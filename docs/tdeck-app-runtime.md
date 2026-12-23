@@ -1,0 +1,175 @@
+# App runtime: apps that run code
+
+Local apps with `"api_version": "0.2"` are programs written in Lua. This page
+records why Lua was chosen, how the runtime works and what it costs. How to
+write an app is in [`tdeck-app-developer-guide.md`](tdeck-app-developer-guide.md).
+
+Labels: **measured** (build output or a run on a Mac), **published** (somebody
+else's measurement), **calculated**. Nothing here was measured on a T-Deck yet.
+
+## Decision
+
+**Lua 5.4.9, in the source tree, with small patches.** It is the only option
+where an author needs nothing but a text editor and the firmware can still limit
+memory, time and access. A WebAssembly interpreter is about four times faster but
+asks every author for a compiler toolchain. Native code is faster still and
+cannot be contained at all.
+
+Lua 5.4.9 and not 5.5.1: on the day of the choice (December 2026) the
+[bug list](https://www.lua.org/bugs.html) had 12 open entries for 5.5.1, some of
+them memory errors, and none for 5.4.9. The other side of that: 5.4 is a finished
+series, so a new bug may have to be fixed here.
+
+## Comparison
+
+| | Lua 5.4 | wasm3 | WAMR | Native ELF (Espressif `elf_loader`) |
+| --- | --- | --- | --- | --- |
+| Interpreter code | 119 KB `-Os`, 131 KB `-O2` (measured) | 167 / 188 KB (measured, without its WASI file) | about 56-59 KB on Cortex-M4F, about 480 KB on ESP32-C6 (both published, very different set-ups) | small |
+| Speed | 1x | about 4x Lua: fib(40) 3.8 s against 16.7 s for Lua 5.1 on a PC (published) | 48x slower than native on a Raspberry Pi Pico; wasm3 was 11x slower on an ESP32-C6 (published, different chips and tests) | about 70x Lua on a PC (published) |
+| Memory limit | yes, through its allocator | yes, in 64 KB pages | yes, in 64 KB pages | no |
+| Stop an endless loop | yes, instruction hook | hook at calls only; loops need a patch | yes | no |
+| Isolation | no pointers in the language | strong, by design | strong, by design | none: same address space |
+| For authors | a text editor | C, Rust or AssemblyScript toolchain | the same | Xtensa toolchain, rebuilt for firmware changes |
+| License | MIT | MIT | Apache-2.0 with LLVM exception | not checked |
+| Maintenance | finished series, few bugs | "minimal maintenance phase" (its README) | active, 2.4.6 in November 2026 | active |
+
+Sources: [Lua](https://www.lua.org/versions.html),
+[wasm3](https://github.com/wasm3/wasm3) with `docs/Performance.md`,
+[WAMR](https://github.com/bytecodealliance/wasm-micro-runtime),
+[elf_loader](https://components.espressif.com/components/espressif/elf_loader),
+[arXiv 2512.00035](https://arxiv.org/abs/2512.00035) for WebAssembly on small
+chips. The code sizes marked measured were compiled with the firmware's own
+compiler and are before linking.
+
+Rejected because:
+
+- **wasm3**: authors need a toolchain, and it is barely maintained. If games ever
+  need more speed, this family is the next step; the canvas, input and storage
+  layers here do not depend on Lua's insides.
+- **WAMR**: the same toolchain problem and more to configure. The best choice if
+  WebAssembly is ever wanted.
+- **Native ELF**: one wrong pointer reboots the device, and an app could read the
+  PIN and the keys. Not acceptable for apps from a store.
+
+## How it works
+
+```text
+main loop (core 1)                       task "app" (core 0, priority 1)
+  input, files, display  -- your turn ->   Lua: on_key, on_touch, on_frame
+  lz_rt_poll() every 4 ms <- my turn ---   draws into the canvas (PSRAM)
+```
+
+The two sides take strict turns, so script and firmware never touch the same data
+at once. The main loop never waits for the script. A script that hangs therefore
+stops nothing else.
+
+- **Display**: the app draws into a 320 x 216 canvas. Only changed areas (up to
+  eight rectangles) go through LVGL and the normal fast path.
+- **Files**: the main loop does them, 1 KB per step and at most two steps per
+  round, so the shared SPI bus is held for about 2 ms (calculated, card at 4 MHz).
+- **Source**: `src/services/app_rt.*` runtime, `app_gfx.*` drawing,
+  `src/app_rt_tdeck.cpp` task and memory, `src/ui/screens/scr_app_run.c` screen,
+  `lib/lua` (see its `PATCHES.md`), `lib/tlsf` allocator.
+
+### Memory
+
+| What | Size | Where | When |
+| --- | --- | --- | --- |
+| Task stack | 24 KB | internal | only while an app runs |
+| Task record, runtime variables | about 0.7 KB | internal | |
+| Script memory, the hard cap | 1 MB | PSRAM | only while an app runs |
+| Canvas | 135 KB | PSRAM | only while an app runs |
+| Program text, runtime state | up to 96 KB, a few KB | PSRAM | only while an app runs |
+
+The stack must be internal: this SDK is built without support for stacks in PSRAM.
+
+**App and App Store never work at the same time.** Before an app starts, the
+runtime checks that the App Store is idle, that at least 48 KB of internal RAM are
+free (24 KB stack plus 24 KB that stay free) and that the stack fits in one block.
+Otherwise it says so and does not start. The check runs twice: when the app is
+opened and right before the task is created. The App Store part becomes active by
+itself as soon as `src/services/appstore.h` is in the tree.
+
+The other direction is covered by the screens: installs start from the App Store,
+and an app that runs has the screen. Code that starts installs without a screen
+must check `lz_rt_state() == LZ_RT_OFF` first.
+
+### Limits
+
+| Limit | Value | What happens |
+| --- | --- | --- |
+| Memory | 1 MB | "not enough memory" error |
+| Start (`on_start` included) | 5 s | stopped with a message |
+| One frame, all callbacks | 2 s | stopped with a message |
+| Program file | 96 KB | does not start |
+| File read from the package | 256 KB | error |
+| Storage | 64 KB, 64 keys, 4095 characters each, 4 writes/s | error, or the write waits |
+
+A script cannot hold on by catching the error: once it is being stopped, every
+instruction raises it again and every request for memory fails.
+
+### What a script cannot reach
+
+No files, OS, modules, debug library, compiled code (`load`, `string.dump` and
+bytecode are out), `__gc`, radio, messages, network or other apps. The code of the
+file, OS, module and debug libraries is not in the firmware.
+
+This is a limit in software, not in hardware. The ESP32-S3 has no memory
+protection between tasks here, so a bug in Lua or in our C functions could still
+crash the device. Store signatures and review remain useful.
+
+### Leaving
+
+Tap the bar at the top, press Backspace (an app can use it itself, but not when it
+is stuck), or lock the device. An app that fails shows why, with file and line, and
+a Close button.
+
+## Cost
+
+| | Before (863dd2c) | With runtime | Growth |
+| --- | --- | --- | --- |
+| `tdeck` firmware.bin | 2,409,360 B | 2,580,064 B | 170,704 B (measured) |
+| `tdeck` static RAM | 204,452 B | 204,796 B | 344 B (measured) |
+| `tdeck-meshcore` firmware.bin | 2,411,904 B | 2,582,624 B | 170,720 B (measured) |
+
+The CI limit is 2,600,000 B, so about 20 KB are left. The app slot holds 5 MB.
+Growth is Lua, the maths functions it needs, the 20 px font (used by no screen
+before) and about 20 KB of our own code. Text size 40 is the 20 px font doubled: a
+real 48 px font would add 92 KB.
+
+Other numbers:
+
+- 100 starts and stops in the simulator: all memory returned each time (measured).
+- Sending a full canvas takes about 14 ms at 80 MHz (calculated), so full-screen
+  redraws end near 30-60 fps. Apps that redraw only what changed do better.
+- Interpreter speed on a Mac: about 180-380 million Lua instructions per second
+  (measured). The T-Deck's speed is unknown until it runs there.
+
+At the end of each run the firmware logs frames, script time per frame, peak
+memory and the least free stack (tag `APP`). Those lines are the device test.
+
+## Sending mesh messages: proposal, not built
+
+`mesh_send` stays reserved. An app that asks for it today can start but finds no
+function. Proposed rules:
+
+1. **The person confirms every message.** `mesh.compose(text)` opens a sheet drawn
+   by the OS, not by the app: app name, network, recipient, full text, Send and
+   Cancel. The person picks the recipient. The app learns only "sent" or "not sent".
+2. The sheet ignores input for its first 500 ms and starts on Cancel, so an app
+   cannot trick a tap meant for a game into sending.
+3. **Rate limit by the OS**: one sheet per 10 s, 10 messages per hour and app, on
+   top of the duty cycle rules of the radio. Two Cancels in a row end it until the
+   app is opened again. The counters survive a restart.
+4. Text only, at most the length of a normal message. Broadcasts show a warning.
+   No raw packets, no channel keys, no node list.
+5. "Always allow for this chat" may come later, for one app and one chat, visible
+   and removable in Settings. Never for broadcasts.
+6. Reading messages is a separate permission with its own question, limited to
+   messages that start with the app's own tag.
+
+## Not tested on a T-Deck
+
+Script speed and frame rate, PSRAM and cache load next to the UI, the real stack
+use, free internal RAM with Wi-Fi on, SD timing, the watchdog, receiving messages
+while an app runs, and how touch and trackball feel.

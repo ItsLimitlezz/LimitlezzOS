@@ -1,9 +1,15 @@
 # Local App Samples
 
-These packages are SDK 0.1 foreground-shell samples that can be copied into a
-T-Deck SD/appfs app root. They intentionally use only manifest metadata,
-bounded display text, foreground actions, read-only tokens, and scoped counter
-storage. They do not execute arbitrary script code.
+These packages can be copied into a T-Deck SD/appfs app root.
+
+Lua programs (API 0.2), a good start for your own app:
+
+- `pocket-calc`: a calculator with touch, keyboard and trackball
+- `brick-out`: a small game with sprites, a saved best score and levels
+
+The others are SDK 0.1 samples. They use only manifest metadata, bounded display
+text, foreground actions, read-only tokens and scoped counter storage, and run no
+code.
 
 Install into a simulator or card-style root:
 

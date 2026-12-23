@@ -1,14 +1,115 @@
 # T-Deck App Developer Guide
 
-This guide explains how to build local LimitlezzOS apps for the current SDK
-0.1 foreground shell. It documents what works today. Network catalog installs,
-arbitrary script execution, richer Lua APIs, background tasks, and direct mesh
-send/receive APIs are still roadmap work.
+This guide explains how to build local LimitlezzOS apps. There are two kinds:
+
+- **API 0.2: programs in Lua**, with drawing, touch, keys and storage. Start
+  here: [Lua Apps (API 0.2)](#lua-apps-api-02).
+- **SDK 0.1: a page of text with up to two actions**, no code. The rest of this
+  guide describes it. These packages keep working.
+
+Background tasks and mesh send/receive APIs are still roadmap work.
 
 For the lower-level manifest reference, see
 [`docs/tdeck-local-app-manifest.md`](tdeck-local-app-manifest.md).
 
-## Current App Model
+## Lua Apps (API 0.2)
+
+A package is a folder with `manifest.json` and one Lua 5.4 source file. No
+compiler or other tools are needed.
+
+```json
+{"id":"hello.dot","name":"Hello Dot","version":"1.0.0","entry":"main.lua",
+ "api_version":"0.2","permissions":["display","input"],"icon":"game","color":"cyan"}
+```
+
+```lua
+local x, y = 160, 100
+
+function on_touch(kind, tx, ty) x, y = tx, ty end
+
+function on_key(k)
+  if k == "left" then x = x - 8 elseif k == "right" then x = x + 8 end
+end
+
+function on_frame(dt)
+  gfx.clear(0x101418)
+  gfx.text(8, 6, "Move the dot", 0xFFFFFF, 16)
+  gfx.circle(x, y, 10, 0x4C8DF0)
+end
+```
+
+### Callbacks
+
+All are optional global functions. An app without `on_frame` still gets input.
+
+| Function | Called |
+| --- | --- |
+| `on_start()` | once, after the file has run |
+| `on_frame(dt)` | every frame; `dt` = milliseconds since the last one |
+| `on_key(k)` | `"up" "down" "left" "right" "ok" "back"` or one typed character. Return `true` for `"back"` to keep the app open. Needs `input` |
+| `on_touch(kind, x, y)` | `"down"`, `"move"`, `"up"`. Needs `input` |
+
+### Functions
+
+| Function | Needs | |
+| --- | --- | --- |
+| `gfx.W`, `gfx.H` | | 320, 216: the area below the OS bar |
+| `gfx.clear([color])` | | colors are numbers: `0xRRGGBB` |
+| `gfx.rect(x, y, w, h, color)`, `gfx.frame(...)` | | filled, outline |
+| `gfx.round(x, y, w, h, radius, color)` | | filled, round corners |
+| `gfx.circle(x, y, r, color)`, `gfx.line(x0, y0, x1, y1, color)` | | |
+| `gfx.text(x, y, text, color [, size])` | | sizes 10, 12, 14, 16, 20, 40; returns the width |
+| `gfx.text_width(text [, size])` | | returns width, height |
+| `gfx.clip([x, y, w, h])` | | draw only inside; without arguments: everywhere |
+| `gfx.rgb(r, g, b)` | | a color from 0-255 values |
+| `gfx.sprite(rows, palette)` | | from text rows, one character per pixel |
+| `gfx.image("file.bmp")` | | 24 or 32 bit, uncompressed; pure magenta is see-through |
+| `gfx.draw(sprite, x, y [, scale])`, `sprite:size()` | | scale 1-16 |
+| `app.exit()`, `app.fps(n)`, `app.api` | | 1-60 frames per second, 30 at the start |
+| `app.read("file")` | | a file from the package, as text |
+| `storage.get(key [, default])`, `storage.set(key, value)` | `storage` | text, numbers, booleans; `nil` deletes |
+| `sys.ms()` | | milliseconds, for measuring |
+| `sys.time()`, `sys.date()` | `system_time` | seconds since 1970; a table with `year month day hour min sec wday` (Sunday = 1). `nil` until the clock is set |
+| `sys.battery()` | `battery` | percent or `nil`, and whether it charges |
+| `print(...)` | | to the debug log |
+
+From standard Lua: `string`, `table`, `math`, `utf8`, `coroutine` and the basic
+functions. Not available: `load`, `require`, `dofile`, `io`, `os`, `debug`,
+`collectgarbage`, `string.dump`, `__gc`.
+
+A function whose permission is missing raises an error that names the permission.
+`mesh_read`, `mesh_send`, `notifications` and `network_wifi` have no functions yet.
+
+### Limits
+
+1 MB of memory, 96 KB program file, 5 seconds to start, 2 seconds per frame, 64 KB
+of storage with 64 keys and four writes per second. An app that breaks a limit or
+has an error is closed with a message; the device goes on. An app does not start
+while the App Store is working or internal memory is low.
+
+### Tips
+
+- Draw only what changed. The canvas keeps its contents between frames, and small
+  changes are shown much faster than a full screen.
+- Use `//` for whole-number division; `/` always gives a decimal number.
+- Move things by `dt`, not by a fixed step per frame.
+- Save when something is finished, not every frame.
+
+### Testing
+
+Look at the samples `pocket-calc` and `brick-out` in `examples/local-apps/`. Then:
+
+```sh
+python3 scripts/validate_local_app_samples.py
+pio run -e native
+.pio/build/native/program --apptest     # the runtime and both samples, no window
+```
+
+To try your own app in the simulator, put its folder into `<sim-data-dir>/apps/`.
+Error messages show file and line. How it works inside:
+[`tdeck-app-runtime.md`](tdeck-app-runtime.md).
+
+## Current App Model (SDK 0.1)
 
 SDK 0.1 apps are local packages discovered from SD or appfs. Accepted packages
 appear in Home and App Store, then launch into a safe foreground shell.
@@ -25,9 +126,9 @@ Current guarantees:
 - the only write effect is a scoped `counter:<key>` file
 - `{time}` and `{battery}` are read-only tokens gated by permissions
 
-Not implemented yet:
+Not part of SDK 0.1:
 
-- arbitrary Lua/script execution
+- script execution (use API 0.2)
 - background tasks
 - network catalog download/update
 - app package signatures or SHA verification
@@ -113,7 +214,7 @@ Optional fields:
 - `version`: shown in app detail, defaults to `0.0.0`
 - `author`: shown in app detail, defaults to `local`
 - `summary` or `description`: short display text
-- `api_version`: compatibility gate, defaults to `0.1`
+- `api_version`: compatibility gate, defaults to `0.1`; `0.2` means the entry is a Lua program
 - `permissions`: supported permission names, defaults to `display` and `input`
 - `icon`: token such as `calculate`, `note`, `weather`, `map`, `game`,
   `terminal`, `folder`, or `description`
@@ -179,8 +280,8 @@ Permission rules:
 - `{battery}` without `battery` is launch-blocked.
 - Unknown permissions are rejected at scan time.
 
-Declare only the namespaces the app needs. Future runtimes will use the same
-principle: undeclared APIs should be absent from the app environment.
+Declare only the namespaces the app needs. In API 0.2, calling a function without
+its permission is an error that names the permission.
 
 ## Entry Metadata
 
