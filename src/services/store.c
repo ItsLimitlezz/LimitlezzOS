@@ -19,6 +19,7 @@
 #include "mesh.h"
 #include "mc_crypto.h"
 #include "debug_trace.h"
+#include "cold_mem.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -403,6 +404,18 @@ static bool line_save(unsigned file, const char *name, const char *text, lz_line
     return true;
 }
 
+/* ---- messages that the card has not taken ----
+ * It is out, dead or full: they wait here, in the order they came, until it works again.
+ * Nothing overtakes a message of the same chat, but one bad log holds up no other chat. */
+#define UNSAVED_MAX 200                     /* 48 KB */
+typedef struct {
+    char addr[16];
+    long was;                               /* length of the log before the try that failed, -1 = unknown */
+    lz_msg_rt m;
+} unsaved_t;
+static unsaved_t *g_unsaved;
+static int g_unsaved_n, g_unsaved_i;        /* i: the next one to try */
+
 /* ---- where to start reading a chat log ----
  * Logs only ever grow, so an offset that was a record boundary stays one. These
  * RAM hints spare re-reading a whole history to open a chat or mark one DM. */
@@ -453,6 +466,7 @@ void lz_store_init(const char *datadir)
     nodes_write_abort();
     log_hints_reset();
     g_held = g_damaged = 0;
+    g_unsaved_n = g_unsaved_i = 0;
     g_aside = false;
     g_persist = datadir && datadir[0];
     g_on_card = lz_on_card_flash_load() & ON_CARD;
@@ -2686,9 +2700,9 @@ static void log_name(char *out, size_t n, const char *addr)
 #define LZ_LOG_DELIVERY_META 0x4000u
 #define LZ_LOG_LEN_MASK 0x3FFFu
 
-void lz_store_append(const char *addr, const lz_msg_rt *m)
+/* `was`: see unsaved_t. In: from an earlier try. Out: from this one */
+static bool log_append(const char *addr, const lz_msg_rt *m, long *was)
 {
-    if(!g_persist) return;
     char name[24], path[128];
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
@@ -2721,8 +2735,13 @@ void lz_store_append(const char *addr, const lz_msg_rt *m)
     bool ok = false;
     struct stat st;
     bool known = stat(path, &st) == 0;
-    const long start = known ? (long)st.st_size : 0;
-    known = known || errno == ENOENT;
+    long start = known ? (long)st.st_size : 0;
+    known = known || not_there();
+    if(known && *was >= 0 && start > *was && start - *was <= (long)n) {
+        if(truncate(path, *was) != 0) return false;      /* the card said no, but took some or all of it */
+        start = *was;
+    }
+    if(known) *was = start;
     for(int tries = 0; tries < 2 && !ok; tries++) {
         FILE *f = fopen(path, "ab");
         if(!f) continue;
@@ -2738,6 +2757,70 @@ void lz_store_append(const char *addr, const lz_msg_rt *m)
     if(ok && extended) sent_hint_put(name, m->pkt_id, start);
     lz_dbg_log(ok ? LZ_DBG_SYS : LZ_DBG_ERR, NULL,
                ok ? "store: msg saved %s" : "store: write failed %s", name);
+    return ok;
+}
+
+static bool unsaved_in(const char *addr, int n)      /* one of this chat among the first n? */
+{
+    while(n-- > 0) if(strcmp(g_unsaved[n].addr, addr) == 0) return true;
+    return false;
+}
+
+static lz_msg_rt *unsaved_find(const char *addr, uint32_t pkt_id)
+{
+    for(int i = 0; i < g_unsaved_n; i++)
+        if(g_unsaved[i].m.self && g_unsaved[i].m.pkt_id == pkt_id && strcmp(g_unsaved[i].addr, addr) == 0) return &g_unsaved[i].m;
+    return NULL;
+}
+
+static void unsaved_del(int i)
+{
+    g_unsaved_n--;
+    memmove(&g_unsaved[i], &g_unsaved[i + 1], (size_t)(g_unsaved_n - i) * sizeof *g_unsaved);
+    if(g_unsaved_i > i) g_unsaved_i--;
+}
+
+static void unsaved_add(const char *addr, const lz_msg_rt *m, long was)
+{
+    if(!g_unsaved && !(g_unsaved = (unsaved_t *)lz_cold_calloc(UNSAVED_MAX, sizeof *g_unsaved))) return;
+    if(g_unsaved_n == UNSAVED_MAX) {        /* the oldest of the busiest chat: no channel pushes out a private message */
+        int drop = 0, most = 0;
+        for(int i = 0; i < g_unsaved_n; i++) {
+            int n = 0;
+            for(int k = i; k < g_unsaved_n; k++) n += strcmp(g_unsaved[k].addr, g_unsaved[i].addr) == 0;
+            if(n > most) { most = n; drop = i; }
+        }
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: too many messages wait, the oldest of %s is lost", g_unsaved[drop].addr);
+        unsaved_del(drop);
+    }
+    unsaved_t *u = &g_unsaved[g_unsaved_n++];
+    snprintf(u->addr, sizeof u->addr, "%s", addr);
+    u->was = was;
+    u->m = *m;
+    u->m.sent_ms = 0;                       /* as if it had been read from the card */
+}
+
+void lz_store_append(const char *addr, const lz_msg_rt *m)
+{
+    if(!g_persist) return;
+    long was = -1;
+    if(unsaved_in(addr, g_unsaved_n) || !log_append(addr, m, &was)) unsaved_add(addr, m, was);
+}
+
+int lz_store_unsaved(void) { return g_unsaved_n; }
+
+bool lz_store_save_unsaved(void)
+{
+    while(g_unsaved_i < g_unsaved_n) {
+        unsaved_t *u = &g_unsaved[g_unsaved_i];
+        if(unsaved_in(u->addr, g_unsaved_i)) { g_unsaved_i++; continue; }    /* the one before it was refused */
+        if(log_append(u->addr, &u->m, &u->was)) { unsaved_del(g_unsaved_i); return true; }
+        if(!lz_store_card_works()) break;                                    /* no use to try the others */
+        g_unsaved_i++;
+        return true;
+    }
+    g_unsaved_i = 0;
+    return false;
 }
 
 static void msgs_reverse(lz_msg_rt *m, int from, int to)
@@ -2747,7 +2830,7 @@ static void msgs_reverse(lz_msg_rt *m, int from, int to)
 
 /* stream the log once, keep the last `cap` records in the caller's ring;
  * returns count stored (ring is in arrival order) */
-int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
+static int log_tail(const char *addr, lz_msg_rt *ring, int cap)
 {
     if(!g_persist) return 0;
     char name[24], path[128];
@@ -2819,9 +2902,22 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
     return count;
 }
 
+int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
+{
+    int n = log_tail(addr, ring, cap);
+    for(int i = 0; i < g_unsaved_n; i++) {
+        if(strcmp(g_unsaved[i].addr, addr) != 0) continue;
+        if(n == cap) memmove(ring, ring + 1, (size_t)--n * sizeof *ring);
+        ring[n++] = g_unsaved[i].m;
+    }
+    return n;
+}
+
 bool lz_store_find_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *out)
 {
     if(!g_persist || !pkt_id || !out) return false;
+    lz_msg_rt *u = unsaved_find(addr, pkt_id);
+    if(u) { *out = *u; return true; }
     char name[24], path[128];
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
@@ -2946,6 +3042,8 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
                               uint8_t retries, uint8_t fail_reason)
 {
     if(!g_persist || !old_pkt_id) return false;
+    lz_msg_rt *u = unsaved_find(addr, old_pkt_id);
+    if(u) { u->pkt_id = new_pkt_id; u->status = status; u->retries = retries; u->fail_reason = fail_reason; return true; }
     int r = update_delivery_once(addr, old_pkt_id, new_pkt_id, status, retries, fail_reason);
     if(r < 0) r = update_delivery_once(addr, old_pkt_id, new_pkt_id, status, retries, fail_reason);
     if(r < 0) lz_dbg_log(LZ_DBG_ERR, NULL, "store: delivery state not saved");

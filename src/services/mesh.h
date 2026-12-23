@@ -444,6 +444,10 @@ bool lz_store_give_up(unsigned files);
 /* Start the card again. 1 = it works, 0 = it does not answer, -1 = files are open: nothing was done */
 int  lz_store_card_again(void);
 bool lz_store_card_works(void);
+/* Messages that the card has not taken wait in memory. How many? Save or try one more
+ * of them: false = each was tried, those that are left are still refused */
+int  lz_store_unsaved(void);
+bool lz_store_save_unsaved(void);
 /* Whoever keeps a file open longer than one call on the loop task: no restart of the
  * card between these two. False = it is being started right now, open nothing. Any task. */
 bool lz_card_use(void);

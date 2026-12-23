@@ -614,6 +614,7 @@ static void threads_flush(void)
 
 void lz_svc_flush(void)
 {
+    while(lz_store_save_unsaved()) {}
     if(g_threads_dirty) threads_save_now();
     if(g_nodes_dirty || g_nodes_writing) nodes_save_now();
     lz_tk_save();
@@ -2803,6 +2804,7 @@ uint32_t lz_storage_first_ms = 10000, lz_storage_wait_ms = 60000;    /* the self
  * and for an app any moment without an open file is good enough. */
 static bool     g_waiting, g_asked;      /* asked: by the user */
 static bool     g_drill;                 /* no file is held, the console wants to see a restart */
+static bool     g_saving;                /* messages that waited for the card are being saved */
 static uint32_t g_wait_since;
 
 static bool may_restart(void)
@@ -2817,7 +2819,7 @@ static bool may_restart(void)
 static lz_retry_t storage_retry(bool restart)
 {
     unsigned held = lz_store_held();
-    if(!held && !g_drill) return LZ_RETRY_OK;
+    if(!held && !g_drill && !lz_store_unsaved()) return LZ_RETRY_OK;
     if(!lz_store_file_root()) return LZ_RETRY_FAILED;  /* there was no card at the start */
     if(restart || !lz_store_card_works()) {
         int r = may_restart() ? lz_store_card_again() : -1;
@@ -2831,6 +2833,7 @@ static lz_retry_t storage_retry(bool restart)
         if(!r) return LZ_RETRY_FAILED;
     }
     g_waiting = false;
+    g_saving = lz_store_unsaved() != 0;
     if(held & LZ_FILE_NODES) nodes_again();
     if(held & LZ_FILE_THREADS) threads_again();
     if(held & LZ_FILE_IDENTITY) {
@@ -2843,7 +2846,7 @@ static lz_retry_t storage_retry(bool restart)
     }
     if(held & (LZ_FILE_MC_KEY | LZ_FILE_MT_KEY)) lz_backend_keys_again();
     if(g_storage_cb) g_storage_cb();
-    if(!lz_store_held()) lz_dbg_log(LZ_DBG_SYS, NULL, "store: all files read, saving again");
+    if(held && !lz_store_held()) lz_dbg_log(LZ_DBG_SYS, NULL, "store: all files read, saving again");
     mark_dirty();
     return lz_store_held() ? LZ_RETRY_FAILED : LZ_RETRY_OK;
 }
@@ -2879,7 +2882,13 @@ static void storage_poll(void)
 {
     int st = lz_store_card_state();
     if(st != g_card_state) { g_card_state = st; mark_dirty(); }     /* the note changes */
-    if(!(lz_store_held() || g_drill) || !lz_store_file_root()) {
+    if(g_saving) {
+        if(lz_store_save_unsaved()) return;                         /* one message per pass */
+        g_saving = false;
+        if(g_threads_dirty) threads_save_now();                     /* it could not be saved either */
+        mark_dirty();
+    }
+    if(!(lz_store_held() || g_drill || lz_store_unsaved()) || !lz_store_file_root()) {
         g_retry_gap = 0;
         g_waiting = g_asked = g_drill = false;
         return;
@@ -2904,6 +2913,7 @@ const char *lz_svc_storage_note(void)
     if(lz_store_card_state() == LZ_CARD_OTHER) return "Different SD card. Restart to use it";
     if(lz_svc_card_missing()) return "SD card missing. Insert it and restart";
     if(lz_store_held()) return "SD card trouble. See the end of Settings";
+    if(lz_store_unsaved()) return "SD card trouble: new messages not saved";
     if(lz_store_aside_note(false)) return "A damaged file was found and kept";
     return NULL;
 }
@@ -2928,7 +2938,7 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
 
     g_have_identity = g_id_new = false;
     g_retry_gap = 0;
-    g_wait_chat = g_waiting = g_asked = g_drill = false;
+    g_wait_chat = g_waiting = g_asked = g_drill = g_saving = false;
     for(int i = 0; i < 3; i++) {
         if(i) lz_store_card_again();
         load_identity();                  /* absent -> UI shows onboarding first */

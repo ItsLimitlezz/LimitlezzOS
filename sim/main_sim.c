@@ -3101,8 +3101,11 @@ static int codec_selftest(void)
         CHECK(size > 0 && after == size, "store: half a record is taken off again");
         lost.ts = 1002; snprintf(lost.text, sizeof lost.text, "after");
         lz_store_append("x", &lost);
-        CHECK(lz_store_load_tail("x", ring, LZ_TAIL_MAX) == 2 && !strcmp(ring[0].text, "before") && !strcmp(ring[1].text, "after"),
-              "store: messages around a failed write are intact");
+        while(lz_store_save_unsaved()) {}
+        lz_store_init(dir);
+        CHECK(lz_store_load_tail("x", ring, LZ_TAIL_MAX) == 3 && !strcmp(ring[0].text, "before") &&
+              !strcmp(ring[1].text, "does not fit") && !strcmp(ring[2].text, "after"),
+              "store: messages around a failed write are intact, and it is made up for");
         CHECK(refused || ring[0].status == LZ_MSG_DELIVERED, "store: a delivery state is saved or reported as failed");
         lz_store_init(NULL);
         sim_reset_dir(dir);

@@ -28,6 +28,11 @@ extern void lz_store_save_mt_key(const uint8_t *k);
 extern bool lz_store_load_mt_key(uint8_t *k);
 extern int  lz_store_load_nodes(lz_node_rt *out, int cap);
 extern int  lz_store_load_threads(lz_thread_rt *out, int cap);
+extern void lz_store_append(const char *addr, const lz_msg_rt *m);
+extern int  lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap);
+extern bool lz_store_find_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *out);
+extern bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id, uint32_t new_pkt_id, uint8_t status,
+                                     uint8_t retries, uint8_t fail_reason);
 
 static int g_fails;
 static void check(bool ok, const char *what)
@@ -686,6 +691,125 @@ static void test_busy(void)
     S.view = LZ_V_HOME; S.nav_depth = 0; lz_rebuild();
 }
 
+/* ---- messages while the card is out, dead or full ---- */
+
+static void writes(uint32_t from, const char *text) { lz_core_on_text(from, lz_svc_identity()->num, text, 0, -5.0f); }
+
+static lz_msg_rt g_ring[LZ_TAIL_MAX];
+static const char *chat(uint32_t from)               /* "one|two|" */
+{
+    static char out[LZ_TAIL_MAX * 16];
+    char addr[16];
+    snprintf(addr, sizeof addr, "!%08x", (unsigned)from);
+    int n = lz_store_load_tail(addr, g_ring, LZ_TAIL_MAX), at = 0;
+    out[0] = 0;
+    for(int i = 0; i < n; i++) at += snprintf(out + at, sizeof out - (size_t)at, "%.12s|", g_ring[i].text);
+    return out;
+}
+
+static void saves(void)
+{
+    for(int i = 0; i < 3000 && lz_store_unsaved(); i++) { lz_svc_loop(); SDL_Delay(1); }
+    lz_svc_loop();                                   /* the chat list follows them */
+}
+
+static void test_unsaved(void)
+{
+    lz_storage_first_ms = 1;
+    bool shown = true, saved = true, listed = true;
+    int k = 1;
+    for(; k < 200; k++) {
+        put_all_back();
+        cf_clear();
+        boot();
+        writes(0x9001, "one");
+        cf_plan(CF_PULL, k);
+        writes(0x9001, "two");
+        writes(0x9001, "three");
+        writes(0x9007, "new here");
+        if(!cf_plan_hit()) break;
+        bool waits = lz_store_unsaved() > 0;         /* not when it was pulled after them */
+        if(waits) shown = shown && (strstr(chat(0x9001), "three|") || strstr(chat(0x9007), "new here|"));
+        cf_insert();
+        saves();
+        lz_store_init(DIR);                          /* switched off: what was in memory is gone */
+        saved = saved && !strcmp(chat(0x9001), "one|two|three|") && !strcmp(chat(0x9007), "new here|");
+        static lz_thread_rt th[LZ_MAX_THREADS];
+        int n = lz_store_load_threads(th, LZ_MAX_THREADS), found = 0;
+        for(int i = 0; i < n; i++) found += th[i].node_num == 0x9007;
+        if(waits) listed = listed && found == 1;
+    }
+    check(k > 10 && k < 200 && shown, "card pulled: the chat shows the new messages all the same");
+    check(saved, "card pulled, at any moment: each message is saved once and in order when it is back");
+    check(listed, "card pulled: and a new chat is in the list");
+
+    put_all_back();
+    cf_clear();
+    boot();
+    writes(0x9001, "one");
+    cf_full = true;
+    writes(0x9001, "two");
+    writes(0x9002, "three");
+    lz_msg_rt m = { .self = true, .ts = lz_svc_epoch(), .status = LZ_MSG_SENDING, .pkt_id = 0x77 }, got;
+    snprintf(m.text, sizeof m.text, "mine");
+    lz_store_append("!00009001", &m);
+    for(int i = 0; i < 50; i++) { lz_svc_loop(); SDL_Delay(1); }
+    check(lz_store_unsaved() == 3 && !cf_restarts && !strcmp(chat(0x9001), "one|two|mine|") && lz_svc_storage_note() &&
+          strstr(lz_svc_storage_note(), "new messages"), "card full: they wait, the user is told, and the card is not started again");
+    check(lz_store_update_delivery("!00009001", 0x77, 0x78, LZ_MSG_DELIVERED, 1, 0) &&
+          lz_store_find_delivery("!00009001", 0x78, &got) && !strcmp(got.text, "mine"), "card full: and are found when the answer comes");
+    cf_full = false;
+    int before = lz_store_unsaved();
+    bool one = true;
+    for(int i = 0; i < 3000 && lz_store_unsaved(); i++) {
+        lz_svc_loop();
+        one = one && before - lz_store_unsaved() <= 1;
+        before = lz_store_unsaved();
+        SDL_Delay(1);
+    }
+    check(one && !lz_svc_storage_note(), "card full: with room again they are saved, one per pass of the main loop");
+    lz_store_init(DIR);
+    check(!strcmp(chat(0x9002), "three|") && !strcmp(chat(0x9001), "one|two|mine|") && g_ring[2].status == LZ_MSG_DELIVERED &&
+          g_ring[2].pkt_id == 0x78 && g_ring[2].retries == 1, "card full: in order, and with the state they have by then");
+
+    /* one log that cannot be written does not hold up the others */
+    put_all_back();
+    boot();
+    system("mkdir " DIR "/m_00009003.log");
+    writes(0x9003, "stuck");
+    writes(0x9004, "free");
+    check(lz_store_unsaved() == 1, "one bad log: other chats are saved at once");
+    cf_full = true;
+    writes(0x9004, "later");
+    cf_full = false;
+    for(int i = 0; i < 50; i++) { lz_svc_loop(); SDL_Delay(1); }
+    check(lz_store_unsaved() == 1 && !strcmp(chat(0x9004), "free|later|"), "one bad log: also when they had to wait");
+    system("rmdir " DIR "/m_00009003.log");
+    saves();
+    lz_store_init(DIR);
+    check(!strcmp(chat(0x9003), "stuck|"), "one bad log: and that one once it can be written");
+
+    /* too many: the oldest of the busiest chat go */
+    put_all_back();
+    boot();
+    cf_full = true;
+    writes(0x9005, "private");
+    for(int i = 0; i < 300; i++) {
+        char t[16];
+        snprintf(t, sizeof t, "no %d", i);
+        lz_core_on_text(0x9006, LZ_BROADCAST, t, 0, -5.0f);
+    }
+    k = lz_store_unsaved();
+    cf_full = false;
+    saves();
+    lz_store_init(DIR);
+    int n = lz_store_load_tail("longfast", g_ring, LZ_TAIL_MAX);
+    check(k == 200 && n == LZ_TAIL_MAX && strstr(g_ring[0].text, "no 268") && strstr(g_ring[n - 1].text, "no 299") &&
+          !strcmp(chat(0x9005), "private|"), "too many for the memory: the oldest of a busy channel go, not a private one");
+    lz_storage_first_ms = 10000;
+    cf_clear();
+}
+
 int card_selftest(void)
 {
     lz_view_t view = S.view;
@@ -831,6 +955,7 @@ int card_selftest(void)
     test_rename();
     test_give_up();
     test_busy();
+    test_unsaved();
     test_no_card();
 
     /* nothing there: the normal first start */

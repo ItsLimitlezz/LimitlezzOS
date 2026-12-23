@@ -23,6 +23,7 @@ extern int cf_restarts;       /* how often the store asked for a card restart */
 extern int cf_heal_after;     /* restarts until the fault goes away, 0 = never */
 
 extern int cf_rename_fails;   /* so many renames fail, but the card is fine otherwise */
+extern bool cf_full;          /* no room: half of what is written still fits */
 extern unsigned cf_flash;     /* what the device keeps in flash, see lz_on_card_flash_load() */
 extern bool cf_flash_on;      /* off: as if nothing was ever kept there */
 

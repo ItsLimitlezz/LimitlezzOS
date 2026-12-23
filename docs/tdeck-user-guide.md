@@ -232,6 +232,9 @@ Files is a read-only browser for mounted storage roots.
 - If both are present, Files starts at a storage root picker.
 - Without SD, the OS can still run, but persistence tests should not be counted
   as passing.
+- Messages that arrive while the card is out, full or broken wait in memory (the
+  newest 200) and are saved when it works again. Until then the lock screen says
+  that new messages are not saved; switching off loses them.
 
 ## Local Apps
 

@@ -13,7 +13,7 @@
 
 int cf_state, cf_restarts, cf_heal_after, cf_rename_fails;
 unsigned cf_flash;
-bool cf_flash_on;
+bool cf_flash_on, cf_full;
 unsigned lz_on_card_flash_load(void) { return cf_flash_on ? cf_flash : 0; }
 void lz_on_card_flash_save(unsigned files) { cf_flash = files; }
 static char g_name[40];
@@ -81,7 +81,7 @@ void cf_clear(void)
 {
     lock();
     if(g_out) g_plug++;
-    g_on = g_out = false;
+    g_on = g_out = cf_full = false;
     cf_state = cf_restarts = cf_heal_after = cf_rename_fails = g_gone = 0;
     g_plan = CF_NONE;
     unlock();
@@ -495,7 +495,8 @@ int cf_write(int fd, const void *buf, unsigned n)
     if(!f) return (int)write(fd, buf, n);
     int e = enter(WRITES, f, f->name);
     if(e > 0) FAIL(e, -1);
-    int r = (int)write(fd, buf, n);
+    int r = (int)write(fd, buf, cf_full ? n / 2 : n);
+    if(cf_full) { r = -1; errno = ENOSPC; }
     if(e == LATE) { r = -1; f->bad = true; errno = EIO; }
     leave();
     return r;
