@@ -8,6 +8,7 @@ extern uint32_t lz_tick_ms(void);
 #define SAVE_EVERY_S  (15u * 60u)     /* in flash */
 #define KEEP_EVERY_S  10u             /* in RTC memory */
 #define KEPT_MAX_S    (15u * 60u)     /* older than that: a deep sleep, or another firmware ran in between */
+#define PACKETS       60u             /* between two saves, while the time is not known */
 #define FIRST_EPOCH   1718200980u     /* June 2024: the trusted clock of a device that never knew the time */
 #define LAST_EPOCH    4102444800u     /* 2100 */
 #define DAY_S         86400u
@@ -19,10 +20,10 @@ extern uint32_t lz_tick_ms(void);
 static uint32_t g_shown = FIRST_EPOCH;
 static uint32_t g_trust = FIRST_EPOCH;
 static uint32_t g_ahead;              /* how far g_trust may be ahead of the real time, see lz_tk_start */
-static uint32_t g_hold;               /* after a correction backwards by at most g_ahead: last time given out */
+static uint32_t g_hold;               /* last time given out, while packets count and do not follow g_trust: see lz_tk_epoch */
+static uint32_t g_upto;               /* the time is not known: packets carry times before this one */
 static uint32_t g_at_start, g_saved_max = UINT32_MAX;
 static uint32_t g_save_up;            /* uptime of the last save */
-static bool     g_known;              /* g_trust comes from a real time, of this start or an earlier one */
 static lz_time_src_t g_src;
 static bool     g_loaded;
 static bool     g_kept;               /* the time came through the last restart */
@@ -97,7 +98,7 @@ static void keep(void)
     int64_t ms = up_ms();
     uint32_t up = (uint32_t)(ms / 1000);
     lz_clock_kept_t k = { .rtc = lz_clock_rtc(), .shown = g_shown + up, .trust = g_trust + up, .ms = (uint32_t)(ms % 1000),
-                          .ahead = g_ahead, .hold = g_hold, .known = g_known, .src = g_src, .unsaved = up - g_save_up };
+                          .ahead = g_ahead, .hold = g_hold, .upto = g_upto, .src = g_src, .unsaved = up - g_save_up };
     k.check = kept_check(&k);
     *lz_clock_kept() = k;
     g_keep_up = up;
@@ -119,7 +120,7 @@ static const char *restore(void)
     g_trust = k.trust + gone - up;
     g_ahead = k.ahead + 1 + gone / 20;                          /* the RTC may be fast */
     g_hold = k.hold;
-    g_known = k.known;
+    g_upto = k.upto;
     g_src = (lz_time_src_t)k.src;
     g_save_up = up - gone - k.unsaved;
     g_saved_max = k.shown + gone;
@@ -131,8 +132,14 @@ static const char *restore(void)
 void lz_tk_save(void)
 {
     uint32_t up = up_s(), t = g_trust + up, ahead = g_ahead;
-    if(g_known && t < LAST_EPOCH) {
-        if(g_hold > t) { ahead += g_hold - t; t = g_hold; }
+    if(g_hold > t) { ahead += g_hold - t; t = g_hold; }
+    if(!lz_tk_trusted()) {            /* packets count on from here, and the next start after them: it adds SAVE_EVERY_S */
+        g_hold = t;
+        g_upto = t + PACKETS;
+        t = g_upto - SAVE_EVERY_S;
+        ahead += PACKETS - SAVE_EVERY_S;
+    }
+    if((g_loaded || lz_tk_trusted()) && t < LAST_EPOCH) {
         if(ahead > 0xFFFF) ahead = 0xFFFF;
         lz_clock_flash_save((uint64_t)check16(t, ahead) << 48 | (uint64_t)ahead << 32 | t);
         g_save_up = up;
@@ -143,7 +150,8 @@ void lz_tk_save(void)
 void lz_tk_poll(void)
 {
     uint32_t up = up_s();
-    if(g_known && up - g_save_up >= SAVE_EVERY_S) lz_tk_save();
+    /* one that never knew the time is saved at the start, and when packets need it */
+    if(up - g_save_up >= SAVE_EVERY_S && (lz_tk_trusted() || g_trust + up > g_build)) lz_tk_save();
     else if(up - g_keep_up >= KEEP_EVERY_S) keep();
 }
 
@@ -154,18 +162,18 @@ void lz_tk_start(uint32_t newest)
     if(!g_build) g_build = build_date();
     const char *lost = g_loaded || lz_tk_trusted() ? NULL : restore();
     uint32_t up = up_s(), t, ahead;
-    if(lost) lz_dbg_log(LZ_DBG_SYS, NULL, "clock: not kept, %s", lost);
-    if(lost && load(&t, &ahead)) {
+    g_loaded = true;
+    if(lost) {
+        lz_dbg_log(LZ_DBG_SYS, NULL, "clock: not kept, %s", lost);
+        if(!load(&t, &ahead)) { t = FIRST_EPOCH; ahead = 0; }
         /* The switch cuts the power without warning, so up to one interval is
          * missing. Add it, and remember that the clock may be ahead by that much. */
-        if(ahead + SAVE_EVERY_S <= 0xFFFF) { t += SAVE_EVERY_S; ahead += SAVE_EVERY_S; }
+        t += SAVE_EVERY_S;
         g_trust = t - up;
-        g_ahead = ahead;
-        g_saved_max = t;
-        g_save_up = up;
-        g_known = true;
+        g_ahead = ahead + SAVE_EVERY_S;
+        if(t > g_build) g_saved_max = t + SAVE_EVERY_S;
+        lz_tk_save();                 /* at once: the next start may come soon, and has to begin later than this one */
     }
-    g_loaded = true;
     if(g_src == LZ_TIME_UNSET) {
         /* new messages must sort above the old ones, whatever clock those had */
         uint32_t floor = lz_tk_floor(), now = g_trust + up;
@@ -180,11 +188,10 @@ void lz_tk_start(uint32_t newest)
 
 void lz_tk_set(uint32_t epoch, lz_time_src_t src)
 {
-    uint32_t up = up_s(), was = lz_tk_epoch();
-    g_hold = was > epoch && g_trust + up <= epoch + g_ahead ? was : 0;   /* further back only if the clock was wrong */
+    uint32_t up = up_s(), t = g_trust + up, was = lz_tk_trusted() && t > g_hold ? t : g_hold;
+    g_hold = was > epoch && t <= epoch + g_ahead ? was : 0;   /* packets go back only if the clock was wrong */
     g_trust = g_shown = epoch - up;
     g_ahead = 0;
-    g_known = true;
     g_src = src;
     g_kept = false;
     lz_tk_save();
@@ -244,12 +251,16 @@ uint32_t lz_tk_now(void) { return g_shown + up_s(); }
 uint32_t lz_tk_start_time(void) { return g_src != LZ_TIME_UNSET ? 0 : g_at_start; }
 uint32_t lz_tk_saved_max(void) { return g_saved_max; }
 
+/* Peers ignore a packet that is not newer than the last. So packets only count, a
+ * second each, while the trusted clock is behind the last one, and while the time is
+ * not known: then a start uses up as many seconds as it sent packets, not as many as
+ * it may have lasted, and the clock does not run far ahead when there are many. */
 uint32_t lz_tk_epoch(void)
 {
     uint32_t t = g_trust + up_s();
-    if(!g_hold) return t;
-    if(t > g_hold) { g_hold = 0; return t; }
-    g_hold++;                         /* peers ignore a packet that is not newer than the last */
+    if(lz_tk_trusted() && t > g_hold) { g_hold = 0; return t; }
+    if(!lz_tk_trusted() && g_hold + 1 >= g_upto) lz_tk_save();
+    g_hold++;
     keep();
     return g_hold;
 }
@@ -257,7 +268,7 @@ uint32_t lz_tk_epoch(void)
 uint32_t lz_tk_floor(void)
 {
     uint32_t t = g_trust + up_s() - g_ahead;
-    return g_known && t > g_build ? t : g_build;
+    return t > g_build ? t : g_build;
 }
 
 #ifdef LZ_TARGET_SIM
@@ -267,9 +278,9 @@ void lz_tk_test_restart(uint32_t build)
     g_ms = -lz_tk_test_skip_ms;       /* the uptime starts at zero, as on the device */
     memset(lz_clock_kept(), 0, sizeof(lz_clock_kept_t));
     g_shown = g_trust = FIRST_EPOCH;
-    g_ahead = g_hold = g_at_start = g_save_up = g_keep_up = 0;
+    g_ahead = g_hold = g_upto = g_at_start = g_save_up = g_keep_up = 0;
     g_saved_max = UINT32_MAX;
-    g_known = g_loaded = g_kept = false;
+    g_loaded = g_kept = false;
     g_src = LZ_TIME_UNSET;
     memset(g_vote, 0, sizeof g_vote);
     g_build = build;

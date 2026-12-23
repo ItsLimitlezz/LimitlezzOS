@@ -31,8 +31,7 @@ extern "C" void lz_store_save_mc_key(const uint8_t *prv32);
 extern "C" bool lz_store_load_mc_key(uint8_t *prv32);
 
 /* Meshtastic companion bridge (mt_companion.cpp) */
-extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float snr, int rssi,
-                                 uint32_t rx_time, bool pki);
+extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float snr, int rssi, bool pki);
 extern "C" void lz_mtc_note_echo(uint32_t id);
 extern "C" void lz_mtc_note_tx(uint32_t id, bool sent);   /* a queued message left the radio, or never will */
 
@@ -975,7 +974,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
             if(hops_used < 0) hops_used = 0;
             /* companion mode: hand the whole decoded packet to the phone app */
             if(f.to == me || f.to == MT_BROADCAST || d.portnum == MT_PORT_NODEINFO)
-                lz_mtc_on_packet(&f, &d, snr, rssi, lz_svc_epoch(), pki);
+                lz_mtc_on_packet(&f, &d, snr, rssi, pki);
             if(d.portnum == MT_PORT_TEXT && d.plen) {
                 char text[LZ_TEXT_MAX];
                 int tl = d.plen < (int)sizeof text - 1 ? d.plen : (int)sizeof text - 1;

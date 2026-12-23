@@ -466,7 +466,7 @@ bool lz_svc_time_kept(void);                              /* set before the last
 bool lz_svc_time_wants_ntp(void);                         /* not synced, or only kept; never over a time set by hand */
 /* a node said what time it is (services/timekeep.h). id: MeshCore key or Meshtastic number, 8 bytes */
 void lz_core_on_mesh_time(lz_net_t net, const uint8_t *id, uint32_t epoch);
-uint32_t lz_svc_epoch(void);                              /* UTC for packets we send: never goes back, never the
+uint32_t lz_svc_epoch(void);                              /* UTC for one packet we send: never goes back, never the
                                                              mesh's word, but behind until synced (services/timekeep.h) */
 void lz_svc_set_tz(int offset_min);                       /* fixed offset, no DST (legacy) */
 int  lz_svc_tz(void);                                     /* effective offset incl. DST, min */

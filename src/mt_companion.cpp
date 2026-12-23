@@ -545,8 +545,7 @@ extern "C" void lz_mtc_note_echo(uint32_t id)
 }
 
 /* A received, decrypted packet. d->want_response already includes the bitfield. */
-extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float snr, int rssi,
-                                 uint32_t rx_time, bool pki)
+extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float snr, int rssi, bool pki)
 {
     if(d->portnum == MT_PORT_ROUTING && d->request_id && f->to == lz_svc_identity()->num) {
         mtc_pend_t *e = pend_find(d->request_id);        /* ack or error: stop repeating */
@@ -566,7 +565,7 @@ extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float 
     p.pki = pki;
     p.pubkey = pki && lz_svc_node_pubkey(f->from, pub) ? pub : NULL;
     p.over_lora = true;
-    p.rx_time = rx_time;
+    p.rx_time = lz_svc_epoch();
     p.snr = snr; p.rssi = rssi;
     p.data = *d;
     if(p.data.plen == 0 && d->portnum == MT_PORT_ROUTING) /* older LimitlezzOS acks are empty */
