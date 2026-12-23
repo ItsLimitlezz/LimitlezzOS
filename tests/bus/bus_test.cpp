@@ -427,16 +427,17 @@ static void run(int mode, int secs, bool both, int tx_every, bool installer)
  * Composing, new lines, services and the radio take as long as on the T-Deck. The panel
  * refreshes at its own pace, with a phase nobody knows. The columns and gaps are those of
  * the simulator. ms to compose a frame without what interrupts it, us for 8 new lines and
- * for a whole new row (0: the list is short, or its rows stay). */
-static const struct { const char *name; int x1, y0; bool header, composer; double compose; int slice_us, row_us; } SCREEN[] = {
-    { "chat",       254,  0, true,  true,  7.3, 1300,     0 },
-    { "direct",     312,  0, true,  true,  7.6, 1300,     0 },         /* a chat with one's own bubbles on the right */
-    { "messages",   312, 66, false, false, 4.4,    0,     0 },
-    { "settings",   312,  0, true,  false, 7.0, 1050,     0 },
-    { "meshtastic", 312,  0, true,  false, 6.5, 1300,  8000 },
-    { "meshcore",   312,  0, true,  false, 6.6, 2000,  6000 },
-    { "appstore",   312, 45, false, false, 6.8, 1050,     0 },
-    { "files",      312,  0, true,  false, 6.1, 2000,     0 } };
+ * for a whole new row (0: the list is short, or its rows stay). Columns on the left with
+ * bubbles or pictures in them take longer: how many, and how much. */
+static const struct { const char *name; int x1, y0; bool header, composer; double compose; int slice_us, row_us, left; double more; } SCREEN[] = {
+    { "chat",       254,  0, true,  true,  7.3, 1300,     0, 12, 1.5 },
+    { "direct",     312,  0, true,  true,  7.6, 1300,     0, 12, 1.5 },         /* a chat with one's own bubbles on the right */
+    { "messages",   312, 66, false, false, 4.4,    0,     0, 48, 2 },
+    { "settings",   312,  0, true,  false, 7.0, 1050,     0,  0, 1 },
+    { "meshtastic", 312,  0, true,  false, 6.5, 1300,  8000,  0, 1 },
+    { "meshcore",   312,  0, true,  false, 6.6, 2000,  6000,  0, 1 },
+    { "appstore",   312, 45, false, false, 6.8, 1050,     0,  0, 1 },
+    { "files",      312,  0, true,  false, 6.1, 2000,     0,  0, 1 } };
 static double g_cost[SW];                    /* ns to compose a pixel of each column */
 static uint64_t g_pieces;
 static void compose(lv_color_t *out, int x0, int x1, int y0, int y1)
@@ -510,11 +511,10 @@ static void list(int mode, const std::string &what, double ms, double beside, in
         if(c->composer) { bar(6, 59, 178, 195); bar(64, 141, 178, 195); bar(146, 235, 178, 195); bar(59, 314, 200, 233); }
     }
     F_ = {}; F_.y0 = F_.v0 = y0; F_.y1 = F_.v1 = 240;
-    /* the columns where the bubbles begin take longer than others */
     double all = 0;
     for(int k = 0; k < 2; k++) for(int x = x0; x < x1; x++) {
         const uint8_t *h = g_hole[x / HOLE_COLS];
-        const double w = c->composer && x < 20 ? 1.5 : 1;
+        const double w = x < x0 + c->left ? c->more : 1;
         if(k) g_cost[x] = ms * 1e6 * w / all;
         else all += (240 - y0 - (h[1] - h[0]) - (h[3] - h[2])) * w;
     }
