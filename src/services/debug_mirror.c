@@ -1,5 +1,6 @@
 /* debug_mirror: implementation, see debug_mirror.h for the protocol. */
 #include "debug_mirror.h"
+#include "card_copy.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,6 +164,7 @@ bool lz_mirror_line(const char *line)
     int x, y, c;
     char w[12];
     if(line[0] != '@') return false;
+    if(lz_card_line(line, &g_io)) return true;
     line++;
     g_seen_ms = now();
     if(!strcmp(line, "on"))  { if(!g_on) start(); return true; }
@@ -244,6 +246,7 @@ static void send_ui(void)
 
 void lz_mirror_poll(uint32_t budget_ms)
 {
+    lz_card_poll(&g_io);
     if(!g_on) return;
     uint32_t t0 = now();
     if(t0 - g_seen_ms > LZ_MIRROR_TIMEOUT_MS) { putf("bye timeout"); stop(); return; }

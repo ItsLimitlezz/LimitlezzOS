@@ -1145,6 +1145,7 @@ void setup()
 {
     lz_svc_seed_random();                /* before anything uses the ADC, Wi-Fi or Bluetooth */
     Serial.setTxBufferSize(2048);        /* the mirror sends bursts; default is 256 */
+    Serial.setRxBufferSize(512);         /* its lines can hold a path (card_copy.h); default is 256 */
     Serial.begin(115200);
     lz_dbg_init(dbg_serial_sink, dbg_millis);
     static const lz_mirror_io_t mirror_io = { mirror_write, dbg_millis, mirror_alloc };

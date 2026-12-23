@@ -51,6 +51,7 @@
 #include "services/app_catalog_fetch.h"
 #include "services/ota_boot.h"
 #include "services/debug_trace.h"
+#include "services/card_copy.h"
 #include "services/debug_mirror.h"
 #include "services/disp_phase.h"
 #include "services/touch_queue.h"
@@ -127,14 +128,14 @@ static bool dev_write(const char *b, size_t n) { return fwrite(b, 1, n, stdout) 
 static void dev_sink(const char *line) { printf("%s\n", line); fflush(stdout); }
 
 #define DEV_QUEUE 32
-static char       dev_q[DEV_QUEUE][160];
+static char       dev_q[DEV_QUEUE][LZ_CARD_LINE];
 static int        dev_head, dev_count;
 static bool       dev_eof;
 static SDL_mutex *dev_mx;
 
 static int dev_reader(void *arg)
 {
-    char line[160];
+    char line[LZ_CARD_LINE];
     (void)arg;
     while(fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\r\n")] = 0;
@@ -156,7 +157,7 @@ static int dev_reader(void *arg)
 static bool dev_poll(void)
 {
     for(;;) {
-        char line[160];
+        char line[LZ_CARD_LINE];
         SDL_LockMutex(dev_mx);
         bool have = dev_count > 0, eof = dev_eof;
         if(have) { memcpy(line, dev_q[dev_head], sizeof line); dev_head = (dev_head + 1) % DEV_QUEUE; dev_count--; }

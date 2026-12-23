@@ -1,7 +1,9 @@
 #include "sim_fs.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -46,4 +48,14 @@ void sim_reset_dir(const char *path)
 {
     sim_remove_tree(path);
     SIM_MKDIR(path);
+}
+
+/* LZ_CARD_FAIL="100 103": the reads number 100 to 103 fail, as with a bad contact */
+int sim_card_read(int fd, void *b, size_t n)
+{
+    static int count, from, to;
+    const char *fail = getenv("LZ_CARD_FAIL");
+    if(!count++ && fail) sscanf(fail, "%d %d", &from, &to);
+    if(count >= from && count <= to) { errno = EIO; return -1; }
+    return (int)read(fd, b, n);
 }

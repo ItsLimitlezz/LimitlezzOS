@@ -63,6 +63,31 @@ back by itself; `--for SECONDS` changes that, and repeating `--release` starts t
 time again. Both also succeed when no mirror runs. The recording goes on in the same
 file, with a line where the gap starts and ends; a replay skips the gap.
 
+### Copy The SD Card
+
+With the mirror running, this copies the whole card over USB. The card stays in the
+T-Deck, is only read, and the T-Deck can be used meanwhile:
+
+```
+python3 scripts/tdeck_backup.py                      # a new folder in ~/T-Deck-Backups
+python3 scripts/tdeck_backup.py --compare <backup>   # is all of it still on the card?
+```
+
+- **A backup holds private messages and keys.** Only you can open its folder, and the
+  script refuses to put it into a repository. Nothing from the card gets into the
+  mirror's recording or onto the page.
+- The folder ends with `-INCOMPLETE` until every file is there. Lost connections and
+  read errors are tried again; `manifest.json` lists what is missing in the end.
+- Files that change while it runs are copied once more at the end.
+- `--compare` reads the card again. Settings, keys, apps and everything outside
+  `/limitlezz` must be the same, chats may only have grown, and no chat or contact may be
+  missing. Run it right after a backup to check the backup, and after an update to check
+  the card. It prints paths and sizes only.
+- If a PIN is set, the card is not read while the T-Deck is locked. The copy does not keep
+  the screen awake, so set "Sleep after" to "Never" first.
+
+The protocol is described in `src/services/card_copy.h`.
+
 ### Who Can Open The Page
 
 The page controls a real T-Deck, so every request needs the key from the link. The

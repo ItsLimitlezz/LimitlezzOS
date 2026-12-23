@@ -17,6 +17,7 @@
 #include "services/ota_boot.h"
 #include "services/wifi.h"
 #include "services/debug_trace.h"
+#include "services/card_copy.h"
 #include "services/debug_mirror.h"
 #include "ui/scroller.h"
 #include "ui/ui.h"
@@ -64,8 +65,9 @@ extern "C" bool lz_backend_rxlog_enabled(void)            __attribute__((weak));
 extern "C" int  lz_disp_perf(char *buf, int n)            __attribute__((weak));
 extern "C" int  lz_disp_cmd(const char *args, char *buf, int n) __attribute__((weak));
 
-static char    g_line[160];
-static uint8_t g_len;
+#define TYPED_MAX 159
+static char     g_line[LZ_CARD_LINE];    /* a '@' line can hold a path; a typed one ends at TYPED_MAX */
+static uint16_t g_len;
 static lz_emergency_guard_t g_emergency_guard;
 
 static void cmd_feedback(char *args);   /* cmd_app's "notify test" echoes feedback status */
@@ -1005,7 +1007,7 @@ void lz_cli_poll(void)
             prompt();
         } else if(c == 8 || c == 127) {        /* backspace */
             if(g_len) { g_len--; Serial.print("\b \b"); }
-        } else if(g_len < sizeof g_line - 1) {
+        } else if(g_len < TYPED_MAX) {
             g_line[g_len++] = c;
             Serial.print(c);                    /* echo */
         }
