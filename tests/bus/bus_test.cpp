@@ -342,6 +342,7 @@ static bool start(int mode)
     SPI.begin(40, 38, 41);
     card_init(4096);
     g_frame = (lv_color_t *)malloc(LZ_W * LZ_H * 2);
+    lcd.init();
     nap_init();
     lcd.setRotation(1);
     g_mode = mode;

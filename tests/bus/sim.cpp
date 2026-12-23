@@ -522,12 +522,16 @@ uint16_t g_panel[320][240];
 std::function<void(int, int, uint64_t)> g_on_px;
 static struct Panel : Chip {
     Panel() : Chip("display", 12) {}
-    uint8_t cmd = 0, a[4], hi = 0; int n = 0, c0 = 0, c1 = 0, r0 = 0, r1 = 0, c = 0, r = 0; bool rows = true, le = false, half = false;
+    uint8_t cmd = 0, a[4], hi = 0; int n = 0, c0 = 0, c1 = 0, r0 = 0, r1 = 0, c = 0, r = 0; bool rows = true, le = true, half = false;
+    bool bits16 = false, on = false; uint64_t reset = 0;       /* what it is like after a restart nobody knows */
     void select(bool l) override { if(!l && A.drives) A.until = g_now + 50; if(!l) A.drives = A.asked = false; }
     uint8_t take(uint8_t v, bool dc, bool) override
     {
         if(!dc) {
             cmd = v; n = 0; half = false;
+            if(reset && g_now - reset < 5000000) sim_error("a command %.1f ms after the display's reset", (g_now - reset) / 1e6);
+            if(v == 0x01) { rows = le = bits16 = on = false; reset = g_now; }
+            if(v == 0x11) { if(reset && g_now - reset < 120000000) sim_error("the display leaves sleep mode %.1f ms after its reset", (g_now - reset) / 1e6); on = true; }
             if(v == 0x2C) { c = c0; r = r0; }
             A.asked = g_answer_bits >= 0 && (v == 0x45 || v == 0x04);
             if(v == 0x45) A.bits = g_now / g_line_ns_true % 340 << (48 - g_answer_bits);
@@ -536,6 +540,7 @@ static struct Panel : Chip {
         }
         if(cmd == 0x2C) {
             if(!half) { hi = v; half = true; return 0xFF; }
+            if(!on || !bits16) sim_error("pixels for a display that is %s", on ? "not set to 16 bits" : "asleep");
             half = false;
             uint16_t px = le ? hi | v << 8 : hi << 8 | v;
             int x = rows ? c : r, y = rows ? r : c;
@@ -550,6 +555,7 @@ static struct Panel : Chip {
         if(n < 4) a[n] = v;
         n++;
         if(cmd == 0x36) rows = v & 0x20;
+        else if(cmd == 0x3A) bits16 = v == 0x55;
         else if(cmd == 0xB0 && n == 2) le = v & 8;
         else if(cmd == 0x2A && n == 4) { c0 = a[0] << 8 | a[1]; c1 = a[2] << 8 | a[3]; }
         else if(cmd == 0x2B && n == 4) { r0 = a[0] << 8 | a[1]; r1 = a[2] << 8 | a[3]; }
