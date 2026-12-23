@@ -128,8 +128,8 @@ Example:
 
 Required:
 
-- `id`: `a-z`, `0-9`, `_`, `-` or `.`, no dot at either end, no `..`. Lower case only: the id is a
-  folder, and on the SD card `Chess` and `chess` are the same one
+- `id`: `a-z`, `0-9`, `_`, `-` or `.`, no dot at either end, no `..`, no `.tmp` at the end. Lower
+  case only: the id is a folder, and on the SD card `Chess` and `chess` are the same one
 - `name`: display name
 - `entry`: relative entry file path
 

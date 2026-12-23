@@ -9,11 +9,13 @@
 #define DOT " \xC2\xB7 "
 
 /* what a row of the list stands for */
-enum { R_WIFI, R_RETRY, R_SETTINGS, R_STORE, R_LOCAL, R_CHECK };
-static struct { uint8_t kind, n; } g_rows[LZ_AS_MAX_APPS + LZ_MAX_LOCAL_APPS + 3];
+enum { R_WIFI, R_RETRY, R_SETTINGS, R_STORE, R_LOCAL, R_KEPT, R_CHECK };
+static struct { uint8_t kind, n; } g_rows[LZ_AS_MAX_APPS + 2 * LZ_MAX_LOCAL_APPS + 3];
 static int  g_row_n;
 static char g_id[24];                   /* the app whose page is open */
 static bool g_ask;                      /* "Install this app?" is on that page */
+static lz_kept_data_t g_drop;           /* that page asks to delete this instead */
+static char g_drop_err[48];
 static int  g_installed_n;
 
 /* parts that follow a download without a rebuild; NULL when not on screen */
@@ -98,6 +100,7 @@ void lz_store_open(const char *id)
 {
     snprintf(g_id, sizeof g_id, "%s", id);
     g_ask = false;
+    g_drop.id[0] = 0;
     lz_go(LZ_V_STOREAPP);
 }
 
@@ -113,6 +116,12 @@ static void list_activate(int i)
         case R_CHECK:    lz_as_refresh(S.settings.app_source); lz_rebuild(); break;
         case R_STORE:    if(c && n < c->n) lz_store_open(c->apps[n].id); break;
         case R_LOCAL:    lz_open_app_details(&lz_app_lists()->apps[n]); break;
+        case R_KEPT:
+            lz_store_open(lz_app_lists()->kept[n].id);
+            g_drop = lz_app_lists()->kept[n];
+            g_drop_err[0] = 0;
+            lz_rebuild();
+            break;
     }
 }
 
@@ -146,6 +155,11 @@ static lv_obj_t *list_row(lv_obj_t *parent, int i)
             lq_row_chevron(row);
             break;
         }
+        case R_KEPT:
+            row = lq_row(parent, lz_app_lists()->kept[n].name, lz_app_lists()->kept[n].id, focused, false);
+            lq_row_lead_tile(row, LZ_I_FOLDER, LQ_TILE_SLATE);
+            lq_row_chevron(row);
+            break;
         default: {
             const lz_as_app_t *a = &lz_as_catalog()->apps[n];
             const lz_local_app_t *have = installed(a->id);
@@ -178,7 +192,7 @@ static void add_row(lv_obj_t *body, lv_obj_t *group, int kind, int n)
     int i = g_row_n++;
     g_rows[i].kind = (uint8_t)kind;
     g_rows[i].n = (uint8_t)n;
-    bool two_lines = kind == R_WIFI || kind == R_STORE || kind == R_LOCAL;
+    bool two_lines = kind == R_WIFI || kind == R_STORE || kind == R_LOCAL || kind == R_KEPT;
     lz_lazy_row(body, group, two_lines ? 32 : 27, i, list_row);
 }
 
@@ -221,6 +235,11 @@ void lz_scr_appstore(lv_obj_t *root)
         if(!g) { lq_section(body, "ON THIS DEVICE", NULL, LQ_INK_MUTED); g = lq_group(body); }
         add_row(body, g, R_LOCAL, i);
     }
+
+    int kept = lz_svc_kept_data(lz_app_lists()->kept, LZ_MAX_LOCAL_APPS);
+    if(kept) lq_section(body, "DATA OF REMOVED APPS", NULL, LQ_INK_MUTED);
+    g = kept ? lq_group(body) : NULL;
+    for(int i = 0; i < kept; i++) add_row(body, g, R_KEPT, i);
 
     if(S.settings.developer) {
         lz_local_app_issue_t *it = lz_app_lists()->issues;
@@ -292,6 +311,51 @@ static const struct { uint16_t bits; const char *glyph, *text; } ACCESS[] = {
     { LZ_APP_PERM_BATTERY,       LZ_I_BOLT,      "Read the battery level" },
 };
 
+/* "Cancel" and what it is about */
+static void two_buttons(lv_obj_t *body, const char *yes, void (*activate)(int))
+{
+    lv_obj_t *btns = lz_box(body);
+    lv_obj_set_size(btns, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(btns, 10, 0);
+    lv_obj_set_style_pad_all(btns, 4, 0);
+    for(int i = 0; i < 2; i++) {
+        lv_obj_t *b = lq_button(btns, i ? yes : "Cancel", i == 1, NULL, NULL);
+        if(S.focus == i) lq_lens_target(b, LQ_R_CAPSULE);
+        lz_nav_track_lens(b, i, LQ_R_CAPSULE);
+    }
+    lz_nav_set(2, 2, activate);
+}
+
+static void drop_activate(int i)
+{
+    if(i == 1 && !lz_svc_delete_kept_data(g_drop.id, g_drop_err, sizeof g_drop_err)) {
+        S.focus = 0;
+        lz_rebuild();
+        return;
+    }
+    lz_back();
+}
+
+/* the data of a removed app */
+static void drop(lv_obj_t *root)
+{
+    char s[160];
+    lv_obj_t *body = lq_body(root, false);
+    lq_header(root, "Delete this data?", NULL, true);
+    snprintf(s, sizeof s, "%s" DOT "%s", g_drop.name, g_drop.id);
+    para(body, s, LQ_F_HEAD, LQ_INK_PRIMARY);
+    snprintf(s, sizeof s, "You removed %s and kept its data. If you get the app again, it finds this data.", g_drop.name);
+    para(body, s, LQ_F_META, LQ_INK_MUTED);
+    para(body, "Deleted data can't be brought back.", LQ_F_META, LQ_INK_DANGER);
+    if(g_drop_err[0]) {
+        snprintf(s, sizeof s, "Not deleted: %s", g_drop_err);
+        para(body, s, LQ_F_META, LQ_INK_DANGER);
+    }
+    two_buttons(body, "Delete", drop_activate);
+}
+
 static void ask(lv_obj_t *root, const lz_as_app_t *a, bool update)
 {
     char s[320];
@@ -310,18 +374,7 @@ static void ask(lv_obj_t *root, const lz_as_app_t *a, bool update)
     snprintf(s + n, sizeof s - (size_t)n, ".");
     para(body, s, LQ_F_BODY, LQ_INK_PRIMARY);
 
-    lv_obj_t *btns = lz_box(body);
-    lv_obj_set_size(btns, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(btns, 10, 0);
-    lv_obj_set_style_pad_all(btns, 4, 0);
-    for(int i = 0; i < 2; i++) {
-        lv_obj_t *b = lq_button(btns, i ? (update ? "Update" : "Install") : "Cancel", i == 1, NULL, NULL);
-        if(S.focus == i) lq_lens_target(b, LQ_R_CAPSULE);
-        lz_nav_track_lens(b, i, LQ_R_CAPSULE);
-    }
-    lz_nav_set(2, 2, ask_activate);
+    two_buttons(body, update ? "Update" : "Install", ask_activate);
 }
 
 void lz_scr_store_app(lv_obj_t *root)
@@ -330,6 +383,7 @@ void lz_scr_store_app(lv_obj_t *root)
     if(visit != lz_nav_visit()) g_ask = false;      /* left and came back */
     visit = lz_nav_visit();
     begin();
+    if(g_drop.id[0]) { drop(root); return; }
     const lz_as_app_t *a = lz_as_find(g_id);
     if(!a) {                            /* a new list without it arrived meanwhile */
         lq_body(root, false);

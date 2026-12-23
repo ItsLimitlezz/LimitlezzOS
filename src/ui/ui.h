@@ -187,6 +187,7 @@ void lz_scr_meshcore(lv_obj_t *root);
 typedef struct {
     lz_local_app_t       apps[LZ_MAX_LOCAL_APPS];
     lz_local_app_issue_t issues[LZ_MAX_LOCAL_APP_ISSUES];
+    lz_kept_data_t       kept[LZ_MAX_LOCAL_APPS];
 } lz_app_lists_t;
 lz_app_lists_t *lz_app_lists(void);
 void lz_scr_appstore(lv_obj_t *root);

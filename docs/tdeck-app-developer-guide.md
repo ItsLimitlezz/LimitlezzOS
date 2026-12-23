@@ -206,7 +206,8 @@ a convenient format; the firmware does not execute Lua code in SDK 0.1.
 
 Required fields:
 
-- `id`: safe package id of `a-z`, `0-9`, `_`, `-` and `.`; no capital letters
+- `id`: safe package id of `a-z`, `0-9`, `_`, `-` and `.`; no capital letters,
+  no `.tmp` at the end
 - `name`: display name
 - `entry`: relative path to the package entry file
 

@@ -218,7 +218,7 @@ def read_manifest(folder: Path) -> dict:
     except (sdk.ValidationError, json.JSONDecodeError) as exc:
         raise PublishError(f"manifest.json: {exc}") from exc
     if not sdk.SAFE_ID.fullmatch(app_id):
-        raise PublishError(f"unsafe id {app_id!r}: use only a-z, 0-9, dot, - and _, with no dot at either end")
+        raise PublishError(f"unsafe id {app_id!r}: use only a-z, 0-9, dot, - and _, with no dot at either end and no .tmp at the end")
     if not VERSION.fullmatch(m["version"]):
         raise PublishError(f"version {m['version']!r} must be numbers like 1.2.0, so devices can compare it")
     if m.get("api_version", "0.1") not in sdk.SUPPORTED_SDKS:
@@ -455,9 +455,10 @@ def cmd_check(args) -> None:
         m = json.loads(packed)
         if packed != packed_manifest(m):
             raise PublishError(f"{a['url']} holds a manifest this tool did not write")
-        for key, value in shown(m).items():
-            if a.get(key) != value:
-                raise PublishError(f"{a['url']} holds {key} {value!r}, the catalog says {a.get(key)!r}")
+        said = shown(m)
+        for key in (*said, "hue", "color", "glyph"):
+            if a.get(key) != said.get(key):
+                raise PublishError(f"{a['url']} holds {key} {said.get(key)!r}, the catalog says {a.get(key)!r}")
     print(f"ok: {len(catalog['apps'])} apps, serial {catalog['serial']}")
 
 

@@ -27,6 +27,9 @@ bool lz_store_staged_app(const char *id, lz_local_app_t *app, char *err, int err
 bool lz_store_promote_app_install(const char *id, const lz_app_origin_t *from, char *err, int err_cap);
 /* Is there an app with this id, or data that one left behind, and from whom? UI task. */
 bool lz_store_app_owner(const char *id, lz_app_origin_t *from);
+/* Data that removed apps left behind. UI task. */
+int  lz_store_kept_data(lz_kept_data_t *out, int cap);
+bool lz_store_delete_kept_data(const char *id, char *err, int err_cap);
 bool lz_store_discard_app_install(const char *id, char *err, int err_cap);
 
 #ifdef __cplusplus

@@ -704,11 +704,13 @@ static bool api_version_supported(const char *v)
 
 /* The id is a folder name. Lower case only: "Chess" and "chess" are one folder on
  * FAT, so the second app would take over the first one's data. FAT also drops a dot
- * at the end, and one at the start is ours. */
+ * at the end, and one at the start is ours. ".tmp" at the end is ours as well: half
+ * written files are called that. */
 static bool safe_id(const char *s)
 {
     if(!s || !s[0] || s[0] == '.' || s[strlen(s) - 1] == '.') return false;
     if(strstr(s, "..")) return false;
+    if(strlen(s) >= 4 && strcmp(s + strlen(s) - 4, ".tmp") == 0) return false;
     for(int i = 0; s[i]; i++) {
         char c = s[i];
         bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
@@ -734,14 +736,19 @@ static bool safe_entry(const char *s)
 
 #define LZ_APP_RETAINED_PREFIX ".retained-"
 #define LZ_APP_ORIGIN_PREFIX ".from-"
+#define LZ_APP_ORIGIN_NEW_PREFIX ".note-"
+
+/* Files in apps/ named after an app are always a prefix of their own and then the id,
+ * with nothing behind it. An ending would make one app's file another one's:
+ * ".from-a" + ".tmp" is the note of an app called "a.tmp". */
 
 /* ---- who an app came from: apps/.from-<id>, one line "<source> <key in hex>" ----
  * It stays as long as the app or its kept data does. Without data and without an app
- * it means nothing. */
-static void origin_path(char *out, size_t cap, const char *apps, const char *id)
+ * it means nothing. While it is written it is called .note-<id>. */
+static void origin_path(char *out, size_t cap, const char *apps, const char *prefix, const char *id)
 {
     char name[40];
-    snprintf(name, sizeof name, "%s%s", LZ_APP_ORIGIN_PREFIX, id);
+    snprintf(name, sizeof name, "%s%s", prefix, id);
     path_join(out, cap, apps, name);
 }
 
@@ -751,8 +758,12 @@ static bool origin_read(const char *apps, const char *id, lz_app_origin_t *o)
     char path[160], line[48] = "";
     memset(o, 0, sizeof *o);
     o->source = LZ_APP_SOURCE_LOCAL_ONLY;
-    origin_path(path, sizeof path, apps, id);
-    FILE *f = open_or_tmp(path);
+    origin_path(path, sizeof path, apps, LZ_APP_ORIGIN_PREFIX, id);
+    FILE *f = fopen(path, "r");
+    if(!f) {                                /* cut between the two steps of origin_write() */
+        origin_path(path, sizeof path, apps, LZ_APP_ORIGIN_NEW_PREFIX, id);
+        f = fopen(path, "r");
+    }
     if(!f) return false;
     if(!fgets(line, sizeof line, f)) line[0] = 0;
     fclose(f);
@@ -771,20 +782,24 @@ static bool origin_read(const char *apps, const char *id, lz_app_origin_t *o)
 
 static void origin_forget(const char *apps, const char *id)
 {
-    char path[160], tmp[168];
-    origin_path(path, sizeof path, apps, id);
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    char path[160];
+    origin_path(path, sizeof path, apps, LZ_APP_ORIGIN_NEW_PREFIX, id);
+    remove(path);                           /* first: alone it would count again */
+    breathe();
+    origin_path(path, sizeof path, apps, LZ_APP_ORIGIN_PREFIX, id);
     remove(path);
-    remove(tmp);
 }
 
 static bool origin_write(const char *apps, const char *id, const lz_app_origin_t *o)
 {
     lz_app_origin_t have;
-    if(origin_read(apps, id, &have) && memcmp(&have, o, sizeof have) == 0) return true;
-    char path[160], tmp[168];
-    origin_path(path, sizeof path, apps, id);
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    char path[160], tmp[160];
+    origin_path(path, sizeof path, apps, LZ_APP_ORIGIN_PREFIX, id);
+    origin_path(tmp, sizeof tmp, apps, LZ_APP_ORIGIN_NEW_PREFIX, id);
+    if(path_is_file(path) && origin_read(apps, id, &have) && memcmp(&have, o, sizeof have) == 0) {
+        remove(tmp);                        /* a half written one, from before a power cut */
+        return true;
+    }
     breathe();
     FILE *f = fopen(tmp, "w");
     if(!f) return false;
@@ -796,7 +811,7 @@ static bool origin_write(const char *apps, const char *id, const lz_app_origin_t
     if(!ok) { remove(tmp); return false; }
     remove(path);
     breathe();
-    ok = rename(tmp, path) == 0;            /* cut before this: the .tmp is read instead */
+    ok = rename(tmp, path) == 0;            /* cut before this: .note- is read instead */
     breathe();
     return ok;
 }
@@ -824,6 +839,43 @@ static bool app_retained_paths(const char *id, char *root, size_t root_cap,
     path_join(apps, sizeof apps, g_dir, "apps");
     path_join(root, root_cap, apps, retained_name);
     path_join(data, data_cap, root, "data");
+    return true;
+}
+
+/* The app's name goes with its data: the page that deletes it must say whose it is. */
+static void kept_name_path(char *out, size_t cap, const char *root) { path_join(out, cap, root, "name"); }
+
+static void kept_name_write(const char *root, const char *name)
+{
+    char path[176];
+    kept_name_path(path, sizeof path, root);
+    FILE *f = fopen(path, "w");
+    if(!f) return;                          /* then the id has to do */
+    fputs(name, f);
+    fclose(f);
+    breathe();
+}
+
+/* `folder`: a name in apps/. false = not kept data */
+static bool kept_read(const char *apps, const char *folder, lz_kept_data_t *k)
+{
+    const size_t pl = strlen(LZ_APP_RETAINED_PREFIX);
+    if(strncmp(folder, LZ_APP_RETAINED_PREFIX, pl) != 0 || !safe_id(folder + pl) ||
+       strlen(folder + pl) >= sizeof k->id) return false;
+    char root[160], path[176];
+    path_join(root, sizeof root, apps, folder);
+    path_join(path, sizeof path, root, "data");
+    if(!path_is_dir(path)) return false;
+    snprintf(k->id, sizeof k->id, "%s", folder + pl);
+    k->name[0] = 0;
+    kept_name_path(path, sizeof path, root);
+    FILE *f = fopen(path, "r");
+    if(f) {
+        if(!fgets(k->name, sizeof k->name, f)) k->name[0] = 0;
+        fclose(f);
+        k->name[strcspn(k->name, "\r\n")] = 0;
+    }
+    if(!k->name[0]) snprintf(k->name, sizeof k->name, "%s", k->id);
     return true;
 }
 
@@ -1533,15 +1585,20 @@ bool lz_store_promote_app_install(const char *id, const lz_app_origin_t *from, c
     return ok;
 }
 
-/* One walk of an apps folder: good packages go to `apps`, rejected ones to `iss`. */
+/* One walk of an apps folder: good packages go to `apps`, rejected ones to `iss`, the
+ * data of removed ones to `kept`. */
 typedef struct {
     lz_local_app_t       *apps; int app_cap, app_n;
     lz_local_app_issue_t *iss;  int iss_cap, iss_n;
+    lz_kept_data_t       *kept; int kept_cap, kept_n;
 } app_scan_t;
 
 /* returns true when it met the leftover of an interrupted update (its id in `cut`) */
 static bool scan_app_root(const char *apps_dir, app_scan_t *s, char cut[LZ_APP_INSTALL_ID_MAX + 1])
 {
+    char mine[128];
+    path_join(mine, sizeof mine, g_dir, "apps");
+    bool own = g_persist && strcmp(apps_dir, mine) == 0;    /* data is only kept on the card we write to */
     bool found = false;
     errno = 0;
     DIR *d = opendir(apps_dir);
@@ -1551,13 +1608,14 @@ static bool scan_app_root(const char *apps_dir, app_scan_t *s, char cut[LZ_APP_I
     }
 
     struct dirent *e;
-    while((s->app_n < s->app_cap || s->iss_n < s->iss_cap) && (e = readdir(d)) != NULL) {
+    while((s->app_n < s->app_cap || s->iss_n < s->iss_cap || s->kept_n < s->kept_cap) && (e = readdir(d)) != NULL) {
         if(strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         const size_t pl = strlen(LZ_APP_BACKUP_PREFIX);
         if(strncmp(e->d_name, LZ_APP_BACKUP_PREFIX, pl) == 0 && strlen(e->d_name + pl) <= LZ_APP_INSTALL_ID_MAX) {
             snprintf(cut, LZ_APP_INSTALL_ID_MAX + 1, "%s", e->d_name + pl);
             found = true;
         }
+        if(own && s->kept_n < s->kept_cap && kept_read(apps_dir, e->d_name, &s->kept[s->kept_n])) s->kept_n++;
         if(e->d_name[0] == '.') continue;           /* staging, backup, retained data, parked */
         char pkg[128];
         path_join(pkg, sizeof pkg, apps_dir, e->d_name);
@@ -1586,14 +1644,14 @@ static void scan_app_roots(app_scan_t *s)
     char dir[128], cut[LZ_APP_INSTALL_ID_MAX + 1];
     if(g_persist) {
         path_join(dir, sizeof dir, g_dir, "apps");
-        int an = s->app_n, in = s->iss_n;
+        int an = s->app_n, in = s->iss_n, kn = s->kept_n;
         for(int i = 0; i < 4 && scan_app_root(dir, s, cut); i++) {
             if(!apps_lock()) break;                 /* an update is running right now: all is well */
             bool fixed = app_recover_locked(cut);
             apps_unlock();
             if(!fixed) break;
             lz_dbg_log(LZ_DBG_SYS, NULL, "store: finished the interrupted update of %s", cut);
-            s->app_n = an; s->iss_n = in;           /* look again */
+            s->app_n = an; s->iss_n = in; s->kept_n = kn;       /* look again */
         }
 
         const char *root = lz_store_file_root();
@@ -1615,7 +1673,8 @@ static const app_scan_t *app_scan_cached(void)
     static app_scan_t c;
     if(!c.apps) {
         size_t sz = LZ_MAX_LOCAL_APPS * sizeof(lz_local_app_t) +
-                    LZ_MAX_LOCAL_APP_ISSUES * sizeof(lz_local_app_issue_t);
+                    LZ_MAX_LOCAL_APP_ISSUES * sizeof(lz_local_app_issue_t) +
+                    LZ_MAX_LOCAL_APPS * sizeof(lz_kept_data_t);
 #ifdef LZ_TARGET_TDECK
         c.apps = (lz_local_app_t *)heap_caps_malloc(sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #endif
@@ -1624,9 +1683,11 @@ static const app_scan_t *app_scan_cached(void)
         c.app_cap = LZ_MAX_LOCAL_APPS;
         c.iss = (lz_local_app_issue_t *)(c.apps + LZ_MAX_LOCAL_APPS);
         c.iss_cap = LZ_MAX_LOCAL_APP_ISSUES;
+        c.kept = (lz_kept_data_t *)(c.iss + LZ_MAX_LOCAL_APP_ISSUES);
+        c.kept_cap = LZ_MAX_LOCAL_APPS;
     }
     if(!g_scan_valid) {
-        c.app_n = c.iss_n = 0;
+        c.app_n = c.iss_n = c.kept_n = 0;
         g_scan_io_err = false;
         scan_app_roots(&c);
         g_scan_valid = !g_scan_io_err;      /* never remember a failed read */
@@ -1656,6 +1717,34 @@ int lz_store_scan_app_issues(lz_local_app_issue_t *out, int cap)
     int n = c->iss_n < cap ? c->iss_n : cap;
     memcpy(out, c->iss, (size_t)n * sizeof *out);
     return n;
+}
+
+int lz_store_kept_data(lz_kept_data_t *out, int cap)
+{
+    const app_scan_t *c = app_scan_cached();
+    int n = 0;
+    /* data of an app that is here is its own again as soon as it opens */
+    for(int i = 0; c && i < c->kept_n && n < cap; i++)
+        if(!local_app_seen(c->apps, c->app_n, c->kept[i].id)) out[n++] = c->kept[i];
+    return n;
+}
+
+bool lz_store_delete_kept_data(const char *id, char *err, int err_cap)
+{
+    char apps[128], root[160], data[200], live[160];
+    if(!app_retained_paths(id, root, sizeof root, data, sizeof data, err, err_cap)) return false;
+    if(!apps_lock()) {
+        set_err(err, err_cap, "an install is running");
+        return false;
+    }
+    lz_store_apps_changed();
+    path_join(apps, sizeof apps, g_dir, "apps");
+    path_join(live, sizeof live, apps, id);
+    /* data first: cut in between, it is still known whose the rest is */
+    bool ok = remove_tree(data, err, err_cap) && remove_tree(root, err, err_cap);
+    if(ok && !path_is_dir(live)) origin_forget(apps, id);
+    apps_unlock();
+    return ok;
 }
 
 bool lz_store_app_owner(const char *id, lz_app_origin_t *from)
@@ -1885,6 +1974,8 @@ bool lz_store_prepare_app_data(const lz_local_app_t *app, char *path_out, int pa
                 if(err && err_cap > 0) snprintf(err, (size_t)err_cap, "data restore failed");
                 return false;
             }
+            kept_name_path(retained_data, sizeof retained_data, retained);
+            remove(retained_data);
             path_rmdir(retained);
         }
     }
@@ -1941,6 +2032,7 @@ static bool uninstall_locked(const lz_local_app_t *app, bool keep_data, char *er
             set_err(err, err_cap, "retain mkdir failed");
             return false;
         }
+        kept_name_write(retained, app->name);
         if(rename(data, retained_data) != 0) {
             lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(data));
             set_err(err, err_cap, "retain failed");

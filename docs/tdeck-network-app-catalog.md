@@ -101,7 +101,7 @@ Automatic tests: `pio run -e native && python tests/test_appstore.py`.
 | Fake server | HTTPS with the root certificates of the Arduino core. A redirect never goes from https to http. |
 | The card was changed in a computer | The saved list is checked again every time it is loaded. A package is checked by reading it back from the card. |
 | A package that writes elsewhere | Only plain files with simple names. No `..`, absolute paths, links, hidden files or `data/`. At most 64 files, 16 folders, 3 levels, 2 MB. |
-| An app that is not what the store showed | Name, author, permissions, SDK version and entry file in its manifest must equal those in the list. An update that wants more says so on its page. |
+| An app that is not what the store showed | Name, author, version, permissions, SDK version, entry file, summary, icon and colour in its manifest must equal those in the list. Only the long description is not in the package; the device shows it from the signed list and keeps no copy. An update that wants more says so on its page. |
 | An app that takes another one's name, and its data | The device notes the source and key of every app, outside the package. An app from anybody else under the same id is refused, also when only kept data is left. |
 | A list that shows up under the wrong heading | Every list carries the source it was loaded for. Choosing another source drops it, and nothing is installed from it. |
 | A server that never finishes its answer | The headers may take 20 seconds in total. |
@@ -127,7 +127,7 @@ Limits you should know:
 4. **Unpack** into `apps/.install-<id>/` and check the manifest.
 5. **Swap.** The old version becomes `.previous-<id>`, the new one takes its
    place, the app's `data/` moves over, and the old version is deleted. Just before
-   that, `apps/.from-<id>` is written.
+   that, `apps/.from-<id>` is written, first under the name `.note-<id>`.
 
 Until step 5 nothing about the installed app changes. If the power goes during
 step 5, the next look at the apps folder finishes the update or puts the old
@@ -149,8 +149,20 @@ kept data does.
 | copied by hand (no note) | Official | updated in place |
 | copied by hand | Community | refused |
 
-A refusal says why. **Remove app and data** frees the name. If only kept data is
-left, get the first app again and remove it with its data.
+A refusal says why. **Remove app and data** frees the name. Kept data of removed apps is
+at the end of the App Store list, under **Data of removed apps**, with every App
+source. Opening a row asks before it deletes, and names the app. The app's name is
+kept in `apps/.retained-<id>/name`; without that file the ID is shown.
+
+If you delete an app's folder on a computer, delete `apps/.from-<id>` as well. The note
+is hidden and stays behind otherwise. That matters if you later copy an app of your own
+to the same folder: it counts as the first publisher's, so an update from there replaces
+your app and gets its data.
+
+Everything in `apps/` that belongs to an ID is called a fixed beginning and then the ID,
+with nothing behind it. The exception is the download, `.dl-<id>-<hash>.part`: its end
+always has the same length, and what is in it is checked against the signed list. An ID
+can't end in `.tmp`.
 
 The package format is tar without compression, not ZIP. ZIP keeps its table of
 contents at the end, so it can't be unpacked while reading front to back, and

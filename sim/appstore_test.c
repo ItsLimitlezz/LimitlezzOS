@@ -223,8 +223,8 @@ static void manifest_tests(void)
     int n = lz_store_scan_apps(a, 2);
     check(n == 1 && !strcmp(a[0].id, "a.b") && !strcmp(a[0].name, "Caf\xc3\xa9") && !strcmp(a[0].entry, "m") &&
           a[0].permissions == LZ_APP_PERM_DISPLAY, "only the outer fields of a manifest count, and the last of two");
-    static const char *const BAD[] = { "Chess", "a.", ".a", "a..b", "a b", "a/b", "caf\xc3\xa9", "" };
-    bool ok = lz_store_safe_app_id("chess-2_x.mesh");
+    static const char *const BAD[] = { "Chess", "a.", ".a", "a..b", "a b", "a/b", "caf\xc3\xa9", "", "a.tmp", "a.b.tmp" };
+    bool ok = lz_store_safe_app_id("chess-2_x.mesh") && lz_store_safe_app_id("a.tmp.b") && lz_store_safe_app_id("tmp");
     for(unsigned i = 0; i < sizeof BAD / sizeof *BAD; i++) ok = ok && !lz_store_safe_app_id(BAD[i]);
     check(ok, "ids: lower case, and nothing FAT would change");
 }
@@ -247,6 +247,8 @@ int appstore_selftest(void)
  *   offline         what the saved list says, without network
  *   apps            what the app scanner finds
  *   remove <id> [keep]
+ *   kept            data that removed apps left behind
+ *   drop <id>       delete it
  *   race            the user's own list is still loading when Official is chosen; then
  *                   "get" of the first app shown
  * Prints "error <n> <title>" and exits 1 when something went wrong. */
@@ -272,7 +274,7 @@ static int outcome(lz_as_err_t e)
 
 int appstore_cli(int argc, char **argv)
 {
-    if(argc < 2) { fprintf(stderr, "--store <folder> list|get <id>|offline|apps|remove <id> [keep]|race\n"); return 2; }
+    if(argc < 2) { fprintf(stderr, "--store <folder> list|get <id>|offline|apps|remove <id> [keep]|kept|drop <id>|race\n"); return 2; }
     const char *cmd = argv[1], *id = argc > 2 ? argv[2] : "";
     int source = getenv("LZ_STORE_SOURCE") ? atoi(getenv("LZ_STORE_SOURCE")) : LZ_APP_SOURCE_OFFICIAL;
     lz_store_init(argv[0]);
@@ -301,6 +303,20 @@ int appstore_cli(int argc, char **argv)
         int n = lz_store_scan_apps(a, LZ_MAX_LOCAL_APPS);
         for(int i = 0; i < n; i++)
             if(strcmp(a[i].id, id) == 0) ok = lz_store_uninstall_local_app(&a[i], argc > 3, err, sizeof err);
+        printf("%s\n", ok ? "ok" : err);
+        return !ok;
+    }
+    if(strcmp(cmd, "kept") == 0) {
+        lz_kept_data_t k[LZ_MAX_LOCAL_APPS];
+        int n = lz_store_kept_data(k, LZ_MAX_LOCAL_APPS);
+        for(int i = 0; i < n; i++) printf("%s [%s]\n", k[i].id, k[i].name);
+        return 0;
+    }
+    if(strcmp(cmd, "drop") == 0) {
+        extern void sim_store_begin(void);
+        char err[48];
+        sim_store_begin();
+        bool ok = lz_store_delete_kept_data(id, err, sizeof err);
         printf("%s\n", ok ? "ok" : err);
         return !ok;
     }

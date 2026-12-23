@@ -199,6 +199,7 @@ static bool js_app(js_t *j, lz_as_app_t *a)
     memset(a, 0, sizeof *a);
     a->hue = -1;
     memcpy(a->api, "0.1", 4);
+    memcpy(a->icon, "description", 12);     /* as in store.c: what a manifest without one gets */
     bool sha = false, cut = false;
     if(!eat(j, '{')) { j->bad = true; return false; }
     for(bool first = true; js_next(j, '}', &first); ) {

@@ -52,8 +52,9 @@ SCRIPT_CALLS = {                        # call -> permission it needs
     "on_key": "input",
     "on_touch": "input",
 }
-# the id is a folder on the card, where "Chess" and "chess" are the same one: lower case only
-SAFE_ID = re.compile(r"(?!.*\.\.)[a-z0-9_-]([a-z0-9_.-]*[a-z0-9_-])?")
+# the id is a folder on the card, where "Chess" and "chess" are the same one: lower case only.
+# half written files end in .tmp
+SAFE_ID = re.compile(r"(?!.*\.\.)(?!.*\.tmp$)[a-z0-9_-]([a-z0-9_.-]*[a-z0-9_-])?")
 SAFE_COUNTER = re.compile(r"^[A-Za-z0-9_-]{1,19}$")
 
 
@@ -198,7 +199,7 @@ def validate_package(package: Path) -> dict[str, object]:
 
     app_id = check_string(manifest, "id", required=True)
     if not SAFE_ID.fullmatch(app_id):
-        raise ValidationError("id: use only a-z, 0-9, dot, - and _, with no dot at either end")
+        raise ValidationError("id: use only a-z, 0-9, dot, - and _, with no dot at either end and no .tmp at the end")
     check_string(manifest, "name", required=True)
     check_string(manifest, "version")
     check_string(manifest, "author")

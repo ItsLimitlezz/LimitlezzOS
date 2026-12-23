@@ -34,7 +34,7 @@ Each app:
 
 | Field | Rule |
 | --- | --- |
-| `id` | Up to 23 of `a-z 0-9 . _ -`, no capitals or spaces, does not start or end with a dot, no `..`. Never change it: Home stores it. |
+| `id` | Up to 23 of `a-z 0-9 . _ -`, no capitals or spaces, does not start or end with a dot, no `..`, no `.tmp` at the end. Never change it: Home stores it. |
 | `version` | Up to 15 characters, numbers like `1.2.0` |
 | `name`, `author`, `summary` | Up to 31, 27 and 71 bytes |
 | `entry` | The file that runs, as in the manifest |
@@ -45,6 +45,10 @@ Each app:
 | `sha256`, `bytes` | Of the package |
 | `unpacked`, `files` | Total size and number of its files |
 | `icon_url`, `screenshots` | Optional; not shown on the device |
+
+Everything that is also in the package's manifest must say the same there, or the app is
+not installed: `id`, `version`, `name`, `author`, `summary`, `entry`, `icon`, `hue`,
+`api_version` and `permissions`.
 
 Unknown fields are ignored. An entry that breaks a rule is left out. A list that
 is not valid JSON is refused.

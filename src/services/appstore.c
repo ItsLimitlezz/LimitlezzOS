@@ -385,7 +385,8 @@ static lz_as_err_t unpack(job_t *j)
     /* what runs is what the store showed */
     if(strcmp(m.id, a->id) != 0 || strcmp(m.version, a->version) != 0 || m.permissions != a->permissions ||
        strcmp(m.name, a->name) != 0 || strcmp(m.author, a->author) != 0 || strcmp(m.entry, a->entry) != 0 ||
-       strcmp(m.api_version, a->api) != 0)
+       strcmp(m.api_version, a->api) != 0 || strcmp(m.summary, a->summary) != 0 || strcmp(m.icon, a->icon) != 0 ||
+       m.hue != a->hue)
         return fail(j, LZ_AS_E_PACKAGE, "manifest differs from the list");
     return LZ_AS_OK;
 }
@@ -529,12 +530,12 @@ static lz_as_err_t taken(const char *id)
 {
     lz_app_origin_t from;
     if(!lz_store_app_owner(id, &from) || lz_as_list_may_replace(g_list, &from)) return LZ_AS_OK;
-    lz_local_app_t *a = malloc(LZ_MAX_LOCAL_APPS * sizeof *a);
-    bool here = false;
-    for(int i = 0, n = a ? lz_store_scan_apps(a, LZ_MAX_LOCAL_APPS) : 0; i < n; i++)
-        if(strcmp(a[i].id, id) == 0) here = true;
-    free(a);
-    return here ? LZ_AS_E_OTHER_APP : LZ_AS_E_OTHER_DATA;
+    lz_kept_data_t *k = malloc(LZ_MAX_LOCAL_APPS * sizeof *k);
+    bool kept = false;
+    for(int i = 0, n = k ? lz_store_kept_data(k, LZ_MAX_LOCAL_APPS) : 0; i < n; i++)
+        if(strcmp(k[i].id, id) == 0) kept = true;
+    free(k);
+    return kept ? LZ_AS_E_OTHER_DATA : LZ_AS_E_OTHER_APP;
 }
 
 bool lz_as_same_publisher(const lz_local_app_t *have)
@@ -669,7 +670,7 @@ static const struct { const char *title, *text; } TEXTS[LZ_AS_E_COUNT] = {
     [LZ_AS_E_OPEN]        = { "An app is open", "Close it, then try again." },
     [LZ_AS_E_TOO_NEW]     = { "Needs an update", "This app needs a newer version of LimitlezzOS." },
     [LZ_AS_E_OTHER_APP]   = { "Name already in use", "The app with this ID on your device is not from this publisher. To get this one, first remove that app and its data." },
-    [LZ_AS_E_OTHER_DATA]  = { "Name already in use", "An app with this ID from another publisher left its data here. Get that app again and remove it with its data." },
+    [LZ_AS_E_OTHER_DATA]  = { "Name already in use", "An app with this ID from another publisher left its data here. You can delete that data at the end of the App Store list." },
 };
 const char *lz_as_error_title(lz_as_err_t e) { return TEXTS[e < LZ_AS_E_COUNT ? e : 0].title; }
 const char *lz_as_error_text(lz_as_err_t e)  { return TEXTS[e < LZ_AS_E_COUNT ? e : 0].text; }

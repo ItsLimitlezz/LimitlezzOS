@@ -214,6 +214,8 @@ typedef struct {
     uint8_t key[16];             /* start of the SHA-256 of the key that signed it */
 } lz_app_origin_t;
 
+typedef struct { char id[24], name[32]; } lz_kept_data_t;       /* data of a removed app */
+
 typedef struct {
     char id[24];                 /* manifest id, safe filename token */
     char name[32];
@@ -313,6 +315,8 @@ bool lz_svc_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t *
 bool lz_svc_clear_app_data(const lz_local_app_t *app, char *err, int err_cap);
 bool lz_svc_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
                                 char *err, int err_cap);
+int  lz_svc_kept_data(lz_kept_data_t *out, int cap);    /* what "remove, keep data" left (cached) */
+bool lz_svc_delete_kept_data(const char *id, char *err, int err_cap);
 bool lz_svc_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out);
 bool lz_svc_local_app_action(lz_local_app_session_t *session, int idx);
 void lz_svc_stop_local_app(lz_local_app_session_t *session);
