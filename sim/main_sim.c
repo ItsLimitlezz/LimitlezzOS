@@ -826,6 +826,7 @@ static int shots(const char *dir)
       SHOT_CHECK(masked && !leaked, "debug: letters typed on Lock are masked"); }
 
     /* Home edit mode, a carried tile, the picker and all widgets, in every look */
+    int look0 = S.settings.look;
     for(int look = 0; look < 3; look++) {
         static const char *const LOOKS[] = { "glass", "solid", "outdoor" };
         remove("lzdata_shots/home.cfg");
@@ -860,6 +861,7 @@ static int shots(const char *dir)
         #undef HOME_SHOT
         #undef KEYS
     }
+    S.settings.look = look0; lq_set_look((lq_look_t)look0);
 
     #undef SHOT_CHECK
     return fails;

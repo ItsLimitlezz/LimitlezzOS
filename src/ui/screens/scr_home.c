@@ -444,11 +444,12 @@ static void build_bar(void)
     H.btn[0] = lq_button(H.bar, "Add", false, LQ_G_ADD, NULL);
     for(int i = 0; i < 2; i++) {
         inert(H.btn[i]);
-        lv_obj_set_height(H.btn[i], 21);
+        lv_obj_set_height(H.btn[i], 22);
         lz_on_click(H.btn[i], i ? done : open_picker);
         lv_obj_set_ext_click_area(H.btn[i], 4);
     }
     lv_obj_align(H.btn[1], LV_ALIGN_TOP_RIGHT, -8, 3);
+    lv_obj_set_style_translate_y(lv_obj_get_child(H.btn[0], 0), -1, 0);     /* this + is low in its line */
     lq_build_lay(H.btn[1]);                      /* its width is needed now */
     lv_obj_align(H.btn[0], LV_ALIGN_TOP_RIGHT, (lv_coord_t)(-16 - lv_obj_get_width(H.btn[1])), 3);
     part_end(mine, H.bar);

@@ -72,10 +72,9 @@ static void build_messages(lv_obj_t *card)
     lv_obj_t *msg = line(card, t ? t->last_text : "No new messages", LQ_F_BODY, t ? LQ_INK_PRIMARY : LQ_INK_MUTED);
     lv_obj_set_height(msg, 2 * lv_font_get_line_height(LQ_F_BODY));   /* two lines max */
     int more = lz_svc_unread_total() - (t ? t->unread : 0);
-    if(more > 0) {
-        char mb[24]; snprintf(mb, sizeof mb, "+%d more unread", more);
-        line(card, mb, LQ_F_META, LQ_INK_MUTED);
-    }
+    char mb[24];
+    snprintf(mb, sizeof mb, more > 0 ? "+%d more unread" : t ? "Unread" : "All read", more);
+    line(card, mb, LQ_F_META, LQ_INK_MUTED);
 }
 
 static void build_clock(lv_obj_t *card)
@@ -145,7 +144,8 @@ lv_obj_t *lz_widget_create(lv_obj_t *parent, const lz_widget_t *w)
 {
     lv_obj_t *card = lq_widget(parent, w->cols == 1 ? 71 : 148, LZ_WIDGET_H);
     lv_obj_set_style_pad_row(card, 1, 0);
-    lv_obj_set_style_pad_top(card, 5, 0);
+    /* capitals 6 px below the edge, as far as the last line is from the bottom */
+    lv_obj_set_style_pad_top(card, (lv_coord_t)(3 - lv_obj_get_style_border_width(card, 0)), 0);
     lv_obj_set_style_pad_bottom(card, 3, 0);
     w->build(card);
     return card;
