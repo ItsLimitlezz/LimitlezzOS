@@ -14,6 +14,7 @@ Changes (all in the files named here; compare with the tarball to see them):
 | `luaconf.h` | 32-bit integers, floats stay `double` | fast integers on the ESP32-S3, no surprises with decimals |
 | `luaconf.h` | `LUAI_MAXSTACK` 1000000 -> 8000 | endless recursion gives "stack overflow" instead of eating the app's memory |
 | `luaconf.h`, `lmathlib.c` | random seed comes from `lz_lua_seed` | the clock may not be set |
+| `luaconf.h` | `table.sort` picks its pivot with `lz_lua_seed`, not `time()` and `clock()` | the C library's `time()` takes a lock; a task that is deleted while it holds one would block everybody |
 | `lz_limits.h/.c` | new: `LZ_TICK`, `lz_lua_stack_limit`, `lz_lua_seed`, `LZ_NUMERAL_MAX` | |
 | `lstate.c`, `ldo.c`, `lstrlib.c`, `ltablib.c` | also report "C stack overflow" by the real stack address (in `lua_resume` too), once per error so that the error handler can run | the app task has a small stack; counting calls alone cannot protect it |
 | `lapi.c`, `lcode.c`, `lgc.c`, `lparser.c`, `lstring.c`, `lstrlib.c`, `ltable.c`, `ltablib.c`, `lvm.c` | `LZ_TICK(n)` wherever C code can work for long: string comparison and joining, patterns, sorting, garbage collection, the parser | the instruction hook does not fire there, so a script could not be stopped and the watchdog would restart the device |

@@ -796,6 +796,8 @@
 
 #include "lz_limits.h"
 #define luai_makeseed(L)	((void)(L), lz_lua_seed)
+/* table.sort: the C library's time() takes a lock, and the app task may be deleted */
+#define l_randomizePivot()	(lz_lua_seed++)
 
 
 
