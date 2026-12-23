@@ -926,9 +926,7 @@ void lz_ui_key(lz_key_t k, char c)
 
 lv_obj_t *lz_box(lv_obj_t *parent)
 {
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_remove_style_all(o);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *o = lq_obj(parent);
     /* visual primitive: must not steal taps from the row/handler above it */
     lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
     return o;
@@ -936,7 +934,7 @@ lv_obj_t *lz_box(lv_obj_t *parent)
 
 lv_obj_t *lz_text(lv_obj_t *parent, const char *txt, const lv_font_t *font, lv_color_t color)
 {
-    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_t *l = lq_label_create(parent);
     lv_label_set_text(l, txt);
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, color, 0);

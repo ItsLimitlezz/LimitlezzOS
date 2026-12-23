@@ -25,6 +25,80 @@ void lq_set_look(lq_look_t look)
 }
 bool lq_reduce_motion(void) { return g_look != LQ_LOOK_GLASS; }
 
+/* ---------------- objects ----------------
+ * Most objects of a screen only hold others in place, or are labels without a
+ * background. LVGL still looks up some 25 style properties of each in every band
+ * of every frame to find that out. These two classes know it from the kinds of
+ * properties their styles hold, and are never scrollable (clearing that flag
+ * afterwards costs a scrollbar calculation). */
+#define GROUP(prop) (1 << ((prop) >> 4))       /* as _lv_style_get_prop_group() */
+#define HAS_BOX (GROUP(LV_STYLE_BG_COLOR) | GROUP(LV_STYLE_BORDER_COLOR) | GROUP(LV_STYLE_SHADOW_WIDTH))
+#define HAS_PAD  GROUP(LV_STYLE_PAD_TOP)       /* and clip_corner */
+static bool has_style(const lv_obj_t *o, unsigned groups)
+{
+    for(uint32_t i = 0; i < o->style_cnt; i++) if(o->styles[i].style->has_group & groups) return true;
+    return false;
+}
+
+static void never_scrolls(const lv_obj_class_t *c, lv_obj_t *o) { (void)c; o->flags &= ~LV_OBJ_FLAG_SCROLLABLE; }
+
+static void obj_event(const lv_obj_class_t *c, lv_event_t *e);
+static const lv_obj_class_t obj_class = {
+    .constructor_cb = never_scrolls, .event_cb = obj_event, .base_class = &lv_obj_class,
+    .instance_size = sizeof(lv_obj_t),
+};
+static void label_event(const lv_obj_class_t *c, lv_event_t *e);
+static const lv_obj_class_t label_class = {
+    .constructor_cb = never_scrolls, .event_cb = label_event, .base_class = &lv_label_class,
+    .width_def = LV_SIZE_CONTENT, .height_def = LV_SIZE_CONTENT, .instance_size = sizeof(lv_label_t),
+};
+
+static void obj_event(const lv_obj_class_t *c, lv_event_t *e)
+{
+    (void)c;
+    lv_event_code_t code = lv_event_get_code(e);
+    if((code == LV_EVENT_DRAW_MAIN || code == LV_EVENT_DRAW_POST) && !has_style(lv_event_get_target(e), HAS_BOX)) return;
+    lv_obj_event_base(&obj_class, e);
+}
+
+static void label_event(const lv_obj_class_t *c, lv_event_t *e)
+{
+    (void)c;
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_obj_t *o = lv_event_get_target(e);
+    lv_label_t *l = (lv_label_t *)o;
+    if((code != LV_EVENT_DRAW_MAIN && code != LV_EVENT_DRAW_POST) || has_style(o, HAS_BOX | HAS_PAD)
+       || l->long_mode == LV_LABEL_LONG_SCROLL || l->long_mode == LV_LABEL_LONG_SCROLL_CIRCULAR) {
+        lv_obj_event_base(&label_class, e);
+        return;
+    }
+    if(code == LV_EVENT_DRAW_POST) return;
+    /* the text only: what lv_label.c does, for the long modes that do not move */
+    lv_draw_ctx_t *dc = lv_event_get_draw_ctx(e);
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    if(l->recolor) d.flag |= LV_TEXT_FLAG_RECOLOR;
+    if(l->expand) d.flag |= LV_TEXT_FLAG_EXPAND;
+    if(!o->w_layout && lv_obj_get_style_width(o, LV_PART_MAIN) == LV_SIZE_CONTENT) d.flag |= LV_TEXT_FLAG_FIT;
+    lv_obj_init_draw_label_dsc(o, LV_PART_MAIN, &d);
+    lv_bidi_calculate_align(&d.align, &d.bidi_dir, l->text);
+    lv_draw_label(dc, &d, &o->coords, l->text, NULL);
+}
+
+lv_obj_t *lq_obj(lv_obj_t *parent)
+{
+    lv_obj_t *o = lv_obj_class_create_obj(&obj_class, parent);
+    lv_obj_class_init_obj(o);
+    return o;
+}
+
+lv_obj_t *lq_label_create(lv_obj_t *parent)
+{
+    lv_obj_t *o = lv_obj_class_create_obj(&label_class, parent);
+    lv_obj_class_init_obj(o);
+    return o;
+}
+
 /* ---------------- inks ---------------- */
 
 lv_color_t lq_ink(lq_ink_t ink)
@@ -50,10 +124,7 @@ lv_opa_t lq_ink_opa(lq_ink_t ink)
 
 lv_obj_t *lq_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lq_ink_t ink)
 {
-    lv_obj_t *l = lv_label_create(parent);
-    /* a label never scrolls, but while the flag is set LVGL lays out its text on
-     * every draw just to find out that it needs no scrollbar */
-    lv_obj_clear_flag(l, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *l = lq_label_create(parent);
     lv_label_set_text(l, text ? text : "");
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lq_ink(ink), 0);
@@ -431,9 +502,7 @@ void lq_glass_apply(lv_obj_t *obj, lq_tint_t tint, lv_coord_t radius)
 
 lv_obj_t *lq_glass(lv_obj_t *parent, lq_tint_t tint, lv_coord_t radius)
 {
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_remove_style_all(o);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *o = lq_obj(parent);
     lq_glass_apply(o, tint, radius);
     return o;
 }

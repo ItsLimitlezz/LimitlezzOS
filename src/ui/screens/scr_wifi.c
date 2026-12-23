@@ -55,15 +55,11 @@ static void wifi_activate(int idx)
 static void signal_bars(lv_obj_t *parent, int rssi)
 {
     int strength = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
-    lv_obj_t *box = lv_obj_create(parent);
-    lv_obj_remove_style_all(box);
-    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *box = lq_obj(parent);
     lv_obj_set_size(box, 4 * 3 + 3 * 2, 11);
     static const int hs[4] = { 4, 6, 8, 11 };
     for(int i = 0; i < 4; i++) {
-        lv_obj_t *b = lv_obj_create(box);
-        lv_obj_remove_style_all(b);
-        lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *b = lq_obj(box);
         lv_obj_set_size(b, 3, hs[i]);
         lv_obj_set_style_radius(b, 1, 0);
         lv_obj_set_style_bg_color(b, i < strength ? lq_ink(LQ_INK_PRIMARY) : lq_ink(LQ_INK_MUTED), 0);
@@ -180,9 +176,7 @@ void lz_scr_wifi(lv_obj_t *root)
                                  empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
         if(!empty) {
             g_pw_label = txt;
-            lv_obj_t *caret = lv_obj_create(field);
-            lv_obj_remove_style_all(caret);
-            lv_obj_clear_flag(caret, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_t *caret = lq_obj(field);
             lv_obj_set_size(caret, 2, 16);
             lv_obj_set_style_bg_color(caret, lq_ink(LQ_INK_MESH), 0);
             lv_obj_set_style_bg_opa(caret, LV_OPA_COVER, 0);
@@ -191,9 +185,7 @@ void lz_scr_wifi(lv_obj_t *root)
         lq_label(card, "Type the password, then press Enter", LQ_F_META, LQ_INK_MUTED);
 
         /* Cancel / Join buttons (tappable) */
-        lv_obj_t *btns = lv_obj_create(card);
-        lv_obj_remove_style_all(btns);
-        lv_obj_clear_flag(btns, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *btns = lq_obj(card);
         lv_obj_set_width(btns, lv_pct(100));
         lv_obj_set_height(btns, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
