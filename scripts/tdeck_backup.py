@@ -6,6 +6,7 @@ and the T-Deck can be used meanwhile.
 
     python3 scripts/tdeck_backup.py                      # a new folder in ~/T-Deck-Backups
     python3 scripts/tdeck_backup.py --compare <backup>   # is all of it still on the card?
+    ... --compare <backup> --without maps                # leaves a large folder out
 
 A backup holds private messages and keys: only you can open its folder. It ends with
 -INCOMPLETE until every file is there; manifest.json then says what is missing.
@@ -85,7 +86,7 @@ class Card:
                 return [(kind, *rest.split(b" ", 2)) for kind, rest in got[1:-1]]
             self._again(got[-1][1].decode() if got[-1][0] == "e" else "damaged on the way")
 
-    def listing(self) -> dict:
+    def listing(self, without=()) -> dict:
         """{path: (size, date)} of every file, hidden ones too. A folder that cannot be read
         is in it as "path/": nothing copies that, so the backup is not taken for complete."""
         files, folders = {}, [""]
@@ -101,7 +102,8 @@ class Card:
             for kind, size, date, name in inside:
                 path = (base + "/" if base else "") + name.decode("utf-8", "replace")
                 if kind == "d":
-                    folders.append(path)
+                    if path not in without:
+                        folders.append(path)
                 else:
                     files[path] = (int(size), int(date))
         return files
@@ -245,10 +247,10 @@ def verdict(path: str, old: bytes, new: bytes) -> str:
     return "DIFFERENT"
 
 
-def compare(card: Card, folder: Path) -> int:
+def compare(card: Card, folder: Path, without=()) -> int:
     manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
-    old = {f["path"]: f for f in manifest["files"]}
-    now = card.listing()
+    old = {f["path"]: f for f in manifest["files"] if not f["path"].startswith(tuple(w + "/" for w in without))}
+    now = card.listing(without)
     card.total = sum(f["size"] for p, f in old.items() if p in now)
     print("comparing %d files, %.1f MB, with %s" % (len(old), card.total / 1e6, folder), flush=True)
     same = lost = 0
@@ -276,6 +278,8 @@ def compare(card: Card, folder: Path) -> int:
         lost += what != what.lower()
     if not manifest["complete"]:
         print("the backup itself is INCOMPLETE")
+    if without:
+        print("not looked at: %s" % ", ".join(without))
     print("the same: %d files\n%s" % (same, "LOOK AT the %d lines with CAPITALS" % lost if lost else
                                      "everything from the backup is on the card"))
     return 1 if lost or not manifest["complete"] else 0
@@ -284,11 +288,14 @@ def compare(card: Card, folder: Path) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--compare", type=Path, metavar="BACKUP", help="read the card again, compare it with this folder")
+    ap.add_argument("--without", action="append", default=[], metavar="FOLDER", help="with --compare: do not look at this folder")
     ap.add_argument("--to", type=Path, default=Path("~/T-Deck-Backups"),
                     help="where the new folder goes (default: %(default)s)")
     ap.add_argument("--http", type=int, default=tm.HTTP_PORT, help="web port of the mirror (default: %(default)s)")
     ap.add_argument("--sim", action="store_true", help="the simulator's card instead, to try this out")
     a = ap.parse_args(argv)
+    if a.without and not a.compare:
+        ap.error("a backup is of everything, --without is for --compare")
     os.umask(0o077)
     try:
         st = tm.ask("/status", a.http)
@@ -299,7 +306,7 @@ def main(argv=None) -> int:
         card = Card("sim" if a.sim else "tdeck", a.http)
         if card.src not in st[1]["screens"]:
             raise Trouble("the running mirror does not show this device")
-        return compare(card, a.compare) if a.compare else backup(card, a.to)
+        return compare(card, a.compare, [w.strip("/") for w in a.without]) if a.compare else backup(card, a.to)
     except (Trouble, OSError, KeyboardInterrupt) as e:
         print("stopped: %s" % (e or "by you"))
         return 1
