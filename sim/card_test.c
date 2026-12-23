@@ -397,6 +397,72 @@ static void test_full(void)
     check(!lz_store_held() && saved_here() == LZ_MAX_THREADS, "a full chat list: it is merged once the chat is closed");
 }
 
+/* ---- a full list, and somebody else writes ---- */
+
+static lz_thread_rt *listed(uint32_t num)
+{
+    for(int i = 0; i < lz_svc_thread_count_all(); i++) if(lz_svc_thread_at(i)->node_num == num) return lz_svc_thread_at(i);
+    return NULL;
+}
+static void writes(uint32_t from, const char *text) { lz_core_on_text(from, lz_svc_identity()->num, text, 0, -5.0f); }
+static void reads(uint32_t num)
+{
+    lz_node_rt *n = lz_svc_node_by_num(num);
+    if(n) lz_svc_open_thread(lz_svc_thread_for_node(n));
+}
+
+static const char *first(uint32_t num) { static char t[12]; snprintf(t, sizeof t, "from %x", (unsigned)num); return t; }
+
+static void test_room(void)
+{
+    extern void sim_backend_mute(bool on);
+    const lz_msg_rt *tail;
+    put_all_back();
+    boot();
+    sim_backend_mute(true);
+    uint32_t u = 0x9400;
+    while(lz_svc_thread_count_all() < LZ_MAX_THREADS) u++, writes(u, first(u)), reads(u);
+    lz_svc_send_text(listed(u - 1), "on its way");
+    lz_svc_toggle_mute(listed(u - 2));
+    listed(u - 3)->unread = 1;
+    uint32_t now = lz_svc_epoch();
+    for(int i = 0; i < LZ_MAX_THREADS; i++) {                  /* the later, the longer quiet. Channels most of all */
+        lz_thread_rt *t = lz_svc_thread_at(i);
+        t->last_ts = now + (t->is_channel ? 0 : 0x10000 - t->node_num);
+    }
+    lz_svc_flush();
+
+    writes(0x9500, "hello");
+    const lz_thread_rt *t = listed(0x9500);
+    check(t && t->unread == 1 && !strcmp(t->last_text, "hello") && lz_svc_thread_count_all() == LZ_MAX_THREADS,
+          "full list: somebody new is heard");
+    check(listed(u) && listed(u - 1) && listed(u - 2) && listed(u - 3) && !listed(u - 4) && listed(u - 5) && listed(LZ_BROADCAST),
+          "full list: the oldest quiet chat goes. Not one that is open, silenced, unread or being sent to, and no channel");
+    boot();
+    check(listed(0x9500) && listed(0x9500)->unread == 1 && !listed(u - 4), "full list: and so it is after a power cut");
+    writes(u - 4, "two");
+    check(listed(u - 4) && listed(u - 4)->unread == 1 && !listed(u), "full list: the old chat is back when its next message arrives");
+    reads(u - 4);
+    int c = lz_svc_tail(&tail);
+    check(c == 2 && !strcmp(tail[0].text, first(u - 4)) && !strcmp(tail[1].text, "two"), "full list: with its history");
+    reads(u);
+    c = lz_svc_tail(&tail);
+    check(c == 1 && !strcmp(tail[0].text, first(u)) && listed(u) && !strcmp(listed(u)->last_text, first(u)),
+          "full list: or when it is opened from the contacts");
+    lz_svc_flush();
+    boot();
+    check(listed(u) && !listed(u)->unread, "full list: which does not make old messages new");
+    for(int i = 0; i < LZ_MAX_THREADS; i++) lz_svc_thread_at(i)->unread = 1;
+    writes(0x9501, "hello");
+    check(!listed(0x9501) && lz_svc_thread_count_all() == LZ_MAX_THREADS, "full list: with something unread in every chat nobody goes");
+
+    put_all_back();
+    boot();
+    reads(0x9010);
+    check(listed(0x9010), "a chat just opened from the contacts is in the list");
+    sim_backend_mute(false);
+}
+
 /* ---- the rename at the end of a save fails ---- */
 
 static void test_rename(void)
@@ -693,8 +759,6 @@ static void test_busy(void)
 
 /* ---- messages while the card is out, dead or full ---- */
 
-static void writes(uint32_t from, const char *text) { lz_core_on_text(from, lz_svc_identity()->num, text, 0, -5.0f); }
-
 static lz_msg_rt g_ring[LZ_TAIL_MAX];
 static const char *chat(uint32_t from)               /* "one|two|" */
 {
@@ -952,6 +1016,7 @@ int card_selftest(void)
     test_late_clock(true);
     test_old_files();
     test_full();
+    test_room();
     test_rename();
     test_give_up();
     test_busy();

@@ -116,6 +116,10 @@ Messages is the main inbox.
 - Unread conversations are highlighted.
 - The Home Messages tile shows a badge for unread conversations.
 - Long-press a conversation to mute or unmute it.
+- The list holds 48 conversations. When somebody new writes to a full list, the
+  one that has been quiet the longest leaves it: never a channel, a muted one or
+  one with something unread. Its messages stay on the SD card, and it is back
+  with them when that person writes again or when you open it from Contacts.
 
 Muted conversations keep history but do not contribute to the lock-screen or
 Home unread badges.

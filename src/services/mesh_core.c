@@ -1177,13 +1177,42 @@ static void touch_thread_meta(lz_thread_rt *t, const char *text, uint32_t ts, bo
     if(inc_unread) t->unread++;
 }
 
+static bool delivery_waits(const char *addr)
+{
+    for(int i = 0; i < LZ_DELIVERY_PEND; i++)
+        if(g_delivery[i].used && strcmp(g_delivery[i].addr, addr) == 0) return true;
+    return false;
+}
+
+/* Room for one more chat. A full list gives up the one that has been quiet the longest,
+ * unless there is something in it to be seen, sent or answered. Its messages stay on the
+ * card: it is back with them when the next one arrives, or when it is opened from the
+ * contacts. NULL: all are needed. */
+static lz_thread_rt *thread_new(void)
+{
+    lz_thread_rt *t = g_thread_count < LZ_MAX_THREADS ? &g_threads[g_thread_count++] : NULL;
+    if(!t) {
+        for(int i = 0; i < g_thread_count; i++) {
+            lz_thread_rt *o = &g_threads[i];
+            if(o != g_open && !o->unread && !o->is_channel && !o->muted && !delivery_waits(o->addr) && (!t || o->last_ts < t->last_ts)) t = o;
+        }
+        if(!t) {
+            lz_dbg_log(LZ_DBG_ERR, NULL, "store: chats are full and none can go: no room for a new one");
+            return NULL;
+        }
+        lz_dbg_log(LZ_DBG_SYS, NULL, "store: chats are full, %s left the list. Its messages stay on the card", t->addr);
+        g_threads_saved_n = -1;          /* the new one is saved at once, as always */
+        mark_dirty_now();                /* the screen may point to the old one */
+    }
+    memset(t, 0, sizeof *t);
+    return t;
+}
+
 static lz_thread_rt *ensure_thread(lz_node_rt *n)
 {
     lz_thread_rt *t = find_thread(n->num);
     if(t) return t;
-    if(g_thread_count >= LZ_MAX_THREADS) return NULL;   /* full: do not clobber slot 0 */
-    t = &g_threads[g_thread_count++];
-    memset(t, 0, sizeof *t);
+    if(!(t = thread_new())) return NULL;
     t->node_num = n->num;
     t->net = n->net;
     snprintf(t->addr, sizeof t->addr, "%s", n->id);
@@ -1197,7 +1226,7 @@ static lz_thread_rt *ensure_thread(lz_node_rt *n)
 lz_thread_rt *lz_svc_thread_for_node(lz_node_rt *n)
 {
     lz_thread_rt *t = ensure_thread(n);
-    if(t && g_thread_count != g_threads_saved_n) threads_save_now();
+    if(t && g_thread_count != g_threads_saved_n) { reorder_threads(); threads_save_now(); }
     return t;
 }
 
@@ -1264,6 +1293,11 @@ void lz_svc_open_thread(lz_thread_rt *t)
     t->unread = 0;
     g_tail_count = lz_store_load_tail(t->addr, g_tail, LZ_TAIL_MAX);
     track_loaded_delivery(t);
+    if(!t->last_ts && g_tail_count) {    /* it had left a full list: its last line again, or a restart would count all as unread */
+        touch_thread_meta(t, g_tail[g_tail_count - 1].text, g_tail[g_tail_count - 1].ts, false);
+        reorder_threads();
+        was_unread = true;
+    }
     if(was_unread || g_thread_count != g_threads_saved_n) threads_changed();
     /* opening a Meshtastic DM without the peer's key -> request its NodeInfo so
      * we can PKI-encrypt (the reply carries the key, usually within a second) */
