@@ -458,7 +458,7 @@ bool lz_svc_clock24(void);
 void lz_svc_set_clock(int y, int mo, int d, int h, int mi);  /* manual set (local) */
 void lz_svc_get_clock(int *y, int *mo, int *d, int *h, int *mi);
 const char *lz_fmt_now(char *buf, size_t n);              /* current HH:MM, or "--:--" if unsynced */
-const char *lz_fmt_date(char *buf, size_t n);            /* "Friday, Jun 13", or a hint if unsynced */
+const char *lz_fmt_date(char *buf, size_t n);            /* "Friday, Jun 13", or "Time not set" */
 
 /* ---- live system info (real hardware values; the sim uses demo numbers) ---- */
 typedef struct {

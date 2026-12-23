@@ -276,6 +276,32 @@ static void walk(const lv_obj_t *o, int c1, int c2)
     for(uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) walk(lv_obj_get_child(o, (int32_t)i), c1, c2);
 }
 
+/* characters that the font of their label does not have: drawn as empty boxes */
+static int g_boxes;
+static void glyph_walk(const lv_obj_t *o, const char *shot)
+{
+    if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+    if(is_label(o)) {
+        const char *t = lv_label_get_text(o);
+        const lv_font_t *f = lv_obj_get_style_text_font(o, 0);
+        lv_font_glyph_dsc_t g;
+        for(uint32_t i = 0; t[i]; ) {
+            uint32_t cp = _lv_txt_encoded_next(t, &i);
+            if(cp < ' ' || (lv_font_get_glyph_dsc(f, &g, cp, 0) && !g.is_placeholder)) continue;
+            printf("FAIL: %s: no U+%04X in the %d px font of '%s'\n", shot, (unsigned)cp, (int)lv_font_get_line_height(f), t);
+            g_boxes++;
+            break;
+        }
+    }
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) glyph_walk(lv_obj_get_child(o, (int32_t)i), shot);
+}
+int glyph_check(const char *shot)                       /* how many labels so far */
+{
+    glyph_walk(lz_ui_root(), shot);
+    glyph_walk(lv_layer_top(), shot);
+    return g_boxes;
+}
+
 void vcheck_scan(const char *shot)
 {
     g_shot = shot;

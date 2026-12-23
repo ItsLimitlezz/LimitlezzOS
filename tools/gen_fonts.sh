@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Inter by Rasmus Andersson, SIL OFL 1.1
+# Inter by Rasmus Andersson, SIL OFL 1.1. From the 4.0 release (extras/ttf in
+# Inter-4.0.zip): 4.1 has other digits.
 set -euo pipefail
 
 TTF_DIR="${1:-/tmp/claude-1000/inter/extras/ttf}"
@@ -7,8 +8,8 @@ TTF_DIR="${1:-/tmp/claude-1000/inter/extras/ttf}"
 # Text range for all fonts except the clock
 RANGE="0x20-0x7E,0xA0-0xFF,0x2013,0x2014,0x2018,0x2019,0x201C,0x201D,0x2022,0x2026,0x2190-0x2193,0x2212"
 
-# Clock range (digits, colon, space only)
-RANGE_CLOCK="0x20,0x30-0x3A"
+# Clock range (digits, colon, space, and - for "--:--")
+RANGE_CLOCK="0x20,0x2D,0x30-0x3A"
 
 run_font() {
     local name="$1" ttf="$2" size="$3" is_clock="$4"
