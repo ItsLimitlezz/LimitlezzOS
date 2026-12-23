@@ -16,6 +16,7 @@ void lz_store_apps_changed(void);
 int  lz_store_scan_apps(lz_local_app_t *out, int cap);
 void lz_store_set_breathe(void (*fn)(void));      /* called between two card operations */
 bool lz_store_apps_dir(char *out, int cap);       /* false = no card */
+bool lz_store_data_file(const char *name, char *out, int cap);
 bool lz_store_safe_app_id(const char *id);
 bool lz_store_api_supported(const char *version);
 uint16_t lz_store_permission_bit(const char *name);

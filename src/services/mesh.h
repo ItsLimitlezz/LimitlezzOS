@@ -26,7 +26,7 @@ extern "C" {
 #define LZ_MAX_THREADS  48
 #define LZ_TAIL_MAX     32
 #define LZ_TEXT_MAX     200
-#define LZ_MAX_LOCAL_APPS 12
+#define LZ_MAX_LOCAL_APPS 32
 #define LZ_MAX_LOCAL_APP_ISSUES 8
 #define LZ_LOCAL_APP_BODY_MAX 360
 #define LZ_LOCAL_APP_ENTRY_MAX 1024u

@@ -4,7 +4,12 @@
  * tests/test_appstore.py through `program --store`.
  */
 #include "services/mesh.h"
+#include "services/appstore.h"
 #include "services/appstore_store.h"
+#include "services/lz_http.h"
+#include "services/lzpkg.h"
+#include "services/wifi.h"
+#include <SDL.h>
 #include "services/ed25519.h"
 #include "sim_fs.h"
 #include <stdio.h>
@@ -16,6 +21,8 @@
 #define mkdir(p, m) _mkdir(p)
 #define rmdir       _rmdir
 #else
+#include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
@@ -99,6 +106,11 @@ static void update_tests(void)
     app("a.b", "2"); put("a.b/data/save", "mine"); app(".previous-a.b", "1");
     symlink("../a.b/data", DIR_ "/apps/.previous-a.b/data");
     check(!strcmp(scan(), "2") && has("a.b/data/save", "mine"), "a doubled data folder is not deleted");
+    fresh();
+    app("a.b", "1"); put("a.b/data/save", "mine");
+    symlink("a.b", DIR_ "/apps/.install-a.b");
+    check(lz_store_discard_app_install("a.b", err, sizeof err) && !strcmp(scan(), "1") &&
+          has("a.b/data/save", "mine"), "a staging name on an installed app does not empty it");
 
 #endif
 
@@ -146,11 +158,109 @@ static void signature_tests(void)
     check(!bad, "changed signatures and messages fail");
 }
 
+static bool resolves(const char *base, const char *ref, const char *want)
+{
+    char out[LZ_URL_MAX];
+    bool ok = lz_url_resolve(base, ref, out, sizeof out);
+    return want ? ok && strcmp(out, want) == 0 : !ok;
+}
+
+static void rules_tests(void)
+{
+    const char *b = "https://a.b/shop/catalog.lzcat?x=/y";
+    check(resolves(b, "p/1.lzapp", "https://a.b/shop/p/1.lzapp") && resolves(b, "/p", "https://a.b/p") &&
+          resolves("https://a.b", "p", "https://a.b/p") && resolves(b, "https://c/p", "https://c/p"),
+          "package addresses");
+    check(resolves(b, "http://a.b/p", NULL) && resolves(b, "//evil/p", NULL) && resolves(b, "file:///p", NULL) &&
+          resolves(b, "p\r\nX: y", NULL) && resolves(b, "", NULL), "never from https to http, no smuggled headers");
+    static const char *const GOOD[] = { "main.lua", "a/b/c/d.txt", "My File-1_2.txt", "database" };
+    static const char *const BAD[] = { "", "/etc/x", "../x", "a/../x", "a//b", "a/", ".hidden", "a/.b", "x.", "x ",
+        "C:x", "a\\b", "DATA~1", "data", "data/x", "Data/x", "a/b/c/d/e", "caf\xc3\xa9", "a\nb" };
+    bool ok = true;
+    for(unsigned i = 0; i < sizeof GOOD / sizeof *GOOD; i++) ok = ok && lzpkg_path_ok(GOOD[i]);
+    for(unsigned i = 0; i < sizeof BAD / sizeof *BAD; i++) ok = ok && !lzpkg_path_ok(BAD[i]);
+    check(ok, "file names inside a package");
+    check(lz_as_version_cmp("1.10", "1.9.9") > 0 && lz_as_version_cmp("1.0", "1") == 0 &&
+          lz_as_version_cmp("0.1.0", "0.2") < 0, "version order");
+}
+
 int appstore_selftest(void)
 {
     g_fails = 0;
+    rules_tests();
     signature_tests();
     update_tests();
     lz_store_init(NULL);
     return g_fails;
+}
+
+/* ---- program --store <data folder> <command>... : no window, for tests/test_appstore.py ----
+ *   list            fetch the list, print it
+ *   get <id>        fetch the list, install the app, print how it ended
+ *   offline         what the saved list says, without network
+ *   apps            what the app scanner finds
+ * Prints "error <n> <title>" and exits 1 when something went wrong. */
+extern uint32_t lz_tick_ms(void);
+
+static void wait_job(void)
+{
+    int cancel_at = getenv("LZ_STORE_CANCEL") ? atoi(getenv("LZ_STORE_CANCEL")) : -1;
+    while(lz_as_phase() != LZ_AS_IDLE) {
+        if(cancel_at >= 0 && lz_as_installing(NULL) &&
+           ((int)lz_as_phase() > LZ_AS_DOWNLOAD || lz_as_percent() >= cancel_at)) lz_as_cancel();
+        SDL_Delay(1);
+        lz_as_poll();
+    }
+}
+
+static int outcome(lz_as_err_t e)
+{
+    if(!e) { printf("ok\n"); return 0; }
+    printf("error %d %s\n", e, lz_as_error_title(e));
+    return 1;
+}
+
+int appstore_cli(int argc, char **argv)
+{
+    if(argc < 2) { fprintf(stderr, "--store <folder> list|get <id>|offline|apps\n"); return 2; }
+    const char *cmd = argv[1], *id = argc > 2 ? argv[2] : "";
+    int source = getenv("LZ_STORE_SOURCE") ? atoi(getenv("LZ_STORE_SOURCE")) : LZ_APP_SOURCE_OFFICIAL;
+    lz_store_init(argv[0]);
+#ifndef _WIN32
+    if(getenv("LZ_STORE_FULL")) {           /* the card refuses to grow a file past this */
+        struct rlimit r = { (rlim_t)atol(getenv("LZ_STORE_FULL")), RLIM_INFINITY };
+        signal(SIGXFSZ, SIG_IGN);
+        setrlimit(RLIMIT_FSIZE, &r);
+    }
+#endif
+    if(strcmp(cmd, "apps") == 0) {
+        extern void sim_store_begin(void);
+        static lz_local_app_t a[LZ_MAX_LOCAL_APPS];
+        sim_store_begin();
+        int n = lz_store_scan_apps(a, LZ_MAX_LOCAL_APPS);
+        for(int i = 0; i < n; i++) printf("%s %s\n", a[i].id, a[i].version);
+        return 0;
+    }
+    if(strcmp(cmd, "offline") != 0) {
+        lz_wifi_set_enabled(true);
+        lz_wifi_connect("Festival Free", "");
+        while(lz_wifi_status() != LZ_WIFI_CONNECTED) { SDL_Delay(5); lz_wifi_loop(); }
+    }
+    lz_as_enter(source);
+    wait_job();
+    if(strcmp(cmd, "get") != 0) {
+        const lz_as_catalog_t *c = lz_as_catalog();
+        for(int i = 0; c && i < c->n; i++)
+            printf("%s %s perms=%x hue=%d%s | %s\n", c->apps[i].id, c->apps[i].version, c->apps[i].permissions,
+                   c->apps[i].hue, c->apps[i].too_new ? " too-new" : "", c->apps[i].about);
+        return outcome(lz_as_list_error());
+    }
+    const lz_as_app_t *app = lz_as_find(id);
+    if(!app) { outcome(lz_as_list_error()); printf("not in the list\n"); return 1; }
+    if(getenv("LZ_STORE_OPEN")) lz_as_app_opened(id);
+    lz_as_install(app);
+    bool cancel = getenv("LZ_STORE_CANCEL") != NULL;
+    wait_job();
+    lz_as_err_t e = lz_as_app_error(id);
+    return outcome(cancel && !e ? LZ_AS_E_CANCELLED : e);
 }

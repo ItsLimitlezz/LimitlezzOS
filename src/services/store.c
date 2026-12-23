@@ -1759,7 +1759,6 @@ static bool app_recover_locked(const char *id)
     char apps[128], live[160], staging[160], backup[160];
     if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
                           backup, sizeof backup, NULL, 0) || !path_is_dir(backup)) return false;
-    lz_dbg_log(LZ_DBG_SYS, NULL, "store: finishing interrupted update of %s", id);
     if(!path_is_dir(live)) return rename(backup, live) == 0;
     int same = same_dir(live, backup);
     if(same) return same > 0 && park_dir(apps, backup);
@@ -1783,6 +1782,21 @@ static bool copy_install_path(char *out, int out_cap, const char *path,
     return true;
 }
 
+/* A cut inside the last rename of a first install leaves the staging name on the
+ * installed app: removing it would empty the app and its data. */
+static bool drop_staging(const char *apps, const char *live, const char *staging, char *err, int err_cap)
+{
+    if(path_is_dir(staging) && path_is_dir(live)) {
+        int same = same_dir(live, staging);
+        if(same < 0 || (same && !park_dir(apps, staging))) {
+            set_err(err, err_cap, "remove failed");
+            return false;
+        }
+        if(same) return true;
+    }
+    return remove_tree(staging, err, err_cap);
+}
+
 bool lz_store_prepare_app_install(const char *id, char *staging_path, int staging_cap,
                                   char *live_path, int live_cap,
                                   char *err, int err_cap)
@@ -1801,7 +1815,7 @@ bool lz_store_prepare_app_install(const char *id, char *staging_path, int stagin
         set_err(err, err_cap, "apps mkdir failed");
         return false;
     }
-    if(!remove_tree(staging, err, err_cap)) return false;
+    if(!drop_staging(apps, live, staging, err, err_cap)) return false;
     if(!path_mkdir(staging) || !path_is_dir(staging)) {
         set_err(err, err_cap, "staging mkdir failed");
         return false;
@@ -1820,7 +1834,7 @@ bool lz_store_discard_app_install(const char *id, char *err, int err_cap)
                           staging, sizeof staging, backup, sizeof backup,
                           err, err_cap))
         return false;
-    return remove_tree(staging, err, err_cap);
+    return drop_staging(apps, live, staging, err, err_cap);
 }
 
 /* the folder downloads and staging live in; NULL root = no card */
@@ -1829,6 +1843,14 @@ bool lz_store_apps_dir(char *out, int cap)
     if(!g_persist || cap <= 0) return false;
     path_join(out, (size_t)cap, g_dir, "apps");
     return path_mkdir(out) && path_is_dir(out);
+}
+
+/* a file next to the settings; false = no card */
+bool lz_store_data_file(const char *name, char *out, int cap)
+{
+    if(!g_persist || cap <= 0) return false;
+    path_join(out, (size_t)cap, g_dir, name);
+    return true;
 }
 
 /* the manifest of an unpacked but not yet installed package */
@@ -1874,6 +1896,7 @@ static void adopt_live(const char *id, const char *live)
     }
 }
 
+/* Runs on the installer's task: no lz_dbg_log here, the UI task logs `err`. */
 static bool promote_locked(const char *id, const char *apps, const char *live,
                            const char *staging, const char *backup, char *err, int err_cap)
 {
@@ -1895,20 +1918,17 @@ static bool promote_locked(const char *id, const char *apps, const char *live,
     bool had_live = path_is_dir(live);
     breathe();
     if(had_live && rename(live, backup) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(live));
         set_err(err, err_cap, "backup failed");
         return false;
     }
     breathe();
     if(rename(staging, live) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(staging));
         if(had_live) rename(backup, live);
         set_err(err, err_cap, "promote failed");
         return false;
     }
     breathe();
     if(had_live && !app_finish_update(apps, live, backup)) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: data move failed %s", dbg_base(live));
         if(rename(live, staging) == 0) rename(backup, live);
         set_err(err, err_cap, "data move failed");
         return false;
@@ -2007,6 +2027,7 @@ static void scan_app_roots(app_scan_t *s)
             bool fixed = app_recover_locked(cut);
             apps_unlock();
             if(!fixed) break;
+            lz_dbg_log(LZ_DBG_SYS, NULL, "store: finished the interrupted update of %s", cut);
             s->app_n = an; s->iss_n = in;           /* look again */
         }
 

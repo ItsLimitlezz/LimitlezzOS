@@ -32,6 +32,7 @@
  *                exits non-zero on any failure. CI regression value.
  * `--selftest`   runs the codec round-trip tests, then the UI in-place update tests
  *                (sim/focus_test.c); `--focustest` runs only the latter.
+ * `--store ...`  App Store without a window, for tests/test_appstore.py.
  */
 #include "lvgl.h"
 #include "ui/ui.h"
@@ -2718,10 +2719,13 @@ static int codec_selftest(void)
     return fails;
 }
 
+int appstore_cli(int argc, char **argv);        /* appstore_test.c */
+
 int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
+    if(argc >= 2 && strcmp(argv[1], "--store") == 0)    return appstore_cli(argc - 2, argv + 2);
 
     bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0);
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
