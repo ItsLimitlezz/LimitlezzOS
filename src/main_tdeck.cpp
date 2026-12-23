@@ -38,6 +38,7 @@
 #include "services/wifi.h"
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
+#include "services/disp_phase.h"
 
 /* device debug hooks (debug_device_tdeck.cpp) */
 extern "C" void lz_dbg_device_begin(void);
@@ -148,7 +149,7 @@ public:
           c.spi_host    = SPI2_HOST;     /* FSPI */
           c.spi_mode    = 0;
           c.freq_write  = LZ_DISP_SPI_HZ;
-          c.freq_read   = 16000000;
+          c.freq_read   = 6000000;       /* ST7789 read clock: 150 ns minimum */
           c.spi_3wire   = false;
           c.use_lock    = true;
           c.dma_channel = SPI_DMA_CH_AUTO;
@@ -238,15 +239,184 @@ extern "C" bool lz_mcc_usb_active(void); /* MeshCore companion bridge (mc_compan
 extern "C" void lz_mcc_usb_poll(void);
 
 #if LZ_DISP_FAST
+typedef uint32_t __attribute__((may_alias)) u32a;
+
 /* RGB565 to the panel's byte order, in place, two pixels at a time */
 static void swap_px(lv_color_t *px, uint32_t n)
 {
-    typedef uint32_t __attribute__((may_alias)) u32a;
     u32a *p = (u32a *)px;
     for(uint32_t i = (n + 1) / 2; i; i--, p++) {      /* band size is even: +1 stays inside */
         uint32_t v = *p;
         *p = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
     }
+}
+
+/* ---- the shared SPI bus ----
+ * Held only from the start of a transfer to the next boundary, so a radio or SD
+ * user on another task gets in between two of them. g_hold_max: longest hold. */
+static uint32_t g_hold_t0, g_hold_max;
+static void disp_bus_take(void)
+{
+    if(lcd.getStartCount() > 0) return;
+    lcd.startWrite();
+    g_hold_t0 = micros();
+}
+static void disp_bus_drop(void)
+{
+    if(lcd.getStartCount() == 0) return;
+    lcd.waitDMA();
+    uint32_t held = micros() - g_hold_t0;
+    if(held > g_hold_max) g_hold_max = held;
+    lcd.endWrite();
+}
+
+/* ---- whole-frame changes (another screen) ----
+ * The panel refreshes along the landscape X axis, a column at a time, while LVGL
+ * draws and we send rows. A change sent that way always crosses the refresh: a
+ * diagonal tear, and in bands with rendering in between it is spread over two or
+ * three passes. So a refresh that covers the screen is composed in PSRAM first
+ * and then sent in one go, by columns (rotation 6 is rotation 1 without the
+ * row/column exchange), alongside the refresh and at nearly its speed. The two
+ * then only meet if the send starts just as a pass does: disp_phase.h. There is
+ * no TE pin to wait for (the T-Deck's LCD connector has none).
+ * Smaller updates keep going straight out.
+ *   direct  everything in bands as it is rendered (fastest, tears)
+ *   whole   composed, sent by rows in one go (one diagonal tear)
+ *   scan    composed, sent by columns; a few % of changes can show one tear
+ *   sync    scan, plus a look at the refresh position (GSCAN) to avoid those.
+ * scan is the default until the readback is proven on the panel: reading GSCAN
+ * is reported to stop the refresh of a related chip (ST7796S), so it is only
+ * done once `disp mode sync` asks for it. */
+enum { DM_DIRECT, DM_WHOLE, DM_SCAN, DM_SYNC, DM_COUNT };
+static const char *const DM_NAME[DM_COUNT] = { "direct", "whole", "scan", "sync" };
+static int         g_disp_mode = DM_SCAN;
+static lv_color_t *g_frame;              /* PSRAM; pixels in the order they are sent */
+static bool        g_composing;          /* this refresh goes to g_frame */
+static bool        g_by_columns;         /* how g_frame is laid out */
+static lz_phase_cal_t g_cal_phase;
+static uint32_t    g_send_us = 15700, g_wait_us, g_whole_n, g_phase_bad;
+
+static uint32_t gscan_raw(void)
+{
+    return __builtin_bswap32(lcd.getPanel()->readCommand(0x45, 0, 4));
+}
+
+/* sample the refresh position over ~55 ms and see if it makes sense */
+static bool phase_calibrate(void)
+{
+    static const int N = 80;
+    uint32_t *raw = (uint32_t *)malloc(2 * N * sizeof(uint32_t));
+    if(!raw) return false;
+    for(int i = 0; i < N; i++) {
+        raw[N + i] = micros();
+        raw[i] = gscan_raw();
+        delayMicroseconds(690);
+    }
+    bool ok = lz_phase_calibrate(raw, raw + N, N, &g_cal_phase);
+    if(!ok) Serial.printf("[--] scanline readback unusable (raw %08x %08x %08x %08x)\n",
+                          (unsigned)raw[0], (unsigned)raw[1], (unsigned)raw[N / 2], (unsigned)raw[N - 1]);
+    free(raw);
+    return ok;
+}
+
+/* before LVGL draws: does this refresh change (nearly) the whole screen? A list
+ * under the 22-row status bar is 91 %, so scrolling stays on the direct path. */
+static void render_start_cb(lv_disp_drv_t *drv)
+{
+    (void)drv;
+    g_composing = false;
+    lv_disp_t *d = _lv_refr_get_disp_refreshing();
+    if(g_disp_mode == DM_DIRECT || !g_frame || !d) return;
+    uint32_t px = 0;
+    int last = -1;
+    for(int i = 0; i < d->inv_p; i++)
+        if(!d->inv_area_joined[i]) { px += lv_area_get_size(&d->inv_areas[i]); last = i; }
+    if(last < 0 || px < LZ_W * LZ_H * 95 / 100) return;
+    /* draw it all as one area, so g_frame never holds a stale rest. It has to be
+     * the last open one: LVGL has already picked that to carry the final flush. */
+    for(int i = 0; i < last; i++) d->inv_area_joined[i] = 1;
+    lv_area_set(&d->inv_areas[last], 0, 0, LZ_W - 1, LZ_H - 1);
+    g_by_columns = g_disp_mode != DM_WHOLE;
+    g_composing = true;
+}
+
+/* one full-width band into g_frame, in panel byte order */
+static void compose_band(int y0, int h, lv_color_t *px)
+{
+    if(!g_by_columns) {
+        swap_px(px, LZ_W * h);
+        memcpy(g_frame + LZ_W * y0, px, LZ_W * h * sizeof *px);
+        return;
+    }
+    for(int x = 0; x < LZ_W; x++) {
+        const uint16_t *s = (const uint16_t *)px + x;
+        u32a *d = (u32a *)(g_frame + LZ_H * x + y0);     /* y0 and h are even: 48-row bands */
+        for(int y = 0; y < h; y += 2, s += 2 * LZ_W) {
+            uint32_t v = s[0] | ((uint32_t)s[LZ_W] << 16);
+            *d++ = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+        }
+    }
+}
+static_assert(LZ_BAND_ROWS % 2 == 0 && LZ_H % LZ_BAND_ROWS == 0, "bands must tile the screen in even rows");
+
+/* send g_frame through the two render bands (DMA cannot read PSRAM here): one is
+ * filled while the other is on the wire. The bus is offered between the pieces. */
+static void send_frame(void)
+{
+    const uint32_t piece = LZ_W * LZ_BAND_ROWS;
+    const int w = g_by_columns ? LZ_H : LZ_W, rows = (int)piece / w;
+    memcpy(band_mem[0], g_frame, sizeof band_mem[0]);
+    g_wait_us = 0;
+    if(g_disp_mode == DM_SYNC && g_cal_phase.period_us) {
+        int line = lz_phase_line(gscan_raw(), g_cal_phase.shift);
+        if(line < 0) g_phase_bad++;
+        g_wait_us = lz_phase_wait_us(line, g_cal_phase.period_us, g_send_us);   /* 0..~2 ms */
+        if(g_wait_us) delayMicroseconds(g_wait_us);       /* bus is free meanwhile */
+    }
+    uint32_t t0 = micros();
+    disp_bus_take();
+    if(g_by_columns) lcd.setRotation(6);
+    for(uint32_t i = 0; i < LZ_W * LZ_H / piece; i++) {
+        lv_color_t *b = band_mem[i & 1];
+        if(i) {
+            memcpy(b, g_frame + i * piece, sizeof band_mem[0]);
+            disp_bus_drop();
+            disp_bus_take();
+        }
+        lcd.pushImageDMA(0, (int)i * rows, w, rows, (lgfx::swap565_t *)b);
+    }
+    lcd.waitDMA();
+    if(g_by_columns) lcd.setRotation(1);
+    disp_bus_drop();
+    g_send_us = micros() - t0;
+    g_whole_n++;
+}
+
+/* `disp` / `disp mode <name>` on the serial console */
+extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
+{
+    if(!strncmp(args, "mode ", 5)) {
+        int m = 0;
+        while(m < DM_COUNT && strcmp(args + 5, DM_NAME[m])) m++;
+        if(m == DM_COUNT) return snprintf(buf, n, "usage: disp mode direct|whole|scan|sync\n");
+        if(m != DM_DIRECT && !g_frame) return snprintf(buf, n, "[--] no PSRAM frame: direct only\n");
+        if(m == DM_SYNC && !phase_calibrate()) {
+            g_disp_mode = DM_SCAN;
+            return snprintf(buf, n, "[--] the panel's scan position cannot be read; using scan\n");
+        }
+        g_disp_mode = m;
+    } else if(*args) return snprintf(buf, n, "usage: disp [mode direct|whole|scan|sync]\n");
+    int k = snprintf(buf, n,
+        "full-screen changes: %s\n"
+        "sent whole: %u, last took %.1f ms after a %.1f ms wait\n"
+        "longest bus hold since last asked: %.1f ms\n",
+        DM_NAME[g_disp_mode], (unsigned)g_whole_n, g_send_us / 1000.0, g_wait_us / 1000.0,
+        g_hold_max / 1000.0);
+    if(g_cal_phase.period_us && k < n)
+        k += snprintf(buf + k, n - k, "panel refresh %.2f ms (%.1f Hz), %u bad position reads\n",
+                      g_cal_phase.period_us / 1000.0, 1e6 / g_cal_phase.period_us, (unsigned)g_phase_bad);
+    g_hold_max = 0;
+    return k;
 }
 #endif
 
@@ -258,13 +428,19 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
      * is still on the wire here, so the compare overlaps that transfer. */
     lz_mirror_flush(area->x1, area->y1, area->x2, area->y2, (const uint16_t *)px);
 #if LZ_DISP_FAST
+    if(g_composing) {
+        compose_band(area->y1, h, px);
+        if(lv_disp_flush_is_last(drv)) { g_composing = false; send_frame(); }
+        lv_disp_flush_ready(drv);
+        return;
+    }
     /* DMA: start the transfer and return, so LVGL renders the next area into
-     * the other buffer meanwhile. The bus stays held until lz_disp_release()
-     * (end of each loop) so SD/LoRa never cut into a transfer. The pixels are
+     * the other buffer meanwhile. The bus stays held until the next flush or
+     * lz_disp_release(), so SD/LoRa never cut into a transfer. The pixels are
      * already in panel order, so LovyanGFX sends this buffer without a copy. */
     swap_px(px, w * h);                     /* overlaps the other band's transfer */
-    if(lcd.getStartCount() == 0) lcd.startWrite();
-    lcd.waitDMA();                          /* the other buffer's transfer must be done */
+    disp_bus_drop();                        /* the other buffer's transfer must be done */
+    disp_bus_take();
     lcd.pushImageDMA(area->x1, area->y1, w, h, (lgfx::swap565_t *)px);
 #else
     lcd.startWrite();
@@ -279,7 +455,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 static void lz_disp_release(void)
 {
 #if LZ_DISP_FAST
-    if(lcd.getStartCount() > 0) { lcd.waitDMA(); lcd.endWrite(); }
+    disp_bus_drop();
 #endif
 }
 
@@ -541,6 +717,9 @@ void setup()
     /* redraw and send only the changed areas, in bands (see band_mem) */
     lv_disp_draw_buf_init(&draw_buf, band_mem[0], band_mem[1], LZ_W * LZ_BAND_ROWS);
     Serial.printf("[ok] LVGL draw buffers: 2 x %d rows in internal RAM, DMA flush\n", LZ_BAND_ROWS);
+    g_frame = (lv_color_t *)heap_caps_malloc(LZ_W * LZ_H * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
+    if(!g_frame) { g_disp_mode = DM_DIRECT; Serial.println("[--] no PSRAM frame: screen changes go out in bands"); }
+    disp_drv.render_start_cb = render_start_cb;
 #else
     /* Two full-frame buffers in PSRAM + full_refresh = each frame is composed
      * whole and pushed in one DMA transfer, so you never see a half-updated
