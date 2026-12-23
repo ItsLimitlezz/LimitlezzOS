@@ -66,6 +66,16 @@ static int count(const hl_t *l, int kind)
     return n;
 }
 
+static uint32_t crc(const char *p, int n)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    while(n-- > 0) {
+        c ^= (uint8_t)*p++;
+        for(int k = 0; k < 8; k++) c = (c >> 1) ^ (c & 1 ? 0xEDB88320u : 0);
+    }
+    return ~c;
+}
+
 int home_layout_selftest(void)
 {
     static hl_t a, b;
@@ -73,13 +83,14 @@ int home_layout_selftest(void)
     g_fails = 0;
 
     /* the built-in layout is what Home always looked like */
-    hl_env_t env = env_of(4, 0);
+    hl_env_t env = env_of(5, 0);
     hl_default(&a, &env);
     check(sane(&a) && a.pages == 2 && !a.custom && hl_find(&a, HL_APP, "messages") == 0 && hl_find(&a, HL_APP, "settings") == 3,
           "default: dock as before");
     check(hl_find(&a, HL_WIDGET, "meshtastic") == hl_at(0, 0) && hl_find(&a, HL_WIDGET, "messages") == hl_at(0, 2) &&
           hl_find(&a, HL_APP, "meshcore") == hl_at(0, 4) && hl_find(&a, HL_LOCAL, "sd0.app") == hl_at(0, 7) &&
-          hl_find(&a, HL_LOCAL, "sd1.app") == hl_at(1, 0) && hl_find(&a, HL_GET, "store") == hl_at(1, 3),
+          hl_find(&a, HL_LOCAL, "sd1.app") == hl_at(1, 0) && hl_find(&a, HL_LOCAL, "sd4.app") == hl_at(1, 3) &&
+          hl_find(&a, HL_APP, "appstore") >= 0 && count(&a, HL_APP) + count(&a, HL_LOCAL) == 7 + 5,
           "default: widgets, then apps in the old order");
     env.developer = true; hl_reconcile(&a, &env);
     check(hl_find(&a, HL_APP, "terminal") >= 0, "developer mode brings Terminal");
@@ -95,7 +106,7 @@ int home_layout_selftest(void)
     check(hl_move(&a, hl_at(0, 0), 2) == -1, "a widget does not fit into the dock");
     at = hl_move(&a, hl_at(0, 0), hl_at(1, 3));
     check(at == hl_at(1, 2) && a.cell[hl_at(1, 3)].kind == HL_SPAN && sane(&a) &&
-          hl_page(hl_find(&a, HL_GET, "store")) == 0 && hl_page(hl_find(&a, HL_LOCAL, "sd3.app")) == 0,
+          hl_page(hl_find(&a, HL_LOCAL, "sd4.app")) == 0 && hl_page(hl_find(&a, HL_LOCAL, "sd3.app")) == 0,
           "a widget at the right edge moves in, what was there takes its place");
     at = hl_move(&a, at, hl_at(1, 1));
     check(at == hl_at(1, 1) && sane(&a), "a widget moves by one column over itself");
@@ -136,6 +147,26 @@ int home_layout_selftest(void)
     check(bad == 0, "file: every flipped bit and every cut is noticed, the layout in use stays");
     memset(text, 'x', sizeof text);
     check(!hl_parse(&b, text, sizeof text) && !hl_parse(&b, "", 0) && !hl_parse(&b, "LZHOME 2\nend 0\n", 15), "file: garbage, empty, newer version");
+
+    /* a file from when Home also had "Get apps" ('g'): on a page, alone on one, in
+     * the dock, hidden. Only that tile goes, the rest stays where it was */
+    static const struct { const char *g, *what; int pages; } OLD[] = {
+        { "0 6 g store\n", "on a page", 2 },   { "1 4 g store\n", "alone on a page", 2 },
+        { "d 1 g store\n", "in the dock", 2 }, { "h 0 g store\n", "hidden", 2 },
+        { "", "not in it", 2 },
+    };
+    for(unsigned i = 0; i < sizeof OLD / sizeof OLD[0]; i++) {
+        int len = snprintf(text, sizeof text, "LZHOME 1\nd 0 b settings\nd 2 b messages\n%s0 0 w clock\n0 5 p sd0.app\n"
+                           "2 3 b files\nh 0 b appstore\n", OLD[i].g);
+        len += snprintf(text + len, sizeof text - (size_t)len, "end %08lx\n", (unsigned long)crc(text, len));
+        memset(&b, 0, sizeof b);
+        char what[80];
+        snprintf(what, sizeof what, "old file: \"Get apps\" %s", OLD[i].what);
+        check(hl_parse(&b, text, len) && b.pages == OLD[i].pages && sane(&b) && b.hidden_n == 1 &&
+              hl_find(&b, HL_APP, "settings") == 0 && b.cell[1].kind == HL_EMPTY && hl_find(&b, HL_APP, "messages") == 2 &&
+              hl_find(&b, HL_WIDGET, "clock") == hl_at(0, 0) && hl_find(&b, HL_LOCAL, "sd0.app") == hl_at(0, 5) &&
+              hl_find(&b, HL_APP, "files") == hl_at(1, 3) && count(&b, HL_APP) + count(&b, HL_LOCAL) == 4, what);
+    }
 
     /* on the card */
     sim_reset_dir("lzdata_home");
@@ -324,6 +355,19 @@ int home_touch_test(void (*finger)(int, int, bool))
     for(const char *k = "offline"; *k; k++) lz_ui_key(LZ_K_CHAR, *k);
     lz_ui_key(LZ_K_ENTER, 0); run(50);
     check(hid && S.view == LZ_V_LOCALAPP_RUN, "a hidden installed app is found by search");
+
+    home();
+    S.focus = 5; lz_rebuild();                   /* the same with the App Store: there is no second tile for it */
+    lz_ui_key(LZ_K_CHAR, '2'); lz_ui_key(LZ_K_CHAR, 'x'); lz_ui_key(LZ_K_BACK, 0); run(50);
+    hid = saved_has("h 0 b appstore\n");
+    for(const char *k = "app store"; *k; k++) lz_ui_key(LZ_K_CHAR, *k);
+    lz_ui_key(LZ_K_ENTER, 0); run(50);
+    check(hid && S.view == LZ_V_APPSTORE, "a hidden App Store is found by search");
+    S.view = LZ_V_HOME; S.nav_depth = 0; S.home_page = 0; S.focus = LZ_HOME_FOCUS; lz_rebuild();
+    lz_ui_key(LZ_K_CHAR, '2'); lz_ui_key(LZ_K_CHAR, 'a');
+    for(int i = 0; i < 30; i++) lz_ui_key(LZ_K_DOWN, 0);      /* the only app not on Home: the last row */
+    lz_ui_key(LZ_K_ENTER, 0); lz_ui_key(LZ_K_BACK, 0); run(50);
+    check(!lz_home_editing() && saved_has(" b appstore\n") && !saved_has("h 0 b appstore\n"), "and Add puts it back");
 
     home();
     lz_ui_key(LZ_K_CHAR, '2'); run(300);

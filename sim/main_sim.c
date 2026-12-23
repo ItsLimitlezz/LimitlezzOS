@@ -574,10 +574,10 @@ static int shots(const char *dir)
 
     S.focus = 7; lz_rebuild(); pump(30);
     lz_ui_key(LZ_K_RIGHT, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 1 && S.focus == 4,
+    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 1 && S.focus == 0,
                "INPUT: Home right pages from row edge");
     lz_ui_key(LZ_K_LEFT, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 7,
+    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 2,
                "INPUT: Home left pages back from first column");
 
     lz_ui_key(LZ_K_DOWN, 0); lz_ui_key(LZ_K_DOWN, 0); lz_ui_key(LZ_K_RIGHT, 0); pump(30);
