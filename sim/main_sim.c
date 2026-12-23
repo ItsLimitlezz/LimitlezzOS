@@ -88,22 +88,32 @@ uint64_t sim_clock_us;
 bool sim_wire_free;                   /* sending takes no time on that clock */
 bool sim_sender = true;               /* the display has a task of its own, in step with the panel (disp_send.h) */
 static uint32_t g_clock_ahead;
+static uint32_t g_tick_skip;        /* tests: time passed without waiting */
 #ifdef LZ_DRAW_COUNT
 extern uint32_t draw_count_now;
 void draw_count_ctx_init(lv_disp_drv_t *drv, lv_draw_ctx_t *d);
 void draw_count_flush(const lv_area_t *a);
 void draw_count_frame(lv_disp_drv_t *d, uint32_t ms, uint32_t px);
 int  draw_count_run(const lv_color_t *fb);
-uint32_t lz_tick_ms(void) { return draw_count_now ? draw_count_now : SDL_GetTicks(); }
+uint32_t lz_tick_ms(void) { return draw_count_now ? draw_count_now : SDL_GetTicks() + g_tick_skip; }
 #else
 static uint32_t g_shot_ms;            /* --shots: the clock moves only in pump(), so two runs draw the same */
-uint32_t lz_tick_ms(void) { return sim_clock_us ? (uint32_t)(sim_clock_us / 1000) : g_shot_ms ? g_shot_ms : SDL_GetTicks() + g_clock_ahead; }
+uint32_t lz_tick_ms(void) { return sim_clock_us ? (uint32_t)(sim_clock_us / 1000) : g_shot_ms ? g_shot_ms : SDL_GetTicks() + g_clock_ahead + g_tick_skip; }
 #endif
 void sim_clock_set(bool own)
 {
     uint32_t now = lz_tick_ms();
     sim_clock_us = own ? (uint64_t)now * 1000 : 0;
-    if(!own) g_clock_ahead = now - SDL_GetTicks();
+    if(!own) g_clock_ahead = now - SDL_GetTicks() - g_tick_skip;
+}
+
+static int sim_read_file(const char *path, uint8_t *buf, int cap)
+{
+    FILE *f = fopen(path, "rb");
+    if(!f) return -1;
+    int n = (int)fread(buf, 1, cap, f);
+    fclose(f);
+    return n;
 }
 
 /* --device: the simulator behaves like a T-Deck on a USB port, with stdin and
@@ -1082,6 +1092,39 @@ static int codec_selftest(void)
     int fails = 0;
     #define CHECK(cond, msg) do { if(!(cond)) { printf("FAIL: %s\n", msg); fails++; } \
                                   else printf("ok  : %s\n", msg); } while(0)
+
+    /* 0. first, while nobody has set the clock: a DM that was waiting for its answer
+     * when the device was switched off must not go out again, however long that was */
+    {
+        extern void sim_backend_mute(bool on);
+        extern int  sim_backend_sends(uint32_t *last_id);
+        const char *dir = "lzdata_saves", *log = "lzdata_saves/m_00000042.log";
+        const lz_msg_rt *tl; uint32_t pid; int k;
+        static uint8_t was[4096], is[4096];
+        sim_reset_dir(dir); sim_mkdirs(dir);
+        lz_svc_init(dir, false);
+        lz_core_on_text(0x42, lz_svc_identity()->num, "hi", 0, -5.0f);
+        sim_backend_mute(true);
+        lz_svc_send_text(lz_svc_thread_for_node(lz_svc_node_by_num(0x42)), "old news");
+        sim_backend_sends(&pid);
+        lz_svc_flush();
+        int n0 = sim_read_file(log, was, sizeof was);
+        lz_svc_init(dir, false);
+        sim_backend_mute(true);
+        for(int i = 0; i < 3; i++) { g_tick_skip += 60000; lz_svc_loop(); }
+        int n1 = sim_read_file(log, is, sizeof is), diff = 0, at = 0;
+        for(int i = 0; i < n0 && i < n1; i++) if(was[i] != is[i]) { if(!diff++) at = i; }
+        lz_svc_open_thread(lz_svc_thread_for_node(lz_svc_node_by_num(0x42)));
+        g_tick_skip += 60000; lz_svc_loop();
+        k = lz_svc_tail(&tl);
+        CHECK(!lz_svc_time_synced() && k == 2 && tl[1].status == LZ_MSG_FAILED && sim_backend_sends(NULL) == 0,
+              "dm: restart, clock not set: failed, not sent again");
+        CHECK(n0 > 0 && n0 == n1 && diff == 2 && was[at] == LZ_MSG_SENDING && is[at] == LZ_MSG_FAILED && is[at + 6] == LZ_FAIL_ACK_TIMEOUT,
+              "dm: ...on the card only its status and reason byte change");
+        lz_core_on_ack(0x42, pid);
+        CHECK(tl[1].status == LZ_MSG_DELIVERED, "dm: ...a late answer still counts in the open chat");
+        sim_backend_mute(false);
+    }
 
     { extern int home_layout_selftest(void); fails += home_layout_selftest(); }
 
@@ -2865,7 +2908,7 @@ static int codec_selftest(void)
         lz_svc_send_text(t, "early");
         {
             int k = lz_store_load_tail(peer, ring, LZ_TAIL_MAX);
-            CHECK(k > 0 && strcmp(ring[k - 1].text, "early") == 0 && ring[k - 1].pkt_id == 0x70000001,
+            CHECK(k > 0 && strcmp(ring[k - 1].text, "early") == 0 && ring[k - 1].pkt_id && ring[k - 1].pkt_id != 0x70000000,
                   "boot steps: an early message still gets a fresh packet id");
             CHECK(t->unread == 0, "boot steps: an open chat stays read");
         }
@@ -2881,6 +2924,51 @@ static int codec_selftest(void)
             k = lz_store_load_tail("longfast", ring, LZ_TAIL_MAX);
             CHECK(k > 0 && ring[k - 1].status == LZ_MSG_FAILED, "tx queue: ...and is stored");
             lz_core_on_tx_failed(0x12345678);       /* not ours: ignored */
+        }
+        lz_svc_init(dir, false);
+        {   /* a DM without an answer, across restarts */
+            extern void sim_backend_mute(bool on);
+            extern int  sim_backend_sends(uint32_t *last_id);
+            const lz_msg_rt *tl; uint32_t first, id; int k;
+            #define DM_STATE() (k = lz_svc_tail(&tl), tl[k - 1].status)
+            #define PASS(ms) do { g_tick_skip += (ms); lz_svc_loop(); } while(0)
+            #define RESTART() do { lz_svc_init(dir, false); sim_backend_mute(true); t = lz_svc_thread_for_node(lz_svc_node_by_num(0x42)); } while(0)
+            lz_svc_set_time(1800000000);
+            sim_backend_mute(true);
+            t = lz_svc_thread_for_node(lz_svc_node_by_num(0x42));
+            lz_svc_open_thread(t);
+            lz_svc_send_text(t, "whose");           /* only the receiver can confirm it */
+            sim_backend_sends(&first);
+            lz_core_on_ack(0x43, first);
+            CHECK(DM_STATE() == LZ_MSG_SENDING, "dm: an answer from another node does not make it delivered");
+            lz_core_on_ack(0x42, first);
+            CHECK(DM_STATE() == LZ_MSG_DELIVERED, "dm: the receiver's answer does");
+            lz_svc_send_text(t, "recent");
+            RESTART();
+            PASS(31000);
+            CHECK(sim_backend_sends(NULL) == 1, "dm: restart, sent a moment ago: goes on");
+            lz_svc_open_thread(t);
+            lz_svc_send_text(t, "old");
+            lz_svc_set_time(lz_svc_epoch() + 3 * 86400);
+            RESTART();
+            PASS(60000); lz_svc_open_thread(t); PASS(60000);
+            CHECK(sim_backend_sends(NULL) == 0 && DM_STATE() == LZ_MSG_FAILED && tl[k - 2].status == LZ_MSG_FAILED,
+                  "dm: restart three days later: failed, not sent again");
+            CHECK(lz_svc_resend(k - 1) && sim_backend_sends(NULL) == 1 && DM_STATE() == LZ_MSG_SENDING, "dm: ...it can be sent again by hand");
+            #undef RESTART
+            #undef PASS
+            #undef DM_STATE
+
+            static uint32_t ids[2000];              /* packet ids: part of the encryption nonce */
+            int same = 0, close = 0, zero = 0;
+            for(int i = 0; i < 2000; i++) {
+                ids[i] = lz_svc_packet_id();
+                zero += !ids[i];
+                if(i) { uint32_t d = ids[i] - ids[i - 1]; close += d < 65536 || d > 0xFFFF0000u; }
+                for(int j = 0; j < i; j++) same += ids[j] == ids[i];
+            }
+            CHECK(!same && !zero && close < 5, "packet ids: random, never 0, no repeats");
+            sim_backend_mute(false);
         }
         lz_svc_init(dir, false);
 
