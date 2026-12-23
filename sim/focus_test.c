@@ -132,6 +132,51 @@ static void s_name(void)     { at(LZ_V_ONBOARD); S.ob_step = 0; }
 static void s_wifi_pw(void)  { at(LZ_V_WIFI); S.wifi_pw_mode = true; snprintf(S.wifi_pw_ssid, sizeof S.wifi_pw_ssid, "TrailNet"); }
 static void s_term(void)     { at(LZ_V_TERMINAL); }
 
+/* Conversations of 32 messages, from "ok" to six lines; in a channel only others
+ * talk. No other screen lists them. */
+void lz_store_append(const char *addr, const lz_msg_rt *m);
+static void chat(lz_thread_rt *t, const char *addr, const char *name)
+{
+    static const char *const SAY[] = {
+        "ok", "On my way", "Copy that, see you at the trailhead in about twenty minutes", "\U0001F989", "10-4",
+        "Does anyone have a repeater on the north ridge? I can hear two nodes but neither answers when I ask for a route, so maybe the battery is empty again.",
+        "Yes, all good here", "The weather station says 12 degrees and light wind from the west, no rain before the evening.",
+        "Signal is weak at the lake, move up a bit", "lol", "Testing the new antenna: 5.5 dB better than the old one, and it hears the hill now" };
+    static const uint8_t STATUS[] = { LZ_MSG_DELIVERED, LZ_MSG_DELIVERED, LZ_MSG_FAILED };
+    if(!t->addr[0]) {
+        const lz_msg_rt *have;
+        snprintf(t->addr, sizeof t->addr, "%s", addr);
+        snprintf(t->name, sizeof t->name, "%s", name);
+        snprintf(t->path, sizeof t->path, t->is_channel ? "broadcast" : "2 hops");
+        lz_svc_open_thread(t);
+        for(int i = lz_svc_tail(&have); i < 32; i++) {
+            lz_msg_rt m = { .self = !t->is_channel && t->messageable && (i % 5 == 1 || i % 7 == 3), .ts = TEST_TIME - 3600 + (uint32_t)i * 60 };
+            if(m.self) m.status = STATUS[i % 3];
+            snprintf(m.text, sizeof m.text, "%s%s", t->is_channel ? "T07: " : "", SAY[(i * 7 + i / 11) % 11]);
+            lz_store_append(addr, &m);
+        }
+    }
+    at(LZ_V_CONVO);
+    S.convo = t;
+    lz_svc_open_thread(t);
+}
+static void s_chat_channel(void)
+{
+    static lz_thread_rt t = { .net = LZ_NET_MT, .node_num = LZ_BROADCAST, .messageable = true, .is_channel = true };
+    chat(&t, "tchannel", "LongFast");
+}
+static void s_chat_direct(void)
+{
+    static lz_thread_rt t = { .net = LZ_NET_MT, .node_num = 0x7e570001u, .messageable = true };
+    chat(&t, "tdirect", "Test_node 01");
+}
+static void s_chat_readonly(void)
+{
+    static lz_thread_rt t = { .net = LZ_NET_MC, .node_num = 0x7e570002u };
+    chat(&t, "treadonly", "Repeater");
+}
+static void s_chat_typing(void) { s_chat_direct(); }
+
 #define D8 "dddddddd"
 #define U8 "uuuuuuuu"
 static const struct {
@@ -173,6 +218,10 @@ static const struct {
     { "Onboarding name",       s_name,      "Jessica Longname of the ridge<<<<<<", 1, 0 },
     { "Wi-Fi password",        s_wifi_pw,   "trailpass 1234 that is quite a long one<<<<", 1, 0 },
     { "Terminal input",        s_term,      "mc login base secret and more<<<<<<<<<<<<<<<<<<<", 1, 0 },
+    { "Chat, channel",         s_chat_channel,  "dddd]]u[[d[ud", 0, 0 },
+    { "Chat, direct",          s_chat_direct,   "dddd]]u[[d[ud", 0, 0 },
+    { "Chat, read-only",       s_chat_readonly, "dddd]]u[[d[ud", 0, 0 },
+    { "Chat, typing",          s_chat_typing,   "On my way to the north ridge, wait there<<<<<<<<", 1, 0 },
 };
 #define NCASES (int)(sizeof CASES / sizeof CASES[0])
 
@@ -190,9 +239,10 @@ static void begin(int c, int look)
     S.nav_depth = 0; S.settings.developer = false; S.msg_filter = LZ_FILT_ALL;
     S.settings.look = look; lq_set_look((lq_look_t)look);
     CASES[c].setup();
-    g_typing = CASES[c].setup == s_name || CASES[c].setup == s_wifi_pw || CASES[c].setup == s_term;
+    g_typing = CASES[c].setup == s_name || CASES[c].setup == s_wifi_pw || CASES[c].setup == s_term || CASES[c].setup == s_chat_typing;
     lz_nav_forget_place();
     lz_rebuild();
+    if(S.view == LZ_V_CONVO) lv_obj_scroll_to_y(scroller(), 0, LV_ANIM_OFF);     /* it opens at its end */
     render();
 }
 

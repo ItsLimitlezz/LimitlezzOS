@@ -10,9 +10,9 @@
 # model of the cache with the sizes of the T-Deck's functions. Listed is what saves
 # the most cache misses per byte. Each KB here is a KB less heap.
 #
-# Left out on purpose, they save least per byte: scroller.c's frame (2371 bytes,
-# runs once per frame), store (914), pump, list_step. The compositor's loops
-# (k_copy to compose), src/ui/pix and the display's sender task are placed in
+# Left out on purpose, they save least per byte: scroller.c's frame (2846 bytes,
+# runs once per frame), store (2011), pump, list_step. The compositor's loops
+# (b_copy to compose), src/ui/pix and the display's sender task are placed in
 # their sources.
 #
 # LVGL functions by name; static ones and our own as file.c:function.

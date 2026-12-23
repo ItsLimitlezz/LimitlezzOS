@@ -130,18 +130,42 @@ void lz_prof_refresh(void) { if(lz_prof.on) g.refr_at = miss_now(); }
 
 static const uint32_t HIST_US[4] = { 17000, 20000, 25000, 34000 };
 
+static const char *const NAME[LZ_P_N] = {
+    "object walk, events", "layout", "style lookups", "text lines, widths", "letters", "rectangles, corners",
+    "image set-up", "masks", "pixels", "byte swap", "wait for the wire", "start of a send", "wait, last band",
+    "scroll, animation", "touch", "keys", "services", "mesh, packets", "card writes", "screen rebuild",
+    "screen mirror", "delay", "rest of the loop" };
+
 static void frame_clear(void)
 {
     memset(lz_prof.cyc, 0, sizeof lz_prof.cyc);
     memset(lz_prof.calls, 0, sizeof lz_prof.calls);
-    g.at = miss_now();
+    if(lz_prof.on) g.at = miss_now();
+}
+
+void lz_prof_longest(char *b, int n)
+{
+    const uint32_t f = mhz();
+    uint32_t done = 0;
+    int at = 0;
+    b[0] = 0;
+    lz_prof_to(lz_prof.cur);                          /* bring the clock up to date */
+    for(int k = 0; k < 4 && at < n; k++) {
+        int top = -1;
+        for(int i = 0; i < LZ_P_N; i++) if(!(done >> i & 1) && (top < 0 || lz_prof.cyc[i] > lz_prof.cyc[top])) top = i;
+        const unsigned us = lz_prof.cyc[top] / f;
+        if(us < 500 && k) break;
+        done |= 1u << top;
+        at += snprintf(b + at, (size_t)(n - at), "%s%s %u.%u", at ? "; " : "",
+                       top == LZ_P_WALK && !lz_prof.on ? "drawing by LVGL" : NAME[top], us / 1000, us / 100 % 10);
+    }
 }
 
 void lz_prof_frame(uint32_t px)
 {
-    if(!lz_prof.on) return;
+    lz_prof_to(lz_prof.cur);
+    if(!lz_prof.on) { frame_clear(); return; }
     const uint32_t f = mhz();
-    lz_prof_to(lz_prof.cur);                          /* bring the clock up to date */
     const uint32_t took = lz_prof.last - g.start;
     g.start = lz_prof.last;
     /* the first frame after a pause contains the pause; small redraws (the clock,
@@ -181,10 +205,6 @@ static void prof_start(void)
 
 void lz_perf_frame(const char *args, lz_perf_out_t out)
 {
-    static const char *const NAME[LZ_P_N] = {
-        "object walk, events", "layout", "style lookups", "text lines, widths", "letters", "rectangles, corners",
-        "image set-up", "masks", "pixels", "byte swap", "wait for the wire", "start of a send", "wait, last band",
-        "scroll, animation", "touch", "keys", "services", "screen mirror", "delay", "rest of the loop" };
     char b[112], fl[12];
     if(!strcmp(args, "off")) { lz_prof.on = 0; out("frame timing off"); return; }
     if(!strcmp(args, "on") || !lz_prof.on) {

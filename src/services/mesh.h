@@ -299,7 +299,11 @@ bool lz_svc_init_history_step(void);      /* one chat per call; false = done */
 void lz_svc_init_radio(void);
 void lz_svc_loop(void);                                 /* pump backend + timers   */
 void lz_svc_set_dirty_cb(void (*cb)(void));             /* draws the screen; run by lz_svc_ui_poll */
-bool lz_svc_ui_poll(bool busy);                         /* once per loop: draw if owed (busy = touch/scroll) */
+/* once per loop: draw if owed. After a key or a touch only what the user did is
+ * drawn, while a list moves or a finger is down nothing: it follows once that ends */
+enum { LZ_UI_IDLE, LZ_UI_INPUT, LZ_UI_MOVES };
+bool lz_svc_ui_poll(int busy);
+void lz_svc_ui_later(void);                             /* something else changed: rebuild the screen like that */
 void lz_svc_ui_drawn(void);                             /* the UI just rebuilt itself: nothing owed */
 void lz_svc_flush(void);                                /* write delayed saves now (before a reboot) */
 void lz_svc_set_appfs_root(const char *root);           /* optional FAT appfs mount */
@@ -379,6 +383,7 @@ lz_thread_rt *lz_svc_thread_for_node(lz_node_rt *n);    /* find or create */
 lz_thread_rt *lz_svc_channel_thread(void);              /* LongFast broadcast channel */
 void lz_svc_open_thread(lz_thread_rt *t);               /* load tail, clear unread */
 int  lz_svc_tail(const lz_msg_rt **out);                /* tail of the open thread */
+unsigned lz_svc_tail_gone(void);                        /* how many made room at its start since boot */
 int  lz_svc_heard_count(const lz_thread_rt *t);   /* relays heard for our last MT send in t; -1 = none tracked */
 int  lz_svc_heard_selftest(char *buf, int n);     /* 0 = ok */
 bool lz_svc_send_text(lz_thread_rt *t, const char *text);

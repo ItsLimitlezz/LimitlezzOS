@@ -16,7 +16,8 @@
  * frame. So everything is kept in cells, 8 lines high and one column wide, whose
  * pixels lie in the order they are used in. A cache line holds 2 columns of
  * colours or 4 of weights. One byte per cell says what is in it: a cell of bare
- * background or of one colour needs nothing else from the ring.
+ * background, of one colour or of a common pattern (the edge of a panel) needs
+ * nothing else from the ring.
  *
  * Frames go out by landscape columns, the way the panel refreshes itself, and
  * leave out what cannot change: the inside of the header, the side margins.
@@ -61,8 +62,11 @@ enum {
     C_OVER = 16,                      /* + background: c + w x background */
     C_MIX = 24,                       /* pixels of several kinds, or of the soft edge of a panel: see m */
     C_FLAT = 128,                     /* + index into g_flat: one colour */
+    C_PAT = 192,                      /* + index into g_pat: looks like the cells beside it */
 };
 #define FLATS 64
+#define PATS  64
+#define PAT_RUN 4                     /* as many equal cells side by side make a pattern */
 
 /* c: colour already multiplied by its share. w: 0..32 share of the background.
  * m, only for C_MIX: the background of this pixel | 128 on the soft edge of a
@@ -90,10 +94,18 @@ static bool     g_over_ok[OVER_ROWS];
 static uint8_t  *g_solid;             /* [row][column] of g_over: a bit per line that hides the list */
 static uint16_t g_flat[FLATS];
 static int      g_flat_n;
+/* The edge of a panel is the same cell a few hundred times. Such a cell is kept
+ * once: a cache line that stays where it is. w and c as in a layer; bg: the
+ * background | 16 x how many lines from here on are the same */
+typedef struct { uint16_t c[SLICE]; uint8_t w[SLICE], bg[SLICE]; } pat_t;
+static pat_t    *g_pat;
+static int      g_pat_n;
 /* the wallpapers by columns, made when a list first shows them */
 static struct { const lv_color_t *of; lv_color_t *px; int done; } g_bg[LZ_SC_BGS];
 static uint8_t  g_bg_used;
-static uint8_t  g_hole[SW][4];        /* per column: two spans hidden by opaque parts above the list */
+/* two columns each: from line, to line of what opaque parts above the list hide,
+ * once in the upper and once in the lower half. The same all across a strip */
+static uint8_t  g_hole[SW / 2][4] __attribute__((aligned(4)));
 static bool     g_holes_ok;
 static uint32_t *g_cap;               /* SLICE lines being drawn */
 static unsigned g_frames, g_lens_frames;
@@ -133,83 +145,290 @@ bool lz_sc_moving(void)  { return g_moving || g_due; }
 unsigned lz_sc_frames(void) { return g_frames; }
 bool lz_sc_defers(void)  { return g_on && g_ready && g_elig == 1; }
 
+/* scrolltest, see the end of this file */
+static struct {
+    int phase, last;                  /* 0 = old path, 1 = new, 2 = jumps on the new one */
+    int px, dir, secs, start_y;
+    uint32_t t0, jump_at, jumps, jump_us, jump_f0;
+    bool on, was_on, jump_wait;
+    lv_obj_t *body;
+    unsigned visit, rebuilds;
+} B;
+
+static bool touching(void)            /* or a list still glides after a flick */
+{
+    for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
+        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) return true;
+    return false;
+}
+bool lz_sc_busy(void)                 /* from the scroll event until the list has rested */
+{
+    return B.on || g_scrolled || g_due || g_glide_from || (g_moving && lv_tick_elaps(g_last_ms) < SETTLE_MS) || touching();
+}
+
 /* in internal RAM, and never inlined into a function that is not */
 #ifdef LZ_TARGET_TDECK
 #include "esp_attr.h"
 #define SC_HOT IRAM_ATTR __attribute__((noinline))
+#define COST(px, rows)
 #else
 #define SC_HOT __attribute__((noinline))
+void sim_cost(int px, int rows);      /* the time it takes the T-Deck, on the clock of sim/scroll_test.c */
+#define COST(px, rows) sim_cost(px, rows)
 #endif
 
 /* ================= inner loops =================
- * A tile that is sent is stored by columns as well: everything runs down. */
+ * A tile that is sent is stored by columns, and so are the wallpapers. A row of
+ * cells is drawn from left to right, and those that look alike together: a line
+ * after the other, each across all of them. ds, ss: bytes to the next column. */
 
 typedef uint32_t __attribute__((may_alias)) u32a;
+typedef uint16_t __attribute__((may_alias)) u16a;
+#define M_ODD  0x07E0F81Fu            /* of two pixels in a word: R and B of one, G of the other */
+#define M_EVEN 0xF81F07E0u
+#define TWO(p) (!((p) & 2))           /* two lines at a time? */
 
-static inline __attribute__((always_inline)) uint16_t scale(uint32_t c, uint32_t w)      /* c * w / 32 */
+static inline __attribute__((always_inline)) uint32_t scale(uint32_t c, uint32_t w)      /* c * w / 32: the lower half */
 {
-    c = (((c | c << 16) & 0x07E0F81Fu) * w >> 5) & 0x07E0F81Fu;
-    return (uint16_t)(c | c >> 16);
+    c = (((c | c << 16) & M_ODD) * w >> 5) & M_ODD;
+    return c + (c >> 16);
 }
 
-/* part of a cell; most often all of it, and s is aligned then */
-static inline __attribute__((always_inline)) void k_copy(lv_color_t *d, const lv_color_t *s, int n)
+/* w times. The processor can do that without spending time on counting, but GCC
+ * takes the registers of the arguments for in use until the function returns, and
+ * a counter must not be in one of those */
+#define FOR_W(...) do { int i_ = w; __asm__ volatile("" : "+r"(i_)); do { __VA_ARGS__ } while(--i_); __asm__("" : : "r"(w)); } while(0)
+#ifdef __XTENSA__
+#define DONE __asm__("" : : : "a2", "a3", "a4", "a5", "a6", "a7")        /* nothing in them is needed any more */
+#else
+#define DONE
+#endif
+
+/* w > 0 columns of n > 0 lines. In a tile of odd height every other column starts
+ * in the middle of a word, so each half of them is done by itself */
+static SC_HOT void b_copy(uint8_t *d, int ds, const uint8_t *s, int ss, int w, int n)
 {
-    if(n == SLICE) {
-        const u32a *f = (const u32a *)s;
-        uint32_t a = f[0], b = f[1], c = f[2], e = f[3];
-        if(!((uintptr_t)d & 2)) {
-            u32a *t = (u32a *)d;
-            t[0] = a; t[1] = b; t[2] = c; t[3] = e;
-        } else {
-            u32a *t = (u32a *)(d + 1);
-            d[0].full = (uint16_t)a;
-            t[0] = a >> 16 | b << 16; t[1] = b >> 16 | c << 16; t[2] = c >> 16 | e << 16;
-            d[7].full = (uint16_t)(e >> 16);
-        }
+    if(ds & 2) {
+        if(w > 1) b_copy(d + ds, ds * 2, s + ss, ss * 2, w >> 1, n);
+        ds *= 2; ss *= 2; w = (w + 1) >> 1;
+    }
+    const uintptr_t at = ((uintptr_t)d ^ (uintptr_t)s) | (uintptr_t)(ds | ss);        /* both on the same side of a word? */
+    if(n == SLICE && TWO(at | (uintptr_t)d)) {
+        FOR_W(
+            uint32_t a = ((const u32a *)s)[0], b = ((const u32a *)s)[1], c = ((const u32a *)s)[2], e = ((const u32a *)s)[3];
+            ((u32a *)d)[0] = a; ((u32a *)d)[1] = b; ((u32a *)d)[2] = c; ((u32a *)d)[3] = e;
+            d += ds; s += ss;
+        );
+        DONE;
         return;
     }
-    for(; n > 0; n--) *d++ = *s++;
+    if(n == SLICE && TWO(at)) {
+        FOR_W(
+            uint32_t a = *(const u16a *)s, b = *(const u32a *)(s + 2), c = *(const u32a *)(s + 6),
+                     e = *(const u32a *)(s + 10), f = *(const u16a *)(s + 14);
+            *(u16a *)d = (uint16_t)a; *(u32a *)(d + 2) = b; *(u32a *)(d + 6) = c; *(u32a *)(d + 10) = e; *(u16a *)(d + 14) = (uint16_t)f;
+            d += ds; s += ss;
+        );
+        DONE;
+        return;
+    }
+    do {
+        uint8_t *t = d;
+        const uint8_t *f = s;
+        if(n > 1 && TWO(at | (uintptr_t)d)) {
+            FOR_W( uint32_t v = *(const u32a *)f; f += ss; *(u32a *)t = v; t += ds; );
+            d += 4; s += 4; n -= 2;
+        } else {
+            FOR_W( uint32_t v = *(const u16a *)f; f += ss; *(u16a *)t = (uint16_t)v; t += ds; );
+            d += 2; s += 2; n--;
+        }
+    } while(n > 0);
+    DONE;
 }
 
-/* any length; the long ones with the vector unit */
-static inline __attribute__((always_inline)) void k_run(lv_color_t *d, const lv_color_t *s, int n)
+static SC_HOT void b_fill(uint8_t *d, int ds, uint32_t c, int w, int n)
 {
-    if(n >= 16) lz_pix_copy((uint16_t *)d, 0, (const uint16_t *)s, 0, n, 1);
-    else for(; n > 0; n--) *d++ = *s++;
-}
-static inline __attribute__((always_inline)) void k_fill(lv_color_t *d, uint16_t c, int n)
-{
-    if(n >= 16) lz_pix_fill((uint16_t *)d, 0, n, 1, c);
-    else for(; n > 0; n--) (d++)->full = c;
+    if(ds & 2) {
+        if(w > 1) b_fill(d + ds, ds * 2, c, w >> 1, n);
+        ds *= 2; w = (w + 1) >> 1;
+    }
+    c |= c << 16;
+    do {
+        uint8_t *t = d;
+        if(n > 1 && TWO((uintptr_t)d | (uintptr_t)ds)) {
+            FOR_W( *(u32a *)t = c; t += ds; );
+            d += 4; n -= 2;
+        } else {
+            FOR_W( *(u16a *)t = (uint16_t)c; t += ds; );
+            d += 2; n--;
+        }
+    } while(n > 0);
+    DONE;
 }
 
-/* d = c + bg * w. Most pixels around text are bare background */
-static inline __attribute__((always_inline)) void k_over(lv_color_t *d, const lv_color_t *c, const uint8_t *w,
-                                                         const lv_color_t *bg, int n)
+/* c + k x background */
+static SC_HOT void b_over(uint8_t *d, int ds, const uint8_t *s, int ss, int w, int n, uint32_t c, uint32_t k)
 {
-    for(; n > 0; n--, d++, c++, bg++) {
-        uint32_t k = *w++, v = c->full;
-        if(k == 32) v += bg->full;
-        else if(k) v += scale(bg->full, k);
-        d->full = (uint16_t)v;
+    if(ds & 2) {
+        if(w > 1) b_over(d + ds, ds * 2, s + ss, ss * 2, w >> 1, n, c, k);
+        ds *= 2; ss *= 2; w = (w + 1) >> 1;
+    }
+    c |= c << 16;
+    do {
+        uint8_t *t = d;
+        const uint8_t *f = s;
+        if(n > 1 && TWO((uintptr_t)d | (uintptr_t)s | (uintptr_t)(ds | ss))) {
+            FOR_W(
+                uint32_t v = *(const u32a *)f;
+                f += ss;
+                *(u32a *)t = (((v & M_ODD) * k >> 5 & M_ODD) | (((v & M_EVEN) >> 5) * k & M_EVEN)) + c;
+                t += ds;
+            );
+            d += 4; s += 4; n -= 2;
+        } else {
+            FOR_W( uint32_t v = *(const u16a *)f; f += ss; *(u16a *)t = (uint16_t)(scale(v, k) + c); t += ds; );
+            d += 2; s += 2; n--;
+        }
+    } while(n > 0);
+    DONE;
+}
+
+/* a cell; c is aligned */
+static inline __attribute__((always_inline)) void k_copy(lv_color_t *d, const lv_color_t *c)
+{
+    const u32a *f = (const u32a *)c;
+    uint32_t a = f[0], b = f[1], e = f[2], g = f[3];
+    if(TWO((uintptr_t)d)) {
+        u32a *t = (u32a *)d;
+        t[0] = a; t[1] = b; t[2] = e; t[3] = g;
+    } else {
+        u32a *t = (u32a *)(d + 1);
+        d[0].full = (uint16_t)a;
+        t[0] = a >> 16 | b << 16; t[1] = b >> 16 | e << 16; t[2] = e >> 16 | g << 16;
+        d[7].full = (uint16_t)(g >> 16);
     }
 }
+
+/* c + w x what is at s, 32 = nothing but that. Around text most pixels are */
+#define PX(i, k) do { \
+        uint32_t o = (k); \
+        if(o == 32) d[i] = s[i]; \
+        else if(!o) d[i] = c[i]; \
+        else d[i].full = (uint16_t)(c[i].full + scale(s[i].full, o)); \
+    } while(0)
 
 static inline uint32_t up16(uint32_t v) { return v + (v >> 3); }     /* 0..15 to 0..16 */
 
-/* pixels of any kind: bare or blended backgrounds, and the soft edge of a panel
- * with two of them at once. bg: background 0; the others through F.bg */
-static SC_HOT void k_mix(lv_color_t *d, const lv_color_t *c, const uint8_t *w, const uint8_t *m, int at, int n)
+/* Lines k..k+n-1 of a cell with pixels of any kind: finished ones, over what is at
+ * s, over several wallpapers, and on the soft edge of a panel over two at once.
+ * at: this pixel in the wallpapers, < 0 = over s in any case */
+static SC_HOT void k_any(const layer_t *l, int r, int x, int k, int n, lv_color_t *d, const lv_color_t *s, int at)
 {
-    const lv_color_t *a = F.bg[0] + at;
-    for(; n > 0; n--, d++, c++, a++, at++) {
-        uint32_t k = *w++, i = *m++;
-        const lv_color_t *b = F.bg[i & 7] + at;
-        if(!(i & 128)) { d->full = k ? (uint16_t)(c->full + scale(b->full, k)) : c->full; continue; }
-        uint32_t p = up16(k >> 4), q = up16(k & 15);
-        uint32_t s = (uint32_t)scale(a->full, (16 - p) * 2) + scale(b->full, p * 2);
-        d->full = (uint16_t)(c->full + scale(s, q * 2));
+    const int is = l->kind[r * SW + x];
+    const lv_color_t *c = TILE_C(l, x, r) + k;
+    if(is == C_OPAQUE) {
+        if(n == SLICE) k_copy(d, c);
+        else for(; n > 0; n--) *d++ = *c++;
+        return;
+    }
+    const uint8_t *w = TILE_B(l->w, l, x, r) + k;
+    if(is != C_MIX || at < 0) {
+        for(; n > 0; n--, d++, c++, s++) PX(0, *w++);
+        return;
+    }
+    const uint8_t *m = l->m + (w - l->w);
+    for(; n > 0; n--, d++, c++, at++) {
+        uint32_t o = *w++, i = *m++, v = F.bg[i & 7][at].full;
+        if(i & 128) {
+            uint32_t p = up16(o >> 4);
+            o = up16(o & 15) * 2;
+            v = (scale(F.bg[0][at].full, (16 - p) * 2) + scale(v, p * 2)) & 0xFFFF;
+        }
+        d->full = (uint16_t)(c->full + (o ? scale(v, o) : 0));
+    }
+}
+
+/* Whole cells side by side from column x on: over what is at s, or nothing but that.
+ * Returns the first column that is something else, or many of nothing but that */
+static SC_HOT int k_over(const layer_t *l, int r, int x, int x1, lv_color_t *d, int ds, const lv_color_t *s, int ss)
+{
+    const uint8_t *const row = l->kind + r * SW, *const end = row + x1, *kind = row + x, *w = TILE_B(l->w, l, x, r);
+    const lv_color_t *c = TILE_C(l, x, r);
+    const uint32_t bare = (*kind & 7) * 0x01010101u;
+    const int next = (l->rows - 1) * 4 * SLICE;       /* bytes: tiles of the next columns lie elsewhere */
+    ds -= 2 * SLICE;
+    ss -= 2 * SLICE;
+    do {
+        const uint32_t is = *kind ^ (bare & 255);
+        if(is == C_OVER) {
+            do {
+                const uint32_t v = *(const u32a *)w;
+                if(v == 0x20202020u) {
+                    uint32_t p = s[0].full, q = s[1].full, m = s[2].full, n = s[3].full;
+                    d[0].full = (uint16_t)p; d[1].full = (uint16_t)q; d[2].full = (uint16_t)m; d[3].full = (uint16_t)n;
+                } else {
+                    PX(0, v & 255);
+                    PX(1, v >> 8 & 255);
+                    PX(2, v >> 16 & 255);
+                    PX(3, v >> 24);
+                }
+                w += 4; c += 4; s += 4; d += 4;
+            } while((uintptr_t)w & 4);
+        } else {
+            if(is || (!((uintptr_t)kind & 3) && *(const u32a *)kind == bare)) break;
+            for(int i = 0; i < SLICE; i++) *d++ = *s++;
+            w += SLICE;
+            c += SLICE;
+        }
+        d = (lv_color_t *)((uint8_t *)d + ds);
+        s = (const lv_color_t *)((const uint8_t *)s + ss);
+        kind++;
+        if(!((uintptr_t)kind & 1)) {
+            c = (const lv_color_t *)((const uint8_t *)c + next);
+            if(!((uintptr_t)kind & 3)) w += next;
+        }
+    } while(kind < end);
+    return (int)(kind - row);
+}
+
+/* Lines k..k+n-1 of the cells x..x1-1 in row r of l. at >= 0: over the wallpapers,
+ * from this pixel on; otherwise over what d holds already */
+static SC_HOT void cells(const layer_t *l, int r, int x, int x1, int k, int n, lv_color_t *d, int h, int at)
+{
+    const uint8_t *kind = l->kind + r * SW;
+    const int ds = h * 2, ss = at < 0 ? ds : SH * 2;
+    for(int e; x < x1; x = e) {
+        const int is = kind[x];
+        const lv_color_t *s = at < 0 ? d : F.bg[is & 7] + at;
+        e = x + 1;
+        if(is < C_OPAQUE || is >= C_FLAT) {                   /* the same up to column e? four at a time */
+            const uint32_t four = (uint32_t)is * 0x01010101u;
+            const u32a *q = (const u32a *)(kind + (x & ~3));
+            uint32_t other = (*q ^ four) >> (x & 3) * 8;
+            e = x;
+            if(!other) for(e = (x & ~3) + 4; e < x1 && !(other = *++q ^ four); ) e += 4;
+            if(other) e += __builtin_ctz(other) >> 3;
+            if(e > x1) e = x1;
+        }
+        const int w = e - x;
+        if(is < C_OPAQUE) {
+            if(at >= 0) b_copy((uint8_t *)d, ds, (const uint8_t *)s, ss, w, n);
+        } else if(is >= C_PAT) {
+            const pat_t *p = &g_pat[is - C_PAT];
+            for(int i = k, m; i < k + n; i += m) {
+                uint32_t v = p->w[i], c = p->c[i];
+                m = LV_MIN(p->bg[i] >> 4, k + n - i);
+                uint8_t *t = (uint8_t *)(d + i - k);
+                const uint8_t *f = at < 0 ? t : (const uint8_t *)(F.bg[p->bg[i] & 7] + at + i - k);
+                if(!v) b_fill(t, ds, c, w, m);
+                else if(v != 32) b_over(t, ds, f, ss, w, m, c, v);
+                else if(f != t) b_copy(t, ds, f, ss, w, m);
+            }
+        } else if(is >= C_FLAT) b_fill((uint8_t *)d, ds, g_flat[is - C_FLAT], w, n);
+        else if(n == SLICE && (is & ~7) == C_OVER) e = k_over(l, r, x, x1, d, ds, s, ss);
+        else k_any(l, r, x, k, n, d, s, at);
+        d += (e - x) * h;
+        if(at >= 0) at += (e - x) * SH;
     }
 }
 
@@ -342,70 +561,107 @@ static int flat_of(uint16_t c)        /* -1 = no room for one more colour */
     return last = g_flat_n++;
 }
 
+/* the pattern of a cell. -1 = none: too many of them, or it has a soft edge */
+static int pat_of(const lv_color_t *c, const uint8_t *w, const uint8_t *m)
+{
+    pat_t p;
+    for(int i = SLICE - 1; i >= 0; i--) {
+        if(m[i] & 128) return -1;
+        p.c[i] = c[i].full;
+        p.w[i] = w[i];
+        bool more = i < SLICE - 1 && p.c[i] == p.c[i + 1] && w[i] == w[i + 1] && m[i] == m[i + 1];
+        p.bg[i] = (uint8_t)(m[i] | ((more ? p.bg[i + 1] >> 4 : 0) + 1) << 4);
+    }
+    for(int i = 0; i < g_pat_n; i++) if(!memcmp(&g_pat[i], &p, sizeof p)) return i;
+    if(g_pat_n == PATS) return -1;
+    g_pat[g_pat_n] = p;
+    return g_pat_n++;
+}
+
 /* store the cells of g_cap in row r. scr_y >= 0: fixed lines on the screen; their
  * panels show known wallpaper pixels, so only what lies underneath stays open */
 static void store(layer_t *l, int r, bool opaque, int scr_y)
 {
-    uint8_t *kinds = l->kind + r * SW;
-    int x0 = SW, x1 = 0;
+    uint8_t *kinds = l->kind + r * SW, solid = 0;
+    int x0 = SW, x1 = 0, kind = 0, run = 0;           /* run: cells like this one so far, 0 = do not compare */
+    bool bare = false;
+    lv_color_t c8[SLICE];
+    uint8_t w8[SLICE], m8[SLICE];
     for(int x = 0; x < SW; x++) {
         const uint32_t *px = g_cap + x;
         uint32_t v = px[0];
-        int i = 1, kind = -1;
-        while(i < SLICE && px[i * SW] == v) i++;
-        if(i == SLICE) {              /* most cells: all the same */
-            uint32_t bg = v >> 24 & 7, m = v >> 27;
-            if(!(v >> 16 & 255)) { int f = flat_of((uint16_t)v); if(f >= 0) kind = C_FLAT + f; }
-            else if((v & 0xFFFFFFu) == PX_CLEAR && (!m || (m == 15 && scr_y < 0))) kind = C_COPY + (m ? bg : 0);
-        }
-        uint8_t solid = kind >= C_FLAT ? 255 : 0;
-        bool bare = kind >= C_FLAT ? opaque && (uint16_t)v == g_bgcol.full : kind == C_COPY && !opaque;
-        if(kind < 0) {
-            lv_color_t c8[SLICE];
-            uint8_t w8[SLICE], m8[SLICE], all_w = 0;
-            int bg_of = -1;           /* the background all open pixels share */
-            bool copy = true, mix = false;
-            bare = true;
-            for(i = 0; i < SLICE; i++) {
-                v = px[i * SW];
-                uint32_t c = v & 0xFFFF, w = v >> 16 & 255, bg = v >> 24 & 7, m = v >> 27;
-                if(scr_y >= 0 && w && m && bg) {
-                    const lv_color_t *p = lq_bg_pixels((int)bg);
-                    uint32_t part = w * m / 15, k = (part * 32 + 127) / 255;
-                    if(p) c = fit(c, k) + scale(p[(scr_y + i) * SW + x].full, k);
-                    w -= part;
-                    m = 0;
+        int i = 0;
+        if(run) while(i < SLICE && px[i * SW] == px[i * SW - 1]) i++;
+        if(i == SLICE) {              /* like the one before it, as most are */
+            run++;
+            if(run == PAT_RUN && kind >= C_OPAQUE && kind < C_FLAT) {
+                int p = pat_of(c8, w8, m8);
+                if(p >= 0) {
+                    kind = C_PAT + p;
+                    for(i = 1; i < PAT_RUN; i++) kinds[x - i] = (uint8_t)kind;
                 }
-                if(!m) bg = 0;
-                m8[i] = (uint8_t)bg;
-                if(!w) { w8[i] = 0; m8[i] = 0; copy = false; solid |= (uint8_t)(1u << i); }
-                else {
-                    if(m && m < 15) {
-                        uint32_t k = w >> 4;
-                        w8[i] = (uint8_t)(m << 4 | k);
-                        m8[i] |= 128;
-                        c = fit(c, up16(k) * 2);
-                        mix = true;
-                        copy = false;
-                    } else {
-                        uint32_t k = (w * 32 + 127) / 255;
-                        w8[i] = (uint8_t)k;
-                        if(k != 32 || c) { c = fit(c, k); copy = false; }
-                    }
-                    if(bg_of < 0) bg_of = (int)bg;
-                    else if(bg_of != (int)bg) mix = true;
-                }
-                c8[i].full = (uint16_t)c;
-                all_w |= w8[i];
-                if(opaque ? c != g_bgcol.full : w8[i] != 32 || c || m8[i]) bare = false;
             }
-            kind = !all_w ? C_OPAQUE : mix ? C_MIX : copy ? C_COPY + bg_of : C_OVER + bg_of;
-            if(kind == C_OPAQUE || kind >= C_OVER) memcpy(TILE_C(l, x, r), c8, sizeof c8);
+        } else {
+            run = 1;
+            kind = -1;
+            i = 1;
+            while(i < SLICE && px[i * SW] == v) i++;
+            if(i == SLICE) {          /* the same from top to bottom */
+                uint32_t bg = v >> 24 & 7, m = v >> 27;
+                if(!(v >> 16 & 255)) { int f = flat_of((uint16_t)v); if(f >= 0) kind = C_FLAT + f; }
+                else if((v & 0xFFFFFFu) == PX_CLEAR && (!m || (m == 15 && scr_y < 0))) kind = C_COPY + (m ? bg : 0);
+            }
+            solid = kind >= C_FLAT ? 255 : 0;
+            bare = kind >= C_FLAT ? opaque && (uint16_t)v == g_bgcol.full : kind == C_COPY && !opaque;
+            if(kind < 0) {
+                uint8_t all_w = 0;
+                int bg_of = -1;       /* the background all open pixels share */
+                bool copy = true, mix = false;
+                bare = true;
+                for(i = 0; i < SLICE; i++) {
+                    v = px[i * SW];
+                    uint32_t c = v & 0xFFFF, w = v >> 16 & 255, bg = v >> 24 & 7, m = v >> 27;
+                    if(scr_y >= 0 && w && m && bg) {
+                        const lv_color_t *p = lq_bg_pixels((int)bg);
+                        uint32_t part = w * m / 15, k = (part * 32 + 127) / 255;
+                        if(p) c = (fit(c, k) + scale(p[(scr_y + i) * SW + x].full, k)) & 0xFFFF;
+                        w -= part;
+                        m = 0;
+                        run = 0;      /* the next one shows another place of it */
+                    }
+                    if(!m) bg = 0;
+                    m8[i] = (uint8_t)bg;
+                    if(!w) { w8[i] = 0; m8[i] = 0; copy = false; solid |= (uint8_t)(1u << i); }
+                    else {
+                        if(m && m < 15) {
+                            uint32_t k = w >> 4;
+                            w8[i] = (uint8_t)(m << 4 | k);
+                            m8[i] |= 128;
+                            c = fit(c, up16(k) * 2);
+                            mix = true;
+                            copy = false;
+                        } else {
+                            uint32_t k = (w * 32 + 127) / 255;
+                            w8[i] = (uint8_t)k;
+                            if(k != 32 || c) { c = fit(c, k); copy = false; }
+                        }
+                        if(bg_of < 0) bg_of = (int)bg;
+                        else if(bg_of != (int)bg) mix = true;
+                    }
+                    c8[i].full = (uint16_t)c;
+                    all_w |= w8[i];
+                    if(opaque ? c != g_bgcol.full : w8[i] != 32 || c || m8[i]) bare = false;
+                }
+                kind = !all_w ? C_OPAQUE : mix ? C_MIX : copy ? C_COPY + bg_of : C_OVER + bg_of;
+                if(kind == C_MIX) for(i = 0; i < SLICE; i++) g_bg_used |= (uint8_t)(1u << (m8[i] & 7));
+            }
+            if((kind & ~7) == C_COPY || (kind & ~7) == C_OVER) g_bg_used |= (uint8_t)(1u << (kind & 7));
+        }
+        if(kind >= C_OPAQUE && kind < C_FLAT) {
+            memcpy(TILE_C(l, x, r), c8, sizeof c8);
             if(kind >= C_OVER) memcpy(TILE_B(l->w, l, x, r), w8, sizeof w8);
             if(kind == C_MIX && l->m) memcpy(TILE_B(l->m, l, x, r), m8, sizeof m8);
-            if(kind == C_MIX) for(i = 0; i < SLICE; i++) g_bg_used |= (uint8_t)(1u << (m8[i] & 7));
         }
-        if((kind & ~7) == C_COPY || (kind & ~7) == C_OVER) g_bg_used |= (uint8_t)(1u << (kind & 7));
         kinds[x] = (uint8_t)kind;
         if(!bare) { if(x < x0) x0 = x; x1 = x + 1; }
         if(l == &g_over) g_solid[r * SW + x] = solid;
@@ -465,6 +721,7 @@ static bool list_step(int from, int to, bool whole)
     for(uint32_t i = 0; i < lv_obj_get_child_cnt(b); i++) cap_obj(lv_obj_get_child(b, (int32_t)i));
     g_capturing = false;
     store(&g_list, r, g_opaque, -1);
+    COST(0, 1);
     g_tag[r] = (int16_t)q;
     g_weak[r] = !has;
     uint32_t us = O->us() - t0;
@@ -502,22 +759,70 @@ static bool bg_step(void)
     return false;
 }
 
+#define HOLE(p) (*(const u32a *)g_hole[p])
+#define PIECE_PX 192                  /* a rectangle more costs as much time as sending so many pixels */
+
+/* lines that both leave out */
+static void both(uint8_t h[4], const uint8_t q[4])
+{
+    for(int k = 0; k < 4; k += 2) {
+        h[k] = LV_MAX(h[k], q[k]);
+        h[k + 1] = LV_MIN(h[k + 1], q[k + 1]);
+        if(h[k + 1] <= h[k]) h[k] = h[k + 1] = 0;
+    }
+}
+
 static void holes_find(void)
 {
+    /* the most lines in a row that are hidden, in each half */
+    uint8_t run[SW / 2];
     memset(g_hole, 0, sizeof g_hole);
     for(int y = 0; y < SH; y++) {
         const uint8_t *row = g_solid + (y >> 3) * SW, bit = (uint8_t)(1u << (y & 7));
-        for(int x = 0; x < SW; ) {
+        int p = 0;
+        if(y % (SH / 2) == 0) memset(run, 0, sizeof run);
+        for(int x = 0; x < SW; x++) {
             int end = x;
             while(end < SW && row[end] & bit) end++;
-            if(end - x >= 32)
-                for(; x < end; x++) {
-                    uint8_t *h = g_hole[x] + (y < SH / 2 ? 0 : 2);
-                    if(h[1] == y && h[1]) h[1]++;                    /* goes on */
-                    else if(!h[1]) { h[0] = (uint8_t)y; h[1] = (uint8_t)(y + 1); }
+            if(end - x >= 32) {
+                for(; p < (x + 1) / 2; p++) run[p] = 0;
+                for(; p < end / 2; p++) {
+                    uint8_t *h = g_hole[p] + (y < SH / 2 ? 0 : 2);
+                    if(++run[p] > h[1] - h[0]) { h[0] = (uint8_t)(y + 1 - run[p]); h[1] = (uint8_t)(y + 1); }
                 }
-            x = end + 1;
+            }
+            x = end;
         }
+        for(; p < SW / 2; p++) run[p] = 0;
+    }
+
+    /* Columns beside each other go out in one strip and leave out what all of them
+     * can. best: the least it takes for all columns before this one, as pixels;
+     * from: where the last strip of that begins. Round corners end up with the panel */
+    uint32_t best[SW / 2 + 1];
+    uint8_t from[SW / 2 + 1];
+    best[0] = 0;
+    for(int e = 1; e <= SW / 2; e++) {
+        if(e < SW / 2 && HOLE(e) == HOLE(e - 1)) continue;
+        uint8_t h[4] = { 0, SH / 2, SH / 2, SH };
+        best[e] = UINT32_MAX;
+        for(int b = e - 1; b >= 0; b--) {
+            if(b && HOLE(b) == HOLE(b - 1)) continue;
+            both(h, g_hole[b]);
+            uint32_t all = best[b] + PIECE_PX + (uint32_t)(e - b) * 2 * SH;
+            for(int k = 0; k < 4; k += 2) {
+                int less = (h[k + 1] - h[k]) * (e - b) * 2 - PIECE_PX;
+                if(less > 0) all -= (uint32_t)less;
+            }
+            if(all < best[e]) { best[e] = all; from[e] = (uint8_t)b; }
+        }
+    }
+    for(int e = SW / 2, b; e > 0; e = b) {
+        uint8_t h[4] = { 0, SH / 2, SH / 2, SH };
+        b = from[e];
+        for(int p = b; p < e; p++) both(h, g_hole[p]);
+        for(int k = 0; k < 4; k += 2) if((h[k + 1] - h[k]) * (e - b) * 2 <= PIECE_PX) h[k] = h[k + 1] = 0;
+        for(int p = b; p < e; p++) memcpy(g_hole[p], h, 4);
     }
     g_holes_ok = true;
 }
@@ -600,68 +905,43 @@ static SC_HOT void lay(lv_color_t *out, int x0, int x1, int y0, int y1, const la
     const int h = y1 - y0;
     if(ya < y0) ya = y0;
     if(yb > y1) yb = y1;
-    for(int r = (ya - oy) >> 3; r < l->rows && oy + r * SLICE < yb; r++) {
-        int a = LV_MAX(x0, l->ext[r][0] + ox), b = LV_MIN(x1, l->ext[r][1] + ox);
-        int s = LV_MAX(oy + r * SLICE, ya), n = LV_MIN(oy + r * SLICE + SLICE, yb) - s, k = s - oy - r * SLICE;
-        const uint8_t *kind = l->kind + r * SW - ox;
-        lv_color_t *d = out + (a - x0) * h + s - y0;
-        for(int x = a; x < b; x++, d += h) {
-            int is = kind[x];
-            if(is < C_OPAQUE) continue;
-            if(is >= C_FLAT) { k_fill(d, g_flat[is - C_FLAT], n); continue; }
-            const lv_color_t *c = TILE_C(l, x - ox, r) + k;
-            if(is == C_OPAQUE) k_copy(d, c, n);
-            else k_over(d, c, TILE_B(l->w, l, x - ox, r) + k, d, n);
-        }
+    for(int r = (ya - oy) >> 3; r < l->rows; r++) {
+        if(l->ext[r][0] == SW) continue;                      /* nothing in it */
+        const int y = oy + r * SLICE;
+        if(y >= yb) return;
+        const int a = LV_MAX(x0, l->ext[r][0] + ox), b = LV_MIN(x1, l->ext[r][1] + ox);
+        const int k = y < ya ? ya - y : 0, n = LV_MIN(SLICE, yb - y) - k;
+        if(a < b) cells(l, r, a - ox, b - ox, k, n, out + (a - x0) * h + y + k - y0, h, -1);
     }
 }
 
 static SC_HOT void compose(lv_color_t *out, int x0, int x1, int y0, int y1)
 {
     const int h = y1 - y0;
-    const int a = LV_CLAMP(y0, F.v0, y1), e = LV_CLAMP(a, F.v1, y1);          /* the list's rows */
-    for(int x = x0; x < x1; x++, out += h) {
-        const lv_color_t *bare = F.bg[0] + x * SH;
-        if(a > y0) { if(g_opaque) k_fill(out, g_bgcol.full, a - y0); else k_run(out, bare + y0, a - y0); }
-        if(e < y1) { if(g_opaque) k_fill(out + e - y0, g_bgcol.full, y1 - e); else k_run(out + e - y0, bare + e, y1 - e); }
-        int line = F.view + a - F.v0, r = line >> 3 & (ROWS - 1), k = line & 7, n;
-        const uint8_t *kind = g_list.kind + x;
-        for(int y = a; y < e; y += n, k = 0) {
-            const int is = kind[r * SW], at = x * SH + y;
-            lv_color_t *d = out + y - y0;
-            n = SLICE - k;
-            if(is < C_OPAQUE || is >= C_FLAT) {               /* goes on below? */
-                do r = (r + 1) & (ROWS - 1); while(y + n < e && kind[r * SW] == is && (n += SLICE));
-                if(n > e - y) n = e - y;
-                if(is >= C_FLAT) k_fill(d, g_flat[is - C_FLAT], n);
-                else k_run(d, F.bg[is] + at, n);
-                continue;
-            }
-            if(n > e - y) n = e - y;
-            const lv_color_t *c = TILE_C(&g_list, x, r) + k;
-            if(is == C_OPAQUE) k_copy(d, c, n);
-            else {
-                const uint8_t *w = TILE_B(g_list.w, &g_list, x, r) + k;
-                if(is == C_MIX) k_mix(d, c, w, TILE_B(g_list.m, &g_list, x, r) + k, at, n);
-                else k_over(d, c, w, F.bg[is & 7] + at, n);
-            }
-            r = (r + 1) & (ROWS - 1);
+    for(int y = y0, n; y < y1; y += n) {
+        lv_color_t *d = out + y - y0;
+        const int at = x0 * SH + y;
+        if(y >= F.v0 && y < F.v1) {   /* the list */
+            const int line = F.view + y - F.v0, k = line & (SLICE - 1);
+            n = LV_MIN(SLICE - k, LV_MIN(F.v1, y1) - y);
+            cells(&g_list, line >> 3 & (ROWS - 1), x0, x1, k, n, d, h, at);
+        } else {
+            n = LV_MIN(SLICE, (y < F.v0 ? LV_MIN(F.v0, y1) : y1) - y);
+            if(g_opaque) b_fill((uint8_t *)d, h * 2, g_bgcol.full, x1 - x0, n);
+            else b_copy((uint8_t *)d, h * 2, (const uint8_t *)(F.bg[0] + at), SH * 2, x1 - x0, n);
         }
     }
-    out -= h * (x1 - x0);
     lay(out, x0, x1, y0, y1, &g_over, 0, 0, y0, y1);
     if(F.lens) lay(out, x0, x1, y0, y1, &g_lens, F.lens_at.x1, F.lens_y0, F.lens_at.y1, F.lens_at.y2 + 1);
     lay(out, x0, x1, y0, y1, &g_top, 0, 0, y0, y1);
+    COST((x1 - x0) * h, 0);
 }
 
-/* rows of columns x..x+1 that need no drawing: under the header, for example */
+/* lines of columns x..x+1 that need no drawing: under the header, for example */
 static void holes_at(int x, bool lens, uint8_t h[4])
 {
     for(int k = 0; k < 4; k += 2) {
-        const uint8_t *p = g_hole[x] + k, *q = g_hole[x + 1 < SW ? x + 1 : x] + k;
-        int a = p[0] > q[0] ? p[0] : q[0], b = p[1] < q[1] ? p[1] : q[1];
-        if(a < F.y0) a = F.y0;
-        if(b > F.y1) b = F.y1;
+        int a = LV_MAX(g_hole[x >> 1][k], F.y0), b = LV_MIN(g_hole[x >> 1][k + 1], F.y1);
         /* LVGL draws the lens over the header too */
         if(lens && b > a && ((F.lens && F.lens_at.y1 < b && F.lens_at.y2 >= a) ||
                              (g_lens_was.x2 >= g_lens_was.x1 && g_lens_was.y1 < b && g_lens_was.y2 >= a))) b = a;
@@ -675,33 +955,55 @@ static void holes_at(int x, bool lens, uint8_t h[4])
 static bool covered(const lv_area_t *a)
 {
     if(a->y1 < F.v0 || a->y2 >= F.v1) return false;
-    for(int x = a->x1; x <= a->x2; x++)
-        for(int k = 0; k < 4; k += 2) if(g_hole[x][k] <= a->y2 && g_hole[x][k + 1] > a->y1) return false;
+    for(int p = a->x1 >> 1; p <= a->x2 >> 1; p++)
+        for(int k = 0; k < 4; k += 2) if(g_hole[p][k] <= a->y2 && g_hole[p][k + 1] > a->y1) return false;
     return true;
 }
 
-/* A frame takes about as long as the period of LVGL's timers. When it ends a
- * millisecond early, the loop goes round once more for nothing, and the glide
- * after a flick, which moves when the finger is read, misses every other turn.
- * After a full frame the next one is due: finger first, then the picture. */
+/* The finger is read and the picture drawn in the same turn of the loop, in that
+ * order: the glide after a flick moves when the finger is read. A frame takes
+ * about as long as the period of both timers. When it ends a millisecond early,
+ * the loop would go round once more for nothing: after a full frame the next one
+ * is due at once. */
 #define FRAME_MS 12
-static struct { uint32_t t0, t1; int n; bool on; } G;        /* the last glide, for `scroll` */
+static struct { uint32_t t0, t1, gap; int n; bool on; } G;   /* the last glide, for `scroll` */
+static char g_gap_text[80];           /* where its longest gap went, or that of scrolltest */
 static void note_glide(void)
 {
     bool on = false;
     for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
         if(i->proc.state == LV_INDEV_STATE_RELEASED && lv_indev_get_scroll_obj(i) == body_get()) on = true;
-    if(on && !G.on) { G.t0 = O->us(); G.n = 0; }
+    if(on && !G.on) { G.t0 = O->us(); G.n = 0; G.gap = 0; }
     if(on) { G.t1 = O->us(); G.n++; }
     G.on = on;
 }
 
+/* A picture is on its way to the panel. A gap before it that anybody would see is
+ * logged with what took so long, and the longest one of a motion is kept */
+#define GAP_LOG_US 50000
+static uint32_t note_frame(void)
+{
+    const uint32_t now = O->us(), gap = T.last ? now - T.last : 0;
+    const bool longest = gap > (B.on ? T.period_max : G.on ? G.gap : UINT32_MAX);
+    if(longest || (gap > GAP_LOG_US && (B.on || G.on))) {
+        char b[sizeof g_gap_text];
+        lz_prof_longest(b, sizeof b);
+        if(longest) memcpy(g_gap_text, b, sizeof b);
+        if(longest && !B.on) G.gap = gap;
+        if(gap > GAP_LOG_US) lz_dbg_log(LZ_DBG_PERF, NULL, "list stood still for %u ms: %s", (unsigned)(gap / 1000), b);
+    }
+    if(gap > T.period_max) T.period_max = gap;
+    T.last = now;
+    T.frames++;
+    return now;
+}
+
 static void next_frame(uint32_t began_ms)
 {
-    if(lv_tick_elaps(began_ms) < FRAME_MS) return;            /* a small one, such as only the lens */
+    lv_timer_t *pic = g_disp->refr_timer;
+    if(lv_tick_elaps(began_ms) >= FRAME_MS) lv_timer_ready(pic);       /* not a small one, such as only the lens */
     for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
-        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) lv_timer_ready(i->driver->read_timer);
-    lv_timer_ready(g_disp->refr_timer);
+        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) i->driver->read_timer->last_run = pic->last_run;
 }
 
 /* the wire is busy: use the time. wait = false: return when there is nothing (more) to do */
@@ -834,7 +1136,7 @@ static void frame(void)
         int n = 0, used = 0;
         if(queued) pump(bi, true);    /* this buffer may still wait to be sent */
         uint32_t t0 = O->us(), m0 = lz_perf_psram_lines();
-        LZ_STAGE(BLEND);
+        LZ_STAGE_ALWAYS(BLEND);
         while(x < x1 && n + 3 <= LZ_SC_RECTS) {               /* strips with the same gaps */
             uint8_t h[4], q[4];
             holes_at(x, true, h);
@@ -887,12 +1189,8 @@ static void frame(void)
     g_settle = 0;
     g_last_ms = now;
     g_frames++;
-    uint32_t end = O->us();
-    if(T.last && end - T.last > T.period_max) T.period_max = end - T.last;
-    T.last = end;
-    T.frames++;
     T.px += px_all;
-    O->frame(end - t_frame, px_all);
+    O->frame(note_frame() - t_frame, px_all);
     lz_prof_frame(px_all);
 
     if(others_n) {                    /* something else changed as well: LVGL draws that part over it */
@@ -921,7 +1219,7 @@ static void forget(void)
     memset(g_tag, 0xFF, sizeof g_tag);
     memset(g_over_ok, 0, sizeof g_over_ok);
     g_holes_ok = false;
-    g_flat_n = 0;
+    g_flat_n = g_pat_n = 0;
     g_lens_w = 0;
     g_elig = -1;
     g_height = -1;
@@ -1044,7 +1342,8 @@ static bool all_alloc(void)
 {
     g_cap = O->alloc_fast(SW * SLICE * sizeof *g_cap);
     g_solid = big(OVER_ROWS * SW);
-    if(!g_cap || !g_solid) return false;
+    g_pat = big(PATS * sizeof *g_pat);
+    if(!g_cap || !g_solid || !g_pat) return false;
     for(int i = 0; i < LZ_SC_BGS; i++) if(!(g_bg[i].px = big(SW * SH * sizeof(lv_color_t)))) return false;
     return layer_alloc(&g_list, ROWS, g_ext_list, true) && layer_alloc(&g_over, OVER_ROWS, g_ext_over, false)
         && layer_alloc(&g_top, OVER_ROWS, g_ext_top, false) && layer_alloc(&g_lens, LENS_ROWS, g_ext_lens, false);
@@ -1100,13 +1399,6 @@ static void refr_cb(lv_timer_t *t)
         if(g_glide_from || (g_moving && g_lens_moved)) lv_obj_invalidate(g_disp->act_scr);
     }
     _lv_disp_refr_timer(t);
-}
-
-static bool touching(void)
-{
-    for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
-        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) return true;
-    return false;
 }
 
 static void bench_step(void);
@@ -1176,23 +1468,7 @@ void lz_sc_init(lv_disp_t *disp, const lz_sc_ops_t *ops)
 
 void lz_sc_time(int what, uint32_t us) { T.time[what] += us; }
 
-void lz_sc_lvgl_frame(void)
-{
-    if(!O) return;
-    uint32_t now = O->us();
-    if(T.last && now - T.last > T.period_max) T.period_max = now - T.last;
-    T.last = now;
-    T.frames++;
-}
-
-static struct {
-    int phase, last;                  /* 0 = old path, 1 = new, 2 = jumps on the new one */
-    int px, dir, secs, start_y;
-    uint32_t t0, jump_at, jumps, jump_us, jump_f0;
-    bool on, was_on, jump_wait;
-    lv_obj_t *body;
-    unsigned visit, rebuilds;
-} B;
+void lz_sc_lvgl_frame(void) { if(O) note_frame(); }
 
 static void say(const char *fmt, ...)
 {
@@ -1212,6 +1488,8 @@ static void bench_phase(int phase)
     lz_sc_enable(phase > 0);
     lv_obj_scroll_to_y(B.body, 0, LV_ANIM_OFF);
     memset(&T, 0, sizeof T);
+    G.gap = 0;                        /* its text goes */
+    g_gap_text[0] = 0;
     B.t0 = O->us();
     B.jumps = B.jump_us = 0;
     B.jump_wait = false;
@@ -1237,6 +1515,7 @@ static void bench_report(uint32_t us)
         T.compose / 1000.0 / f, lv / 1000.0 / f, wait / 1000.0 / f, T.time[LZ_SC_T_TOUCH] / 1000.0 / f,
         rest / 1000.0 / f, (unsigned)(T.px / (T.frames ? T.frames : 1)));
     if(B.phase && T.lines) say("  composing read %.0f lines of PSRAM per frame: at 0.45 us each %.2f ms of its time", T.lines / f, T.lines * 0.00045 / f);
+    if(g_gap_text[0]) say("  the longest gap, in ms: %s", g_gap_text);
     if(lz_rebuild_count() != B.rebuilds) say("  the screen was rebuilt %u times meanwhile: see the longest frame", lz_rebuild_count() - B.rebuilds);
 }
 
@@ -1287,9 +1566,10 @@ bool lz_sc_command(const char *s)
         if(word(&s, "new")) lz_sc_enable(true);
         else if(word(&s, "old")) lz_sc_enable(false);
         else if(*s) { say("usage: scroll [new|old]"); return true; }
-        say("scroll: %s%s, %u frames (%u of the lens only), row of cells %u us, %d colours", g_on ? "new (compositor)" : "old (LVGL)",
-            g_failed ? ", no memory" : g_ready ? "" : ", not used yet", g_frames, g_lens_frames, (unsigned)g_slice_us, g_flat_n);
+        say("scroll: %s%s, %u frames (%u of the lens only), row of cells %u us, %d colours, %d patterns", g_on ? "new (compositor)" : "old (LVGL)",
+            g_failed ? ", no memory" : g_ready ? "" : ", not used yet", g_frames, g_lens_frames, (unsigned)g_slice_us, g_flat_n, g_pat_n);
         if(G.n > 2) say("last glide after a flick: %d frames in %.0f ms = %.1f moves/s", G.n, (G.t1 - G.t0) / 1000.0, (G.n - 1) * 1e6 / (G.t1 - G.t0));
+        if(G.gap) say("  longest gap in it %.1f ms: %s", G.gap / 1000.0, g_gap_text);
         return true;
     }
     if(!word(&s, "scrolltest")) return false;

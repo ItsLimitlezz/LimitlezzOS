@@ -8,6 +8,7 @@
 #include "cold_mem.h"
 #include "app_catalog_fetch.h"
 #include "timekeep.h"
+#include "../ui/perf/lz_perf.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -449,13 +450,14 @@ static void ui_request(uint32_t gap)
 static void mark_dirty(void)       { ui_request(LZ_UI_GAP_MSG_MS); }
 static void mark_dirty_node(void)  { ui_request(LZ_UI_GAP_NODE_MS); }
 static void mark_dirty_now(void)   { ui_request(0); }       /* the user did this */
+void lz_svc_ui_later(void)         { ui_request(1); }
 
 void lz_svc_ui_drawn(void) { g_ui_pending = false; g_ui_last = lz_tick_ms(); }
 
-bool lz_svc_ui_poll(bool busy)
+bool lz_svc_ui_poll(int busy)
 {
-    g_ui_busy = busy;
-    if(!g_ui_pending || !g_dirty) return false;
+    g_ui_busy = busy != LZ_UI_IDLE;
+    if(!g_ui_pending || !g_dirty || busy == LZ_UI_MOVES) return false;
     if(g_ui_gap && (busy || (uint32_t)(lz_tick_ms() - g_ui_last) < g_ui_gap)) return false;
     lz_svc_ui_drawn();
     g_dirty();
@@ -582,7 +584,7 @@ static void nodes_flush(void)
         if(!g_nodes_dirty || !save_due(g_nodes_due)) return;
         g_nodes_writing = true;
         g_nodes_dirty = false;          /* changes from here on ask for another save */
-    } else if((uint32_t)(lz_tick_ms() - last_step) < (g_ui_busy ? 200u : LZ_NODES_STEP_GAP_MS)) return;
+    } else if((uint32_t)(lz_tick_ms() - last_step) < (g_ui_busy ? LZ_SAVE_BUSY_MAX_MS : LZ_NODES_STEP_GAP_MS)) return;
     int r = lz_store_save_nodes_step(g_nodes, g_node_count, LZ_NODES_STEP_LINES);
     last_step = lz_tick_ms();
     if(r) g_nodes_writing = false;
@@ -1322,12 +1324,16 @@ void lz_svc_open_thread(lz_thread_rt *t)
 
 int lz_svc_tail(const lz_msg_rt **out) { *out = g_tail; return g_tail_count; }
 
+static unsigned g_tail_gone;
+unsigned lz_svc_tail_gone(void) { return g_tail_gone; }
+
 static void tail_push(bool self, const char *text, uint32_t ts, uint8_t status,
                       uint32_t pkt_id, uint8_t retries, uint8_t fail_reason)
 {
     lz_msg_rt *m;
     if(g_tail_count < LZ_TAIL_MAX) m = &g_tail[g_tail_count++];
     else { memmove(&g_tail[0], &g_tail[1], sizeof(lz_msg_rt) * (LZ_TAIL_MAX - 1));
+           g_tail_gone++;
            m = &g_tail[LZ_TAIL_MAX - 1]; }
     memset(m, 0, sizeof *m);
     m->self = self; m->ts = ts;
@@ -2769,10 +2775,14 @@ void lz_svc_init(const char *datadir, bool seed_demo)
 
 void lz_svc_loop(void)
 {
+    LZ_STAGE(RADIO);
     lz_backend_loop();
     age_sent_status();        /* SENDING -> FAILED after the ack timeout */
+    LZ_STAGE_END(RADIO);
+    LZ_STAGE(CARD);
     threads_flush();
     nodes_flush();            /* a few lines of nodes.db per call */
+    LZ_STAGE_END(CARD);
     lz_tk_poll();
 }
 

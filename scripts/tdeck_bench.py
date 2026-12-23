@@ -415,17 +415,18 @@ class Device:
                 "ms": None if build is None or self.perf_lost else build + (p["max_ms"] if p else 0),
                 "stall": worst_loop(events)}
 
-    def fling(self):
-        """Flick the list up and time the glide after the finger lifts, which
-        runs with the mirror off. Returns (windows, worst loop). Call look() first."""
+    def fling(self, back=False):
+        """Flick the list up, or back down, and time the glide after the finger
+        lifts, which runs with the mirror off. Returns (windows, worst loop). Call
+        look() first."""
         self.forget()
-        self.write("@down %d %d" % (SCROLL_X, SCROLL_BOTTOM))
+        y, end, step = (SCROLL_TOP, SCROLL_BOTTOM, 20) if back else (SCROLL_BOTTOM, SCROLL_TOP, -20)
+        self.write("@down %d %d" % (SCROLL_X, y))
         try:
             if not self.wait(lambda: any(e["kind"] == "touch" for e in self.events), 3):
                 raise BenchError("no answer to '@down'")
-            y = SCROLL_BOTTOM
-            while y > SCROLL_TOP:
-                y -= 20
+            while y != end:
+                y += step
                 self.write("@move %d %d" % (SCROLL_X, y))
                 self.rest(0.022)           # touch is read every 30 ms: move in between
         finally:
@@ -543,13 +544,12 @@ class Bench:
     # -- the other screens
 
     def steps(self, screen, view):
-        """Move the focus down the list; without one, up/down scroll the page."""
-        key = "up" if screen == CONVO else "down"        # a chat opens at its end
+        """Move the focus down the list; without one, as in a chat, down scrolls the page."""
         for _ in range(STEPS):
             if self.dev.look()["view"] != view:
                 self.notes[screen] = "left the screen by itself"
                 return
-            r = self.dev.key(key)
+            r = self.dev.key("down")
             if not r["moved"] and r["frames"] == 0:      # the end
                 return
             self.add(screen, step_ms=r["ms"], stall_ms=r["stall"])
@@ -558,7 +558,7 @@ class Bench:
         for _ in range(2):
             if self.dev.look()["view"] != view:
                 return
-            windows, stall = self.dev.fling()
+            windows, stall = self.dev.fling(back=screen == CONVO)      # a chat opens at its end
             r = scroll_result(windows)
             self.add(screen, stall_ms=stall)
             if r:
@@ -567,7 +567,7 @@ class Bench:
     def measure(self, screen, view, opened):
         self.say("  " + screen)
         self.add(screen, open_ms=opened["ms"], stall_ms=opened["stall"])
-        self.scroll(screen, view)          # first: a new screen starts at the top
+        self.scroll(screen, view)          # first: a new screen starts at one end
         self.steps(screen, view)
 
     def back(self, screen_after, view_after):

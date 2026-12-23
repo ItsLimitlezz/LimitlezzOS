@@ -4,6 +4,7 @@
 #include "ui_debug.h"
 #include "lq/lq.h"
 #include "pix/lz_pix.h"
+#include "perf/lz_perf.h"
 #include "../services/debug_trace.h"
 #include "../services/debug_mirror.h"
 #include <string.h>
@@ -85,6 +86,7 @@ static int  g_convo_scroll_y;
 static bool g_convo_stick_bottom = true;
 static bool g_convo_force_bottom = true;
 static bool g_convo_skip_capture;
+static unsigned g_convo_gone;      /* lz_svc_tail_gone() when it was built */
 static bool g_bright_dirty;      /* brightness adjusted but not yet written to SD */
 
 /* tracked objects that exist right now, for focus steps without a rebuild.
@@ -132,6 +134,12 @@ static void convo_scroll_capture(void)
     lv_obj_update_layout(g_scroll);
     g_convo_scroll_y = lv_obj_get_scroll_y(g_scroll);
     g_convo_stick_bottom = lv_obj_get_scroll_bottom(g_scroll) <= 4;
+    /* the oldest messages made room for new ones: what is being read stays in its place */
+    uint32_t gone = lz_svc_tail_gone() - g_convo_gone, first = 1;      /* 0 is the caption */
+    if(first + gone < lv_obj_get_child_cnt(g_scroll))
+        g_convo_scroll_y -= lv_obj_get_y(lv_obj_get_child(g_scroll, (int32_t)(first + gone))) - lv_obj_get_y(lv_obj_get_child(g_scroll, (int32_t)first));
+    else g_convo_scroll_y = 0;
+    if(g_convo_scroll_y < 0) g_convo_scroll_y = 0;
 }
 
 static void convo_scroll_reset(void)
@@ -395,6 +403,7 @@ typedef struct {
 } place_t;
 static place_t g_places[LZ_V_COUNT][2];
 static place_t *g_built;       /* place of the screen that is built now, or NULL */
+static bool     g_again;       /* that screen is being built again */
 static int      g_shown_focus;
 
 static place_t *place_now(void)
@@ -440,6 +449,26 @@ static void place_capture(void)
 }
 
 int lz_nav_kept_scroll(void) { place_t *p = place_now(); return p ? p->y : 0; }
+
+static int find_row(void *const *a, int n, const void *row)
+{
+    for(int i = 0; i < n; i++) if(a[i] == row) return i;
+    return -1;
+}
+
+void lz_nav_follow(void *const *was, int was_n, void *const *now, int n, int stride)
+{
+    place_t *p = place_now();
+    int top = g_again && p ? (p->y + stride / 2) / stride : 0, to = -1;
+    if(top < 1) return;                            /* at its top it shows what is new */
+    while(top < was_n && (to = find_row(now, n, was[top])) < top) top++;     /* this one moved up itself */
+    if(top >= was_n) return;
+    int f = S.focus >= 0 && S.focus < was_n ? find_row(now, n, was[S.focus]) : -1;
+    if(f < 0 || (p->seen && f < to)) f = clamp_i(S.focus + to - top, 0, n - 1);     /* not out of sight */
+    if(p->focus == S.focus) p->focus = (int16_t)f;
+    S.focus = f;
+    p->y = (int16_t)(p->y + (to - top) * stride);
+}
 
 void lz_nav_forget_place(void) { place_reset(place_now()); g_built = NULL; }
 
@@ -536,6 +565,7 @@ static void build_screen(void)
     lz_svc_ui_drawn();       /* this build shows everything pending */
     convo_scroll_capture();
     place_capture();
+    g_again = g_built && g_built == place_now();
     g_built = NULL;
     g_track_n = 0; g_track_full = false;
     lz_sc_reset();
@@ -597,6 +627,7 @@ static void build_screen(void)
         else
             lv_obj_scroll_to_y(g_scroll, g_convo_scroll_y, LV_ANIM_OFF);
         g_convo_force_bottom = false;
+        g_convo_gone = lz_svc_tail_gone();
     } else if(S.view == LZ_V_TERMINAL && g_scroll) {
         /* console stays pinned to the newest line */
         lv_obj_update_layout(g_scroll);
@@ -616,11 +647,13 @@ static void build_screen(void)
 
 void lz_rebuild(void)
 {
+    LZ_STAGE(REBUILD);
     build_screen();
     if(g_count > 0 && S.focus >= g_count) {        /* the list got shorter: use its last item */
         S.focus = g_count - 1;
         build_screen();
     }
+    LZ_STAGE_END(REBUILD);
 }
 
 static unsigned g_visit;

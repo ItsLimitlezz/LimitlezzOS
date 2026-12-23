@@ -87,6 +87,10 @@ static SDL_Texture *tex;
 uint64_t sim_clock_us;
 bool sim_wire_free;                   /* sending takes no time on that clock */
 bool sim_sender = true;               /* the display has a task of its own, in step with the panel (disp_send.h) */
+/* and what the T-Deck needs for it: composing a pixel, drawing 8 new lines of a
+ * list, giving the panel another window. 0 = no time at all */
+uint32_t sim_px_ns, sim_row_us, sim_piece_us;
+void sim_cost(int px, int rows) { if(sim_clock_us) sim_clock_us += (uint64_t)px * sim_px_ns / 1000 + (uint64_t)rows * sim_row_us; }
 static uint32_t g_clock_ahead;
 static uint32_t g_tick_skip;        /* tests: time passed without waiting */
 #ifdef LZ_DRAW_COUNT
@@ -389,7 +393,8 @@ static uint64_t sc_paced(const lz_sc_rect_t *r, int n)
         for(k = i; k < n && r[k].x == r[i].x; k++) rows += r[k].h;
         for(int x = 0; x < r[i].w; x += 16) {
             uint64_t due = start + (uint64_t)(r[i].x + x - x0) * 49;
-            end = (end > due ? end : due) + (uint64_t)(LV_MIN(16, r[i].w - x) * rows) / 5;
+            end = (end > due ? end : due) + (uint64_t)(LV_MIN(16, r[i].w - x) * rows) / 5 + (uint64_t)(k - i) * sim_piece_us;
+            sim_clock_us += (uint64_t)(k - i) * sim_piece_us;        /* the same processor */
         }
     }
     return end;
@@ -397,11 +402,14 @@ static uint64_t sc_paced(const lz_sc_rect_t *r, int n)
 static void sc_send(const lz_sc_rect_t *r, int n)
 {
     uint64_t end = sc_end > sim_clock_us ? sc_end : sim_clock_us;
-    const bool paced = sim_clock_us && sc_queued();
-    if(paced) end = sc_paced(r, n);
-    else if(sim_clock_us) sim_clock_us = end;
+    if(sim_clock_us && sc_queued()) end = sc_paced(r, n);
+    else if(sim_clock_us) {           /* the task starts each transfer itself: it waits for all but the last, the largest */
+        int all = 0, big = 0;
+        for(int i = 0; i < n && !sim_wire_free; i++) { all += r[i].w * r[i].h; big = LV_MAX(big, r[i].w * r[i].h); }
+        sim_clock_us = end + (uint64_t)(all - big) / 5 + (uint64_t)n * sim_piece_us;
+        end = sim_clock_us + (uint64_t)big / 5;
+    }
     for(int i = 0; i < n; i++) {
-        if(!sim_wire_free && !paced) end += (uint64_t)(r[i].w * r[i].h) / 5;
         const lv_color_t *p = r[i].px;
         for(int x = 0; x < r[i].w; x++, p += r[i].h) {
             for(int y = 0; y < r[i].h; y++) fb[(r[i].y + y) * LZ_W + r[i].x + x] = p[y];
@@ -499,7 +507,7 @@ static void services_tick(void)
     if(!g_headless) lz_idle_tick();   /* screen-timeout / sleep-after */
     int w = lz_wifi_status();
     if(w != last_wifi) { last_wifi = w; if(S.view == LZ_V_WIFI && !S.wifi_pw_mode) lz_rebuild(); }
-    lz_svc_ui_poll(m_down);
+    lz_svc_ui_poll(m_down || lz_sc_busy() ? LZ_UI_MOVES : LZ_UI_IDLE);
 }
 
 static void pump(int ms)
