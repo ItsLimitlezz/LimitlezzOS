@@ -35,6 +35,7 @@ Stage 3 (hopping) with stage 1 (slots) as the run-time fallback, in `src/radio_h
 - MeshCore keeps its own rule: after 4 seconds of nothing but busy checks the frame goes out anyway. Time in which the channel was not checked does not count.
 - A Meshtastic frame never goes out without a clear check, and a check that gives no result counts as busy. Our own message waits up to 60 seconds and is then reported as failed, an acknowledgement 10 seconds, a relay 5 seconds. The same limits hold while the chip is not answering, so nothing old goes out when it comes back.
 - A frame that cannot be written to the chip without errors in four tries is not sent.
+- A chip that has just lost its settings (brown-out) still takes a frame, but would send it in FSK mode on the frequency it starts up with. So it is asked for its packet type right before every transmit. If that is not LoRa, the frame stays in the queue until the chip has been set up again, and this does not count as a failed attempt. With one network on, RadioLib starts the transmit, and 1 to 2 ms remain between the question and the start, more if another task takes the bus in between.
 
 A free channel costs about 20 ms. With both networks on, a frame leaves as soon as its network had one quiet window. The measured need for preamble symbols plays no part in it: while it is unknown the radio uses slots, and a frame waits 94 ms (Meshtastic) or 75 ms (MeshCore) in the median case, 95 % go out within 0.4 / 0.6 s. 93 to 97 % of the answers to our frames are heard then, 98 % when hopping.
 

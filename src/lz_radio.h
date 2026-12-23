@@ -262,7 +262,8 @@ public:
     }
 
     /* Send on the profile that is tuned now; DIO1 rises when it is done. false = not
-     * sent: the chip does not answer, or does not hold what we wrote to it. */
+     * sent: the chip does not answer, does not hold what we wrote to it, or has lost its
+     * settings: its buffer works then too, but it would send in FSK mode somewhere else. */
     bool fastTx(const hop_rf_t &f, const uint8_t *data, uint8_t len)
     {
         open();
@@ -293,6 +294,7 @@ public:
         uint8_t w[3] = { RADIOLIB_SX126X_REG_SENSITIVITY_CONFIG >> 8, RADIOLIB_SX126X_REG_SENSITIVITY_CONFIG & 0xFF,
                          (uint8_t)(f.bw500 ? s & 0xFB : s | 0x04) };
         put(RADIOLIB_SX126X_CMD_WRITE_REGISTER, w, 3);
+        if(ask(RADIOLIB_SX126X_CMD_GET_PACKET_TYPE, 1)[2] != RADIOLIB_SX126X_PACKET_TYPE_LORA) { close(); return false; }
         uint8_t none[3] = { 0, 0, 0 };
         put(RADIOLIB_SX126X_CMD_SET_TX, none, 3);
         close();

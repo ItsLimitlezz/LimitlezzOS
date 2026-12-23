@@ -267,6 +267,7 @@ static void parse_user(const uint8_t *b, int len, uint32_t from, float snr)
 #define TXQ_BG_RESERVE   4        /* slots background traffic must leave for user sends and ACKs */
 #define TX_BUSY_MAX_MS   4000     /* MeshCore: channel busy for this long: send anyway, as its own firmware does */
 #define TX_HW_TRIES      2        /* attempts when the radio itself fails */
+#define TX_LOST          1        /* not a RadioLib code: nothing went out, because the chip needs a reset first */
 #define TX_PART_GAP_MS   400      /* end of one multipart frame -> start of the next */
 #define TX_HOLD_MS       450      /* keep a slot for a frame due this soon (>= every not-before delay) */
 #define TX_OTHER_WAIT_MS 3000     /* a frame for the other profile goes first after waiting this long */
@@ -564,14 +565,15 @@ static void tx_expire(uint32_t now)
     }
 }
 
-/* frame i was sent (st = NONE) or the radio failed: account for it, release or retry */
+/* Frame i was sent (st = NONE) or the radio failed: account for it, release or retry.
+ * TX_LOST is no attempt: the frame waits for the chip, until it is too old. */
 static void tx_done(int i, int st, uint32_t now)
 {
     txq_t *e = &g_txq[i];
-    bool ok = st == RADIOLIB_ERR_NONE;
+    bool ok = st == RADIOLIB_ERR_NONE, lost = st == TX_LOST;
     if(lz_dbg_on(LZ_DBG_RADIO))
         lz_dbg_log(LZ_DBG_RADIO, NULL, "tx %s len %d %s",
-                   e->prof == PROF_MT ? "mt" : "mc", (int)e->len, ok ? "ok" : "FAIL");
+                   e->prof == PROF_MT ? "mt" : "mc", (int)e->len, ok ? "ok" : lost ? "waits for the chip" : "FAIL");
     if(ok) {
         g_stats.tx_count++;
         g_tx_n[e->prof]++;
@@ -579,8 +581,8 @@ static void tx_done(int i, int st, uint32_t now)
         g_airtime_ms += (prof_airtime_us(&g_prof[e->prof], e->len) + 500) / 1000;
         tx_sent(e, now);
     } else {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "radio tx failed (%d)", st);
-        if(++e->hw_tries < TX_HW_TRIES) {              /* once more, from the CSMA step */
+        if(!lost) lz_dbg_log(LZ_DBG_ERR, NULL, "radio tx failed (%d)", st);
+        if(lost || ++e->hw_tries < TX_HW_TRIES) {      /* once more, from the CSMA step */
             e->busy_ms = 0;
             e->rx_hold_until = 0;
             e->not_before = now + 50;
@@ -591,7 +593,7 @@ static void tx_done(int i, int st, uint32_t now)
     tx_release(i, now);
 }
 
-/* the transmit in g_tx_cur ended with RadioLib code `st`: back to RX */
+/* the transmit in g_tx_cur ended with RadioLib code `st`, or TX_LOST: back to RX */
 static void tx_finish(int st, uint32_t now)
 {
     int i = g_tx_cur;
@@ -614,7 +616,8 @@ static void tx_start(uint32_t now)
     g_tx_cad = false;
     radio.standby();
     uint32_t toa = (uint32_t)(radio.getTimeOnAir(e->len) / 1000);
-    int st = radio.startTransmit(e->frame, e->len);
+    /* RadioLib would send in FSK mode too, on whatever frequency the chip starts up with */
+    int st = radio.isLora() ? radio.startTransmit(e->frame, e->len) : TX_LOST;
     g_tx_deadline = millis() + toa + toa / 2 + 250;
     if(st != RADIOLIB_ERR_NONE) tx_finish(st, millis());
 }

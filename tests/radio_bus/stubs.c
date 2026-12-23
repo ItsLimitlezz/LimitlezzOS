@@ -5,6 +5,7 @@ __attribute__((weak)) void lz_backend_rf_wake(_Bool on) { (void)on; rf_wake_miss
 /* and what older trees do not have */
 __attribute__((weak)) _Bool lz_backend_rf_agc_now(void) { return 0; }
 __attribute__((weak)) void lz_backend_rf_ndet(float sym) { (void)sym; }
+__attribute__((weak)) void lz_backend_rf_cad(_Bool on) { (void)on; }
 __attribute__((weak)) int lz_backend_rf_dump(char *buf, int n) { (void)n; *buf = 0; return 0; }
 
 #define NOTHING(name) __attribute__((weak)) long name(void) { return 0; }

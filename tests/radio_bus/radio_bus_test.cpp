@@ -14,6 +14,7 @@
 #include "services/mesh.h"
 #include "services/mtproto.h"
 #include "services/mcproto.h"
+#include "services/debug_trace.h"
 #include "mtpki.h"
 
 /* ---- what the others send ---- */
@@ -93,12 +94,24 @@ int  lz_backend_tdm_info(char *buf, int n);
 int  lz_backend_rf_dump(char *buf, int n);
 bool lz_backend_rf_agc_now(void);
 void lz_backend_rf_ndet(float sym);
+void lz_backend_rf_cad(bool on);
+bool lz_backend_mc_send_public(const char *text);
+/* what it says about our own frame */
+static struct { ns_t at; unsigned failed, counted; } own;
+void lz_core_on_tx_failed(uint32_t) { own.failed++; }
+void lz_core_on_mc_channel_self(const char *text) { own.failed += !strncmp(text, "[not sent]", 10); }
+void lz_dbg_log(uint32_t, const char *, const char *fmt, ...) { own.counted += strstr(fmt, "tx failed") != NULL; }
 }
 void lz_mtpki_init(void) {}
 bool lz_mtpki_ready(void) { return false; }
 const uint8_t *lz_mtpki_pubkey(void) { static uint8_t k[32]; return k; }
 int  lz_mtpki_encrypt(const uint8_t *, uint32_t, uint32_t, const uint8_t *, int, uint8_t *, int) { return -1; }
 int  lz_mtpki_decrypt(const uint8_t *, uint32_t, uint32_t, const uint8_t *, int, uint8_t *, int) { return -1; }
+
+/* ---- scenarios ---- */
+enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
+       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024 };
+static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
 static uint8_t px[30720];                       /* a dark screen: mostly zeros */
@@ -168,13 +181,10 @@ static void card_task(void *)                   /* an installer on the other cor
         }
         digitalWrite(PIN_CARD, HIGH);
         board_bus_give();
-        board_sleep_until(board_now() + US(400));
+        board_sleep_until(board_now() + US(what & WAKE ? 20 : 400));     /* 20: so that somebody has the bus nearly always */
     }
 }
 
-/* ---- scenarios ---- */
-enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
-       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256 };
 static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SCENE[] = {      /* hang: 1 = at once, else at this command */
     { "nobody else on the bus",             MESHTASTIC,           40 },
     { "scrolling, the loop sends",          MESHTASTIC | LOOP,    40 },
@@ -197,10 +207,14 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "the same, both networks",            BOTH | ALL,           30, { 0x83 } },
     { "it hangs as it starts to listen",    MESHTASTIC | ALL,     20, { 0x82 } },
     { "it hangs again in the setup",        MESHTASTIC | ALL,     20, { 1, 0x89 } },
+    /* it loses its settings at this command instead, while a frame of ours waits, for MeshCore if that is on */
+    { "restart before a MeshCore frame",    MESHCORE | ALL | RESTART, 20, { 0xC5 } },     /* in the channel check */
+    { "restart, both networks",             BOTH | HOP | ALL | RESTART, 20, { 0xC5 } },
+    { "restart, 'rf cad off'",              MESHTASTIC | ALL | RESTART | NOCAD, 20, { 0x15 } },
+    { "restart, both, 'rf cad off'",        BOTH | HOP | ALL | RESTART | NOCAD, 20, { 0x0E } },
     { "no radio on the board",              MESHTASTIC | ALL | ABSENT, 20 },
-    { "'rf wake on', scrolling",            MESHTASTIC | TASK | WAKE,  40 },
+    { "'rf wake on', all of it",            MESHTASTIC | ALL | WAKE,  40 },
 };
-static int  scene_no, what;
 static ns_t end_at, worst_loop, worst_call;
 static ns_t hung_at, back_at, hung_loop;        /* hung_loop: slowest pass from one to the other */
 static bool endless;
@@ -218,10 +232,28 @@ static void dump(void)
 
 static void send_one(void)
 {
+    own.at = board_now();
+    if(what & RESTART && what & MESHCORE) { lz_backend_mc_send_public("from us"); return; }
     lz_mt_packet_t p = {};
     p.to = 0xFFFFFFFF; p.id = 0x7777; p.portnum = 1; p.hop_limit = 3;
     p.plen = (uint16_t)strlen(strcpy((char *)p.payload, "from us"));
     lz_backend_send(&p);
+}
+
+/* how often it went out */
+static int own_sent(void)
+{
+    int n = 0;
+    for(const radio_packet_t &p : board_radio.sent) {
+        const uint8_t *d = (const uint8_t *)p.data.data();
+        mt_frame_t f;
+        mc_pkt_t m;
+        mc_group_msg_t g;
+        if(p.start < own.at) continue;
+        if(p.mhz < 908) n += mt_header_read(d, p.data.size(), &f) && f.id == 0x7777;
+        else n += mc_parse(d, p.data.size(), &m) && mc_group_decode(&m, MC_PUBLIC_SECRET, &g) && strstr(g.text, "from us");
+    }
+    return n;
 }
 
 static void finish(void);
@@ -239,12 +271,14 @@ static void loop_task(void *)
     lz_backend_init();
     if(what & WAKE) lz_backend_rf_wake(true);
     if(what & HOP) lz_backend_rf_ndet(6);       /* what the radio in board.cpp needs */
+    if(what & NOCAD) lz_backend_rf_cad(false);
     dumps.resets = board_radio.resets;
     ns_t nap_at = MS(3000);
     while(board_now() < end_at) {
         ns_t t0 = board_now();
         if(*hang && t0 > MS(8000)) {
             if(hang[0] == 1) board_radio_hang();
+            else if(what & RESTART) { send_one(); board_radio_restart_at(hang[0]); }
             else { board_radio_hang_at(hang[0]); send_one(); }
             if(hang[1]) board_radio_hang_at(hang[1]);
             static const uint8_t none[2] = {};
@@ -263,7 +297,7 @@ static void loop_task(void *)
         }
         ns_t pass = board_now() - t0;
         worst_loop = std::max(worst_loop, pass);
-        if(board_radio.hangs && !hung_at) hung_at = t0;
+        if((board_radio.hangs || board_radio.restarts) && !hung_at) hung_at = t0;
         if(hung_at && !back_at) {
             hung_loop = std::max(hung_loop, pass);
             if(board_radio_listens()) back_at = board_now();
@@ -278,7 +312,8 @@ static void finish(void)
 {
     const char *name = SCENE[scene_no].name;
     const board_faults_t &f = board_faults;
-    bool ok = !endless && !f.early && !f.foreign && !f.fights && !f.clashes && !f.ended && !f.low;
+    const auto &w = board_radio.wild;
+    bool ok = !endless && !f.early && !f.foreign && !f.fights && !f.clashes && !f.ended && !f.low && !w.fsk && !w.band && !w.old;
     printf("%-34s early %u  foreign %u  both on MISO %u  clashes %u  bus ended %u  low without the bus %.1f ms\n",
            name, f.early, f.foreign, f.fights, f.clashes, f.ended, f.low / 1e6);
     if(endless) printf("%-34s the loop never came back\n", "");
@@ -293,6 +328,7 @@ static void finish(void)
     }
     printf("%-34s sent %zu; hangs %u, resets %u; slowest loop %.1f ms, slowest call of the driver %.1f ms\n", "",
            board_radio.sent.size(), board_radio.hangs, board_radio.resets, worst_loop / 1e6, worst_call / 1e6);
+    if(w.fsk || w.band || w.old) printf("%-34s WRONG TRANSMITS: %u in FSK mode, %u outside the band, %u of an old frame\n", "", w.fsk, w.band, w.old);
     if(sender.blocks) printf("%-34s the display waited more than 0.2 ms for %.1f %% of its blocks, at most %.2f ms\n", "",
                              100.0 * sender.waits / sender.blocks, sender.worst / 1e6);
     static char b[5000];
@@ -303,9 +339,13 @@ static void finish(void)
     }
 
     if(hung_at) {
-        printf("%-34s hung, back after %.0f ms, slowest loop meanwhile %.1f ms\n", "",
+        printf("%-34s %s, back after %.0f ms, slowest loop meanwhile %.1f ms\n", "", what & RESTART ? "restarted" : "hung",
                back_at ? (back_at - hung_at) / 1e6 : -1.0, hung_loop / 1e6);
         ok &= back_at && hung_loop < MS(100);
+        if(own.at) {
+            printf("%-34s our frame: sent %d times, failed attempts %u, given up %u\n", "", own_sent(), own.counted, own.failed);
+            ok &= own_sent() == 1 && !own.failed && !(what & RESTART && own.counted);
+        }
     } else if(!(what & ABSENT)) {
         ok &= !board_radio.hangs;
         int pct = what & HOP ? 60 : (what & BOTH) == BOTH ? 15 : what & NAP ? 60 : 100;

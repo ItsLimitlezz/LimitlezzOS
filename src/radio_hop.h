@@ -337,6 +337,7 @@ static struct {
     int      reply_prof;                   /* -1 = none */
     uint32_t reply_from, reply_to;
     uint32_t tx_t0, tx_deadline;
+    bool     tx_lost;                      /* not sent: the chip had lost its settings, or hangs */
     uint32_t end[2];                       /* last time each network was heard */
     uint32_t check_t0, fell_ms;            /* timing judgement */
     uint32_t c_win[2], c_n[2], c_false[2], c_retune, c_rn, c_faults;
@@ -720,7 +721,9 @@ static void hop_tx_begin(void)
     uint32_t now = micros();
     H.tx_t0 = now;
     H.tx_deadline = now + e->toa_us + e->toa_us / 2 + 250000u;
-    if(!radio.fastTx(g_hrf[H.prof], e->frame, e->len)) H.tx_deadline = now;      /* no answer from the chip */
+    bool sent = radio.fastTx(g_hrf[H.prof], e->frame, e->len);
+    H.tx_lost = !sent && !radio.isLora();
+    if(!sent) H.tx_deadline = now;                  /* over at once, see hop_step() */
     H.st = HS_TX;
 }
 
@@ -782,7 +785,7 @@ static void hop_tx_end(bool ok, uint32_t now)
         H.reply_from = now + e->dwell_from * 1000u;
         H.reply_to = now + e->dwell_ms * 1000u;
     }
-    h->st = ok ? RADIOLIB_ERR_NONE : RADIOLIB_ERR_TX_TIMEOUT;
+    h->st = ok ? RADIOLIB_ERR_NONE : H.tx_lost ? TX_LOST : RADIOLIB_ERR_TX_TIMEOUT;
     h->done_ms = millis();
     hand_set(h, HAND_DONE);
     if(ok) H.bad_tx = 0; else hop_fault(&H.bad_tx);

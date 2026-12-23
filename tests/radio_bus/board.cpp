@@ -324,8 +324,9 @@ static struct {
     int      hears;                             /* index of the packet it is locked on to, -1 = none */
     int      step;                              /* what comes next: preamble, header, end */
     size_t   gone;                              /* packets before this one are over */
+    bool     fresh;                             /* its buffer was written since the last transmit */
 } R;
-static uint8_t hang_op;                         /* 0 = none */
+static uint8_t hang_op, restart_op;             /* 0 = none */
 static void (*dio1_isr)(void);
 void attachInterrupt(uint8_t, void (*fn)(void), int) { dio1_isr = fn; }
 
@@ -361,9 +362,10 @@ static void go(int mode, ns_t t)
 static void hang(ns_t t) { go(R_HUNG, t); board_radio.hangs++; dio_update(t); }
 void board_radio_hang(void)    { hang(board_now()); }
 void board_radio_hang_at(uint8_t op) { hang_op = op; }
+void board_radio_restart_at(uint8_t op) { restart_op = op; }
 bool board_radio_sleeps(void)  { return R.mode == R_SLEEP; }
 bool board_radio_hung(void)    { return R.mode == R_HUNG; }
-bool board_radio_listens(void) { return R.mode == R_RX; }
+bool board_radio_listens(void) { return R.mode == R_RX && R.type == 1; }
 
 static void radio_run(ns_t t)
 {
@@ -421,6 +423,18 @@ static ns_t radio_next(ns_t t)
     return at;
 }
 
+/* as it comes out of a reset */
+static void defaults(ns_t t)
+{
+    go(R_RC, t);
+    R.irq = R.irq_mask = R.dio_mask = 0;
+    dio_update(t);
+    memset(R.regs, 0, sizeof R.regs);
+    memcpy(R.regs + 0x0320, "SX1261 V2D 2D02", 16);
+    R.regs[0x08E7] = 0x38; R.regs[0x08AC] = 0x94; R.regs[0x0889] = 4;
+    R.type = 0; R.fallback = 0x20; R.tcxo = 0; R.mhz = R.khz = 0; R.sf = R.len = 0;
+    R.fresh = false;
+}
 static void radio_reset(bool low, ns_t t)
 {
     if(low) {
@@ -431,12 +445,8 @@ static void radio_reset(bool low, ns_t t)
         dio_update(t);
         return;
     }
-    go(R_RC, t);
+    defaults(t);
     R.busy_to = t + MS(3.5);
-    memset(R.regs, 0, sizeof R.regs);
-    memcpy(R.regs + 0x0320, "SX1261 V2D 2D02", 16);
-    R.regs[0x08E7] = 0x38; R.regs[0x08AC] = 0x94; R.regs[0x0889] = 4;
-    R.type = 0; R.fallback = 0x20; R.tcxo = 0; R.mhz = 0;
 }
 
 int digitalRead(uint8_t pin)
@@ -462,6 +472,7 @@ static uint8_t radio_clock(uint8_t mosi, ns_t t)
     if(R.mode == R_OFF || R.mode == R_HUNG || t < R.busy_to) { R.in.clear(); return 0xFF; }
     size_t k = R.in.size();
     R.in.push_back(mosi);
+    if(restart_op && k == 0 && mosi == restart_op) { restart_op = 0; board_radio.restarts++; defaults(t); }
     const std::vector<uint8_t> &c = R.in;
     static const uint8_t MODE[] = { 0, 0, 0x20, 0x30, 0x50, 0x60, 0x50, 0 };
     uint8_t status = MODE[R.mode] | 2, a[4] = {};
@@ -494,12 +505,18 @@ static void radio_deselect(ns_t t)              /* the command is complete */
             radio_packet_t p = { t, R.mhz, R.sf, R.khz, R.preamble, "" };
             for(int k = 0; k < R.len; k++) p.data += (char)R.ram[(uint8_t)(R.tx_base + k)];
             busy = US(100) + start;
-            if(R.type != 1 || !R.sf) { go(R_RC, t); break; }
+            bool lora = R.type == 1 && R.sf;
+            board_radio.wild.fsk += !lora;
+            board_radio.wild.band += lora && (R.mhz - R.khz / 2000 < 902 || R.mhz + R.khz / 2000 > 928);
+            board_radio.wild.old += !R.fresh;
+            R.fresh = false;
             go(R_TX, t);
-            R.until = t + busy + radio_airtime(p);
-            board_radio.sent.push_back(p);
+            R.until = t + busy + (lora ? radio_airtime(p) : MS((R.len + 10) * 8 / 4.8));
+            if(lora) board_radio.sent.push_back(p);
             break; }
-        case 0xC5: busy = US(80) + start; go(R_CAD, t); R.until = t + busy + (ns_t)(2.5 * sym_ns(R.sf ? R.sf : 7, R.khz ? R.khz : 125)); break;
+        case 0xC5:
+            if(R.type != 1) break;              /* there is no such check in FSK mode */
+            busy = US(80) + start; go(R_CAD, t); R.until = t + busy + (ns_t)(2.5 * sym_ns(R.sf, R.khz)); break;
         case 0x84: go(R_SLEEP, t); R.cold = !(c[1] & 4); board_radio.naps++; break;
         case 0x89: busy = MS(3.5); break;
         case 0x98: busy = MS(4); break;
@@ -508,9 +525,10 @@ static void radio_deselect(ns_t t)              /* the command is complete */
         case 0x8A: R.type = c[1]; break;
         case 0x8B: {
             static const float KHZ[] = { 7.8f, 15.6f, 31.25f, 62.5f, 125, 250, 500, 0, 10.4f, 20.8f, 41.7f };
+            if(R.type != 1) break;              /* other settings in FSK mode */
             R.sf = c[1] < 13 ? c[1] : 12; R.khz = c[2] < 11 && KHZ[c[2]] ? KHZ[c[2]] : 125;
             break; }
-        case 0x8C: R.preamble = c[1] << 8 | c[2]; R.len = c[4]; break;
+        case 0x8C: R.preamble = c[1] << 8 | c[2]; R.len = c[R.type == 1 ? 4 : 7]; break;
         case 0x8F: R.tx_base = c[1]; R.rx_base = c[2]; break;
         case 0x93: R.fallback = c[1]; break;
         case 0x08: R.irq_mask = c[1] << 8 | c[2]; R.dio_mask = c[3] << 8 | c[4]; dio_update(t); break;
@@ -519,7 +537,7 @@ static void radio_deselect(ns_t t)              /* the command is complete */
             if(n > 3 + 16) { hang(t); return; } /* a long write runs through registers nobody knows */
             for(size_t k = 3; k < n; k++) R.regs[(uint16_t)((c[1] << 8 | c[2]) + k - 3)] = c[k];
             break;
-        case 0x0E: for(size_t k = 2; k < n; k++) R.ram[(uint8_t)(c[1] + k - 2)] = c[k]; break;
+        case 0x0E: for(size_t k = 2; k < n; k++) R.ram[(uint8_t)(c[1] + k - 2)] = c[k]; R.fresh = true; break;
         case 0x00: case 0x07: case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x17: case 0x1D: case 0x1E:
         case 0x88: case 0x8E: case 0x94: case 0x95: case 0x96: case 0x9D: case 0x9F: case 0xA0: case 0xC0: case 0xC1:
             break;
