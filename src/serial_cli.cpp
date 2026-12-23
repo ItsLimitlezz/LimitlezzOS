@@ -52,6 +52,7 @@ extern "C" int  lz_input_cmd(const char *args, char *buf, int n) __attribute__((
 extern "C" int  lz_mtpki_selftest(char *buf, int n)       __attribute__((weak));
 extern "C" void lz_backend_set_rxlog(bool on)             __attribute__((weak));
 extern "C" bool lz_backend_rxlog_enabled(void)            __attribute__((weak));
+extern "C" bool lz_backlight_test(int level)              __attribute__((weak));
 extern "C" int  lz_disp_perf(char *buf, int n)            __attribute__((weak));
 extern "C" int  lz_disp_cmd(const char *args, char *buf, int n) __attribute__((weak));
 
@@ -139,6 +140,7 @@ static void cmd_help(void)
         "  dbg [on|off <cats>]  debug trace (cats: ui input radio perf mem err sys all)\n"
         "  dbg dump|clear       recent debug events | clear them\n"
         "  dbg screen|hud|last  what's on screen | on-screen HUD | events before last reset\n"
+        "  bl <1..16>|off       test: backlight by counted pulses, to compare with the slider\n"
         "  hang yes             freeze loop() to test the watchdog (Developer mode)\n"
         "  reboot               restart the device"));
 }
@@ -936,6 +938,14 @@ static void dispatch(char *line)
     else if(!strcmp(line, "power"))   cmd_power();
     else if(!strcmp(line, "id"))      cmd_id();
     else if(!strcmp(line, "dbg"))     lz_dbg_command(args);
+    else if(!strcmp(line, "bl")) {
+        char *end;
+        long v = strcmp(args, "off") ? strtol(args, &end, 10) : 0;
+        if((strcmp(args, "off") && (end == args || v < 1)) || !lz_backlight_test || !lz_backlight_test((int)v))
+            Serial.println("usage: bl <1..16>   backlight by pulses | bl off   back to the slider");
+        else if(v) Serial.printf("[ok] backlight step %ld of 16 by pulses; the slider or sleep ends it\n", v);
+        else       Serial.println("[ok] backlight follows the slider again");
+    }
     else if(!strcmp(line, "hang")) {
         if(!S.settings.developer) Serial.println("[err] only with Developer mode on (Settings)");
         else if(strcmp(args, "yes")) Serial.println("usage: hang yes   freezes the device to test the watchdog");

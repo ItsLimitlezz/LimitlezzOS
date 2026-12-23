@@ -981,10 +981,43 @@ static void touch_poll(lv_indev_data_t *data)
 }
 
 /* display backlight via LEDC PWM (Arduino-ESP32 core 2.x API) */
+static bool g_bl_pulsed;                 /* the test below has the pin */
 static void backlight_set(int pct)
 {
+    if(g_bl_pulsed) {                    /* slider, sleep or wake: back to normal */
+        g_bl_pulsed = false;
+        ledcAttachPin(BOARD_BL_PIN, BL_LEDC_CH);
+    }
     if(pct < 0) pct = 0; if(pct > 100) pct = 100;
     ledcWrite(BL_LEDC_CH, (pct * 255) / 100);
+}
+
+/* `bl <1..16>`: drive the AW9364 the way its data sheet says, to compare with the
+ * slider by eye. It starts at full, and every short low pulse is one of its 16
+ * steps down; a low of more than 2.5 ms turns it off. */
+extern "C" bool lz_backlight_test(int level)
+{
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    if(level == 0) { backlight_set(0); lz_apply_brightness(); return true; }
+    if(level < 1 || level > 16) return false;
+    if(!g_bl_pulsed) {
+        g_bl_pulsed = true;
+        ledcDetachPin(BOARD_BL_PIN);
+        pinMode(BOARD_BL_PIN, OUTPUT);
+    }
+    digitalWrite(BOARD_BL_PIN, LOW);
+    delay(4);
+    portENTER_CRITICAL(&mux);            /* under 0.2 ms; an interrupt in a pulse could switch it off */
+    digitalWrite(BOARD_BL_PIN, HIGH);
+    delayMicroseconds(40);
+    for(int i = level; i < 16; i++) {
+        digitalWrite(BOARD_BL_PIN, LOW);
+        delayMicroseconds(3);
+        digitalWrite(BOARD_BL_PIN, HIGH);
+        delayMicroseconds(3);
+    }
+    portEXIT_CRITICAL(&mux);
+    return true;
 }
 
 /* real system info for the System screen + status bar (no fake 87%) */
