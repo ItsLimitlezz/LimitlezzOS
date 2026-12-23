@@ -62,6 +62,7 @@ static void press(char k)
         case 'l': lz_ui_key(LZ_K_LEFT, 0); break;
         case 'r': lz_ui_key(LZ_K_RIGHT, 0); break;
         case '<': lz_ui_key(LZ_K_DEL, 0); break;
+        case '\n': lz_ui_key(LZ_K_ENTER, 0); break;
         case '[': case ']': {
             lv_obj_t *s = scroller();
             int room = k == ']' ? lv_obj_get_scroll_bottom(s) : lv_obj_get_scroll_top(s);
@@ -83,7 +84,14 @@ static lz_local_app_t find_app(const char *id)
     for(int i = 0; i < n; i++) if(!strcmp(a[i].id, id)) return a[i];
     return none;
 }
-static void s_home(void)     { at(LZ_V_HOME); S.home_page = 0; S.focus = 1; }
+static void s_home(void)     { at(LZ_V_HOME); S.home_page = 0; S.focus = 5; }
+static void s_home_edit(void)
+{
+    remove("lzdata_shots/home.cfg");
+    lz_home_storage_ready();
+    s_home(); lz_rebuild();
+    lz_ui_key(LZ_K_CHAR, '2');
+}
 static void s_dms(void)      { at(LZ_V_MESSAGES); S.msg_tab = LZ_TAB_DMS; }
 static void s_dms_hint(void) { s_dms(); S.hints = true; }
 static void s_chans(void)    { at(LZ_V_MESSAGES); S.msg_tab = LZ_TAB_CHANNELS; }
@@ -131,7 +139,13 @@ static const struct {
     int max_rebuilds;        /* of the in-place run */
     int steps;               /* the focus must really move this often */
 } CASES[] = {
-    { "Home",                  s_home,      "rrldduurruull", 2, 5 },   /* 2 page flips */
+    { "Home",                  s_home,      "rrldduurruull", 0, 5 },   /* 2 page flips */
+    { "Home, all pages",       s_home,      "uuuulldddrrruurrrrrrrrdduuullllllllllldddllll", 0, 20 },
+    { "Home, editing",         s_home_edit, "uuulrddddlluurrrrrruull", 0, 12 },
+    { "Home, moving an app",   s_home_edit, "\nrrd\nu\nrrrrr\n\nlllluu<\nddd\n\nrrrrrrrrrr\nllll", 0, 20 },
+    { "Home, moving a widget", s_home_edit, "u\nrrd\n\nrrr\n\nlld\n", 0, 5 },
+    { "Home, removing",        s_home_edit, "xxd\nuuuu\nddxx\nuuuu\ndxxxx", 0, 3 },
+    { "Home, picker",          s_home_edit, "xux+dddduuu\n+d\n", 4, 6 },   /* it opens and closes */
     { "Messages, direct",      s_dms,       D8 D8 D8 "uuu" U8 U8 U8 "dd]d]u[u", 0, 20 },
     { "Messages, hints",       s_dms_hint,  D8 D8 U8 U8, 0, 15 },
     { "Messages, channels",    s_chans,     "ddduuu", 0, 0 },
@@ -160,6 +174,13 @@ static const struct {
 };
 #define NCASES (int)(sizeof CASES / sizeof CASES[0])
 
+static int case_of(const char *name)
+{
+    int c = 0;
+    while(strcmp(CASES[c].name, name) != 0) c++;
+    return c;
+}
+
 static void begin(int c, int look)
 {
     same_time();
@@ -175,6 +196,7 @@ static void begin(int c, int look)
 
 static void end(int c)
 {
+    if(CASES[c].setup == s_home_edit) lz_home_storage_ready();
     if(CASES[c].setup == s_term) { while(S.view == LZ_V_TERMINAL) lz_ui_key(LZ_K_DEL, 0); }
 }
 
@@ -286,7 +308,7 @@ static int place_tests(void)
     int y, f;
     g_place_fails = 0;
     g_typing = false;
-    begin(1, 0); S.view = LZ_V_HOME; again();
+    begin(case_of("Messages, direct"), 0); S.view = LZ_V_HOME; again();
 
     static const lz_view_t LISTS[] = { LZ_V_SETTINGS, LZ_V_MESSAGES, LZ_V_CONTACTS };   /* plain, plain, virtual */
     for(int i = 0; i < 3; i++) {
@@ -378,7 +400,7 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
 
     /* going back and forth for long must not pile anything up on the objects
      * (an LVGL object holds at most 63 event callbacks) */
-    begin(13, 0);
+    begin(case_of("Settings"), 0);
     unsigned rb = lz_rebuild_count();
     for(int i = 0; i < 300; i++) press(i & 1 ? 'u' : 'd');
     render();
