@@ -157,5 +157,6 @@ int press_tests(const lv_color_t *fb)
     if(way < 0) { way = -way; moved = -moved; }       /* the list can have scrolled up under it */
     printf("info: %d of %d px\n", moved, way);
     check(moved > 0 && moved < way, "the lens is on its way before the first frame");
+    lq_lens_set_animate(false);      /* the scroll tests compare pictures of a lens at rest */
     return g_fails;
 }
