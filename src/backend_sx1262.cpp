@@ -2323,12 +2323,12 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
     for(int i = 0; i < 2 && k < n; i++)
         k += snprintf(buf + k, n - k,
             "%s listen %.1f%% tx %.1f%% hold %.1f%% | window avg %.1f max %.1f ms | longest gap %lu ms\n"
-            "   preambles %lu false %lu (%.1f%% of time) headers %lu bad %lu packets %lu crc %lu | lead avg %.1f max %.1f ms\n",
+            "   preambles %lu false %lu (%.1f%% of time) headers %lu bad %lu packets %lu crc %lu | lead avg %.1f max %.1f ms | stayed for a signal %lu, packets from that %lu\n",
             i ? "MC" : "MT", s.listen_us[i] * 100.0 / all, s.tx_us[i] * 100.0 / all, s.hold_us[i] * 100.0 / all,
             avg_ms(s.win_us[i], s.win_n[i]), s.win_max_us[i] / 1000.0, (unsigned long)(s.gap_max_us[i] / 1000),
             (unsigned long)s.pre[i], (unsigned long)s.falseh[i], s.false_us[i] * 100.0 / all,
             (unsigned long)s.hdr[i], (unsigned long)s.hdr_err[i], (unsigned long)s.rx[i], (unsigned long)s.crc[i],
-            avg_ms(s.lead_us[i], s.lead_n[i]), s.lead_max_us[i] / 1000.0);
+            avg_ms(s.lead_us[i], s.lead_n[i]), s.lead_max_us[i] / 1000.0, (unsigned long)s.stays[i], (unsigned long)s.stay_hit[i]);
     for(int i = 0; i < 2; i++) {
         const uint8_t *hs[2] = { g_learn.net[i].hist, g_hop_hist[i] };
         if(k < n)

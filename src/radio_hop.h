@@ -32,6 +32,9 @@
 #define HOP_RETUNE_MAX_MS 2.0f
 #define HOP_MARGIN_MS     1.0f
 #define HOP_LATE_MS       3.0f     /* usual lateness of a hop */
+#define HOP_LOUD_DB       4.0f     /* this far above the noise floor: something is on the air */
+#define HOP_STAY_TRIES    64       /* if fewer than 1 in 8 of these end in a packet, it is interference ... */
+#define HOP_STAY_OFF_MS   600000u  /* ... so do not bother for this long */
 #define HOP_REPAY_PCT     25       /* share of exclusive time given back to the other network */
 #define HOP_BURST_US      300000u  /* longest single repayment window */
 #define HOP_DEBT_MIN_US   60000
@@ -217,6 +220,7 @@ typedef struct {
     uint32_t win_n[2], win_max_us[2], lead_max_us[2], gap_max_us[2];
     uint64_t win_us[2], lead_us[2], listen_us[2], tx_us[2], hold_us[2], false_us[2];
     uint32_t busy, cad_n, cad_busy, forced;       /* checks before sending */
+    uint32_t stays[2], stay_hit[2];              /* windows made longer for a loud channel; packets that gave */
     uint32_t repay_n, reply_n, faults, rxq_full, fetch_err, fallbacks, checks;
 } hop_stats_t;
 static hop_stats_t g_hs;
@@ -275,6 +279,9 @@ static struct {
     uint32_t look_ms, heard_ms[2];         /* the check began, or the last one ended */
     uint8_t  vain[2];                      /* checks in a row that heard nothing */
     uint8_t  hop_heard[2];                 /* packets heard while hopping, up to 20 */
+    bool     stay, deaf_to[2];             /* window made longer; loud, but not with packets */
+    uint8_t  stay_n[2], stay_ok[2];
+    uint32_t stay_off[2];                  /* no stays since then (0 = allowed) */
     uint8_t  look_n[2], look_over[2];      /* packets measured in the check; those hopping misses */
 } H;
 
@@ -458,8 +465,34 @@ static bool hop_next(bool force)
     H.prof = p; H.kind = kind; H.t0 = now; H.len = len; H.excl = 0;
     H.due = now + len;
     H.st = HS_LISTEN;
+    H.stay = false;
     g_active = p;
     return ok;
+}
+
+/* The window is over, but is something on the air? A preamble shows in the signal
+ * strength before the chip has collected enough symbols to report it. Then stay for
+ * one more detection time. If nothing comes of it, take that signal for noise until
+ * the channel is quiet again. */
+static bool hop_stay(float dbm)
+{
+    int p = H.prof;
+    bool stayed = H.stay, loud = g_floor[p] < 0 && dbm >= g_floor[p] + HOP_LOUD_DB;
+    H.stay = false;
+    floor_add(p, dbm);
+    if(!loud) H.deaf_to[p] = false;
+    else if(stayed) H.deaf_to[p] = true;
+    if(H.stay_n[p] >= HOP_STAY_TRIES) {
+        if(H.stay_ok[p] < HOP_STAY_TRIES / 8) H.stay_off[p] = millis() | 1u;
+        H.stay_n[p] = H.stay_ok[p] = 0;
+    }
+    if(H.stay_off[p] && millis() - H.stay_off[p] > HOP_STAY_OFF_MS) H.stay_off[p] = 0;
+    if(stayed || !loud || H.deaf_to[p] || H.stay_off[p] || H.slots || H.excl || H.kind != HW_NORMAL || g_hop_stop) return false;
+    H.stay = true;
+    H.stay_n[p]++;
+    g_hs.stays[p]++;
+    H.due = micros() + (uint32_t)(hop_ndet(p) * prof_tsym_ms(&g_prof[p]) * 1000.0f);
+    return true;
 }
 
 /* The chip stopped listening by itself, or a transmit never ended: set it up again.
@@ -537,6 +570,11 @@ static void hop_irq(uint16_t irq)
         if(H.st == HS_PKT) return;
         g_hs.hdr[p]++;
         H.heard_ms[p] = millis();
+        if(H.stay) {
+            g_hs.stay_hit[p]++;
+            H.stay_ok[p]++;
+            H.stay = false;
+        }
         if(!H.slots && H.hop_heard[p] < 20) H.hop_heard[p]++;
         if(H.st == HS_PRE) {                        /* preamble seen -> header: shows how fast detection is */
             uint32_t lead = seen - H.hold_t0;
@@ -744,7 +782,7 @@ static uint32_t hop_step(void)
             if(H.st != HS_LISTEN || !us_reached(micros(), H.due) || radio.dead) return hop_sleep();
             if(!radio.grab()) return 1;
         }
-        if(!H.excl) floor_add(H.prof, radio.rssiHeld());
+        if(hop_stay(radio.rssiHeld())) { radio.release(); return hop_sleep(); }
         hop_leave(micros());
         if(hop_next(false)) H.bad_rx = 0;
         else {
