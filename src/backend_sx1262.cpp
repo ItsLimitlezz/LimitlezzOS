@@ -15,7 +15,7 @@
 #ifdef LZ_TARGET_TDECK
 
 #include <Arduino.h>
-#include <RadioLib.h>
+#include "lz_radio.h"
 #include <esp_heap_caps.h>
 #include <Ed25519.h>            /* rweather/Crypto — the lib MeshCore verifies adverts with */
 #include "services/mesh.h"
@@ -52,7 +52,7 @@ extern "C" void lz_mtc_note_tx(uint32_t id, bool sent);   /* a queued message le
 #define RF_TCXO_V       1.8f
 
 /* shares the global SPI bus that main_tdeck sets up (SCK40/MISO38/MOSI41) */
-static SX1262 radio = new Module(PIN_LORA_NSS, PIN_LORA_DIO1, PIN_LORA_RESET, PIN_LORA_BUSY);
+static LzRadio radio(new Module(PIN_LORA_NSS, PIN_LORA_DIO1, PIN_LORA_RESET, PIN_LORA_BUSY));
 
 static volatile bool g_dio_flag;          /* DIO1 rose: RX_DONE while listening, TX_DONE while g_tx_cur >= 0 */
 static bool          g_ok;
@@ -62,10 +62,10 @@ static uint32_t      g_airtime_ms;        /* cumulative TX airtime */
 static uint32_t      g_boot_ms;
 static int           g_tx_cur = -1;       /* TX queue slot on the air now; -1 = not transmitting */
 
-/* ================= time-division multiplexing of the one radio =================
- * Two RF profiles share the SX1262. When both networks are on we round-robin:
- * tune to one profile, listen for a slot, retune to the other, repeat. When
- * only one network is on, that profile gets the radio 100% (no switching).
+/* ================= one radio, two networks =================
+ * Two RF profiles share the SX1262. With both networks on, radio_hop.h switches
+ * between them and owns the radio; with one on, that profile has it 100% and the
+ * code below drives the radio from the main loop (no switching).
  * MeshCore params verified against meshcore-dev/MeshCore (US: 910.525 / 62.5 /
  * SF7 / CR4-5 / sync PRIVATE / preamble 32). */
 typedef struct { float freq, bw; uint8_t sf, cr; uint16_t preamble; uint8_t sync; } rf_prof_t;
@@ -78,70 +78,10 @@ static rf_prof_t g_prof[2] = {
 static bool     g_net_mt = true;          /* Meshtastic enabled */
 static bool     g_net_mc = false;         /* MeshCore enabled   */
 static int      g_active = PROF_MT;       /* profile the radio is tuned to now */
-static uint32_t g_slot_until;             /* millis() when the current dwell ends (0 = LOCKED sentinel, no switching) */
-static uint32_t g_rx_guard_until;         /* hard cap for deferring a switch while a packet is mid-RX */
-static uint32_t g_ack_dwell_until;        /* no-yield window after our MC DM to catch its ACK (both-on only) */
 static int      g_airtime_mode = LZ_AIRTIME_DEFAULT;
-/* Both-on dwell floors. A transmit, or a frame queued for the active profile,
- * can run a slot long, so these are targets rather than hard real-time
- * guarantees. The default preserves the prior 300/200ms MT bias. */
-static const uint32_t SLOT_TOTAL_MS = 500;
-static const uint32_t ACK_DWELL_MC = 700; /* linger on MC after our want-ack DM (peer TXT_ACK_DELAY 200 + ack airtime + ~1 hop) */
-static uint32_t g_rx_mt, g_rx_mc;         /* per-network packet counts */
-static uint32_t g_switches;               /* TDM profile switches */
-static bool     g_switch_waiting;         /* slot expired and is waiting to retune */
-static bool     g_switch_wait_rx;         /* current late switch saw RX hold */
-static bool     g_switch_wait_ack;        /* current late switch saw ACK-dwell hold */
-static uint32_t g_switch_due_ms;          /* original slot deadline for the waiting switch */
-static uint32_t g_switch_late_count;      /* switches delayed by RX/ACK holds */
-static uint64_t g_switch_late_total_ms;
-static uint32_t g_switch_late_max_ms;
-static uint32_t g_rx_hold_count;          /* expired-slot episodes held for in-flight RX */
-static uint32_t g_ack_hold_count;         /* expired-slot episodes held for MC ACK dwell */
-
-static void tdm_wait_reset(void)
-{
-    g_switch_waiting = false;
-    g_switch_wait_rx = false;
-    g_switch_wait_ack = false;
-    g_switch_due_ms = 0;
-}
-
-static void tdm_wait_due(uint32_t due)
-{
-    if(g_switch_waiting) return;
-    g_switch_waiting = true;
-    g_switch_due_ms = due;
-    g_switch_wait_rx = false;
-    g_switch_wait_ack = false;
-}
-
-static void tdm_note_rx_hold(void)
-{
-    if(!g_switch_wait_rx) {
-        g_switch_wait_rx = true;
-        g_rx_hold_count++;
-    }
-}
-
-static void tdm_note_ack_hold(void)
-{
-    if(!g_switch_wait_ack) {
-        g_switch_wait_ack = true;
-        g_ack_hold_count++;
-    }
-}
-
-static void tdm_note_switch(uint32_t now)
-{
-    if(g_switch_waiting && (g_switch_wait_rx || g_switch_wait_ack)) {
-        uint32_t late = now - g_switch_due_ms;
-        g_switch_late_count++;
-        g_switch_late_total_ms += late;
-        if(late > g_switch_late_max_ms) g_switch_late_max_ms = late;
-    }
-    tdm_wait_reset();
-}
+static const uint32_t SLOT_TOTAL_MS = 500;      /* both on, slots mode: one round */
+static uint32_t g_rx_mt, g_rx_mc;         /* packets handled per network */
+static uint32_t g_tx_n[2], g_crc_n[2];    /* frames sent; bad packets while on one network */
 
 static uint32_t slot_ms_for(int which)
 {
@@ -186,20 +126,7 @@ static void apply_profile(int which)
     g_active = which;
 }
 
-/* tune to a profile and (re)start its dwell. g_rx_guard_until caps how long the
- * NEXT switch may be deferred to finish an in-flight packet — roughly the max
- * airtime of a frame on that profile (SF11/BW250 is far slower than SF7/BW62.5). */
-static void slot_begin(int which, uint32_t now)
-{
-    tdm_wait_reset();
-    apply_profile(which);
-    g_slot_until = now + slot_ms_for(which);
-    g_rx_guard_until = g_slot_until + (which == PROF_MT ? 2000u : 600u);
-    g_ack_dwell_until = 0;   /* any retune ends a prior MC ACK-dwell; the MC DM re-arms after */
-}
-
-static void handle_rx_mt(void);   /* fwd */
-static void handle_rx_mc(void);   /* fwd */
+static void handle_rx(int prof, uint8_t *buf, int len, float snr, int rssi);   /* fwd */
 
 /* drain a completed frame on the current profile. DIO1 is shared with TX_DONE,
  * so this does nothing during a transmit and confirms RX_DONE before reading.
@@ -210,7 +137,14 @@ static void drain_rx(void)
     if(!g_dio_flag && digitalRead(PIN_LORA_DIO1) == LOW) return;
     g_dio_flag = false;
     if(!(radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_RX_DONE)) return;   /* stale edge */
-    if(g_active == PROF_MT) handle_rx_mt(); else handle_rx_mc();
+    uint8_t buf[256];
+    int len = radio.getPacketLength();
+    if(len <= 0 || len > (int)sizeof buf) { rx_start(); return; }
+    int st = radio.readData(buf, len);
+    rx_start();
+    if(st != RADIOLIB_ERR_NONE) { g_crc_n[g_active]++; return; }
+    float snr = radio.getSNR();
+    handle_rx(g_active, buf, len, snr, (int)radio.getRSSI());
 }
 
 /* dedup ring of recently-seen (from,id) so we don't reprocess/rebroadcast */
@@ -244,26 +178,6 @@ static bool mc_seen_before(const uint8_t *payload, int len)
     g_mc_seen[g_mc_seen_head] = h;
     g_mc_seen_head = (g_mc_seen_head + 1) % MC_SEEN_N;
     return false;
-}
-
-#if defined(ESP32)
-ICACHE_RAM_ATTR
-#endif
-static void on_dio1(void) { g_dio_flag = true; }
-
-/* approximate LoRa airtime (ms) for managed-flood/util accounting */
-static uint32_t airtime_ms(int payload_len)
-{
-    /* symbol time = 2^SF / BW */
-    float ts = (float)(1UL << RF_SF) / (RF_BW_KHZ * 1000.0f);
-    float tPreamble = (RF_PREAMBLE + 4.25f) * ts;
-    int de = (RF_SF >= 11) ? 1 : 0;     /* low-data-rate optimize on for SF11 */
-    float num = 8.0f * payload_len - 4.0f * RF_SF + 28.0f + 16.0f;
-    float den = 4.0f * (RF_SF - 2 * de);
-    int nPayload = 8 + (int)(num / den + 0.999f) * RF_CR;   /* ceil * (CR=4/5 -> 5) */
-    if(nPayload < 8) nPayload = 8;
-    float tPayload = nPayload * ts;
-    return (uint32_t)((tPreamble + tPayload) * 1000.0f);
 }
 
 static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id = 0, uint32_t delay_ms = 0);
@@ -331,7 +245,6 @@ static void parse_user(const uint8_t *b, int len, uint32_t from, float snr)
 #define TX_HW_TRIES      2        /* attempts when the radio itself fails */
 #define TX_PART_GAP_MS   400      /* end of one multipart frame -> start of the next */
 #define TX_HOLD_MS       450      /* keep a slot for a frame due this soon (>= every not-before delay) */
-#define TX_HOLD_LATE_MS  3000     /* ...for frames queued after the slot expired, at most this long */
 #define TX_OTHER_WAIT_MS 3000     /* a frame for the other profile goes first after waiting this long */
 #define TX_RELAY_MAX_MS  5000     /* a relay older than this is useless: drop it */
 
@@ -350,7 +263,8 @@ typedef struct {
     uint16_t len;
     uint32_t seq, enq_ms, not_before;
     uint32_t rx_hold_until;       /* cap on waiting for an inbound frame (0 = not waiting yet) */
-    uint32_t dwell_ms;            /* linger on MeshCore this long after sending (both-on) */
+    uint32_t dwell_from, dwell_ms;   /* both networks on: an answer comes this long after sending */
+    uint32_t toa_us;              /* time on air */
     uint32_t pkt_id;              /* TXK_MT_MSG; TXK_MT_ACK: the packet it is for */
     uint8_t  pub[32];             /* TXK_MC_DM / LOGIN / CLI: the peer */
     char     name[24];
@@ -363,13 +277,34 @@ static uint8_t  g_tx_burst;
 static uint32_t g_tx_deadline;    /* give up on TX_DONE after this */
 
 /* radio settings changed while the radio may be busy; the loop applies them */
-static bool g_cfg_net, g_cfg_airtime, g_cfg_tune, g_cfg_power;
+static bool g_cfg_net, g_cfg_tune, g_cfg_power;
 static int  g_tx_dbm = RF_TX_DBM;         /* also remembers a setting made before init */
 
 static void tx_failed(const txq_t *e);    /* fwd */
 static void tx_sent(const txq_t *e, uint32_t now);   /* fwd */
 
 static bool time_reached(uint32_t now, uint32_t t) { return (int32_t)(now - t) >= 0; }
+
+#include "radio_hop.h"
+
+#if defined(ESP32)
+ICACHE_RAM_ATTR
+#endif
+static void on_dio1(void)
+{
+    g_dio_us = micros();
+    g_dio_flag = true;
+#ifndef LZ_HOP_HOST
+    if(g_hop_task && g_hop_on) {
+        BaseType_t woken = pdFALSE;
+        vTaskNotifyGiveFromISR(g_hop_task, &woken);
+        if(woken) portYIELD_FROM_ISR();
+    }
+#endif
+}
+
+/* can frames for this network go out without a retune of their own? */
+static bool prof_here(int prof) { return g_hop_on || g_active == prof; }
 
 static int txq_free(void)
 {
@@ -423,19 +358,6 @@ static bool tx_pending_for(int prof, uint32_t now, uint32_t window)
     return false;
 }
 
-/* should an expired slot wait for a queued frame? Frames queued before the slot
- * ran out always get their turn; later ones only for a while, so a busy mesh
- * cannot keep the radio away from the other network. */
-static bool tx_holds_slot(uint32_t now, uint32_t due)
-{
-    for(int i = 0; i < TXQ_N; i++) {
-        const txq_t *e = &g_txq[i];
-        if(!e->used || e->prof != g_active || !time_reached(now + TX_HOLD_MS, e->not_before)) continue;
-        if(time_reached(due, e->enq_ms) || now - due < TX_HOLD_LATE_MS) return true;
-    }
-    return false;
-}
-
 /* acks first, then our own messages, then background traffic and relays */
 static int tx_rank(const txq_t *e) { return (e->flags & TXF_ACK) ? 0 : (e->flags & TXF_BG) ? 2 : 1; }
 
@@ -483,27 +405,32 @@ static void tx_release(int i, uint32_t now)
             if(g_txq[k].used && g_txq[k].burst == burst) g_txq[k].not_before = now + TX_PART_GAP_MS;
 }
 
-/* the transmit in g_tx_cur ended with RadioLib code `st`: back to RX, account for it */
-static void tx_finish(int st, uint32_t now)
+/* drop relays nobody needs any more */
+static void relay_expire(uint32_t now)
 {
-    int i = g_tx_cur;
+    for(int i = 0; i < TXQ_N; i++) {
+        if(!g_txq[i].used || !(g_txq[i].flags & TXF_RELAY) || now - g_txq[i].enq_ms <= TX_RELAY_MAX_MS) continue;
+        if(g_hop_on) {
+            hand_t *h = &g_hand[g_txq[i].prof];
+            if(hand_state(h) != HAND_EMPTY && h->idx == i && !hand_swap(h, HAND_READY, HAND_EMPTY)) continue;
+        }
+        if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "relay expired");
+        tx_release(i, now);
+    }
+}
+
+/* frame i was sent (st = NONE) or the radio failed: account for it, release or retry */
+static void tx_done(int i, int st, uint32_t now)
+{
     txq_t *e = &g_txq[i];
     bool ok = st == RADIOLIB_ERR_NONE;
-    if(ok) radio.finishTransmit();          /* clears TX_DONE, standby */
-    g_dio_flag = false;                     /* that edge was TX_DONE, not a packet */
-    if(ok) rx_start();
-    else   apply_profile(g_active);         /* reconfigure fully after a radio error */
-    g_tx_cur = -1;
     if(lz_dbg_on(LZ_DBG_RADIO))
         lz_dbg_log(LZ_DBG_RADIO, NULL, "tx %s len %d %s",
                    e->prof == PROF_MT ? "mt" : "mc", (int)e->len, ok ? "ok" : "FAIL");
     if(ok) {
         g_stats.tx_count++;
-        g_airtime_ms += airtime_ms(e->len);
-        if(e->dwell_ms && g_net_mt && g_net_mc) {      /* linger on MC to catch the reply */
-            uint32_t until = now + e->dwell_ms;
-            if(!g_ack_dwell_until || (int32_t)(until - g_ack_dwell_until) > 0) g_ack_dwell_until = until;
-        }
+        g_tx_n[e->prof]++;
+        g_airtime_ms += (prof_airtime_us(&g_prof[e->prof], e->len) + 500) / 1000;
         tx_sent(e, now);
     } else {
         lz_dbg_log(LZ_DBG_ERR, NULL, "radio tx failed (%d)", st);
@@ -516,6 +443,19 @@ static void tx_finish(int st, uint32_t now)
         tx_failed(e);
     }
     tx_release(i, now);
+}
+
+/* the transmit in g_tx_cur ended with RadioLib code `st`: back to RX */
+static void tx_finish(int st, uint32_t now)
+{
+    int i = g_tx_cur;
+    bool ok = st == RADIOLIB_ERR_NONE;
+    if(ok) radio.finishTransmit();          /* clears TX_DONE, standby */
+    g_dio_flag = false;                     /* that edge was TX_DONE, not a packet */
+    if(ok) rx_start();
+    else   apply_profile(g_active);         /* reconfigure fully after a radio error */
+    g_tx_cur = -1;
+    tx_done(i, st, now);
 }
 
 /* a frame is on the air: finished, timed out, or still going? */
@@ -546,11 +486,7 @@ static void tx_go_home(uint32_t now)
 static void tx_service(uint32_t now)
 {
     if(!g_txq || g_tx_cur >= 0) return;
-    for(int i = 0; i < TXQ_N; i++)
-        if(g_txq[i].used && (g_txq[i].flags & TXF_RELAY) && now - g_txq[i].enq_ms > TX_RELAY_MAX_MS) {
-            if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "relay expired");
-            tx_release(i, now);
-        }
+    relay_expire(now);
 
     int i = tx_pick(now);
     if(i < 0) { tx_go_home(now); return; }
@@ -566,8 +502,7 @@ static void tx_service(uint32_t now)
         }
     }
     if(e->prof != g_active || !g_listening) {
-        if(g_net_mt && g_net_mc) slot_begin(e->prof, now);   /* retune + (re)start dwell */
-        else                     apply_profile(e->prof);     /* single-net: keep the LOCKED sentinel */
+        apply_profile(e->prof);
         if(lz_dbg_on(LZ_DBG_RADIO))
             lz_dbg_log(LZ_DBG_RADIO, NULL, "retune -> %s", e->prof == PROF_MT ? "mt" : "mc");
         return;                                              /* RSSI needs a moment to settle */
@@ -589,12 +524,67 @@ static void tx_service(uint32_t now)
     if(st != RADIOLIB_ERR_NONE) tx_finish(st, millis());
 }
 
+/* ---- both networks on: the hopper sends, this side picks the frames ---- */
+
+/* offer each network its best frame. A frame already offered is taken back when
+ * a better one turns up, unless it is on the air. */
+static void hand_out(uint32_t now)
+{
+    for(int p = 0; p < 2; p++) {
+        hand_t *h = &g_hand[p];
+        if(hand_state(h) == HAND_DONE) {
+            int i = h->idx, st = h->st;
+            uint32_t at = h->done_ms;
+            hand_set(h, HAND_EMPTY);
+            tx_done(i, st, at);
+        }
+        int cur = hand_state(h) == HAND_READY ? h->idx : -1;
+        if(cur < 0 && hand_state(h) != HAND_EMPTY) continue;           /* on the air */
+        int best = -1;
+        for(int i = 0; i < TXQ_N; i++) {
+            const txq_t *e = &g_txq[i];
+            if(!e->used || e->prof != p || !time_reached(now + 100, e->not_before) || tx_burst_blocked(e)) continue;
+            if(tx_rank(e) == 2 && tx_ack_waiting(p, now)) continue;
+            if(best < 0 || tx_before(e, &g_txq[best])) best = i;
+        }
+        if(best < 0 || best == cur) continue;
+        if(cur >= 0 && !hand_swap(h, HAND_READY, HAND_EMPTY)) continue;   /* just taken */
+        g_txq[best].toa_us = prof_airtime_us(&g_prof[p], g_txq[best].len);
+        h->idx = best;
+        hand_set(h, HAND_READY);
+        hop_wake();
+    }
+}
+
+/* packets the hopper received (one per pass, so a burst cannot stall the UI) */
+static void hop_drain(void)
+{
+    uint32_t tail = g_rxq_tail;
+    if(!g_rxq || tail == __atomic_load_n(&g_rxq_head, __ATOMIC_ACQUIRE)) return;
+    rxq_t *q = &g_rxq[tail % RXQ_N];
+    handle_rx(q->prof, q->data, q->len, q->snr, q->rssi);      /* the slot stays ours until the tail moves */
+    __atomic_store_n(&g_rxq_tail, tail + 1, __ATOMIC_RELEASE);
+}
+
+static void hop_service(uint32_t now)
+{
+    if(g_hop_inline) hop_step();
+    hop_drain();
+    static bool fell;
+    if(fell != g_hop_fell) {
+        fell = g_hop_fell;
+        lz_dbg_log(fell ? LZ_DBG_ERR : LZ_DBG_RADIO, NULL, fell ? "radio: hopping too slow, using slots" : "radio: trying to hop again");
+    }
+    relay_expire(now);
+    hand_out(millis());
+}
+
 /* apply settings changed from the UI/console. Only called with no frame on the air. */
 static void cfg_apply(void)
 {
     if(g_cfg_power) { g_cfg_power = false; radio.setOutputPower(g_tx_dbm); }
     if(g_cfg_net) {
-        g_cfg_net = g_cfg_airtime = g_cfg_tune = false;
+        g_cfg_net = g_cfg_tune = false;
         /* frames for a network that is now off can't go out */
         if(g_txq) for(int i = 0; i < TXQ_N; i++) {
             txq_t *e = &g_txq[i];
@@ -602,20 +592,10 @@ static void cfg_apply(void)
             tx_failed(e);
             e->used = false;
         }
-        g_ack_dwell_until = 0;
-        tdm_wait_reset();
-        if(g_net_mt && g_net_mc) {           /* share the radio, start on Meshtastic */
-            slot_begin(PROF_MT, millis());
-        } else {
-            g_slot_until = 0;
-            if(g_net_mt)      apply_profile(PROF_MT);
-            else if(g_net_mc) apply_profile(PROF_MC);
-            else { radio.standby(); g_listening = false; }   /* neither: stop listening */
-        }
-    }
-    if(g_cfg_airtime) {
-        g_cfg_airtime = false;
-        if(g_net_mt && g_net_mc) { tdm_wait_reset(); slot_begin(g_active, millis()); }
+        if(g_net_mt && g_net_mc && hop_start()) return;   /* share the radio */
+        if(g_net_mt)      apply_profile(PROF_MT);
+        else if(g_net_mc) apply_profile(PROF_MC);
+        else { radio.standby(); g_listening = false; }    /* neither: stop listening */
     }
     if(g_cfg_tune) {
         g_cfg_tune = false;
@@ -683,17 +663,9 @@ static void acknowledge(const mt_frame_t *f, const mt_data_t *d)
     }
 }
 
-/* ---- Meshtastic RX (active profile == PROF_MT) ---- */
-static void handle_rx_mt(void)
+/* ---- Meshtastic RX  ---- */
+static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
 {
-    uint8_t buf[256];
-    int len = radio.getPacketLength();
-    if(len <= 0 || len > (int)sizeof buf) { rx_start(); return; }
-    int st = radio.readData(buf, len);
-    rx_start();
-    if(st != RADIOLIB_ERR_NONE) return;
-
-    float snr = radio.getSNR();
     g_stats.rx_count++;
     g_rx_mt++;
 
@@ -755,7 +727,7 @@ static void handle_rx_mt(void)
             if(hops_used < 0) hops_used = 0;
             /* companion mode: hand the whole decoded packet to the phone app */
             if(f.to == me || f.to == MT_BROADCAST || d.portnum == MT_PORT_NODEINFO)
-                lz_mtc_on_packet(&f, &d, snr, (int)radio.getRSSI(), lz_svc_epoch(), pki);
+                lz_mtc_on_packet(&f, &d, snr, rssi, lz_svc_epoch(), pki);
             if(d.portnum == MT_PORT_TEXT && d.plen) {
                 char text[LZ_TEXT_MAX];
                 int tl = d.plen < (int)sizeof text - 1 ? d.plen : (int)sizeof text - 1;
@@ -827,7 +799,7 @@ static void handle_rx_mt(void)
     }
 }
 
-/* ---- MeshCore RX (active profile == PROF_MC) ----
+/* ---- MeshCore RX  ----
  * We decode ADVERTs (signed, unencrypted) to learn nodes by name + role.
  * Other MeshCore types are encrypted (need ECDH/channel keys we don't hold),
  * so they're counted but not opened. */
@@ -866,16 +838,8 @@ static bool mc_advert_replay(const uint8_t pub[32], uint32_t ts)
     return false;
 }
 
-static void handle_rx_mc(void)
+static void handle_rx_mc(uint8_t *buf, int len, float snr)
 {
-    uint8_t buf[256];
-    int len = radio.getPacketLength();
-    if(len <= 0 || len > (int)sizeof buf) { rx_start(); return; }
-    int st = radio.readData(buf, len);
-    rx_start();
-    if(st != RADIOLIB_ERR_NONE) return;
-
-    float snr = radio.getSNR();
     g_stats.rx_count++;
     g_rx_mc++;
 
@@ -945,6 +909,12 @@ static void handle_rx_mc(void)
     } else {
         Serial.printf("[mc] %s (encrypted, snr %.1f)\n", mc_type_name(p.payload_type), snr);
     }
+}
+
+/* a received packet; may be changed in place (relay header) */
+static void handle_rx(int prof, uint8_t *buf, int len, float snr, int rssi)
+{
+    if(prof == PROF_MT) handle_rx_mt(buf, len, snr, rssi); else handle_rx_mc(buf, len, snr);
 }
 
 /* ---- NodeInfo: broadcast our User so peers learn our name + public key, or
@@ -1227,6 +1197,8 @@ static void send_mc_ack(const uint8_t ack4[4])
 #define MC_CLIQ_N    12
 #define MC_CLIQ_W    64
 static const uint32_t MC_LOGIN_TIMEOUT_MS = 20000;
+static const uint32_t ACK_FROM_MC = 130, ACK_DWELL_MC = 400;   /* a direct peer acks 200 ms after our DM */
+static const uint32_t ACK_DWELL_MT = 300;                      /* a neighbour's ack starts within 200 ms */
 static const uint32_t ADMIN_DWELL_MC = 2500;   /* server replies after ~0.5-1s + airtime */
 static struct { uint8_t pub[32]; char name[24]; bool used, pending, ok, admin; uint32_t t_ms; } g_mc_admin[MC_ADMIN_N];
 static char g_mc_cliq[MC_CLIQ_N][MC_CLIQ_W];
@@ -1520,7 +1492,8 @@ extern "C" bool lz_backend_mc_dm(const char *name, const char *text)
     txq_t *e = tx_frame(PROF_MC, frame, n);
     if(e) {
         e->kind = TXK_MC_DM;
-        e->dwell_ms = ACK_DWELL_MC;                   /* both-on: linger on MC to catch the ACK */
+        e->dwell_from = ACK_FROM_MC;                  /* both on: be on MeshCore when the ACK comes */
+        e->dwell_ms = ACK_DWELL_MC;
         memcpy(e->pub, ppub, 32);
         snprintf(e->name, sizeof e->name, "%s", pname);
         snprintf(e->text, sizeof e->text, "%s", text);
@@ -1629,17 +1602,27 @@ void lz_backend_loop(void)
 
     uint32_t now = millis();
 
-    /* a frame is on the air: everything below needs the radio, so leave it alone */
-    if(g_tx_cur >= 0) {
-        tx_poll(now);
-        if(g_tx_cur >= 0) return;
+    if(g_hop_on) {
+        hop_service(now);
+        if(g_cfg_net || g_cfg_tune || g_cfg_power) {
+            if(!hop_stop()) return;          /* a frame is on the air: next pass */
+            hand_out(millis());              /* book what was sent last */
+            g_hand[0].state = g_hand[1].state = HAND_EMPTY;
+            hop_drain();
+            g_cfg_net = true;                /* set the radio up again from scratch */
+            cfg_apply();
+        }
+    } else {
+        /* a frame is on the air: everything below needs the radio, so leave it alone */
+        if(g_tx_cur >= 0) {
+            tx_poll(now);
+            if(g_tx_cur >= 0) return;
+        }
+        /* Process a completed packet FIRST: a retune (apply_profile -> standby)
+         * would drop the frame still in the radio buffer. */
+        drain_rx();
+        cfg_apply();
     }
-
-    /* Process a completed packet FIRST, on the profile we received it on: a retune
-     * (apply_profile -> standby) would drop the just-received frame still in the
-     * radio buffer. */
-    drain_rx();
-    cfg_apply();
     now = millis();
 
     /* age out stale MC-DM delivery-tracking entries so the table can't fill (30s) */
@@ -1647,35 +1630,9 @@ void lz_backend_loop(void)
         if(g_mc_dm_pend[i].used && (uint32_t)(now - g_mc_dm_pend[i].t_ms) > 30000u)
             g_mc_dm_pend[i].used = false;
 
-    /* TDM: hand the radio to the other profile when the dwell expires — but never
-     * mid-packet. If a valid LoRa header is mid-reception, hold the slot open and
-     * switch the instant the packet finishes (RX_DONE) or the guard elapses, so a
-     * stuck/aborted header can't freeze the cycle. */
-    if(g_net_mt && g_net_mc && g_slot_until && (int32_t)(now - g_slot_until) >= 0) {
-        drain_rx();                       /* same-tick: a frame may have completed since the top */
-        now = millis();
-        tdm_wait_due(g_slot_until);
-        uint16_t irq = radio.getIrqStatus();
-        bool rx_in_flight = (irq & RADIOLIB_SX126X_IRQ_HEADER_VALID) &&
-                           !(irq & RADIOLIB_SX126X_IRQ_RX_DONE);
-        if(rx_in_flight && (int32_t)(now - g_rx_guard_until) < 0) {
-            tdm_note_rx_hold();
-            /* hold: finish the in-flight frame */
-        } else if((int32_t)(now - g_ack_dwell_until) < 0) {
-            tdm_note_ack_hold();
-            /* hold: lingering on MC to catch our DM's ACK (g_ack_dwell_until=0 => no hold) */
-        } else if(tx_holds_slot(now, g_slot_until)) {
-            /* hold: a frame queued for this profile still has to go out */
-        } else {
-            tdm_note_switch(now);
-            slot_begin(g_active == PROF_MT ? PROF_MC : PROF_MT, now);   /* clears g_ack_dwell_until */
-            g_switches++;
-        }
-    }
-
     /* re-request keys for queued DMs every ~4s until they arrive; give up after
      * ~8 tries so a message to an unreachable node doesn't queue forever */
-    if(g_net_mt && g_active == PROF_MT) {
+    if(g_net_mt && prof_here(PROF_MT)) {
         for(int i = 0; i < LZ_PEND_N; i++) {
             if(!g_pend[i].used) continue;
             if(now - g_pend[i].req_ms < 4000) continue;
@@ -1688,7 +1645,7 @@ void lz_backend_loop(void)
     /* announce our Meshtastic node info shortly after boot, when our name changes,
      * and every 3 hours — only while actually listening on Meshtastic, so it
      * doesn't cost a retune */
-    if(g_net_mt && g_active == PROF_MT && now - g_boot_ms > 4000) {
+    if(g_net_mt && prof_here(PROF_MT) && now - g_boot_ms > 4000) {
         if(g_last_nodeinfo && now - g_last_nodeinfo > NODEINFO_GAP_MS) {
             char name[sizeof g_nodeinfo_name];
             nodeinfo_name(name, sizeof name);
@@ -1699,7 +1656,7 @@ void lz_backend_loop(void)
 
     /* advertise ourselves on MeshCore so other nodes discover us — only while
      * tuned to the MeshCore profile; first shortly after boot, then ~every 4 min */
-    if(g_net_mc && g_active == PROF_MC) {
+    if(g_net_mc && prof_here(PROF_MC)) {
         if(g_last_mc_advert == 0 ? (now - g_boot_ms > 6000)
                                  : (now - g_last_mc_advert > 240000)) {
             g_last_mc_advert = now;
@@ -1707,7 +1664,7 @@ void lz_backend_loop(void)
         }
     }
 
-    tx_service(millis());
+    if(!g_hop_on) tx_service(millis());
 }
 
 /* free transmit queue slots, for the phone app's queue display */
@@ -1785,6 +1742,7 @@ bool lz_backend_send(lz_mt_packet_t *p)
     if(!e) return false;
     e->kind = TXK_MT_MSG;
     e->pkt_id = p->id;
+    if(p->want_ack && p->to != MT_BROADCAST) e->dwell_ms = ACK_DWELL_MT;
     return true;
 }
 
@@ -1823,9 +1781,7 @@ extern "C" void lz_backend_set_airtime(int mode)
 {
     int next = lz_airtime_mode_clamp(mode);
     if(g_airtime_mode == next) return;
-    g_airtime_mode = next;
-    if(!g_ok || !(g_net_mt && g_net_mc)) return;
-    g_cfg_airtime = true;
+    g_airtime_mode = next;               /* the hopper reads it at every window */
 }
 
 /* live-tune the MeshCore RF profile (serial `rf mc <freq> <bw> <sf> <cr> [sync]`).
@@ -1894,40 +1850,102 @@ extern "C" void lz_backend_mc_addr(char *buf, int n)
         snprintf(buf, n, "MeshCore");
 }
 
-/* one-line schedule/diagnostic summary for the serial console */
+/* both networks on: hop (default) or fixed slots. Not saved: a restart hops. */
+extern "C" void lz_backend_rf_slots(bool on) { g_hop_slots = on; g_hop_fell = false; }
+
+/* how much exclusive time is given back to the other network; 100 = strict split */
+extern "C" void lz_backend_rf_ndet(int sym) { g_hop_ndet = sym < HOP_NDET_MIN ? HOP_NDET_MIN : sym > HOP_NDET_MAX ? HOP_NDET_MAX : sym; }
+extern "C" void lz_backend_rf_repay(int pct) { g_hop_repay = pct < 0 ? 0 : pct > 100 ? 100 : pct; }
+
+static uint32_t g_hs_since;                   /* counters started then */
+extern "C" void lz_backend_rf_reset(void)
+{
+    HOP_STATS_LOCK();
+    memset(&g_hs, 0, sizeof g_hs);
+    HOP_STATS_UNLOCK();
+    g_rx_mt = g_rx_mc = 0;
+    memset(g_tx_n, 0, sizeof g_tx_n);
+    memset(g_crc_n, 0, sizeof g_crc_n);
+    g_hs_since = millis();
+}
+
+static double avg_ms(uint64_t us, uint32_t n) { return n ? (double)us / n / 1000.0 : 0.0; }
+
+/* schedule and radio counters for the serial console */
 extern "C" int lz_backend_tdm_info(char *buf, int n)
 {
+    hop_stats_t s;
+    HOP_STATS_LOCK();
+    s = g_hs;
+    HOP_STATS_UNLOCK();
     int mt_pct, mc_pct;
     lz_airtime_split_pct(g_airtime_mode, &mt_pct, &mc_pct);
+    bool both = g_net_mt && g_net_mc, slots = g_hop_slots || g_hop_fell || g_hop_inline;
     char mode[64];
-    if(g_net_mt && g_net_mc)
+    if(both)
         snprintf(mode, sizeof mode, "SPLIT MT %d%% / MC %d%% (%s)", mt_pct, mc_pct,
                  lz_airtime_mode_label(g_airtime_mode));
     else
         snprintf(mode, sizeof mode, "%s", g_net_mt ? "Meshtastic 100%"
                                       : g_net_mc ? "MeshCore 100%" : "idle");
-    const rf_prof_t *a = &g_prof[g_active];
-    uint32_t rem = (g_slot_until && millis() < g_slot_until) ? g_slot_until - millis() : 0;
-    uint32_t late_avg = g_switch_late_count
-        ? (uint32_t)(g_switch_late_total_ms / g_switch_late_count)
-        : 0;
-    return snprintf(buf, n,
+    int act = g_active;
+    const rf_prof_t *a = &g_prof[act];
+    uint32_t w[2];
+    for(int i = 0; i < 2; i++)
+        w[i] = slots || !g_hrf[i].sniff_us ? slot_ms_for(i) : g_hrf[i].sniff_us / 1000;
+    int k = snprintf(buf, n,
         "mode: %s\n"
         "dwell: Meshtastic %lums / MeshCore %lums\n"
-        "active: %s  %.3f MHz  BW %.1f  SF%d  CR4/%d  (slot %lums left)\n"
-        "Meshtastic: %.3f MHz BW%.0f SF%d   rx %lu\n"
-        "MeshCore:   %.3f MHz BW%.1f SF%d   rx %lu\n"
-        "switches: %lu\n"
-        "timing: late %lu avg %lums max %lums | holds rx %lu ack %lu",
-        mode, (unsigned long)slot_ms_for(PROF_MT), (unsigned long)slot_ms_for(PROF_MC),
-        g_active == PROF_MT ? "Meshtastic" : "MeshCore",
-        (double)a->freq, (double)a->bw, a->sf, a->cr, (unsigned long)rem,
-        (double)g_prof[PROF_MT].freq, (double)g_prof[PROF_MT].bw, g_prof[PROF_MT].sf, (unsigned long)g_rx_mt,
-        (double)g_prof[PROF_MC].freq, (double)g_prof[PROF_MC].bw, g_prof[PROF_MC].sf, (unsigned long)g_rx_mc,
-        (unsigned long)g_switches,
-        (unsigned long)g_switch_late_count, (unsigned long)late_avg,
-        (unsigned long)g_switch_late_max_ms,
-        (unsigned long)g_rx_hold_count, (unsigned long)g_ack_hold_count);
+        "active: %s  %.3f MHz  BW %.1f  SF%d  CR4/%d\n"
+        "Meshtastic: %.3f MHz BW%.0f SF%d   rx %lu  crc %lu  tx %lu\n"
+        "MeshCore:   %.3f MHz BW%.1f SF%d   rx %lu  crc %lu  tx %lu\n"
+        "switches: %lu",
+        mode, (unsigned long)w[0], (unsigned long)w[1],
+        act == PROF_MT ? "Meshtastic" : "MeshCore",
+        (double)a->freq, (double)a->bw, a->sf, a->cr,
+        (double)g_prof[PROF_MT].freq, (double)g_prof[PROF_MT].bw, g_prof[PROF_MT].sf,
+        (unsigned long)g_rx_mt, (unsigned long)(s.crc[0] + g_crc_n[0]), (unsigned long)g_tx_n[0],
+        (double)g_prof[PROF_MC].freq, (double)g_prof[PROF_MC].bw, g_prof[PROF_MC].sf,
+        (unsigned long)g_rx_mc, (unsigned long)(s.crc[1] + g_crc_n[1]), (unsigned long)g_tx_n[1],
+        (unsigned long)s.hops);
+    if(!g_hop_on || k >= n) return k;
+
+    double all = (millis() - g_hs_since) * 1000.0 + 1;
+    k += snprintf(buf + k, n - k,
+        "\nsharing: %s%s, repay %d%%, expected catch when hopping %d%% (-1: not measured yet)\n"
+        "hops: %lu, late (>10 ms) %lu, lateness avg %.1f max %.1f ms\n"
+        "bus wait: avg %.2f max %.1f ms | retune: min %.2f avg %.2f max %.2f ms\n",
+        slots ? "slots" : "hopping", g_hop_inline ? " (no task)" : g_hop_fell ? " (fell back)" : "",
+        g_hop_repay, g_hop_est,
+        (unsigned long)s.hops, (unsigned long)s.late, avg_ms(s.late_us, s.hop_n), s.late_max_us / 1000.0,
+        avg_ms(s.bus_us, s.hop_n), s.bus_max_us / 1000.0,
+        s.retune_min_us / 1000.0, avg_ms(s.retune_us, s.retune_n), s.retune_max_us / 1000.0);
+    for(int i = 0; i < 2 && k < n; i++)
+        k += snprintf(buf + k, n - k,
+            "%s listen %.1f%% tx %.1f%% hold %.1f%% | window avg %.1f max %.1f ms | longest gap %lu ms\n"
+            "   preambles %lu false %lu (%.1f%% of time) headers %lu bad %lu packets %lu crc %lu | lead avg %.1f max %.1f ms\n",
+            i ? "MC" : "MT", s.listen_us[i] * 100.0 / all, s.tx_us[i] * 100.0 / all, s.hold_us[i] * 100.0 / all,
+            avg_ms(s.win_us[i], s.win_n[i]), s.win_max_us[i] / 1000.0, (unsigned long)(s.gap_max_us[i] / 1000),
+            (unsigned long)s.pre[i], (unsigned long)s.falseh[i], s.false_us[i] * 100.0 / all,
+            (unsigned long)s.hdr[i], (unsigned long)s.hdr_err[i], (unsigned long)s.rx[i], (unsigned long)s.crc[i],
+            avg_ms(s.lead_us[i], s.lead_n[i]), s.lead_max_us[i] / 1000.0);
+    if(k < n) k += snprintf(buf + k, n - k, "windows allow for %d symbols; packets by symbols needed:", g_hop_ndet);
+    for(int i = 0; i < 2; i++) {
+        if(k < n) k += snprintf(buf + k, n - k, " %s", i ? "| MC" : "MT");
+        for(int j = 0; j < 16 && k < n; j++)
+            if(s.need[i][j]) k += snprintf(buf + k, n - k, " %d:%u", j, s.need[i][j]);
+    }
+    if(k < n)
+        k += snprintf(buf + k, n - k,
+            "\nrepay windows %lu, reply windows %lu, channel busy %lu, chip faults %lu, lost in queue %lu, fallbacks %lu, silent checks %lu%s, stack free %lu",
+            (unsigned long)s.repay_n, (unsigned long)s.reply_n, (unsigned long)s.busy, (unsigned long)s.faults,
+            (unsigned long)s.rxq_full, (unsigned long)s.fallbacks, (unsigned long)s.checks, H.look ? " (now)" : "",
+#ifndef LZ_HOP_HOST
+            (unsigned long)hop_stack_free());
+#else
+            0ul);
+#endif
+    return k;
 }
 
 #endif /* LZ_TARGET_TDECK */

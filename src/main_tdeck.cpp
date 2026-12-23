@@ -40,6 +40,7 @@
 #include "services/wifi.h"
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
+#include "sd_bus.h"
 
 /* device debug hooks (debug_device_tdeck.cpp) */
 extern "C" void lz_dbg_device_begin(void);
@@ -227,6 +228,11 @@ extern "C" void lz_mtc_ble_poll(void);
 extern "C" bool lz_mcc_usb_active(void); /* MeshCore companion bridge (mc_companion.cpp) */
 extern "C" void lz_mcc_usb_poll(void);
 
+/* While the radio hops between two networks it needs the bus every ~50 ms. Send
+ * at most this many rows (3 ms) at a time and let it in between: giving the bus
+ * up runs a waiting radio task at once, and costs microseconds when none waits. */
+#define DISP_STRIP_ROWS 48
+
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 {
     uint32_t w = area->x2 - area->x1 + 1;
@@ -236,9 +242,13 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
     /* DMA: start the transfer and return, so LVGL renders the next area into
      * the other buffer meanwhile. The bus stays held until lz_disp_release()
      * (end of each loop) so SD/LoRa never cut into a transfer. */
-    if(lcd.getStartCount() == 0) lcd.startWrite();
-    lcd.waitDMA();                          /* the other buffer's transfer must be done */
-    lcd.pushImageDMA(area->x1, area->y1, w, h, (lgfx::rgb565_t *)px);
+    uint32_t rows = lz_radio_shares_bus ? DISP_STRIP_ROWS : h;
+    for(uint32_t y = 0; y < h; y += rows) {
+        if(lz_radio_shares_bus) lz_disp_release();
+        if(lcd.getStartCount() == 0) lcd.startWrite();
+        lcd.waitDMA();                      /* the other buffer's transfer must be done */
+        lcd.pushImageDMA(area->x1, area->y1 + y, w, rows < h - y ? rows : h - y, (lgfx::rgb565_t *)px + y * w);
+    }
 #else
     lcd.startWrite();
     lcd.setAddrWindow(area->x1, area->y1, w, h);
@@ -249,7 +259,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 }
 
 /* finish any display DMA and free the shared SPI bus (SD, LoRa) */
-static void lz_disp_release(void)
+extern "C" void lz_disp_release(void)
 {
 #if LZ_DISP_FAST
     if(lcd.getStartCount() > 0) { lcd.waitDMA(); lcd.endWrite(); }
@@ -636,7 +646,7 @@ static void boot_core(void)
     bool card = false;
     for(int i = 0; i < 4 && !card; i++) {
         if(i) { SD.end(); delay(100); }
-        card = SD.begin(SDCARD_CS, SPI, 4000000U);
+        card = lz_sd_begin(SDCARD_CS, 4000000U);
     }
     if(card) {
         if(SD.exists("/limitlezz") || SD.mkdir("/limitlezz")) g_datadir = "/sd/limitlezz";

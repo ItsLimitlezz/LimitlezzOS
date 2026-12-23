@@ -119,6 +119,7 @@ def run_cmd(port, command: str, timeout: float) -> str:
 
 def restore_state(port, timeout: float, mt_on: bool, mc_on: bool, preset: str | None) -> None:
     try:
+        serial_harness.run_command(port, "rf hop", timeout)
         if preset:
             serial_harness.run_command(port, f"airtime {preset}", timeout)
         serial_harness.run_command(port, f"net mt {'on' if mt_on else 'off'}", timeout)
@@ -158,6 +159,9 @@ def run_smoke(args: argparse.Namespace) -> None:
             run_cmd(port, "net mt on", args.timeout)
             run_cmd(port, "net mc on", args.timeout)
 
+            # Fast hopping is the default and has its own window lengths; the
+            # fixed slots are the ones with a 60/40, 50/50 and 40/60 dwell.
+            run_cmd(port, "rf slots", args.timeout)
             for preset in ("mt", "balanced", "mc"):
                 airtime = parse_airtime(run_cmd(port, f"airtime {preset}", args.timeout))
                 assert_airtime(airtime, preset)
@@ -174,6 +178,16 @@ def run_smoke(args: argparse.Namespace) -> None:
                     f"expected TDM switches to increase after {args.settle:.1f}s; "
                     f"before={first.switches} after={second.switches}"
                 )
+
+            run_cmd(port, "rf hop", args.timeout)
+            time.sleep(args.settle)
+            hop1 = parse_rf(run_cmd(port, "rf", args.timeout))
+            time.sleep(args.settle)
+            hop2 = parse_rf(run_cmd(port, "rf", args.timeout))
+            if max(hop2.mt_dwell_ms, hop2.mc_dwell_ms) >= 200:
+                raise SmokeFailure(f"expected short hop windows, got {hop2.mt_dwell_ms}/{hop2.mc_dwell_ms}ms")
+            if hop2.switches <= hop1.switches:
+                raise SmokeFailure(f"no hops: before={hop1.switches} after={hop2.switches}")
 
             run_cmd(port, "net mc off", args.timeout)
             single = parse_rf(run_cmd(port, "rf", args.timeout))

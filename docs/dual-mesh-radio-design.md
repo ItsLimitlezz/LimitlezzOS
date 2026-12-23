@@ -1,6 +1,6 @@
 # One radio, two meshes: sharing the SX1262 between Meshtastic and MeshCore
 
-Research and design, December 2026. No firmware source was changed for this document.
+Research and design, December 2026. The plan was written before the code; "As built" says what was done and what turned out different.
 The numbers come from three places and each one is labelled:
 
 - **measured**: taken on the T-Deck by the project (retune step about 14 ms, blocking transmit 0.4 to 2.2 s, UI frames 10 to 100 ms).
@@ -8,6 +8,46 @@ The numbers come from three places and each one is labelled:
 - **assumed**: a value nobody has measured yet. Section 9 says how to measure each one.
 
 The model and every table can be reproduced with `python scripts/tdm_sim.py` (`--selftest` checks the formula against the simulation).
+
+## As built
+
+Stage 3 (hopping) with stage 1 (slots) as the run-time fallback, in `src/radio_hop.h`, `src/lz_radio.h`, `src/sd_bus.cpp` and `src/backend_sx1262.cpp`. **Nothing here has been measured on a T-Deck yet**: the numbers come from running the firmware code against a simulated SX1262, with 6 symbols assumed for detection.
+
+**Serial commands.** `rf` shows the counters, `rf reset` zeroes them, `rf hop` / `rf slots` choose the mode, `rf repay <0-100>` sets the repayment, `rf ndet <4-10>` sets how many preamble symbols the windows allow for. None of them survive a reboot.
+
+**What differs from the plan below, and why**
+
+- *No new bus mutex.* LovyanGFX, the SD library and RadioLib already take the same lock, the one inside Arduino's SPI bus object, and it has priority inheritance. What was missing was short hold times: while both networks are on, the display gives the bus up every 48 rows (3 ms) and SD requests are cut to 4 KB (9 ms), with the bus free while the card programs a single sector.
+- *The task runs on core 1 at priority 10*, above the main loop on the same core, so it gets the bus the moment the loop gives it up.
+- *RadioLib's cached members are private*, so a subclass cannot update them. The hopper sends the commands itself (9 per retune) and the normal RadioLib setup is redone when hopping stops.
+- *Seven SPI transactions per retune holds only outside RadioLib's setters.* With `RADIOLIB_SPI_PARANOID` each write adds a status read, and `setPacketParams()` adds two register accesses.
+- *After a transmit the chip falls back to `STDBY_RC`*, which would restart the TCXO. The fallback mode is set to `STDBY_XOSC` while hopping.
+- *Lateness alone is not a reason to fall back.* Even 100 ms late, hopping beats slots. The firmware falls back when the catch rate expected from the measured windows is under 55 %, or after repeated chip faults, for 30 s in a row. It tries again after 5 minutes.
+- *Relaying stays on* with both networks on (the owner's decision).
+- *MeshCore reply windows* (130 to 400 ms) open for every DM, because the hop count is not known at that point.
+
+**If the chip needs more symbols than assumed, Meshtastic goes silent.** The 52 ms window is 6.4 symbols long. With 8 needed, hopping hears about 0.1 % of Meshtastic packets, with no error of any kind. So a network that is silent for 15 minutes gets a 3 minute check with slots. Packets heard there with their whole preamble show how many symbols the chip needs, and the windows grow to match. `rf` prints the same measurement, so a run with `rf slots` answers the question directly.
+
+**Simulated catch rates, Meshtastic / MeshCore**
+
+| Case | Firmware | `tdm_sim.py` |
+|---|---|---|
+| Hopping, isolated packets | 86.7 / 85.6 % | 84 / 84 % |
+| Slots 50/50, isolated packets | 56.8 / 59.1 % | 54 / 55 % |
+| Hopping, balanced load, packets | 76.8 / 76.7 % | 73.8 / 76.0 % |
+| Hopping, balanced load, messages | 98.4 / 94.1 % | 97.2 / 94.5 % |
+| Hopping, busy Meshtastic, packets | 65.8 / 70.1 % | 63.6 / 67.6 % |
+| Isolated, 5 / 7 / 8 / 9 symbols needed (windows adapted) | 97 / 98, 75 / 73, 64 / 64, 46 / 54 % | |
+
+The firmware does slightly better because its simulated retune takes 0.8 ms, not 2 ms.
+
+| Bus load, isolated packets | Catch rate | Lateness avg / max |
+|---|---|---|
+| Small UI updates at 60 fps (1 to 5 ms holds) | 86.1 / 83.9 % | 0.9 / 6 ms |
+| Constant redraw (5 to 20 ms holds) | 81.6 / 82.1 % | 7.6 / 21 ms |
+| UI plus SD saves, cut up as built | 86.8 / 85.6 % | 1.6 / 101 ms |
+| UI plus SD saves with whole requests | 84.1 / 84.9 % | 2.8 / 400 ms |
+| Bus held 100 to 300 ms all the time | 58.4 / 58.1 % | 150 / 299 ms |
 
 ## 1. Summary
 
