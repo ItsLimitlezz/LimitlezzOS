@@ -480,7 +480,12 @@ void lz_sd_command(const char *args)
         Serial.println("[ok] sd counters cleared");
         return;
     }
-    if(args && args[0]) { Serial.println("usage: sd | sd bench [runs|crc|fail] | sd speed 20|10|4 | sd reset"); return; }
+    if(args && strcmp(args, "again") == 0) {
+        lz_svc_card_drill();
+        Serial.println("[ok] sd: starts again once no app and no install is using it, after a minute anyway");
+        return;
+    }
+    if(args && args[0]) { Serial.println("usage: sd | sd bench [runs|crc|fail] | sd speed 20|10|4 | sd again | sd reset"); return; }
     if(!g_on) { Serial.println("[sd] no card"); return; }
     Serial.printf("[sd] %u MHz now, %u MHz from the next start\n", (unsigned)g_mhz, (unsigned)saved_speed());
     Serial.printf("[sd] read:  %u requests, %u KB, %u errors, longest bus hold %u us\n",

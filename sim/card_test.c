@@ -617,8 +617,20 @@ static void test_busy(void)
     loops(500);
     check(cf_restarts && !lz_store_held() && people_now() == 20, "busy: but after a while, between two of its files");
     check(lz_rt_state() == LZ_RT_RUNNING && !cf_broken, "busy: and the app does not notice");
+    lz_svc_card_drill();
+    cf_restarts = 0;
+    loops(200);
+    n = cf_restarts;
+    loops(500);
+    check(!n && cf_restarts == 1 && lz_rt_state() == LZ_RT_RUNNING && !cf_broken, "drill: the same on request");
     S.view = LZ_V_HOME; S.nav_depth = 0; lz_rebuild();
     loops(100);
+    cf_restarts = 0;
+    cf_state = LZ_CARD_GONE;
+    cf_heal_after = 2;
+    lz_svc_card_drill();
+    loops(200);
+    check(cf_restarts == 2 && lz_store_card_works(), "drill: repeated until the card answers, then no more");
 
     /* the card works, but one file does not: only the user asks for a restart */
     lz_storage_first_ms = 10000;

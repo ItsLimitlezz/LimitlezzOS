@@ -465,6 +465,7 @@ void lz_on_card_flash_save(unsigned files);
 typedef enum { LZ_RETRY_FAILED, LZ_RETRY_OK, LZ_RETRY_SOON, LZ_RETRY_INSTALLING } lz_retry_t;
 lz_retry_t lz_svc_storage_retry(void);
 bool lz_svc_storage_asked(void);                           /* that "soon" is still to come */
+void lz_svc_card_drill(void);                              /* the same although nothing is wrong, for tests */
 bool lz_svc_storage_give_up(unsigned files);               /* lz_store_give_up(), then start these afresh */
 bool lz_svc_card_missing(void);                            /* name and keys are on a card, and there is none */
 void lz_svc_chat_closed(void);                             /* no screen shows a chat, or leads back to one */

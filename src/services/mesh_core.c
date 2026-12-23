@@ -2802,6 +2802,7 @@ uint32_t lz_storage_first_ms = 10000, lz_storage_wait_ms = 60000;    /* the self
  * would be lost, so they go first, but not for ever: after a minute an install is stopped,
  * and for an app any moment without an open file is good enough. */
 static bool     g_waiting, g_asked;      /* asked: by the user */
+static bool     g_drill;                 /* no file is held, the console wants to see a restart */
 static uint32_t g_wait_since;
 
 static bool may_restart(void)
@@ -2816,7 +2817,7 @@ static bool may_restart(void)
 static lz_retry_t storage_retry(bool restart)
 {
     unsigned held = lz_store_held();
-    if(!held) return LZ_RETRY_OK;
+    if(!held && !g_drill) return LZ_RETRY_OK;
     if(!lz_store_file_root()) return LZ_RETRY_FAILED;  /* there was no card at the start */
     if(restart || !lz_store_card_works()) {
         int r = may_restart() ? lz_store_card_again() : -1;
@@ -2858,6 +2859,7 @@ lz_retry_t lz_svc_storage_retry(void)
 }
 
 bool lz_svc_storage_asked(void) { return g_asked; }
+void lz_svc_card_drill(void) { g_drill = g_asked = true; }
 
 /* The user has decided: these start afresh, with what there is in memory. */
 bool lz_svc_storage_give_up(unsigned files)
@@ -2877,13 +2879,19 @@ static void storage_poll(void)
 {
     int st = lz_store_card_state();
     if(st != g_card_state) { g_card_state = st; mark_dirty(); }     /* the note changes */
-    if(!lz_store_held() || !lz_store_file_root()) { g_retry_gap = 0; g_waiting = g_asked = false; return; }
+    if(!(lz_store_held() || g_drill) || !lz_store_file_root()) {
+        g_retry_gap = 0;
+        g_waiting = g_asked = g_drill = false;
+        return;
+    }
     if(!g_retry_gap) { g_retry_gap = lz_storage_first_ms; g_retry_at = lz_tick_ms() + g_retry_gap; }
     if(!g_asked && !save_due(g_retry_at)) return;
     if(g_waiting && !may_restart()) return;
-    if(storage_retry(g_asked) == LZ_RETRY_SOON) return;
+    lz_retry_t r = storage_retry(g_asked);
+    if(r == LZ_RETRY_SOON) return;
     if(g_asked) mark_dirty();             /* the screen says that it is still to come */
     g_asked = false;
+    if(r == LZ_RETRY_OK) g_drill = false;
     uint32_t most = lz_store_card_works() ? 600000 : 120000;
     g_retry_gap = g_wait_chat ? lz_storage_first_ms : g_retry_gap * 2 < most ? g_retry_gap * 2 : most;
     g_retry_at = lz_tick_ms() + g_retry_gap;
@@ -2920,7 +2928,7 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
 
     g_have_identity = g_id_new = false;
     g_retry_gap = 0;
-    g_wait_chat = g_waiting = g_asked = false;
+    g_wait_chat = g_waiting = g_asked = g_drill = false;
     for(int i = 0; i < 3; i++) {
         if(i) lz_store_card_again();
         load_identity();                  /* absent -> UI shows onboarding first */
