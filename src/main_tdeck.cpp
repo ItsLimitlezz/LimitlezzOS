@@ -319,6 +319,11 @@ static void swap_px(lv_color_t *px, uint32_t n) { lz_pix_swap((uint16_t *)px, n)
 
 static uint32_t g_paused_ms;             /* when this task last slept for a tick or more: loop() */
 #include "disp_send.h"
+/* Off: RadioLib's standby() selects the radio before it has the bus. Pixels that
+ * the sender task sends at that moment reach the radio chip as commands. */
+#ifndef LZ_DISP_TASK
+#define LZ_DISP_TASK 0
+#endif
 
 /* How pixels get to the panel. `disp send` on the serial console. */
 enum { DS_PACED, DS_FAST, DS_OLD, DS_COUNT };
@@ -1127,7 +1132,7 @@ void setup()
     Serial.printf("[ok] LVGL draw buffers: 2 x %d rows in internal RAM, DMA flush\n", LZ_BAND_ROWS);
     g_frame = (lv_color_t *)heap_caps_malloc(LZ_W * LZ_H * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
     if(!g_frame) { g_disp_mode = DM_DIRECT; Serial.println("[--] no PSRAM frame: screen changes go out in bands"); }
-    if(snd_start()) g_send = DS_PACED;
+    if(LZ_DISP_TASK && snd_start()) g_send = DS_PACED;
     else Serial.println("[--] no display task: sending from the UI task");
     disp_drv.render_start_cb = render_start_cb;
 #else
