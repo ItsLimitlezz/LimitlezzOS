@@ -897,7 +897,7 @@ static bool phase_tears(double g, double P, double W)
 
 static int disp_phase_selftest(char *err, int cap)
 {
-    static const int P[] = { 15300, 16100, 16860, 17700, 18500 }, W[] = { 15400, 15700, 16500 };
+    static const int P[] = { 15300, 16100, 16660, 17700, 18500 }, W[] = { 15400, 15700, 16500 };
     static const int SH[] = { 0, 1, 8, 9 };
     for(int p = 0; p < 5; p++) {
         for(int w = 0; w < 3; w++) for(int g = 0; g < LZ_PHASE_LINES; g++) {

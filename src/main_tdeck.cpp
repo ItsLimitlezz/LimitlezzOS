@@ -183,6 +183,26 @@ public:
         }
         setPanel(&_panel);
     }
+
+    void reg(uint8_t cmd, const uint8_t *d, int n)
+    {
+        _bus.writeCommand(cmd, 8);
+        for(int i = 0; i < n; i++) _bus.writeData(d[i], 8);
+    }
+
+    /* 340 lines of 49 us = 16.66 ms: 60.0 Hz. LovyanGFX 1.3.1 leaves both
+     * registers alone (older ones did not) and this panel has no reset line, so
+     * they would keep whatever an earlier firmware wrote. disp_phase.h counts on
+     * these values. */
+    void set_timing(void)
+    {
+        static const uint8_t porch[] = { LZ_PHASE_TOP, LZ_PHASE_LINES - LZ_PHASE_VISIBLE - LZ_PHASE_TOP, 0x00, 0x33, 0x33 };
+        static const uint8_t rate[] = { 0x0F };
+        startWrite();
+        reg(0xB2, porch, sizeof porch);
+        reg(0xC6, rate, sizeof rate);
+        endWrite();
+    }
 };
 
 static LGFX lcd;
@@ -868,6 +888,7 @@ void setup()
 
     /* 4) display (LovyanGFX owns the bus transactions; bus_shared=true) */
     lcd.init();
+    lcd.set_timing();
     lcd.setRotation(1);                  /* landscape 320x240, keyboard at bottom */
     lcd.fillScreen(0x0000);
     /* backlight: LEDC is the SOLE owner of GPIO42, set up AFTER the display so
