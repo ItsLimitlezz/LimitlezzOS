@@ -5,6 +5,7 @@
  */
 #include "services/mesh.h"
 #include "services/appstore_store.h"
+#include "services/ed25519.h"
 #include "sim_fs.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -109,9 +110,46 @@ static void update_tests(void)
     sim_reset_dir(DIR_); rmdir(DIR_);
 }
 
+static int unhex(const char *s, uint8_t *out)
+{
+    int n = 0;
+    for(unsigned v; sscanf(s, "%2x", &v) == 1; s += 2) out[n++] = (uint8_t)v;
+    return n;
+}
+
+static void signature_tests(void)
+{
+    /* RFC 8032, 7.1: test 3 and test "SHA(abc)" */
+    static const struct { const char *pub, *msg, *sig; } V[] = {
+        { "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", "af82",
+          "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
+          "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a" },
+        { "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+          "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+          "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+          "dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b589"
+          "09351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704" },
+    };
+    bool good = true, bad = false;
+    for(int i = 0; i < 2; i++) {
+        uint8_t pub[32], msg[64], sig[64];
+        unhex(V[i].pub, pub);
+        unhex(V[i].sig, sig);
+        int n = unhex(V[i].msg, msg);
+        good = good && lz_ed25519_verify(sig, msg, (size_t)n, pub);
+        for(int k = 0; k < 64; k++) {
+            sig[k] ^= 4; bad = bad || lz_ed25519_verify(sig, msg, (size_t)n, pub); sig[k] ^= 4;
+        }
+        msg[0] ^= 1; bad = bad || lz_ed25519_verify(sig, msg, (size_t)n, pub);
+    }
+    check(good, "genuine signatures pass");
+    check(!bad, "changed signatures and messages fail");
+}
+
 int appstore_selftest(void)
 {
     g_fails = 0;
+    signature_tests();
     update_tests();
     lz_store_init(NULL);
     return g_fails;
