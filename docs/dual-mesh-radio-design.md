@@ -17,7 +17,7 @@ Stage 3 (hopping) with stage 1 (slots) as the run-time fallback, in `src/radio_h
 
 **What differs from the plan below, and why**
 
-- *No new bus mutex.* LovyanGFX, the SD library and RadioLib already take the same lock, the one inside Arduino's SPI bus object, and it has priority inheritance. What was missing was short hold times: while both networks are on, the display gives the bus up every 48 rows (3 ms) and SD requests are cut to 4 KB (9 ms), with the bus free while the card programs a single sector.
+- *No new bus mutex.* LovyanGFX, the SD library and RadioLib already take the same lock, the one inside Arduino's SPI bus object, and it has priority inheritance. What was missing was short hold times: while both networks are on, the display gives the bus up every 48 rows (3 ms) and SD requests are cut to 4 KB (9 ms). The card keeps the bus while it programs; releasing it then is possible but needs stricter error checks than a first version had, so it was taken out.
 - *The task runs on core 1 at priority 10*, above the main loop on the same core, so it gets the bus the moment the loop gives it up.
 - *RadioLib's cached members are private*, so a subclass cannot update them. The hopper sends the commands itself (9 per retune) and the normal RadioLib setup is redone when hopping stops.
 - *Seven SPI transactions per retune holds only outside RadioLib's setters.* With `RADIOLIB_SPI_PARANOID` each write adds a status read, and `setPacketParams()` adds two register accesses.
@@ -45,7 +45,7 @@ The firmware does slightly better because its simulated retune takes 0.8 ms, not
 |---|---|---|
 | Small UI updates at 60 fps (1 to 5 ms holds) | 86.1 / 83.9 % | 0.9 / 6 ms |
 | Constant redraw (5 to 20 ms holds) | 81.6 / 82.1 % | 7.6 / 21 ms |
-| UI plus SD saves, cut up as built | 86.8 / 85.6 % | 1.6 / 101 ms |
+| UI plus SD saves, bus free while the card programs (not built) | 86.8 / 85.6 % | 1.6 / 101 ms |
 | UI plus SD saves with whole requests | 84.1 / 84.9 % | 2.8 / 400 ms |
 | Bus held 100 to 300 ms all the time | 58.4 / 58.1 % | 150 / 299 ms |
 
