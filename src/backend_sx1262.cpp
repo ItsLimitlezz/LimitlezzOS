@@ -17,6 +17,7 @@
 #include <Arduino.h>
 #include "lz_radio.h"
 #include <esp_heap_caps.h>
+#include <Preferences.h>
 #include <Ed25519.h>            /* rweather/Crypto — the lib MeshCore verifies adverts with */
 #include "services/mesh.h"
 #include "services/mtproto.h"
@@ -254,7 +255,7 @@ enum { TXF_BG = 1,      /* background: refused when the queue is nearly full */
        TXF_ACK = 8,     /* somebody repeats a packet until this arrives: goes first */
        TXF_NEXTHOP = 16 };   /* a relay we were asked for by name: never cancelled */
 /* who to tell when a queued frame could not be sent */
-enum { TXK_NONE = 0, TXK_MT_MSG, TXK_MT_ACK, TXK_MT_NODEINFO, TXK_MC_PUBLIC, TXK_MC_DM, TXK_MC_LOGIN, TXK_MC_CLI };
+enum { TXK_NONE = 0, TXK_MT_MSG, TXK_MT_ACK, TXK_MT_NODEINFO, TXK_MC_PUBLIC, TXK_MC_DM, TXK_MC_LOGIN, TXK_MC_CLI, TXK_MC_ADVERT };
 
 typedef struct {
     bool     used;
@@ -269,7 +270,7 @@ typedef struct {
     uint32_t rx_hold_until;       /* cap on waiting for an inbound frame (0 = not waiting yet) */
     uint32_t dwell_from, dwell_ms;   /* both networks on: an answer comes this long after sending */
     uint32_t toa_us;              /* time on air */
-    uint32_t pkt_id;              /* TXK_MT_MSG, relay; TXK_MT_ACK: the packet it is for */
+    uint32_t pkt_id;              /* TXK_MC_ADVERT: name it carries; TXK_MT_MSG, relay; TXK_MT_ACK: the packet it is for */
     uint8_t  pub[32];             /* TXK_MC_DM / LOGIN / CLI: the peer */
     char     name[24];
     char     text[LZ_TEXT_MAX];   /* TXK_MC_PUBLIC / DM: shown again if it fails */
@@ -1132,7 +1133,47 @@ extern "C" void lz_backend_nodeinfo_ping(void)
  * pubkey||timestamp||app_data — the same library + algorithm, so it accepts us. */
 #define MAX_ADVERT_DATA_SIZE_LZ 32     /* MeshCore MAX_ADVERT_DATA_SIZE */
 static bool     g_mc_id_ok;
-static uint32_t g_last_mc_advert;
+
+/* What our last advert said, kept in flash. Every advert needs a newer timestamp
+ * than the one before or peers ignore it, and after a restart the clock may be
+ * behind until the phone or WiFi sets it. */
+static struct {
+    uint8_t  pub[4];              /* the identity this is about */
+    uint32_t ts;                  /* last timestamp used */
+    uint32_t flood_ts;            /* last advert to the whole mesh, 0 = never */
+    uint32_t name;                /* hash of the name it carried */
+} g_mc_adv;
+
+static uint32_t mc_adv_name_hash(void)
+{
+    const char *nm = lz_svc_identity()->long_name;
+    uint32_t h = 2166136261u;
+    for(int n = mc_utf8_prefix_len(nm, MAX_ADVERT_DATA_SIZE_LZ - 1); n > 0; n--, nm++) { h ^= (uint8_t)*nm; h *= 16777619u; }
+    return h;
+}
+
+static void mc_adv_load(void)
+{
+    Preferences p;
+    if(p.begin("lzmcadv", false)) {
+        if(p.getBytes("last", &g_mc_adv, sizeof g_mc_adv) != sizeof g_mc_adv) memset(&g_mc_adv, 0, sizeof g_mc_adv);
+        p.end();
+    }
+    if(memcmp(g_mc_adv.pub, g_mc_pub, 4) != 0) memset(&g_mc_adv, 0, sizeof g_mc_adv);
+    memcpy(g_mc_adv.pub, g_mc_pub, 4);
+}
+
+/* an advert left the antenna */
+static void mc_adv_sent(const txq_t *e)
+{
+    uint32_t ts;
+    memcpy(&ts, e->frame + 2 + 32, 4);
+    if((e->frame[0] & 3) == MC_ROUTE_FLOOD) { g_mc_adv.flood_ts = ts; g_mc_adv.name = e->pkt_id; }
+    Preferences p;
+    if(!p.begin("lzmcadv", false)) return;
+    p.putBytes("last", &g_mc_adv, sizeof g_mc_adv);
+    p.end();
+}
 
 static void mc_identity_init(void)
 {
@@ -1148,6 +1189,7 @@ static void mc_identity_init(void)
         Ed25519::derivePublicKey(g_mc_pub, g_mc_prv);
     }
     g_mc_id_ok = true;
+    mc_adv_load();
 }
 
 /* assemble an ADVERT into `frame`. flood=true -> ROUTE_TYPE_FLOOD (propagates
@@ -1165,6 +1207,7 @@ static int build_mc_advert(uint8_t *frame, int cap, bool flood)
     memcpy(app + al, id->long_name, nl); al += nl;
 
     uint32_t ts = lz_svc_epoch();
+    if(ts <= g_mc_adv.ts) ts = g_mc_adv.ts + 1;
 
     /* signed message = pubkey || timestamp || app_data */
     uint8_t msg[32 + 4 + MAX_ADVERT_DATA_SIZE_LZ]; int ml = 0;
@@ -1194,7 +1237,37 @@ static bool broadcast_mc_advert(bool flood, uint8_t flags)
     uint8_t frame[160];
     int n = build_mc_advert(frame, sizeof frame, flood);
     if(n <= 0) return false;
-    return tx_frame(PROF_MC, frame, n, 0, flags) != NULL;
+    txq_t *e = tx_frame(PROF_MC, frame, n, 0, flags);
+    if(!e) return false;
+    e->kind = TXK_MC_ADVERT;
+    e->pkt_id = mc_adv_name_hash();
+    memcpy(&g_mc_adv.ts, frame + 2 + 32, 4);
+    return true;
+}
+
+/* An advert is flooded through the whole mesh by every repeater, so send one only
+ * when it tells something new: our first, a changed name, or once after a restart
+ * when the last is MC_ADV_BOOT_GAP_S old. Otherwise the user asks for it (MeshCore
+ * screen, `mc advert`), as in the MeshCore companion firmware. */
+#define MC_ADV_BOOT_GAP_S   (12u * 3600u)
+#define MC_ADV_GAP_MS       60000u     /* between automatic ones, also after a failure */
+#define MC_ADV_NAME_MS      10000u     /* a new name must stay this long */
+static bool g_mc_boot_done;           /* the "once after a restart" question is settled */
+static void mc_announce(uint32_t now)
+{
+    static uint32_t next, name, name_ms;
+    if(!g_mc_id_ok || now - g_boot_ms < 6000 || (next && !time_reached(now, next))) return;
+    uint32_t h = mc_adv_name_hash();
+    if(h != name) { name = h; name_ms = now; }
+    bool want = !g_mc_adv.flood_ts;
+    if(!want && h != g_mc_adv.name) want = now - name_ms >= MC_ADV_NAME_MS;
+    if(!g_mc_boot_done && lz_svc_time_synced()) {           /* age unknown until the clock is set */
+        uint32_t t = lz_svc_epoch();
+        if(t > g_mc_adv.flood_ts && t - g_mc_adv.flood_ts >= MC_ADV_BOOT_GAP_S) want = true;
+        else g_mc_boot_done = true;
+    }
+    if(!want) return;
+    next = (now + (broadcast_mc_advert(true, TXF_BG) ? MC_ADV_GAP_MS : 5000)) | 1;
 }
 
 /* MeshCore group text is length-limited on air; longer messages get clipped by
@@ -1588,6 +1661,7 @@ extern "C" bool lz_backend_mc_dm(const char *name, const char *text)
 static void tx_sent(const txq_t *e, uint32_t now)
 {
     if(e->kind == TXK_MT_MSG) lz_mtc_note_tx(e->pkt_id, true);
+    if(e->kind == TXK_MC_ADVERT) mc_adv_sent(e);
     if(e->kind == TXK_MT_ACK)
         for(int i = 0; i < 8; i++) if(g_acked[i].id == e->pkt_id) g_acked[i].ms = now;
 }
@@ -1729,15 +1803,7 @@ void lz_backend_loop(void)
         if(time_reached(now, g_nodeinfo_next)) broadcast_nodeinfo(now);
     }
 
-    /* advertise ourselves on MeshCore so other nodes discover us — only while
-     * tuned to the MeshCore profile; first shortly after boot, then ~every 4 min */
-    if(g_net_mc && prof_here(PROF_MC)) {
-        if(g_last_mc_advert == 0 ? (now - g_boot_ms > 6000)
-                                 : (now - g_last_mc_advert > 240000)) {
-            g_last_mc_advert = now;
-            broadcast_mc_advert(true, TXF_BG);   /* periodic auto-advert floods for discovery */
-        }
-    }
+    if(g_net_mc && prof_here(PROF_MC)) mc_announce(now);
 
     if(!g_hop_on) tx_service(millis());
 }
@@ -1911,9 +1977,7 @@ extern "C" int lz_backend_mc_selftest(char *buf, int n)
 extern "C" bool lz_backend_mc_advert_now(bool flood)
 {
     if(!g_ok || !g_mc_id_ok) return false;
-    bool ok = broadcast_mc_advert(flood, TXF_FORCE);
-    g_last_mc_advert = millis();
-    return ok;
+    return broadcast_mc_advert(flood, TXF_FORCE);
 }
 
 /* short MeshCore address ("MC-978bbe5f") for the UI identity card */
@@ -1969,6 +2033,11 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
     uint32_t w[2];
     for(int i = 0; i < 2; i++)
         w[i] = slots || !g_hrf[i].sniff_us ? slot_ms_for(i) : g_hrf[i].sniff_us / 1000;
+    char adv[32] = "never";
+    uint32_t t = lz_svc_epoch();
+    if(g_mc_adv.flood_ts && t >= g_mc_adv.flood_ts)
+        snprintf(adv, sizeof adv, "%lu min ago", (unsigned long)(t - g_mc_adv.flood_ts) / 60);
+    else if(g_mc_adv.flood_ts) snprintf(adv, sizeof adv, "before the restart");      /* clock not set yet */
     int k = snprintf(buf, n,
         "mode: %s\n"
         "dwell: Meshtastic %lums / MeshCore %lums\n"
@@ -1976,6 +2045,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         "Meshtastic: %.3f MHz BW%.0f SF%d   rx %lu  crc %lu  tx %lu\n"
         "MeshCore:   %.3f MHz BW%.1f SF%d   rx %lu  crc %lu  tx %lu\n"
         "relays: queued %lu sent %lu, not needed %lu, too late %lu, better copy %lu\n"
+        "last MeshCore advert to all: %s\n"
         "switches: %lu",
         mode, (unsigned long)w[0], (unsigned long)w[1],
         act == PROF_MT ? "Meshtastic" : "MeshCore",
@@ -1986,6 +2056,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         (unsigned long)g_rx_mc, (unsigned long)(s.crc[1] + g_crc_n[1]), (unsigned long)g_tx_n[1],
         (unsigned long)g_relays.queued, (unsigned long)g_relays.sent, (unsigned long)g_relays.cancelled,
         (unsigned long)g_relays.expired, (unsigned long)g_relays.better,
+        adv,
         (unsigned long)s.hops);
     if(!g_hop_on || k >= n) return k;
 

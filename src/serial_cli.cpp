@@ -79,7 +79,7 @@ static void cmd_help(void)
         "  rf reset             zero the radio counters\n"
         "  rf mc <f> <bw> <sf> <cr> [sync]  tune MeshCore RF (e.g. rf mc 910.525 62.5 7 5)\n"
         "  mc                   show our MeshCore identity (pubkey)\n"
-        "  mc advert [local]    broadcast a MeshCore self-advert (flood, or zero-hop)\n"
+        "  mc advert [local]    announce me on MeshCore: whole mesh, or neighbors only\n"
         "  mc send <text>       send a message on the MeshCore Public channel\n"
         "  mc dm <name> <text>  send a MeshCore direct message (encrypted)\n"
         "  mc peers             list heard MeshCore peers (dm targets)\n"
@@ -241,7 +241,7 @@ static void cmd_rf(char *args)
 
 static void cmd_mc(char *args)
 {
-    if(args && strncmp(args, "advert", 6) == 0) {
+    if(args && (strncmp(args, "advert", 6) == 0 || strncmp(args, "announce", 8) == 0)) {
         bool flood = strstr(args, "local") == NULL;   /* "advert local" = zero-hop */
         if(lz_backend_mc_advert_now && lz_backend_mc_advert_now(flood))
             Serial.printf("[ok] MeshCore %s advert sent\n", flood ? "flood" : "zero-hop");

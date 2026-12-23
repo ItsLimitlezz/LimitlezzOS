@@ -350,7 +350,7 @@ A Meshtastic direct message gets three tries, so stage 3 loses well under 1 % of
 **Duty and airtime.** The US band has no duty-cycle rule like the EU's 10 % in 869.4 to 869.65 MHz. Meshtastic limits itself by channel use (optional traffic stops above 25 %), and MeshCore keeps a transmit budget of `1 / (1 + airtime factor)`, 50 % at the default factor 1.0. Our own traffic is far below both. The cost that matters is deafness: every second of our transmit is a second in which neither network is heard. Two consequences:
 
 - With both networks on, the device should not rebroadcast other nodes' Meshtastic packets (the behaviour of the upstream `CLIENT_MUTE` role). Each rebroadcast costs 0.4 to 2.2 s of deafness to MeshCore. This is a behaviour change for the owner to confirm.
-- Periodic frames (NodeInfo, 928 ms every 5 minutes; MeshCore flood advert, 459 ms every 4 minutes) go through the same queue and counter.
+- Periodic frames (NodeInfo, 928 ms every 3 hours) go through the same queue and counter. The MeshCore flood advert (459 ms) is no longer periodic: it goes out on request, after a name change, and at most every 12 hours after a restart.
 
 ## 7. The physical limit
 
