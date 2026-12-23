@@ -189,12 +189,20 @@ static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id =
 static void send_routing(uint32_t to, uint32_t req_id, int error, uint8_t hop_limit, bool again = false);
 static void answer_nodeinfo(const mt_frame_t *f);
 static void flush_pending_dm(uint32_t to);                    /* fwd decl */
+static bool key_ask(uint32_t to);
+static void pend_fail(int i);
 
 /* DMs to a node whose key we don't have yet are queued here while we request the
- * key (retried), then sent for real once it arrives — so a DM never silently
- * falls back to PSK (which modern nodes ignore). */
-#define LZ_PEND_N 6
-static struct { lz_mt_packet_t pkt; uint32_t req_ms; uint8_t tries; bool used; } g_pend[LZ_PEND_N];
+ * key, then sent for real once it arrives — so a DM never silently falls back to
+ * PSK (which modern nodes ignore). A request is a long frame to the whole mesh and
+ * a relayed answer takes up to 20 s, so: at once, after 10 s, after 60 s, and once
+ * more if the node is heard after that. */
+#define LZ_PEND_N       6
+#define KEY_ASKS        3
+#define KEY_GIVE_UP_MS  180000u
+#define KEY_ASK_GAP_MS  9000u          /* never ask the same node more often */
+static const uint32_t KEY_ASK_AT[KEY_ASKS] = { 0, 10000, 60000 };
+static struct { lz_mt_packet_t pkt; uint32_t since; uint8_t asked; bool used; } g_pend[LZ_PEND_N];
 static volatile bool g_rxlog;     /* serial: log inbound MT packet metadata + decode */
 extern "C" void lz_backend_set_rxlog(bool on) { g_rxlog = on; }
 extern "C" bool lz_backend_rxlog_enabled(void) { return g_rxlog; }
@@ -670,6 +678,7 @@ static void cfg_apply(void)
             tx_failed(e);
             e->used = false;
         }
+        for(int i = 0; i < LZ_PEND_N && !g_net_mt; i++) if(g_pend[i].used) pend_fail(i);
         if(g_net_mt && g_net_mc) { radio_keep(); if(hop_start()) return; }   /* share the radio */
         if(g_net_mt)      apply_profile(PROF_MT);
         else if(g_net_mc) apply_profile(PROF_MC);
@@ -759,6 +768,32 @@ static void acknowledge(const mt_frame_t *f, const mt_data_t *d)
               (f->next_hop == mt_relay_id(lz_svc_identity()->num) && f->hop_limit > 0)) {
         ack_packet(f, 0);         /* a reply, or handed to us by a relay: only stop the last hop */
     }
+}
+
+/* a DM that waited for a key will not be sent */
+static void pend_fail(int i)
+{
+    uint32_t id = g_pend[i].pkt.id;
+    g_pend[i].used = false;
+    lz_mtc_note_tx(id, false);
+    lz_core_on_tx_failed(id);
+}
+
+static void pend_service(uint32_t now)
+{
+    for(int i = 0; i < LZ_PEND_N; i++) {
+        if(!g_pend[i].used) continue;
+        uint32_t age = now - g_pend[i].since;
+        if(age > KEY_GIVE_UP_MS) pend_fail(i);
+        else if(g_pend[i].asked < KEY_ASKS && age >= KEY_ASK_AT[g_pend[i].asked] && key_ask(g_pend[i].pkt.to)) g_pend[i].asked++;
+    }
+}
+
+/* a node is in range, and all the regular requests are used up: ask it once more */
+static void pend_heard(uint32_t from)
+{
+    for(int i = 0; i < LZ_PEND_N; i++)
+        if(g_pend[i].used && g_pend[i].pkt.to == from && g_pend[i].asked == KEY_ASKS && key_ask(from)) g_pend[i].asked++;
 }
 
 /* ---- Meshtastic RX  ---- */
@@ -893,6 +928,8 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
     if(f.to == me && f.want_ack && !decoded)        /* tell the sender why it cannot reach us */
         send_routing(f.from, f.id, no_key ? MT_ROUTE_PKI_UNKNOWN_PUBKEY : MT_ROUTE_NO_CHANNEL,
                      mt_reply_hop_limit(&f, false));
+
+    pend_heard(f.from);
 
     /* managed flood: rebroadcast packets not addressed to us, unless the sender
      * picked another node as its next hop */
@@ -1142,8 +1179,21 @@ static void send_routing(uint32_t to, uint32_t req_id, int error, uint8_t hop_li
 /* ask one node for its NodeInfo (so we learn its public key for PKI DMs) */
 extern "C" void lz_backend_request_nodeinfo(uint32_t to)
 {
-    if(!g_ok || !g_net_mt || to == MT_BROADCAST) return;
-    send_nodeinfo(to, true);
+    if(g_ok && g_net_mt && to != MT_BROADCAST) key_ask(to);
+}
+
+/* false = could not be queued. Asked a moment ago (several messages to one node,
+ * its chat opened again) counts as done. */
+static bool key_ask(uint32_t to)
+{
+    static struct { uint32_t to, ms; } last[8];
+    static int head;
+    uint32_t now = millis();
+    for(int i = 0; i < 8; i++) if(last[i].to == to && now - last[i].ms < KEY_ASK_GAP_MS) return true;
+    if(!send_nodeinfo(to, true)) return false;
+    last[head] = { to, now };
+    head = (head + 1) % 8;
+    return true;
 }
 
 /* the phone app asks for this when it wants to be seen by nodes nearby */
@@ -1915,17 +1965,7 @@ void lz_backend_loop(void)
         if(g_mc_dm_pend[i].used && (uint32_t)(now - g_mc_dm_pend[i].t_ms) > 30000u)
             g_mc_dm_pend[i].used = false;
 
-    /* re-request keys for queued DMs every ~4s until they arrive; give up after
-     * ~8 tries so a message to an unreachable node doesn't queue forever */
-    if(g_net_mt && prof_here(PROF_MT)) {
-        for(int i = 0; i < LZ_PEND_N; i++) {
-            if(!g_pend[i].used) continue;
-            if(now - g_pend[i].req_ms < 4000) continue;
-            if(g_pend[i].tries >= 8) { g_pend[i].used = false; lz_mtc_note_tx(g_pend[i].pkt.id, false); continue; }   /* failed (delivery-status will flag it) */
-            g_pend[i].req_ms = now; g_pend[i].tries++;
-            lz_backend_request_nodeinfo(g_pend[i].pkt.to);
-        }
-    }
+    if(g_net_mt) pend_service(now);
 
     /* announce our Meshtastic node info shortly after boot, when our name changes,
      * and every 3 hours — only while actually listening on Meshtastic, so it
@@ -1991,10 +2031,10 @@ bool lz_backend_send(lz_mt_packet_t *p)
      * (retried in the loop), then send for real when the key lands */
     if(is_dm && !pki && lz_mtpki_ready()) {
         int i = 0;
+        for(int k = 0; k < LZ_PEND_N; k++) if(g_pend[k].used && g_pend[k].pkt.id == p->id) return true;    /* waits already */
         while(i < LZ_PEND_N && g_pend[i].used) i++;
         if(i == LZ_PEND_N) return false;             /* too many waiting: say so, don't lose it */
-        g_pend[i].pkt = *p; g_pend[i].req_ms = millis(); g_pend[i].tries = 1; g_pend[i].used = true;
-        lz_backend_request_nodeinfo(p->to);
+        g_pend[i].pkt = *p; g_pend[i].since = millis(); g_pend[i].asked = key_ask(p->to) ? 1 : 0; g_pend[i].used = true;
         return true;                                 /* queued (will send on key arrival) */
     }
     if(pki) {
@@ -2030,7 +2070,7 @@ static void flush_pending_dm(uint32_t to)
         if(g_pend[i].used && g_pend[i].pkt.to == to) {
             lz_mt_packet_t pk = g_pend[i].pkt;
             g_pend[i].used = false;
-            if(!lz_backend_send(&pk)) lz_mtc_note_tx(pk.id, false);   /* we have the key now -> PKI */
+            if(!lz_backend_send(&pk)) { g_pend[i].pkt.id = pk.id; pend_fail(i); }   /* we have the key now -> PKI */
         }
     }
 }

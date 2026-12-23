@@ -431,7 +431,7 @@ static void ble_config_poll(void)
  * we return for its id. */
 #define MTC_PEND_N        16
 #define MTC_MAX_SENDS     3
-#define MTC_QUEUED_MAX_MS 60000u      /* still not sent (queue, missing key, network off): give up */
+#define MTC_QUEUED_MAX_MS 200000u     /* still not sent: give up (the backend looks for a missing key for 3 min) */
 static const uint32_t ACK_WAIT_MS[MTC_MAX_SENDS] = { 6000, 8000, 10000 };   /* after each send */
 
 typedef struct {
