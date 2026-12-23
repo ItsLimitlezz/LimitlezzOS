@@ -170,8 +170,11 @@ bool lz_sc_busy(void)                 /* from the scroll event until the list ha
 #ifdef LZ_TARGET_TDECK
 #include "esp_attr.h"
 #define SC_HOT IRAM_ATTR __attribute__((noinline))
+#define COST(px, rows)
 #else
 #define SC_HOT __attribute__((noinline))
+void sim_cost(int px, int rows);      /* the time it takes the T-Deck, on the clock of sim/scroll_test.c */
+#define COST(px, rows) sim_cost(px, rows)
 #endif
 
 /* ================= inner loops =================
@@ -718,6 +721,7 @@ static bool list_step(int from, int to, bool whole)
     for(uint32_t i = 0; i < lv_obj_get_child_cnt(b); i++) cap_obj(lv_obj_get_child(b, (int32_t)i));
     g_capturing = false;
     store(&g_list, r, g_opaque, -1);
+    COST(0, 1);
     g_tag[r] = (int16_t)q;
     g_weak[r] = !has;
     uint32_t us = O->us() - t0;
@@ -930,9 +934,10 @@ static SC_HOT void compose(lv_color_t *out, int x0, int x1, int y0, int y1)
     lay(out, x0, x1, y0, y1, &g_over, 0, 0, y0, y1);
     if(F.lens) lay(out, x0, x1, y0, y1, &g_lens, F.lens_at.x1, F.lens_y0, F.lens_at.y1, F.lens_at.y2 + 1);
     lay(out, x0, x1, y0, y1, &g_top, 0, 0, y0, y1);
+    COST((x1 - x0) * h, 0);
 }
 
-/* rows of columns x..x+1 that need no drawing: under the header, for example */
+/* lines of columns x..x+1 that need no drawing: under the header, for example */
 static void holes_at(int x, bool lens, uint8_t h[4])
 {
     for(int k = 0; k < 4; k += 2) {
