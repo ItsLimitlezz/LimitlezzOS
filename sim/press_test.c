@@ -149,14 +149,13 @@ int press_tests(const lv_color_t *fb)
         lv_obj_t *c = lv_obj_get_child(lv_layer_top(), (int32_t)i);
         if(!lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) lens = c;
     }
-    lv_obj_t *from = lz_nav_focus_obj();
+    int y0 = lens ? lens->coords.y1 : 0;
     lz_ui_key(LZ_K_DOWN, 0);
     lv_obj_update_layout(lv_layer_top());
     lv_obj_t *to = lz_nav_focus_obj();
-    if(lens && from && to && from != to) {
-        int moved = lens->coords.y1 - from->coords.y1, way = to->coords.y1 - from->coords.y1;
-        printf("info: %d of %d px\n", moved, way);
-        check(moved > 0 && moved < way, "the lens is on its way before the first frame");
-    } else check(false, "the lens is there");
+    int moved = lens ? lens->coords.y1 - y0 : 0, way = to ? to->coords.y1 - y0 : 0;
+    if(way < 0) { way = -way; moved = -moved; }       /* the list can have scrolled up under it */
+    printf("info: %d of %d px\n", moved, way);
+    check(moved > 0 && moved < way, "the lens is on its way before the first frame");
     return g_fails;
 }
