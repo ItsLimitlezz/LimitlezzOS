@@ -99,15 +99,18 @@ static const uint32_t RX_SETTLE_MS = 8;
 static bool     g_listening;              /* radio is in RX (false = parked in standby) */
 static uint32_t g_rx_settle_until;
 
-/* Enter RX. HEADER_VALID is not in RadioLib's default RX IRQ set, and the chip
- * only reports enabled IRQs, so ask for it: every "mid-packet" check needs it.
- * DIO1 still rises on RX_DONE only. */
+static uint32_t g_pre_ms;                 /* one network on: a preamble was detected then (0 = none) */
+
+/* Enter RX. PREAMBLE_DETECTED and HEADER_VALID are not in RadioLib's default RX IRQ
+ * set, and the chip only reports enabled IRQs, so ask for them: every "mid-packet"
+ * check needs them. DIO1 rises on a preamble and on RX_DONE. */
 static void rx_start(void)
 {
     radio.startReceive(RADIOLIB_SX126X_RX_TIMEOUT_INF,
-                       RADIOLIB_SX126X_IRQ_RX_DEFAULT | RADIOLIB_SX126X_IRQ_HEADER_VALID,
-                       RADIOLIB_SX126X_IRQ_RX_DONE);
+                       RADIOLIB_SX126X_IRQ_RX_DEFAULT | RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED,
+                       RADIOLIB_SX126X_IRQ_RX_DONE | RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
     g_listening = true;
+    g_pre_ms = 0;
     g_rx_settle_until = millis() + RX_SETTLE_MS;
 }
 
@@ -141,7 +144,12 @@ static void drain_rx(void)
     if(g_tx_cur >= 0) return;
     if(!g_dio_flag && digitalRead(PIN_LORA_DIO1) == LOW) return;
     g_dio_flag = false;
-    if(!(radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_RX_DONE)) return;   /* stale edge */
+    uint16_t irq = radio.getIrqStatus();
+    if(irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED) {
+        g_pre_ms = millis() | 1u;                       /* noise does this too: tx_service() waits for a header, not longer */
+        radio.irqClear(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
+    }
+    if(!(irq & RADIOLIB_SX126X_IRQ_RX_DONE)) return;    /* preamble only, or a stale edge */
     uint8_t buf[256];
     int len = radio.getPacketLength();
     if(len <= 0 || len > (int)sizeof buf) { rx_start(); return; }
@@ -254,7 +262,7 @@ static void parse_user(const uint8_t *b, int len, uint32_t from, float snr)
  * or reconfigures the radio until it finishes or times out. */
 #define TXQ_N            12
 #define TXQ_BG_RESERVE   4        /* slots background traffic must leave for user sends and ACKs */
-#define TX_CSMA_TRIES    6        /* busy checks before sending anyway */
+#define TX_BUSY_MAX_MS   4000     /* channel busy for this long: send anyway, as MeshCore does */
 #define TX_HW_TRIES      2        /* attempts when the radio itself fails */
 #define TX_PART_GAP_MS   400      /* end of one multipart frame -> start of the next */
 #define TX_HOLD_MS       450      /* keep a slot for a frame due this soon (>= every not-before delay) */
@@ -272,7 +280,8 @@ enum { TXK_NONE = 0, TXK_MT_MSG, TXK_MT_ACK, TXK_MT_NODEINFO, TXK_MC_PUBLIC, TXK
 typedef struct {
     bool     used;
     uint8_t  prof, flags, kind;
-    uint8_t  csma, hw_tries;
+    uint8_t  hw_tries;
+    uint32_t busy_ms;             /* first found the channel busy (0 = not yet) */
     uint8_t  burst;               /* non-zero: parts of one message, sent in order with a gap */
     uint16_t len;
     int8_t   snr;                 /* relay: how well we heard it, sets the delay */
@@ -319,8 +328,31 @@ static uint32_t relay_delay_ms(int snr)
 /* wait after finding the channel busy */
 static uint32_t tx_backoff_ms(const txq_t *e)
 {
-    return (e->flags & TXF_RELAY) ? relay_delay_ms(e->snr) : 20 + (esp_random() & 0x3F);
+    return (e->flags & TXF_RELAY) ? relay_delay_ms(e->snr) : (e->flags & TXF_ACK) ? 20 + (esp_random() & 0x3F)
+                                                           : 50 + (esp_random() & 0xFF);
 }
+
+/* Listen before talk: skip it once a frame has waited too long */
+static bool tx_forced(const txq_t *e, uint32_t now) { return e->busy_ms && now - e->busy_ms > TX_BUSY_MAX_MS; }
+static void tx_busy(txq_t *e, uint32_t now)
+{
+    if(!e->busy_ms) e->busy_ms = now | 1u;
+    e->not_before = now + tx_backoff_ms(e);
+}
+
+/* Noise floor per network in dBm (0 = not measured): follows quiet readings at once
+ * and louder ones slowly, so packets do not lift it but a new source of noise does. */
+static float g_floor[2];
+static void floor_add(int p, float dbm)
+{
+    if(dbm > -50.0f || dbm < -140.0f) return;             /* not a reading of an idle channel */
+    float d = dbm - g_floor[p];
+    if(g_floor[p] == 0) g_floor[p] = dbm;
+    else g_floor[p] += d < 6.0f ? d / 16.0f : 0.01f;
+}
+static bool chan_loud(int p, float dbm) { return dbm >= (g_floor[p] < 0 ? g_floor[p] + 10.0f : -95.0f); }
+
+static volatile bool g_cad_on = true;                      /* `rf cad` */
 
 static struct { uint32_t queued, sent, cancelled, expired, better; } g_relays;   /* `rf` */
 
@@ -508,7 +540,7 @@ static void tx_done(int i, int st, uint32_t now)
     } else {
         lz_dbg_log(LZ_DBG_ERR, NULL, "radio tx failed (%d)", st);
         if(++e->hw_tries < TX_HW_TRIES) {              /* once more, from the CSMA step */
-            e->csma = 0;
+            e->busy_ms = 0;
             e->rx_hold_until = 0;
             e->not_before = now + 50;
             return;
@@ -533,12 +565,37 @@ static void tx_finish(int st, uint32_t now)
     tx_done(i, st, now);
 }
 
+static bool g_tx_cad;            /* g_tx_cur is not on the air yet: checking the channel for it */
+
+static void tx_start(uint32_t now)
+{
+    txq_t *e = &g_txq[g_tx_cur];
+    g_tx_cad = false;
+    radio.standby();
+    uint32_t toa = (uint32_t)(radio.getTimeOnAir(e->len) / 1000);
+    int st = radio.startTransmit(e->frame, e->len);
+    g_tx_deadline = millis() + toa + toa / 2 + 250;
+    if(st != RADIOLIB_ERR_NONE) tx_finish(st, millis());
+}
+
 /* a frame is on the air: finished, timed out, or still going? */
 static void tx_poll(uint32_t now)
 {
     bool late = time_reached(now, g_tx_deadline);
     if(!g_dio_flag && !late && digitalRead(PIN_LORA_DIO1) == LOW) return;
     g_dio_flag = false;
+    if(g_tx_cad) {
+        uint16_t irq = radio.getIrqStatus();
+        if(!(irq & RADIOLIB_SX126X_IRQ_CAD_DONE) && !late) return;
+        if(irq & RADIOLIB_SX126X_IRQ_CAD_DETECTED) {
+            g_hs.cad_busy++;
+            tx_busy(&g_txq[g_tx_cur], now);
+            g_tx_cur = -1;
+            g_tx_cad = false;
+            rx_start();
+        } else tx_start(now);
+        return;
+    }
     if(radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_TX_DONE) tx_finish(RADIOLIB_ERR_NONE, now);
     else if(late) tx_finish(RADIOLIB_ERR_TX_TIMEOUT, now);
 }
@@ -571,7 +628,9 @@ static void tx_service(uint32_t now)
         if(!time_reached(now, g_rx_settle_until)) return;
         /* never cut off a packet mid-reception; capped at the profile's longest
          * airtime so a stuck header cannot hold the queue */
-        if(radio.getIrqStatus() & (RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_RX_DONE)) {
+        const rf_prof_t *p = &g_prof[g_active];
+        bool pre = g_pre_ms && now - g_pre_ms < (uint32_t)((p->preamble + 17) * prof_tsym_ms(p));     /* a header must follow */
+        if(pre || (radio.getIrqStatus() & (RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_RX_DONE | RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED))) {
             if(!e->rx_hold_until) e->rx_hold_until = (now + (g_active == PROF_MT ? 2000u : 600u)) | 1u;
             if(!time_reached(now, e->rx_hold_until)) return;
         }
@@ -583,20 +642,20 @@ static void tx_service(uint32_t now)
         return;                                              /* RSSI needs a moment to settle */
     }
 
-    /* CSMA: brief listen-before-talk with random backoff */
-    if(e->csma < TX_CSMA_TRIES && radio.getRSSI(false) >= -95.0f) {
-        e->csma++;
-        e->not_before = now + tx_backoff_ms(e);
-        return;
-    }
-
-    radio.standby();
-    uint32_t toa = (uint32_t)(radio.getTimeOnAir(e->len) / 1000);
+    /* Listen before talk: signal strength, then a search for LoRa symbols, which
+     * also finds packets far below the noise. Busy = try again after a random wait. */
+    bool force = tx_forced(e, now);
+    if(force) g_hs.forced++;
+    else if(chan_loud(g_active, radio.getRSSI(false))) { g_hs.busy++; tx_busy(e, now); return; }
     g_tx_cur = i;
     g_listening = false;
-    int st = radio.startTransmit(e->frame, e->len);
-    g_tx_deadline = millis() + toa + toa / 2 + 250;
-    if(st != RADIOLIB_ERR_NONE) tx_finish(st, millis());
+    if(!force && g_cad_on && radio.startChannelScan() == RADIOLIB_ERR_NONE) {
+        g_hs.cad_n++;
+        g_tx_cad = true;
+        g_tx_deadline = millis() + (uint32_t)(4 * prof_tsym_ms(&g_prof[g_active])) + 30;
+        return;
+    }
+    tx_start(now);
 }
 
 /* ---- both networks on: the hopper sends, this side picks the frames ---- */
@@ -1855,7 +1914,12 @@ static void chip_check(uint32_t now)
     static uint8_t bad;
     if(!g_listening || g_tx_cur >= 0 || now - last < 2000) return;
     last = now;
-    if(radio.receiving()) { bad = 0; radio_keep(); return; }
+    if(radio.receiving()) {
+        bad = 0;
+        radio_keep();
+        if(!g_pre_ms && !(radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_HEADER_VALID)) floor_add(g_active, radio.getRSSI(false));
+        return;
+    }
     if(++bad >= CHIP_FAULTS || !radio.isLora()) { bad = 0; g_chip_lost = true; }
     else apply_profile(g_active);
 }
@@ -2174,6 +2238,7 @@ extern "C" void lz_backend_rf_ndet(float sym) { g_hop_ndet_user = sym <= 0 ? 0 :
 
 /* learn the symbols needed from scratch */
 extern "C" void lz_backend_rf_relearn(void) { hop_learn_reset(0); hop_learn_reset(1); g_learn_new = true; }
+extern "C" void lz_backend_rf_cad(bool on) { g_cad_on = on; }
 extern "C" void lz_backend_rf_repay(int pct) { g_hop_repay = pct < 0 ? 0 : pct > 100 ? 100 : pct; }
 
 static uint32_t g_hs_since;                   /* counters started then */
@@ -2227,6 +2292,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         "relays: queued %lu sent %lu, not needed %lu, too late %lu, better copy %lu\n"
         "last MeshCore advert to all: %s\n"
         "radio chip: %s, reset %lu times, last setup took %lu ms\n"
+        "before sending: channel loud %lu, LoRa heard %lu of %lu checks%s, sent anyway %lu | noise floor %.0f / %.0f dBm\n"
         "switches: %lu",
         mode, (unsigned long)w[0], (unsigned long)w[1],
         act == PROF_MT ? "Meshtastic" : "MeshCore",
@@ -2238,6 +2304,8 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         (unsigned long)g_relays.queued, (unsigned long)g_relays.sent, (unsigned long)g_relays.cancelled,
         (unsigned long)g_relays.expired, (unsigned long)g_relays.better,
         adv, g_chip_lost ? "NOT ANSWERING" : "ok", (unsigned long)g_fix.n, (unsigned long)g_fix.ms,
+        (unsigned long)s.busy, (unsigned long)s.cad_busy, (unsigned long)s.cad_n, g_cad_on ? "" : " (off)", (unsigned long)s.forced,
+        (double)g_floor[0], (double)g_floor[1],
         (unsigned long)s.hops);
     if(!g_hop_on || k >= n) return k;
 
@@ -2275,9 +2343,9 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
     }
     if(k < n)
         k += snprintf(buf + k, n - k,
-            "\nSPI %lu MHz (slowed down %lu times), repay windows %lu, reply windows %lu, channel busy %lu, chip faults %lu, failed reads %lu, lost in queue %lu, fallbacks %lu, silent checks %lu%s, stack free %lu",
+            "\nSPI %lu MHz (slowed down %lu times), repay windows %lu, reply windows %lu, chip faults %lu, failed reads %lu, lost in queue %lu, fallbacks %lu, silent checks %lu%s, stack free %lu",
             (unsigned long)(radio.clock / 1000000u), (unsigned long)radio.slowed, (unsigned long)s.repay_n, (unsigned long)s.reply_n,
-            (unsigned long)s.busy, (unsigned long)s.faults, (unsigned long)s.fetch_err,
+            (unsigned long)s.faults, (unsigned long)s.fetch_err,
             (unsigned long)s.rxq_full, (unsigned long)s.fallbacks, (unsigned long)s.checks, H.look ? " (now)" : "",
 #ifndef LZ_HOP_HOST
             (unsigned long)hop_stack_free());

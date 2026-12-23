@@ -15,6 +15,7 @@
 #include <SPI.h>
 
 #define LZ_BUSY_MS    20           /* longest legitimate BUSY is about 5 ms (TCXO start) */
+#define LZ_WARM_US    6000         /* TCXO start: 5 ms */
 #define LZ_SPI_SLOW   2000000u     /* RadioLib's clock */
 #define LZ_SPI_FAST   8000000u     /* the chip allows 16 MHz */
 
@@ -149,6 +150,33 @@ public:
         return !dead && a == f.sync[0] && b == f.sync[1];
     }
 
+    /* Listen for LoRa symbols, preamble or not, on the tuned profile: about 2.5
+     * symbols long. DIO1 rises when it is done, and CAD_DETECTED tells the result. The
+     * chip then drops to RC standby, whatever the fallback mode: call warmUp() and
+     * wait LZ_WARM_US before the next command. Thresholds as RadioLib and so stock
+     * Meshtastic (Semtech AN1200.48). */
+    void cadStart(const hop_rf_t &f)
+    {
+        static const uint8_t peak[6] = { 22, 22, 24, 25, 26, 30 };      /* SF7..12 */
+        int sf = f.mod[0] < 7 ? 7 : f.mod[0];
+        uint8_t c[7] = { RADIOLIB_SX126X_CAD_ON_2_SYMB, peak[sf - 7], RADIOLIB_SX126X_CAD_PARAM_DET_MIN,
+                         RADIOLIB_SX126X_CAD_GOTO_STDBY, 0, 0, 0 };
+        open();
+        put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_XOSC);
+        irqParams(RADIOLIB_SX126X_IRQ_CAD_DONE | RADIOLIB_SX126X_IRQ_CAD_DETECTED);
+        put(RADIOLIB_SX126X_CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF);
+        put(RADIOLIB_SX126X_CMD_SET_CAD_PARAMS, c, 7);
+        put(RADIOLIB_SX126X_CMD_SET_CAD, NULL, 0);
+        close();
+    }
+    /* start the crystal; returns at once */
+    void warmUp(void)
+    {
+        open();
+        put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_XOSC);
+        close();
+    }
+
     /* send on the profile that is tuned now; DIO1 rises when it is done */
     bool fastTx(const hop_rf_t &f, const uint8_t *data, uint8_t len)
     {
@@ -229,10 +257,14 @@ public:
     float rssiNow(void)
     {
         open();
-        uint8_t *b = ask(RADIOLIB_SX126X_CMD_GET_RSSI_INST, 1);
-        float v = dead ? 0.0f : b[2] / -2.0f;
+        float v = rssiHeld();
         close();
         return v;
+    }
+    float rssiHeld(void)                /* after grab() */
+    {
+        uint8_t *b = ask(RADIOLIB_SX126X_CMD_GET_RSSI_INST, 1);
+        return dead ? 0.0f : b[2] / -2.0f;
     }
     /* is the chip still in receive mode? */
     bool receiving(void)
@@ -299,7 +331,7 @@ private:
     void put(uint8_t op, const uint8_t *d, int n)
     {
         raw()[0] = op;
-        memcpy(raw() + 1, d, n);
+        if(n) memcpy(raw() + 1, d, n);
         xfer(1 + n);
     }
     void put(uint8_t op, uint8_t a)            { put(op, &a, 1); }

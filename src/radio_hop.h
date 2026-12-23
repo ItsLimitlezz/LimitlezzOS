@@ -216,7 +216,8 @@ typedef struct {
     uint32_t pre[2], hdr[2], hdr_err[2], crc[2], rx[2], falseh[2], lead_n[2];
     uint32_t win_n[2], win_max_us[2], lead_max_us[2], gap_max_us[2];
     uint64_t win_us[2], lead_us[2], listen_us[2], tx_us[2], hold_us[2], false_us[2];
-    uint32_t repay_n, reply_n, busy, faults, rxq_full, fetch_err, fallbacks, checks;
+    uint32_t busy, cad_n, cad_busy, forced;       /* checks before sending */
+    uint32_t repay_n, reply_n, faults, rxq_full, fetch_err, fallbacks, checks;
 } hop_stats_t;
 static hop_stats_t g_hs;
 
@@ -250,7 +251,8 @@ static volatile uint32_t g_dio_us;         /* last rise of DIO1 */
 /* read by the display and SD code: true = give the bus up in small steps */
 extern "C" { volatile bool lz_radio_shares_bus; }
 
-enum { HS_OFF, HS_START, HS_LISTEN, HS_PRE, HS_PKT, HS_TX };
+enum { HS_OFF, HS_START, HS_LISTEN, HS_PRE, HS_PKT, HS_TX,
+       HS_CAD, HS_WARM };                      /* before a transmit: channel check, crystal starting */
 enum { HW_NORMAL, HW_REPAY, HW_REPLY };
 static struct {
     uint8_t  st, prof, next, kind;
@@ -566,6 +568,16 @@ static void hop_irq(uint16_t irq)
     } else radio.irqClear(irq);
 }
 
+static void hop_tx_begin(void)
+{
+    const txq_t *e = &g_txq[g_hand[H.prof].idx];
+    uint32_t now = micros();
+    H.tx_t0 = now;
+    H.tx_deadline = now + e->toa_us + e->toa_us / 2 + 250000u;
+    if(!radio.fastTx(g_hrf[H.prof], e->frame, e->len)) H.tx_deadline = now;      /* no answer from the chip */
+    H.st = HS_TX;
+}
+
 /* a frame for this network is due and nothing has been heard for a full window:
  * send it. Returns true when the state changed. */
 static bool hop_try_tx(uint32_t now)
@@ -579,20 +591,38 @@ static bool hop_try_tx(uint32_t now)
     if(!time_reached(ms, e->not_before) || !quiet || g_hop_stop) { hand_set(h, HAND_READY); return false; }
     uint16_t irq = radio.irqs();
     if(irq & HOP_IRQ_EVENTS) { hand_set(h, HAND_READY); hop_irq(irq); return true; }
-    if(e->csma < TX_CSMA_TRIES && radio.rssiNow() >= -95.0f) {
+    bool force = tx_forced(e, ms);
+    if(force) g_hs.forced++;
+    else if(chan_loud(H.prof, radio.rssiNow())) {
         g_hs.busy++;
-        e->csma++;
-        e->not_before = ms + tx_backoff_ms(e);
+        tx_busy(e, ms);
         hand_set(h, HAND_READY);
         return false;
     }
     now = micros();
     hop_leave(now);
-    H.tx_t0 = now;
-    H.tx_deadline = now + e->toa_us + e->toa_us / 2 + 250000u;
-    if(!radio.fastTx(g_hrf[H.prof], e->frame, e->len)) H.tx_deadline = now;      /* no answer from the chip */
-    H.st = HS_TX;
+    if(force || !g_cad_on) { hop_tx_begin(); return true; }
+    /* We may have come here in the middle of a packet too weak to show in the signal
+     * strength: look for LoRa symbols as well. */
+    g_hs.cad_n++;
+    radio.cadStart(g_hrf[H.prof]);
+    H.st = HS_CAD;
+    H.limit = now + (uint32_t)(4000.0f * prof_tsym_ms(&g_prof[H.prof])) + 10000u;
     return true;
+}
+
+/* the channel check has a result (or never came to one, then send) */
+static void hop_cad_end(uint16_t irq)
+{
+    hand_t *h = &g_hand[H.prof];
+    if(irq & RADIOLIB_SX126X_IRQ_CAD_DETECTED) {
+        g_hs.cad_busy++;
+        tx_busy(&g_txq[h->idx], millis());
+        hand_set(h, HAND_READY);
+    }
+    radio.warmUp();
+    H.st = HS_WARM;
+    H.limit = micros() + LZ_WARM_US;
 }
 
 static void hop_tx_end(bool ok, uint32_t now)
@@ -649,9 +679,23 @@ static uint32_t hop_step(void)
         if(!g_hop_stop && !g_chip_lost) hop_next(true);
         else H.st = HS_START;                               /* nothing to account for when parking */
     }
+    if(H.st == HS_CAD && !radio.dead) {
+        bool late = us_reached(micros(), H.limit);
+        if(!late && digitalRead(PIN_LORA_DIO1) == LOW) return hop_sleep();
+        uint16_t irq = radio.irqs();
+        if(!(irq & RADIOLIB_SX126X_IRQ_CAD_DONE) && !late) return 1;
+        hop_cad_end(irq);
+        return hop_sleep();
+    }
+    if(H.st == HS_WARM && !radio.dead) {
+        if(!us_reached(micros(), H.limit)) return hop_sleep();
+        if(hand_state(&g_hand[H.prof]) == HAND_BUSY) hop_tx_begin();
+        else { H.next = H.prof; hop_next(true); }           /* busy: perhaps the packet has only just begun */
+        return hop_sleep();
+    }
     if(g_hop_stop || g_chip_lost || radio.dead) {
         if(radio.dead) g_chip_lost = true;
-        if(H.st >= HS_LISTEN) hop_leave(micros());
+        if(H.st >= HS_LISTEN && H.st <= HS_PKT) hop_leave(micros());     /* a frame not sent yet stays in the queue */
         H.st = HS_OFF;
         g_hop_parked = true;
         return HOP_FOREVER;
@@ -697,6 +741,7 @@ static uint32_t hop_step(void)
             if(H.st != HS_LISTEN || !us_reached(micros(), H.due) || radio.dead) return hop_sleep();
             if(!radio.grab()) return 1;
         }
+        if(!H.excl) floor_add(H.prof, radio.rssiHeld());
         hop_leave(micros());
         if(hop_next(false)) H.bad_rx = 0;
         else {
