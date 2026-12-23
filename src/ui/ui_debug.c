@@ -26,7 +26,7 @@ const char *lz_key_name(lz_key_t k)
 bool lz_dbg_typing(void)
 {
     return S.view == LZ_V_CONVO || S.view == LZ_V_ONBOARD || S.view == LZ_V_TERMINAL ||
-           S.view == LZ_V_SEARCH || (S.view == LZ_V_WIFI && S.wifi_pw_mode);
+           S.view == LZ_V_SEARCH || S.view == LZ_V_LOCALAPP_RUN || (S.view == LZ_V_WIFI && S.wifi_pw_mode);
 }
 
 static char g_last_input[32];

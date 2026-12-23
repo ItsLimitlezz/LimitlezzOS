@@ -188,6 +188,10 @@ void lz_scr_local_app_run(lv_obj_t *root);
 void lz_open_local_app(const lz_local_app_t *app);
 void lz_start_local_app(void);
 void lz_stop_local_app(void);
+void lz_scr_app_run(lv_obj_t *root);     /* scripted app: the OS bar and the app's canvas */
+void lz_app_run_begin(void);              /* the selected app is about to open */
+bool lz_app_run_key(lz_key_t k, char c); /* true = the app takes this key */
+bool lz_app_run_keep(void);              /* before a rebuild: true = the running app's screen stays as it is */
 void lz_scr_contacts(lv_obj_t *root);
 void lz_scr_contact(lv_obj_t *root);
 void lz_scr_settings(lv_obj_t *root);

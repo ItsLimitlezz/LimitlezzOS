@@ -506,6 +506,7 @@ static bool focus_step(int from, int to)
 static void build_screen(void)
 {
     uint32_t t0 = lz_tick_ms();
+    if(lz_app_run_keep()) { lz_svc_ui_drawn(); return; }
     lz_svc_ui_drawn();       /* this build shows everything pending */
     convo_scroll_capture();
     place_capture();
@@ -860,6 +861,7 @@ void lz_ui_key(lz_key_t k, char c)
         lz_lock();
         return;
     }
+    if(S.view == LZ_V_LOCALAPP_RUN && lz_app_run_key(k, c)) return;
     /* '?' toggles keyboard shortcut hint badges (except where it's typed) */
     if(k == LZ_K_CHAR && c == '?' && S.view != LZ_V_CONVO && S.view != LZ_V_ONBOARD &&
        S.view != LZ_V_TERMINAL && S.view != LZ_V_SEARCH && S.view != LZ_V_SETTIME &&

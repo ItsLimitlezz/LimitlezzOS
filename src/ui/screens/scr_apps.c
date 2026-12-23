@@ -391,6 +391,7 @@ void lz_start_local_app(void)
     lz_dbg_log(ok ? LZ_DBG_UI : LZ_DBG_ERR, NULL,
                ok ? "app start %s" : "app failed %.40s",
                ok ? S.local_app_sel.id : S.local_app_run.error);
+    if(S.local_app_run.scripted) lz_app_run_begin();
     lz_go(LZ_V_LOCALAPP_RUN);
 }
 
@@ -630,6 +631,7 @@ void lz_scr_local_app_run(lv_obj_t *root)
     lz_local_app_t *a = &S.local_app_sel;
     lz_local_app_session_t *r = &S.local_app_run;
     if(!a->id[0]) { lz_back(); return; }
+    if(r->scripted) { lz_scr_app_run(root); return; }
 
     lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
     lz_navbar(root, r->title[0] ? r->title : a->name, "Close");
