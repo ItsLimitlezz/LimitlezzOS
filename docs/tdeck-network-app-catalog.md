@@ -128,6 +128,10 @@ Limits you should know:
 5. **Swap.** The old version becomes `.previous-<id>`, the new one takes its
    place, the app's `data/` moves over, and the old version is deleted. Just before
    that, `apps/.from-<id>` is written, first under the name `.note-<id>`.
+   What was copied by hand is not deleted: it becomes `.old0-<id>` (`.old1-`, ...).
+   That goes for a folder without the note, without a usable manifest, with another
+   app's manifest, with another name, or in `/apps` of the card. The empty file
+   `.by-hand` marks it before anything moves.
 
 Until step 5 nothing about the installed app changes. If the power goes during
 step 5, the next look at the apps folder finishes the update or puts the old
@@ -163,7 +167,7 @@ kept data does.
 | Community, a key your source trusts | Community | updated |
 | Community, another key | Community | refused |
 | Official | Community, or the other way round | refused |
-| copied by hand (no note) | Official | updated in place |
+| copied by hand (no note) | Official | updated in place, your copy is kept as `apps/.old0-<id>` |
 | copied by hand | Community | refused |
 
 A refusal says why. **Remove app and data** frees the name. Kept data of removed apps is

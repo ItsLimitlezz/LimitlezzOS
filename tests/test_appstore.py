@@ -196,9 +196,13 @@ class AppStoreTest(unittest.TestCase):
         return ((card or self.card) / "apps/test.app/data/save").read_text() == "mine"
 
     def leftovers(self, card=None):
-        """hidden files, without the note on where an app came from"""
+        """hidden files, without the note on where an app came from and what was copied by hand"""
         return [p.name for p in ((card or self.card) / "apps").iterdir()
-                if p.name.startswith(".") and not p.name.startswith(".from-")]
+                if p.name.startswith(".") and not p.name.startswith((".from-", ".old"))]
+
+    def kept_copies(self, card=None):
+        """main.lua of the versions that the user had copied to the card: an update keeps them"""
+        return [(p / "main.lua").read_bytes() for p in sorted(((card or self.card) / "apps").glob(".old*-test.app"))]
 
     def community(self, version, keys=OTHER, app_id="test.app", **more):
         """another publisher's list with one app, in the user's own source"""
@@ -585,20 +589,22 @@ class AppStoreTest(unittest.TestCase):
         self.expect(0, "get", "test.app")
 
     def test_app_copied_by_hand(self):
-        def by_hand(folder):
-            d = self.card / "apps" / folder
+        def by_hand(folder, text):
+            d = self.card / folder
             (d / "data").mkdir(parents=True)
-            (d / "manifest.json").write_text(json.dumps(manifest("0.1")))
-            (d / "main.lua").write_text("by hand")
+            (d / "manifest.json").write_text(text)
+            (d / "main.lua").write_text(f"by hand {n}")
             (d / "data/save").write_text("mine")
-        for folder in ("test.app", "other name"):
-            by_hand(folder)
+        good = json.dumps(manifest("0.1"))
+        for n, (folder, text) in enumerate((("apps/test.app", good), ("apps/other name", good), ("apps/test.app", good[:-1]))):
+            by_hand(folder, text)
             self.community("9.0")
             self.expect(OTHER_APP, "get", "test.app", LZ_STORE_SOURCE=1)
             self.site.publish(good_package("1.0"), manifest("1.0"))
             self.expect(0, "get", "test.app")
             self.assertEqual(self.state(), "1.0")
             self.assertTrue(self.data_ok())
+            self.assertEqual(self.kept_copies(), [b"by hand %d" % i for i in range(n + 1)])
             self.assertEqual(self.run_store("remove", "test.app")[0], 0)
 
     def test_source_changed_while_loading(self):
@@ -664,6 +670,7 @@ class AppStoreTest(unittest.TestCase):
                 self.assertTrue(self.data_ok(card), f"step {n}")
             rc2, out = self.run_store(*command, card=card)
             self.assertEqual((rc2, self.state(card), self.leftovers(card)), (0, final, []), f"step {n}: {out}")
+            self.assertEqual(len(self.kept_copies(card)), by_hand, f"step {n}")
             if had_data:
                 self.assertTrue(self.data_ok(card), f"step {n}, second try")
             shutil.rmtree(card)

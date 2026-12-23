@@ -121,7 +121,11 @@ static void update_tests(void)
     fresh();
     app("byhand", "1"); put("byhand/data/save", "mine"); app(".install-a.b", "2");
     check(lz_store_promote_app_install("a.b", NULL, err, sizeof err) && !strcmp(scan(), "2") &&
-          has("a.b/data/save", "mine") && has("byhand/m", NULL), "an app copied by hand is updated in place");
+          has("a.b/data/save", "mine") && has("byhand/m", NULL) && has(".old0-a.b/m", "1"),
+          "an app copied by hand is updated in place, and what was copied is kept");
+    put("A copy/m", "1"); put("A copy/manifest.json", "{\"id\":\"a.b\",\"name\":\"A\",\"entry\":\"m\",\"version\":\"1\"}");
+    put("zz copy/m", "1"); put("zz copy/manifest.json", "{\"id\":\"a.b\",\"name\":\"A\",\"entry\":\"m\",\"version\":\"1\"}");
+    check(!strcmp(scan(), "2"), "another copy on the card does not hide it");
     sim_reset_dir(DIR_); rmdir(DIR_);
 }
 
@@ -160,6 +164,10 @@ static void b_old(void)     { app("a.b", "1"); data("a.b/data"); put(".from-a.b"
 static void b_update(void)  { b_old(); app(".install-a.b", "2"); }
 static void b_first(void)   { app(".install-a.b", "2"); }
 static void b_byhand(void)  { app("byhand", "1"); data("byhand/data"); app(".install-a.b", "2"); }
+static void b_inplace(void) { app("a.b", "1"); data("a.b/data"); app(".install-a.b", "2"); }
+static void b_nothing(void) { put("a.b/m", "1"); put("a.b/manifest.json", "{ not ready"); app(".install-a.b", "2"); }
+static void b_other(void)   { app("a.b", "1"); put("a.b/manifest.json", "{\"id\":\"c.d\",\"name\":\"C\",\"entry\":\"m\"}");
+                              put(".from-a.b", "0 01020300000000000000000000000000\n"); app(".install-a.b", "2"); }
 static void b_cut1(void)    { app(".previous-a.b", "1"); data(".previous-a.b/data"); app(".install-a.b", "2"); }
 static void b_cut2(void)    { app("a.b", "2"); app(".previous-a.b", "1"); data(".previous-a.b/data"); }
 static void b_kept2(void)   { b_old(); put(".retained-a.b/data/save", "older"); put(".retained-a.b/name", "A"); }
@@ -183,6 +191,7 @@ static bool r_start(E_)
 }
 
 static bool g_dup_ok;                           /* a second name of a folder may be parked */
+static bool g_old_ok;                           /* what the user copied may be kept */
 static int count_names(bool hidden)
 {
     int n = 0;
@@ -190,7 +199,7 @@ static int count_names(bool hidden)
     for(struct dirent *e; d && (e = readdir(d)) != NULL; ) {
         const char *s = e->d_name;
         if(!strcmp(s, ".") || !strcmp(s, "..") || (g_dup_ok && !strncmp(s, ".dup-", 5))) continue;
-        if(hidden && (s[0] != '.' || !strncmp(s, ".from-", 6))) continue;
+        if(hidden && (s[0] != '.' || !strncmp(s, ".from-", 6) || (g_old_ok && !strncmp(s, ".old", 4)))) continue;
         n++;
     }
     if(d) closedir(d);
@@ -198,6 +207,14 @@ static int count_names(bool hidden)
 }
 static bool ok_new(void)    { return !strcmp(scan(), "2") && !count_names(true); }
 static bool ok_update(void) { return ok_new() && has("a.b/data/save", "mine") && has("a.b/data/more/level", "7"); }
+static bool ok_hand(void)
+{
+    g_old_ok = true;
+    bool ok = ok_new() && (has(".old0-a.b/m", "1") || has(".old1-a.b/m", "1"));
+    g_old_ok = false;
+    return ok;
+}
+static bool ok_hand_up(void) { return ok_hand() && has("a.b/data/save", "mine") && has("a.b/data/more/level", "7"); }
 static bool ok_old(void)    { return !strcmp(scan(), "1") && has("a.b/data/save", "mine") && has("a.b/data/more/level", "7"); }
 static bool ok_gone(void)   { return count_names(false) == 0; }
 static bool ok_keep(void)   { return has("a.b/m", NULL) && has(".retained-a.b/data/save", "mine") && has(".from-a.b", "0 01020300000000000000000000000000\n"); }
@@ -215,16 +232,25 @@ static bool data_is_there(void)
     return false;
 }
 
+static bool copy_is_there(void)                 /* what the user copied, in its place or kept */
+{
+    return has("a.b/m", "1") || has("byhand/m", "1") || has(".old0-a.b/m", "1") || has(".old1-a.b/m", "1");
+}
+
 static const struct {
-    const char *what, *versions;                /* what may be found after a fault; - = no app */
+    const char *what, *versions;                /* what may be found after a fault; - = no app, 0 = another one */
     void (*build)(void);
     bool (*run)(E_);
     bool (*right)(void);
-    bool data, alone;                           /* the user's data must survive; the card must not be started again meanwhile */
+    bool data, alone, hand;                     /* the user's data must survive; the card must not be started again meanwhile;
+                                                 * the user copied the old version by hand: it must survive as well */
 } OPS[] = {
     { "an update",                         "12", b_update, r_promote, ok_update, true,  true },
     { "a first install",                   "-2", b_first,  r_promote, ok_new,    false, true },
-    { "an update of an app copied by hand", "12", b_byhand, r_promote, ok_update, true,  true },
+    { "an update of an app copied by hand", "12", b_byhand, r_promote, ok_hand_up, true,  true, true },
+    { "the same in its own folder",       "12", b_inplace, r_promote, ok_hand_up, true,  true, true },
+    { "an install over a folder without a good manifest", "-2", b_nothing, r_promote, ok_hand, false, true, true },
+    { "an install over a folder with another app", "02", b_other, r_promote, ok_hand, false, true, true },
     { "looking after a cut before the new version", "1", b_cut1, r_scan, ok_old,  true,  false },
     { "looking after a cut before the data", "2", b_cut2,  r_scan,    ok_update, true,  false },
     { "a removal",                         "1-", b_old,    r_remove,  ok_gone,   false, true },
@@ -282,7 +308,7 @@ static void card_tests(void)
             if(plan == CF_PULL && FAULTS[f].restart) lz_store_card_again();
             cf_broken = plan == CF_CALL ? cf_broken : 0;
             snprintf(v, sizeof v, "%s", scan());
-            lost = OPS[o].data && !data_is_there();
+            lost = (OPS[o].data && !data_is_there()) || (OPS[o].hand && !copy_is_there());
             const char *why = !strchr(OPS[o].versions, v[0] ? v[0] : '-') ? "the app is lost" : cf_broken ? cf_broken_why :
                               open ? "a file stays open" : known ? "a card that is out counts as one without apps" :
                               ok && !OPS[o].right() ? "it said ok, but is not done" : NULL;
@@ -296,7 +322,7 @@ static void card_tests(void)
                 if(!again || !OPS[o].run(err2, sizeof err2) || !OPS[o].right()) why = why ? why : "the second try fails";
             }
             if(lost) why = "THE DATA IS LOST";
-            else if(OPS[o].data && !data_is_there()) why = "THE DATA IS LOST in the second try";
+            else if((OPS[o].data && !data_is_there()) || (OPS[o].hand && !copy_is_there())) why = "THE DATA IS LOST in the second try";
             if(why && bad++ < 2) printf("  step %d: %s (\"%s\", then \"%s\")\n", n, why, err, err2);
             if(getenv("LZ_STOP") && why) { cf_clear(); return; }
         }

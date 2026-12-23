@@ -1628,8 +1628,13 @@ static bool app_install_paths(const char *id, char *apps, size_t apps_cap,
  * parked under .dup- and never deleted. A write that fails can leave the same.
  *
  * Nothing is deleted or replaced because it could not be read: then everything stays
- * as it is until the next look. */
+ * as it is until the next look.
+ *
+ * And what the user copied to the card is not ours to delete: such a version ends up as
+ * .old0-<id>, .old1-<id>... instead of 4. The file .by-hand in it says so. It is written
+ * before anything moves and moves along, so a cut does not forget it. */
 #define LZ_APP_DUP_PREFIX ".dup-"
+#define LZ_APP_BY_HAND ".by-hand"
 
 /* One install, removal or recovery at a time: the installer is another task. And no
  * restart of the card meanwhile. */
@@ -1661,16 +1666,27 @@ static int same_dir(const char *a, const char *b)
     return at == LZ_AT_ERROR ? -1 : at == LZ_AT_FILE;
 }
 
-static bool park_dir(const char *apps, const char *path)
+static bool park_as(const char *apps, const char *path, const char *id)     /* id = NULL: .dup- */
 {
     char to[160];
-    for(int i = 0; i < 16; i++) {
-        snprintf(to, sizeof to, "%s/%s%d", apps, LZ_APP_DUP_PREFIX, i);
+    for(int i = 0; i < 100; i++) {
+        if(id) snprintf(to, sizeof to, "%s/.old%d-%s", apps, i, id);
+        else snprintf(to, sizeof to, "%s/%s%d", apps, LZ_APP_DUP_PREFIX, i);
         int at = look(to);
         if(at == LZ_AT_ERROR) return false;
         if(at == LZ_AT_NOTHING) return rename(path, to) == 0;
     }
     return false;
+}
+
+static bool park_dir(const char *apps, const char *path) { return park_as(apps, path, NULL); }
+
+static bool mark_by_hand(const char *dir)
+{
+    char path[200];
+    path_join(path, sizeof path, dir, LZ_APP_BY_HAND);
+    FILE *f = fopen(path, "wb");
+    return f && fclose(f) == 0;
 }
 
 /* Takes the user's data out of `old` and puts it where `live` has it. Only when this is
@@ -1699,12 +1715,15 @@ static bool data_over(const char *apps, const char *old, const char *live)
 }
 
 /* 3 and 4 above. False = the data could not be moved; nothing is deleted then. */
-static bool app_finish_update(const char *apps, const char *live, const char *backup)
+static bool app_finish_update(const char *id, const char *apps, const char *live, const char *backup)
 {
-    char err[32];
+    char err[32], mark[200];
     if(!data_over(apps, backup, live)) return false;
     breathe();
-    remove_tree(backup, err, sizeof err);  /* a leftover is retried by the next scan */
+    path_join(mark, sizeof mark, backup, LZ_APP_BY_HAND);
+    int by_hand = look(mark);              /* a leftover of either is retried by the next scan */
+    if(by_hand == LZ_AT_NOTHING) remove_tree(backup, err, sizeof err);
+    else if(by_hand > 0) park_as(apps, backup, id);
     return true;
 }
 
@@ -1738,7 +1757,7 @@ static int app_recover_locked(const char *id)
     if(l != LZ_AT_DIR) return rename(backup, live) == 0 ? 1 : -1;
     int same = same_dir(live, backup);
     if(same) return same > 0 && park_dir(apps, backup) ? 1 : -1;
-    if(!staging_free(apps, live, staging) || !app_finish_update(apps, live, backup)) return -1;
+    if(!staging_free(apps, live, staging) || !app_finish_update(id, apps, live, backup)) return -1;
     return look(backup) == LZ_AT_NOTHING;
 }
 
@@ -1862,7 +1881,7 @@ static bool adopt_live(const char *id, const char *live)
         }
         if(d) closedir(d);
         if(failed) return false;
-        if(found[0]) return rename(found, live) == 0;
+        if(found[0]) return mark_by_hand(found) && rename(found, live) == 0;
     }
     return true;
 }
@@ -1895,8 +1914,14 @@ static bool promote_locked(const char *id, const lz_app_origin_t *from, char *er
     }
     l = look(live);
     if(l == LZ_AT_NOTHING) l = adopt_live(id, live) ? look(live) : LZ_AT_ERROR;
+    else if(l == LZ_AT_DIR) {                          /* was it installed, or copied by hand? */
+        lz_app_origin_t was;
+        int noted = origin_read(apps, id, &was), good = noted > 0 ? load_app_manifest(live, &app, reason, sizeof reason) : 0;
+        bool ours = good > 0 && strcmp(app.id, id) == 0;
+        if(noted < 0 || good < 0 || (!ours && !mark_by_hand(live))) l = LZ_AT_ERROR;
+    }
     if(l < 0) {
-        set_err(err, err_cap, "the other apps cannot be read");
+        set_err(err, err_cap, "the other apps cannot be read or kept");
         return false;
     }
     if(from && !origin_write(apps, id, from)) {        /* before the swap: no app without its note */
@@ -1917,7 +1942,7 @@ static bool promote_locked(const char *id, const lz_app_origin_t *from, char *er
         return false;
     }
     breathe();
-    if(had_live && !app_finish_update(apps, live, backup)) {
+    if(had_live && !app_finish_update(id, apps, live, backup)) {
         /* undone, with the data, however far it got */
         if(rename(live, staging) == 0 && rename(backup, live) == 0) data_over(apps, staging, live);
         set_err(err, err_cap, "data move failed");
@@ -1992,8 +2017,10 @@ static bool scan_app_root(const char *apps_dir, app_scan_t *s, char cut[LZ_APP_I
         if(r > 0 && strcasecmp(e->d_name, app.id) == 0 && origin_read(apps_dir, app.id, &app.from) < 0) g_scan_io_err = true;
         if(r < 0) g_scan_io_err = true;
         if(r > 0) {
-            if(s->app_n < s->app_cap && !local_app_seen(s->apps, s->app_n, app.id))
-                s->apps[s->app_n++] = app;
+            int k = 0;                              /* one app per id: the one in its own folder, or the first */
+            while(k < s->app_n && strcmp(s->apps[k].id, app.id) != 0) k++;
+            if(k < s->app_n ? own && strcasecmp(e->d_name, app.id) == 0 : k < s->app_cap) s->apps[k] = app;
+            if(k == s->app_n && k < s->app_cap) s->app_n++;
         } else if(s->iss_n < s->iss_cap) {
             lz_local_app_issue_t *issue = &s->iss[s->iss_n++];
             memset(issue, 0, sizeof *issue);
