@@ -21,6 +21,7 @@
 #include "ui/scroller.h"
 #include "ui/ui.h"
 #include "ui/pix/lz_pix.h"
+#include "ui/perf/lz_perf.h"
 
 /* TDM / radio-profile hooks (implemented in backend_sx1262.cpp). Declared weak
  * so the console links even on builds without the scheduler. */
@@ -73,6 +74,8 @@ static void cmd_help(void)
         "  scroll [new|old]     how a moving list is drawn: compositor or LVGL\n"
         "  scrolltest [old|new|jump] [s] [px]  scroll the open list by itself, print fps + breakdown\n"
         "  perf                 display refresh rate + render/flush time (resets)\n"
+        "  perf frame [off]     where a frame's time goes, stage by stage: call, scroll, call again\n"
+        "  perf empty [n]       redraw times with parts of the drawing left out\n"
         "  disp                 full-screen change mode, timing, longest bus hold\n"
         "  disp mode direct|whole|scan|sync  how a screen change is sent (until reboot)\n"
         "  pix [on|c|off]       fast pixel routines: vector, plain C, or LVGL's own\n"
@@ -864,6 +867,8 @@ static void dispatch(char *line)
     else if(!strcmp(line, "settime")) cmd_settime(args);
     else if(!strcmp(line, "tz"))      cmd_tz(args);
     else if(!strcmp(line, "net"))     cmd_net(args);
+    else if(!strcmp(line, "perf") && !strncmp(args, "frame", 5)) lz_perf_frame(args + 5 + (args[5] == ' '), pix_line);
+    else if(!strcmp(line, "perf") && !strncmp(args, "empty", 5)) { int n = atoi(args + 5); lz_perf_empty(n > 0 ? n : 50, pix_line); }
     else if(!strcmp(line, "perf")) {
         if(lz_disp_perf) { char b[220]; lz_disp_perf(b, sizeof b); Serial.print(b); }
         else Serial.println("[--] display perf not present");
