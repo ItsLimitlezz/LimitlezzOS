@@ -123,6 +123,7 @@ stay open: it lets go of the T-Deck during the test.
   the key is handled and drawn with the mirror off. A flick needs the mirror while
   the finger is down, so only the glide after it is counted.
 - **The glide moves once per touch read**, every 16 ms.
+- A conversation opens at its end, so there the flick goes back to older messages.
 - `-` means not measured: the screen does not scroll far enough, is not in this
   firmware, or it is the simulator, which has no `perf` command.
 - The idle test asks the console a question over and over. A late answer is a busy
