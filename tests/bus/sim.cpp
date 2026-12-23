@@ -248,6 +248,7 @@ Fault g_fault[F_N] = {
     { "bytes sent with two chips selected" }, { "bytes sent while a chip was selected by somebody without the bus" },
     { "bytes sent without holding the bus" }, { "transfer started during another one" },
     { "display deselected in the middle of its data" }, { "bytes sent with clock or data pin detached" },
+    { "display and processor both drive the data line" },
     { "chip selected without holding the bus" }, { "bus given back with a chip still selected" },
 };
 static void fault(int f, uint64_t bytes, bool again, const char *fmt, ...)
@@ -274,15 +275,25 @@ struct Chip {
     const char *name; int pin;
     bool low = false; Task *by = nullptr;            /* selected, and who did it */
     uint64_t from = 0, got = 0;                      /* within the present transfer: selected at this bit; bytes it has had */
+    uint8_t hand = 0; int hands = 0;                 /* bits that came by hand */
     Chip(const char *n, int p) : name(n), pin(p) {}
     virtual void select(bool) {}
     virtual uint8_t take(uint8_t v, bool dc, bool meant) = 0;       /* a byte in, a byte out */
 };
-struct Pin { bool latch = true; uint32_t sel = SIG_GPIO_OUT_IDX; Task *by = nullptr; };
+struct Pin { bool latch = true; uint32_t sel = SIG_GPIO_OUT_IDX; Task *by = nullptr; bool out = true, in = true, up = false; };
 static Pin g_pin[54];
+enum { PIN_DC = 11, PIN_SCK = 40, PIN_MOSI = 41, SIG_SCK = 101, SIG_MOSI = 103 };
+static bool wired(void) { return g_bus.sck && g_bus.mosi && g_pin[PIN_SCK].sel == SIG_SCK && g_pin[PIN_MOSI].sel == SIG_MOSI; }
+/* the display's answer on the data line */
+static struct { bool drives, bit, asked; uint64_t bits, until; } A;
+static int g_answer_bits = -1;
+static uint32_t g_line_ns_true = 49000;
+void panel_answers(int bits, uint32_t line_ns) { g_answer_bits = bits; g_line_ns_true = line_ns; }
 static uint32_t g_in_sel[256];
 static bool level(int p)
 {
+    if(p == PIN_MOSI && A.drives) return A.bit;
+    if(!g_pin[p].out) return g_pin[p].up || rand() & 1;      /* nobody drives it */
     if(g_pin[p].sel == SIG_GPIO_OUT_IDX) return g_pin[p].latch;
     uint32_t s = g_pin[p].sel & 0x1ff;
     if(s == SIG_GPIO_OUT_IDX) return g_pin[p].latch;
@@ -343,7 +354,7 @@ void spi_begin_wire(const void *out, uint32_t n, uint8_t *in, uint32_t hz, bool 
         account(bits_now());
     }
     W.on = true; W.by = me; W.n = n; W.in = in; W.hz = hz; W.dc = dc; W.dma = dma; W.t0 = g_now; W.done = 0; W.told = 0;
-    W.mute = !g_bus.sck || !g_bus.mosi;
+    W.mute = !wired();
     if(n <= 8) { memcpy(W.keep, out, n); W.out = W.keep; } else W.out = (const uint8_t *)out;
     if(in) memset(in, 0xFF, n);
     for(Chip *c : CHIPS) c->from = c->got = 0;
@@ -358,6 +369,7 @@ void spi_begin_wire(const void *out, uint32_t n, uint8_t *in, uint32_t hz, bool 
 }
 
 /* a pin may have changed: tell the chips */
+static void by_hand(void);
 static void pins_changed(void)
 {
     for(Chip *c : CHIPS) {
@@ -369,9 +381,32 @@ static void pins_changed(void)
         }
         c->low = low;
         c->by = g_pin[c->pin].by;
-        if(low) { c->from = W.on ? bits_now() : 0; c->got = 0; }
+        if(low) { c->from = W.on ? bits_now() : 0; c->got = 0; c->hands = 0; }
         c->select(low);
     }
+    by_hand();
+}
+/* Clock and data moved by hand: a selected chip takes a bit when the clock rises, the display
+ * puts one of its answer on the line when it falls. */
+static void by_hand(void)
+{
+    static bool was;
+    const Pin &sck = g_pin[PIN_SCK], &sda = g_pin[PIN_MOSI];
+    const bool clk = sck.sel == SIG_GPIO_OUT_IDX && sck.out && sck.latch;
+    if(clk && !was) {
+        int lows = 0;
+        for(Chip *c : CHIPS) lows += c->low;
+        if(holder() != me) fault(F_NOLOCK, 0, false, "%s moves the clock by hand", me->name);
+        if(lows > 1) fault(F_TWO, 0, false, "%s moves the clock by hand", me->name);
+        for(Chip *c : CHIPS) if(c->low) {
+            if(c->by != holder()) fault(F_FOREIGN, 0, false, "%s moves the clock by hand while %s is selected by %s", me->name, c->name, c->by->name);
+            c->hand = (uint8_t)(c->hand << 1 | level(PIN_MOSI));
+            if(++c->hands == 8) { c->hands = 0; c->take(c->hand, level(PIN_DC), c->by == me); }
+        }
+    }
+    if(!clk && was && A.asked) { A.drives = true; A.bit = A.bits >> 63; A.bits <<= 1; }
+    was = clk;
+    if((A.drives || g_now < A.until) && (sda.out || sda.sel != SIG_GPIO_OUT_IDX)) fault(F_FIGHT, 0, false, "%s", me->name);
 }
 static void radio_latch(bool low);
 static void radio_reset_pin(void);
@@ -394,10 +429,15 @@ RegOut::operator uint32_t() const
 {
     spend(60);
     uint32_t v = 0;
-    for(int i = 0; i < 32 && bank * 32 + i < 54; i++) if(pad ? level(bank * 32 + i) : g_pin[bank * 32 + i].latch) v |= 1u << i;
+    for(int i = 0; i < 32 && bank * 32 + i < 54; i++) if(pad ? g_pin[bank * 32 + i].in && level(bank * 32 + i) : g_pin[bank * 32 + i].latch) v |= 1u << i;
     return v;
 }
 void RegSet::operator=(uint32_t v) { for(int i = 0; i < 32; i++) if(v >> i & 1) digitalWrite(bank * 32 + i, HIGH); }
+void RegClr::operator=(uint32_t v) { for(int i = 0; i < 32; i++) if(v >> i & 1) digitalWrite(bank * 32 + i, LOW); }
+void RegOen::operator=(uint32_t v) { spend(30); for(int i = 0; i < 32; i++) if(v >> i & 1) g_pin[bank * 32 + i].out = on; pins_changed(); }
+void PIN_INPUT_ENABLE(int p) { g_pin[p].in = true; }
+void gpio_pullup_en(gpio_num_t p)  { g_pin[p].up = true; }
+void gpio_pullup_dis(gpio_num_t p) { g_pin[p].up = false; }
 void RegSel::operator=(uint32_t v) { spend(30); if(!g_no_cut) g_pin[pin].sel = v; pins_changed(); }
 RegSel::operator uint32_t() const { spend(60); return g_pin[pin].sel; }
 GpioDev::GpioDev() : out{ 0, false }, out1{ { 1, false } }, in{ 0, true }, in1{ { 1, true } } { for(int i = 0; i < 54; i++) func_out_sel_cfg[i].val.pin = i; }
@@ -419,9 +459,9 @@ static void unlock(void)
     xSemaphoreGive(g_bus.lock);
 }
 void spiStopBus(spi_t *) { lock(); unlock(); }
-void spiAttachSCK(spi_t *, int8_t)  { g_bus.sck = true; }
+void spiAttachSCK(spi_t *, int8_t p)  { g_bus.sck = true; g_pin[p].sel = SIG_SCK; }
 void spiAttachMISO(spi_t *, int8_t) { g_bus.miso = true; }
-void spiAttachMOSI(spi_t *, int8_t) { g_bus.mosi = true; }
+void spiAttachMOSI(spi_t *, int8_t p) { g_bus.mosi = true; g_pin[p].sel = SIG_MOSI; g_pin[p].in = false; }
 void spiDetachSCK(spi_t *, int8_t)  { if(g_trace) g_trace->push_back(std::string(me->name) + " detaches the clock pin"); account(bits_now()); g_bus.sck = false;  W.mute = true; }
 void spiDetachMISO(spi_t *, int8_t) { g_bus.miso = false; }
 void spiDetachMOSI(spi_t *, int8_t) { g_bus.mosi = false; }
@@ -490,12 +530,25 @@ uint16_t g_panel[320][240];
 std::function<void(int, int, uint64_t)> g_on_px;
 static struct Panel : Chip {
     Panel() : Chip("display", 12) {}
-    uint8_t cmd = 0, a[4], hi = 0; int n = 0, c0 = 0, c1 = 0, r0 = 0, r1 = 0, c = 0, r = 0; bool rows = true, le = false, half = false;
+    uint8_t cmd = 0, a[4], hi = 0; int n = 0, c0 = 0, c1 = 0, r0 = 0, r1 = 0, c = 0, r = 0; bool rows = true, le = true, half = false;
+    bool bits16 = false, on = false; uint64_t reset = 0;       /* what it is like after a restart nobody knows */
+    void select(bool l) override { if(!l && A.drives) A.until = g_now + 50; if(!l) A.drives = A.asked = false; }
     uint8_t take(uint8_t v, bool dc, bool) override
     {
-        if(!dc) { cmd = v; n = 0; half = false; if(v == 0x2C) { c = c0; r = r0; } return 0xFF; }
+        if(!dc) {
+            cmd = v; n = 0; half = false;
+            if(reset && g_now - reset < 5000000) sim_error("a command %.1f ms after the display's reset", (g_now - reset) / 1e6);
+            if(v == 0x01) { rows = le = bits16 = on = false; reset = g_now; }
+            if(v == 0x11) { if(reset && g_now - reset < 120000000) sim_error("the display leaves sleep mode %.1f ms after its reset", (g_now - reset) / 1e6); on = true; }
+            if(v == 0x2C) { c = c0; r = r0; }
+            A.asked = g_answer_bits >= 0 && (v == 0x45 || v == 0x04);
+            if(v == 0x45) A.bits = g_now / g_line_ns_true % 340 << (48 - g_answer_bits);
+            if(v == 0x04) A.bits = 0x858552ull << 39;
+            return 0xFF;
+        }
         if(cmd == 0x2C) {
             if(!half) { hi = v; half = true; return 0xFF; }
+            if(!on || !bits16) sim_error("pixels for a display that is %s", on ? "not set to 16 bits" : "asleep");
             half = false;
             uint16_t px = le ? hi | v << 8 : hi << 8 | v;
             int x = rows ? c : r, y = rows ? r : c;
@@ -510,13 +563,14 @@ static struct Panel : Chip {
         if(n < 4) a[n] = v;
         n++;
         if(cmd == 0x36) rows = v & 0x20;
+        else if(cmd == 0x3A) bits16 = v == 0x55;
         else if(cmd == 0xB0 && n == 2) le = v & 8;
         else if(cmd == 0x2A && n == 4) { c0 = a[0] << 8 | a[1]; c1 = a[2] << 8 | a[3]; }
         else if(cmd == 0x2B && n == 4) { r0 = a[0] << 8 | a[1]; r1 = a[2] << 8 | a[3]; }
         return 0xFF;
     }
 } g_disp;
-bool panel_dark(void) { return !g_bus.sck || !g_bus.mosi; }
+bool panel_dark(void) { return !wired(); }
 
 /* ================= the radio (SX1262) ================= */
 
