@@ -105,7 +105,7 @@ void lz_scr_control(lv_obj_t *root)
         lv_obj_t *st = lq_label(tile, state, LQ_F_META, on ? LQ_INK_PRIMARY : LQ_INK_MUTED);
         lv_obj_set_pos(st, 8, 39);
         if(i == 2) {   /* SSIDs can be long: ellipsize instead of overflowing */
-            lv_label_set_long_mode(st, LV_LABEL_LONG_DOT);
+            lq_label_dots(st);
             lv_obj_set_width(st, 64);
         }
         if(S.focus == i) lq_lens_target(tile, LQ_R_CARD);

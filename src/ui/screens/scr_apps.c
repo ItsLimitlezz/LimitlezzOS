@@ -844,7 +844,7 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
     lv_obj_t *row = lq_row(content, n->name, meta, focused, locked);
     lv_obj_set_y(row, y + 2);
     lv_obj_set_x(row, 2);
-    lv_obj_set_width(row, lv_obj_get_width(content) - 4);
+    lv_obj_set_width(row, LZ_W - 2 * LQ_MARGIN_CONTENT - 4);
 
     lq_row_lead_avatar(row, n->shortcode, n->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
 
@@ -983,7 +983,7 @@ void lz_scr_contact(lv_obj_t *root)
     lv_obj_t *name = lq_label(left, n->name, LQ_F_HEAD, LQ_INK_PRIMARY);
     lv_obj_set_width(name, lv_pct(100));
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    lq_label_dots(name);
 
     char tagbuf[48];
     snprintf(tagbuf, sizeof tagbuf, "%s \xC2\xB7 %s", lz_net_name(n->net), n->role);
@@ -991,7 +991,7 @@ void lz_scr_contact(lv_obj_t *root)
                              n->net == LZ_NET_MC ? LQ_INK_CORE : LQ_INK_MESH_SOFT);
     lv_obj_set_width(tag, lv_pct(100));
     lv_obj_set_style_text_align(tag, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(tag, LV_LABEL_LONG_DOT);
+    lq_label_dots(tag);
 
     /* Messageable people get a Message button + Add/Saved;
      * infrastructure (Router/Repeater/Sensor/Room) gets Add/Saved + Trace,
@@ -1663,7 +1663,7 @@ void lz_scr_files(lv_obj_t *root)
             lq_label(top, file_rows[i].name, LQ_F_HEAD, LQ_INK_PRIMARY);
             lv_obj_t *pl = lq_label(c, file_rows[i].path, LZ_F_MONO, LQ_INK_MUTED);
             lv_obj_set_width(pl, lv_pct(100));
-            lv_label_set_long_mode(pl, LV_LABEL_LONG_DOT);
+            lq_label_dots(pl);
             if(i == S.focus) lq_lens_target(c, LQ_R_CARD);
             lz_nav_track_lens(c, i, LQ_R_CARD);
         }
