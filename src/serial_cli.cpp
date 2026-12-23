@@ -132,6 +132,7 @@ static void cmd_help(void)
         "  sys                  battery, uptime, memory\n"
         "  sd [reset]           card errors and bus time\n"
         "  sd bench [n|crc|fail]  n x 256 KB in a test file | with spoiled blocks | with a refused one\n"
+        "  sd speed 20|10|4     card speed from the next start (default 20, slower after errors)\n"
         "  power                battery warning policy and current action\n"
         "  id                   this node's identity\n"
         "  dbg [on|off <cats>]  debug trace (cats: ui input radio perf mem err sys all)\n"

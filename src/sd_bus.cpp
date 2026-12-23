@@ -8,6 +8,10 @@
  *
  * Only the card from the start is used. Another one put in while running is left
  * alone until a restart, or this card's settings and chats would be written to it.
+ *
+ * Speed: 20 MHz, and 10 or 4 MHz for cards that cannot keep up. It cannot change
+ * with files open: the store asks for a slower one when it cannot read (the card is
+ * then started again), and after repeated errors it is remembered for the next start.
  */
 #ifdef LZ_TARGET_TDECK
 
@@ -15,6 +19,7 @@
 #include <SPI.h>
 #include <SD.h>
 #include <sd_diskio.h>
+#include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -41,7 +46,12 @@ bool sdReadBytes(uint8_t pdrv, char *buffer, int length);
 extern "C" unsigned short CRC16(const char *data, int length);
 
 #define CHUNK_SECTORS  8           /* 4 KB */
-#define SD_MHZ         4
+#define ERRORS_TO_SLOW 3           /* failed requests in one session... */
+#define RESENT_TO_SLOW 20          /* ...or blocks that only arrived at a later try */
+
+static const uint8_t SPEEDS[] = { 20, 10, 4 };     /* MHz */
+#define N_SPEEDS ((int)sizeof SPEEDS)
+static uint32_t     g_mhz = 4;     /* running speed */
 
 static bool         g_on;          /* a card is mounted */
 static int          g_cs;
@@ -57,7 +67,9 @@ static TaskHandle_t g_ui_task;     /* the only task that draws */
 typedef struct { uint32_t n, sectors, errors, max_hold_us; } dir_stat_t;
 static dir_stat_t        g_rd, g_wr;
 static uint32_t          g_max_wait_us;            /* waiting for someone else's turn */
-static volatile uint32_t g_errors;                 /* this session, never reset */
+static uint32_t          g_errors;                 /* this session, never reset */
+static uint32_t          g_resent;                 /* the same, without the bench's own */
+static bool              g_ok_after;               /* something worked after the last error */
 static lz_sd_wstat_t     g_ws;
 static int               g_break_crc;              /* selftest: spoil the next n checksums */
 static bool              g_break_armed;            /* ...of a bench data block */
@@ -79,7 +91,7 @@ static void io_bus(bool take)
 {
     if(take) {
         uint32_t t0 = micros();
-        SPI.beginTransaction(SPISettings(SD_MHZ * 1000000u, MSBFIRST, SPI_MODE0));
+        SPI.beginTransaction(SPISettings(g_mhz * 1000000u, MSBFIRST, SPI_MODE0));
         g_taken_us = micros();
         note_wait(g_taken_us - t0);
     } else {
@@ -136,7 +148,7 @@ static DRESULT bus_read(unsigned char pdrv, unsigned char *buf, uint32_t sector,
         /* The library takes the bus itself, so the hold is timed around its call;
          * taking our turn first keeps the wait for others out of that number. */
         uint32_t t0 = micros();
-        SPI.beginTransaction(SPISettings(SD_MHZ * 1000000u, MSBFIRST, SPI_MODE0));
+        SPI.beginTransaction(SPISettings(g_mhz * 1000000u, MSBFIRST, SPI_MODE0));
         SPI.endTransaction();
         uint32_t t1 = micros();
         note_wait(t1 - t0);
@@ -145,7 +157,8 @@ static DRESULT bus_read(unsigned char pdrv, unsigned char *buf, uint32_t sector,
         if(hold > g_rd.max_hold_us) g_rd.max_hold_us = hold;
         g_rd.n++;
         g_rd.sectors += n;
-        if(r != RES_OK) { g_rd.errors++; g_errors++; return r; }
+        if(r != RES_OK) { g_rd.errors++; g_errors++; g_ok_after = false; return r; }
+        g_ok_after = true;
         buf += n * LZ_SD_SECTOR; sector += n; count -= n;
     }
     return RES_OK;
@@ -159,13 +172,16 @@ static DRESULT bus_write(unsigned char pdrv, const unsigned char *buf, uint32_t 
     const unsigned step = sdcard_type(pdrv) == CARD_SDHC ? 1 : LZ_SD_SECTOR;
     g_break_armed = count > 1;               /* never a directory or FAT sector */
     for(; count; count--, sector++, buf += LZ_SD_SECTOR) {
-        uint32_t late = g_ws.timeouts;
+        uint32_t late = g_ws.timeouts, again = g_ws.resent;
+        bool spoiled = g_break_armed && g_break_crc > 0;
         g_wr.n++;
         g_wr.sectors++;
-        if(lz_sd_write_sector(&g_io, sector * step, buf, &g_ws)) { g_stuck = false; continue; }
+        bool ok = lz_sd_write_sector(&g_io, sector * step, buf, &g_ws);
+        if(!spoiled) g_resent += g_ws.resent - again;
+        if(ok) { g_stuck = false; g_ok_after = true; continue; }
         g_stuck = g_ws.timeouts != late;
         g_wr.errors++;
-        g_errors++;
+        if(!spoiled) { g_errors++; g_ok_after = false; }
         return RES_ERROR;
     }
     return RES_OK;
@@ -225,11 +241,38 @@ static DRESULT bus_ioctl(unsigned char pdrv, unsigned char cmd, void *b)
     return ff_sd_ioctl(pdrv, cmd, b);
 }
 
-static bool card_begin(void)
+/* ---- speed ---- */
+
+static int speed_index(uint32_t mhz)       /* unknown = the fastest */
+{
+    for(int i = 0; i < N_SPEEDS; i++) if(SPEEDS[i] == mhz) return i;
+    return 0;
+}
+
+static uint32_t saved_speed(void)
+{
+    Preferences p;
+    if(!p.begin("lzboot", false)) return SPEEDS[0];
+    uint32_t v = p.getUChar("sdmhz", SPEEDS[0]);
+    p.end();
+    return SPEEDS[speed_index(v)];
+}
+
+static bool save_speed(uint32_t mhz)
+{
+    Preferences p;
+    if(!p.begin("lzboot", false)) return false;
+    bool ok = p.putUChar("sdmhz", (uint8_t)mhz) == 1;
+    p.end();
+    return ok;
+}
+
+static bool card_begin(uint32_t mhz)
 {
     unsigned char pdrv = 0xFF;
+    g_mhz = mhz;
     if(ff_diskio_get_drive(&pdrv) != ESP_OK) return false;      /* SD.begin() takes the same one */
-    if(!SD.begin(g_cs, SPI, SD_MHZ * 1000000u)) return false;   /* this only reads */
+    if(!SD.begin(g_cs, SPI, mhz * 1000000u)) return false;   /* this only reads */
     g_pdrv = pdrv;
     g_ui_task = xTaskGetCurrentTaskHandle();
     if(!same_card(pdrv)) { SD.end(); return false; }            /* nothing was written to it */
@@ -242,10 +285,15 @@ static bool card_begin(void)
 bool lz_sd_start(int cs)
 {
     g_cs = cs;
-    /* more than once: a card can still be powering up this early */
+    /* the first speed gets two goes: a card can still be powering up this early */
+    int first = speed_index(saved_speed());
     for(int i = 0; i < 4; i++) {
+        int k = first + (i > 1 ? i - 1 : 0);
+        if(k >= N_SPEEDS) k = N_SPEEDS - 1;
         if(i) { SD.end(); delay(100); }
-        if(card_begin()) return true;
+        if(!card_begin(SPEEDS[k])) continue;
+        lz_dbg_log(LZ_DBG_SYS, NULL, "sd: %d MHz, attempt %d", (int)SPEEDS[k], i + 1);
+        return true;
     }
     return false;
 }
@@ -266,7 +314,10 @@ extern "C" bool lz_store_card_restart(void)
     for(int i = 0; i < goes; i++) {
         SD.end();
         delay(i ? 100 : 20);
-        if(card_begin()) return true;
+        int k = speed_index(g_mhz) + 1;      /* one step slower each time, until a restart */
+        bool ok = card_begin(SPEEDS[k < N_SPEEDS ? k : N_SPEEDS - 1]);
+        lz_dbg_log(LZ_DBG_SYS, NULL, "sd: started again at %u MHz: %s", (unsigned)g_mhz, ok ? "ok" : "failed");
+        if(ok) return true;
         if(g_other) break;
     }
     return false;
@@ -393,7 +444,15 @@ void lz_sd_poll(const char *dir)
     static uint32_t logged;
     if(g_errors != logged) {
         logged = g_errors;
-        lz_dbg_log(LZ_DBG_ERR, NULL, "sd: %u failed requests", (unsigned)logged);
+        lz_dbg_log(LZ_DBG_ERR, NULL, "sd: %u failed requests at %u MHz", (unsigned)logged, (unsigned)g_mhz);
+    }
+    /* a card that was pulled out fails too, but then nothing works afterwards */
+    static bool slowed;
+    if(!slowed && g_ok_after && (g_errors >= ERRORS_TO_SLOW || g_resent >= RESENT_TO_SLOW)) {
+        slowed = true;
+        int k = speed_index(g_mhz);
+        if(k + 1 < N_SPEEDS && save_speed(SPEEDS[k + 1]))
+            lz_dbg_log(LZ_DBG_ERR, NULL, "sd: %d MHz from the next start", (int)SPEEDS[k + 1]);
     }
     if(g_bench_left && dir) bench_step(dir);
 }
@@ -411,15 +470,22 @@ void lz_sd_command(const char *args)
         Serial.printf("[ok] sd bench: %d x 256 KB in its own file\n", g_bench_left);
         return;
     }
+    if(args && strncmp(args, "speed ", 6) == 0) {
+        uint32_t mhz = (uint32_t)atoi(args + 6);
+        if(SPEEDS[speed_index(mhz)] != mhz) { Serial.println("[err] sd speed 20|10|4"); return; }
+        if(save_speed(mhz)) Serial.printf("[ok] sd: %u MHz from the next start\n", (unsigned)mhz);
+        else                Serial.println("[err] could not save the speed");
+        return;
+    }
     if(args && strcmp(args, "reset") == 0) {
         memset(&g_rd, 0, sizeof g_rd); memset(&g_wr, 0, sizeof g_wr); memset(&g_ws, 0, sizeof g_ws);
         g_max_wait_us = 0;
         Serial.println("[ok] sd counters cleared");
         return;
     }
-    if(args && args[0]) { Serial.println("usage: sd | sd bench [runs|crc|fail] | sd reset"); return; }
+    if(args && args[0]) { Serial.println("usage: sd | sd bench [runs|crc|fail] | sd speed 20|10|4 | sd reset"); return; }
     if(!g_on) { Serial.println("[sd] no card"); return; }
-    Serial.printf("[sd] %u MHz\n", (unsigned)SD_MHZ);
+    Serial.printf("[sd] %u MHz now, %u MHz from the next start\n", (unsigned)g_mhz, (unsigned)saved_speed());
     Serial.printf("[sd] read:  %u requests, %u KB, %u errors, longest bus hold %u us\n",
                   (unsigned)g_rd.n, (unsigned)(g_rd.sectors / 2), (unsigned)g_rd.errors, (unsigned)g_rd.max_hold_us);
     Serial.printf("[sd] write: %u sectors, %u errors, longest bus hold %u us (card busy included)\n",
