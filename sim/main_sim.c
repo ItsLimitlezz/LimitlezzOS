@@ -37,7 +37,7 @@
  *                (sim/focus_test.c); `--focustest` runs only the latter,
  *                `--apptest` only the app runtime (sim/app_rt_test.c).
  * `--appshots <dir>` screenshots of the scripted sample apps.
- * `--store ...`, `--storeui`  App Store without a window, for tests/test_appstore.py.
+ * `--store ...`, `--storeui`, `--storeplay ...`  App Store without a window, for tests/test_appstore.py.
  * scripts/draw_count.sh builds and runs a variant that counts what is drawn.
  */
 #include "lvgl.h"
@@ -49,6 +49,7 @@
 #include "services/feedback.h"
 #include "services/power_policy.h"
 #include "services/emergency_guard.h"
+#include "services/app_rt.h"
 #include "services/appstore.h"
 #include "services/ota_boot.h"
 #include "services/debug_trace.h"
@@ -2780,6 +2781,144 @@ static int store_ui(void)
     return fails != 0;
 }
 
+/* ===== the two Lua samples from the store, through the screens: --storeplay ===== */
+
+static int g_play_fails;
+static void play_check(bool ok, const char *what)
+{
+    printf("%s: store play: %s\n", ok ? "ok  " : "FAIL", what);
+    g_play_fails += !ok;
+}
+static void play_shot(const char *name)
+{
+    char path[200];
+    if(!getenv("LZ_SHOT_DIR")) return;
+    snprintf(path, sizeof path, "%s/%s.bmp", getenv("LZ_SHOT_DIR"), name);
+    lv_refr_now(NULL);
+    write_bmp(path);
+}
+
+/* a label with this text that is on the screen */
+static lv_obj_t *seen(lv_obj_t *o, const char *text)
+{
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    if(lv_obj_has_class(o, &lv_label_class) && !strcmp(lv_label_get_text(o), text) &&
+       a.x1 >= 0 && a.x2 < LZ_W && a.y1 >= 0 && a.y2 < LZ_H && lv_obj_is_visible(o)) return o;
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) {
+        lv_obj_t *f = seen(lv_obj_get_child(o, i), text);
+        if(f) return f;
+    }
+    return NULL;
+}
+
+static bool play_from_home(const char *name)            /* a finger on its tile */
+{
+    for(int p = 0; p < 4; p++) {
+        S.view = LZ_V_HOME; S.nav_depth = 0; S.home_page = p;
+        lz_rebuild(); pump(100);
+        lv_obj_t *l = seen(lv_scr_act(), name);
+        if(!l) continue;
+        lv_area_t a;
+        lv_obj_get_coords(l, &a);
+        play_shot("store-home");
+        tap_at((a.x1 + a.x2) / 2, a.y1 - 18);
+        return S.view == LZ_V_LOCALAPP_RUN;
+    }
+    return false;
+}
+static bool play_running(void)
+{
+    for(int i = 0; i < 100 && lz_rt_state() != LZ_RT_RUNNING; i++) pump(10);
+    pump(100);
+    return S.view == LZ_V_LOCALAPP_RUN && lz_rt_canvas();
+}
+static void play_idle(void) { for(int i = 0; i < 1000 && lz_as_phase() != LZ_AS_IDLE; i++) pump(10); pump(300); }
+
+static void play_get(const char *id)                    /* Enter on Get or Update */
+{
+    char what[80];
+    lz_store_open(id); pump(100);
+    play_shot(lz_as_find(id) ? "store-page" : "store-missing");
+    lz_ui_key(LZ_K_ENTER, 0);
+    bool began = lz_as_installing(id);
+    play_idle();
+    snprintf(what, sizeof what, "%s: Enter on Get or Update installs it", id);
+    play_check(began && lz_as_app_error(id) == LZ_AS_OK, what);
+}
+static void play_remove(const char *id, bool keep)
+{
+    lz_store_open(id); pump(50);
+    S.focus = lz_nav_count() - 1; lz_rebuild();
+    lz_ui_key(LZ_K_ENTER, 0); pump(50);
+    S.focus = lz_nav_count() - (keep ? 2 : 1); lz_rebuild();
+    if(keep) play_shot("store-remove");
+    lz_ui_key(LZ_K_ENTER, 0); pump(100);
+}
+
+/* steps: "install", then a new list, then "update" */
+static int store_play(const char *step)
+{
+    lz_rt_stats_t st;
+    sim_store_wifi(true); pump(300);
+    S.view = LZ_V_HOME; S.nav_depth = 0; lz_rebuild();
+    lz_go(LZ_V_APPSTORE);
+    play_idle();
+    play_shot("store-list");
+    play_check(lz_as_find("bricks.game") && lz_as_find("calc.pocket"), "the list has both apps");
+
+    if(!strcmp(step, "install")) {
+        play_get("bricks.game");
+        play_get("calc.pocket");
+
+        play_check(play_from_home("Brick Out") && play_running(), "Brick Out opens from Home");
+        play_check(!lz_as_install(lz_as_find("calc.pocket")) && lz_as_app_error("calc.pocket") == LZ_AS_E_OPEN,
+                   "nothing is installed while it runs");
+        for(int life = 0; life < 3; life++) { lz_ui_key(LZ_K_ENTER, 0); pump(6000); }      /* never moves: all lives lost */
+        play_shot("store-play");
+        lz_rt_stats(&st);
+        play_check(lz_rt_state() == LZ_RT_RUNNING && st.frames > 300, "a whole game is played");
+        tap_at(290, 12);                                /* Close */
+        play_check(S.view == LZ_V_HOME, "Close goes back to Home");
+        for(int i = 0; i < 50 && lz_rt_state() != LZ_RT_OFF; i++) pump(5);
+        pump(20);
+        play_check(!lz_app_run_closing() && lz_as_app_opened(), "its memory is free, and the store may work again");
+        lz_as_app_closed();
+
+        play_check(play_from_home("Pocket Calc") && play_running(), "Pocket Calc opens from Home");
+        for(const char *c = "6*7"; *c; c++) lz_ui_key(LZ_K_CHAR, *c);
+        lz_ui_key(LZ_K_ENTER, 0); pump(600);
+        play_shot("store-calc");
+        lz_ui_key(LZ_K_BACK, 0); pump(200);
+
+        /* an app opened during a refresh of the list waits for it to stop, then starts */
+        lz_go(LZ_V_APPSTORE); pump(50);
+        play_check(lz_as_refresh(S.settings.app_source), "a refresh starts");
+        int at = 0;
+        while(at < LZ_MAX_LOCAL_APPS - 1 && strcmp(lz_app_lists()->apps[at].id, "bricks.game")) at++;
+        lz_open_local_app(&lz_app_lists()->apps[at]);
+        play_check(play_running() && lz_as_phase() == LZ_AS_IDLE, "an app opened meanwhile stops it and starts");
+        lz_ui_key(LZ_K_BACK, 0); pump(200);
+        return g_play_fails != 0;
+    }
+
+    play_get("bricks.game");
+    play_check(play_from_home("Brick Out") && play_running(), "the new Brick Out opens from Home");
+    play_shot("store-updated");
+    lz_ui_key(LZ_K_BACK, 0); pump(200);
+
+    lz_go(LZ_V_APPSTORE); pump(50);
+    play_remove("calc.pocket", true);
+    play_check(!play_from_home("Pocket Calc"), "Pocket Calc is gone from Home, its data kept");
+    play_get("calc.pocket");
+    play_check(play_from_home("Pocket Calc") && play_running(), "installed again, it opens");
+    play_shot("store-calc-again");
+    lz_ui_key(LZ_K_BACK, 0); pump(200);
+    play_remove("bricks.game", false);
+    play_check(!play_from_home("Brick Out"), "Brick Out is removed");
+    return g_play_fails != 0;
+}
+
 int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
@@ -2794,7 +2933,8 @@ int main(int argc, char **argv)
     bool appshots = argc >= 3 && strcmp(argv[1], "--appshots") == 0;
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
     bool storeui = argc >= 2 && strcmp(argv[1], "--storeui") == 0;
-    bool headless = uitest || storeui || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || strcmp(argv[1], "--vcheck") == 0 ||
+    bool storeplay = argc >= 3 && strcmp(argv[1], "--storeplay") == 0;
+    bool headless = uitest || storeui || storeplay || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || strcmp(argv[1], "--vcheck") == 0 ||
                                                         gallery || appshots));
     g_headless = headless;
     g_device = argc >= 2 && strcmp(argv[1], "--device") == 0;
@@ -2805,7 +2945,7 @@ int main(int argc, char **argv)
     if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
 
 #ifndef LZ_DRAW_COUNT
-    if(headless && !uitest && !appshots && !storeui) g_shot_ms = 1000;       /* apps and the store work in real time */
+    if(headless && !uitest && !appshots && !storeui && !storeplay) g_shot_ms = 1000;       /* apps and the store work in real time */
 #endif
     SDL_Init(headless || g_device ? 0 : SDL_INIT_VIDEO);
     lv_init();
@@ -2846,7 +2986,8 @@ int main(int argc, char **argv)
     lz_svc_set_dirty_cb(on_dirty);
     const char *datadir = g_device ? "lzdata_device" : "lzdata";
     if(g_device) sim_mkdirs(datadir);
-    if(headless) {
+    if(storeplay) sim_mkdirs(datadir = "lzdata_play");       /* kept: the second step finds what the first left */
+    else if(headless) {
         datadir = "lzdata_shots";
         sim_reset_dir(datadir);
         sim_seed_local_app(datadir);
@@ -2894,6 +3035,7 @@ int main(int argc, char **argv)
         return app_rt_selftest(datadir, write_bmp, argv[2]) ? 1 : 0;
     }
     if(storeui) return store_ui();
+    if(storeplay) return store_play(argv[2]);
     if(gallery) {
         extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));
         return lq_gallery_shots(argv[2], write_bmp);

@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -515,6 +516,47 @@ class AppStoreTest(unittest.TestCase):
         r = subprocess.run([PROGRAM, "--storeui"], env=env, cwd=self.tmp, capture_output=True, text=True, timeout=100)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertGreaterEqual(r.stdout.count("ok  : store ui"), 10)
+
+    def test_lua_samples(self):
+        """publish, install, open from Home, play, update with kept data, remove"""
+        key, apps, shots = self.tmp / "key", self.tmp / "src", os.environ.get("LZ_SHOT_DIR")
+        for name in ("brick-out", "pocket-calc"):
+            shutil.copytree(ROOT / "examples/local-apps" / name, apps / name)
+
+        def tool(*args):
+            r = subprocess.run([sys.executable, ROOT / "scripts/appstore.py", *map(str, args), "--key", str(key)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        def play(step):
+            env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "LZ_APPSTORE_URL": self.site.url,
+                   "LZ_APPSTORE_KEY": appstore.public_key(appstore.load_key(key)).hex()}
+            if shots:
+                env["LZ_SHOT_DIR"] = str(Path(shots) / step)
+                Path(env["LZ_SHOT_DIR"]).mkdir(parents=True, exist_ok=True)
+            r = subprocess.run([PROGRAM, "--storeplay", step], env=env, cwd=self.tmp, capture_output=True, text=True,
+                               timeout=150)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-2000:])
+            print("\n" + r.stdout.strip())
+
+        tool("keygen")
+        tool("build", apps, self.site.dir)
+        play("install")
+        card = self.tmp / "lzdata_play/apps"
+        best, last = (card / "bricks.game/data/best.kv").read_text(), (card / "calc.pocket/data/last.kv").read_text()
+        self.assertGreater(int(best[1:]), 0)
+        self.assertEqual(last, "s42")
+
+        time.sleep(1.1)                     # the list number is the time in seconds
+        for old, new, name in (("1.0.0", "1.0.1", "brick-out"),):
+            m = apps / name / "manifest.json"
+            m.write_text(m.read_text().replace(old, new))
+            main = apps / name / "main.lua"
+            main.write_text(main.read_text() + "\nprint('kept', storage.get('best'))\n")
+        tool("build", apps, self.site.dir)
+        play("update")
+        self.assertFalse((card / "bricks.game").exists())
+        self.assertEqual((card / "calc.pocket/data/last.kv").read_text(), last)
 
     # ---- the publisher's tool
 

@@ -346,6 +346,7 @@ static void test_samples(const char *datadir, void (*bmp)(const char *), const c
 {
     char path[200], v[64] = "";
     check(open_sample(datadir, "pocket-calc", "calc.pocket") && S.view == LZ_V_LOCALAPP_RUN && lz_rt_canvas(), "Pocket Calc opens");
+    check(!S.local_app_run.error[0], "without an error from the 0.1 limits");
     typed("(1.5+2)*-4/0.7");
     shot(bmp, dir, "app-calc-typing");
     lz_ui_key(LZ_K_ENTER, 0);
@@ -427,7 +428,7 @@ int app_rt_selftest(const char *datadir, void (*bmp)(const char *), const char *
         test_permissions();
         test_limits();
         test_errors();
-    test_room();
+        test_room();
         test_storage();
         test_drawing();
         test_input();
