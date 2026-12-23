@@ -222,7 +222,10 @@ static lv_obj_t *thread_row(lv_obj_t *grp, int i)
 void lz_scr_messages(lv_obj_t *root)
 {
     lv_obj_t *body = lq_body(root, false);
-    lv_obj_set_style_pad_top(body, LQ_CONTENT_Y + 26, 0);   /* room for the tab/chip strip */
+    /* the list starts below the tab/chip strip, or its rows show through it */
+    lv_obj_set_pos(body, 0, LQ_CONTENT_Y + 21);
+    lv_obj_set_height(body, LZ_H - (LQ_CONTENT_Y + 21));
+    lv_obj_set_style_pad_top(body, 5, 0);
     if(S.hints) lv_obj_set_style_pad_bottom(body, 36, 0);   /* and for the hint bar */
 
     /* tab + chip strip, fixed under the header */

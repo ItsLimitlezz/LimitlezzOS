@@ -659,7 +659,8 @@ lv_obj_t *lq_avatar(lv_obj_t *parent, const char *tag, lq_net_t net, lv_coord_t 
         lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(dot, LQ_C_GLASS_DARK, 0);
         lv_obj_set_style_border_width(dot, 1, 0);
-        lv_obj_align(dot, LV_ALIGN_BOTTOM_RIGHT, 1, 1);
+        lv_coord_t out = 1 - (size - LQ_AVATAR) * 15 / 100;   /* a bigger circle leaves more of its corner empty */
+        lv_obj_align(dot, LV_ALIGN_BOTTOM_RIGHT, out, out);
     }
 
     return outer;

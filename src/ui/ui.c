@@ -1127,8 +1127,8 @@ lv_obj_t *lz_battery_glyph(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(nub, LV_OPA_COVER, 0);
     lv_obj_align(nub, LV_ALIGN_RIGHT_MID, 0, 0);
     if(si.usb) {   /* charging/USB bolt over the battery */
-        lv_obj_t *bolt = lz_icon(bwrap, LZ_I_BOLT, &lz_icons_18, lv_color_hex(0x0B0E12));
-        lv_obj_align(bolt, LV_ALIGN_LEFT_MID, 3, 0);
+        lv_obj_t *bolt = lz_icon(bwrap, LZ_I_BOLT, &lq_icons_12, lv_color_hex(0x0B0E12));
+        lv_obj_align(bolt, LV_ALIGN_LEFT_MID, 5, -1);   /* the body is 11 of the 12 rows */
     }
     return bwrap;
 }
