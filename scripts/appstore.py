@@ -212,10 +212,13 @@ def read_manifest(folder: Path) -> dict:
         sdk.check_entry_name(m["entry"])
         for key in ("icon", "summary", "api_version"):
             sdk.check_string(m, key)
+        for key in ("name", "version", "author", "entry", "summary", "description", "icon", "glyph", "color"):
+            if any(ord(c) < 32 for c in str(m.get(key, ""))):
+                raise PublishError(f"manifest.json: {key} contains control characters")
     except (sdk.ValidationError, json.JSONDecodeError) as exc:
         raise PublishError(f"manifest.json: {exc}") from exc
-    if not sdk.SAFE_ID.fullmatch(app_id) or ".." in app_id or app_id.startswith("."):
-        raise PublishError(f"unsafe id {app_id!r}")
+    if not sdk.SAFE_ID.fullmatch(app_id):
+        raise PublishError(f"unsafe id {app_id!r}: use only a-z, 0-9, dot, - and _, with no dot at either end")
     if not VERSION.fullmatch(m["version"]):
         raise PublishError(f"version {m['version']!r} must be numbers like 1.2.0, so devices can compare it")
     if m.get("api_version", "0.1") not in sdk.SUPPORTED_SDKS:
@@ -231,6 +234,45 @@ def read_manifest(folder: Path) -> dict:
     return m
 
 
+def shown(m: dict) -> dict:
+    """What the store shows and what the device runs: one place for the list and the package."""
+    e = {
+        "id": m["id"], "name": m["name"], "version": m["version"], "author": m["author"], "entry": m["entry"],
+        "api_version": m.get("api_version", "0.1"),
+        "summary": m.get("summary") or m.get("description") or m["name"],
+        "icon": m.get("glyph") or m.get("icon") or "description", "permissions": m["permissions"],
+    }
+    for key in ("summary", "icon"):
+        if not isinstance(e[key], str) or sdk.byte_len(e[key]) > sdk.FIELD_LIMITS[key]:
+            raise PublishError(f"manifest.json: {key} must be text of at most {sdk.FIELD_LIMITS[key]} bytes")
+    if "hue" in m:
+        if type(m["hue"]) is not int or not -1 <= m["hue"] <= 359:
+            raise PublishError("manifest.json: hue must be -1..359")
+        e["hue"] = m["hue"]
+    if "color" in m:
+        if not isinstance(m["color"], str) or len(m["color"]) > 11:
+            raise PublishError("manifest.json: color must be a name")
+        e["color"] = m["color"]
+    return e
+
+
+def packed_manifest(m: dict) -> bytes:
+    """The manifest that goes into the package: written new, flat, only the known
+    fields. The device's small reader and Python can't disagree about this one."""
+    raw = json.dumps(shown(m), ensure_ascii=False).encode()
+    if len(raw) > sdk.MANIFEST_MAX_BYTES:
+        raise PublishError(f"manifest.json needs {len(raw)} bytes, the limit is {sdk.MANIFEST_MAX_BYTES}")
+    return raw
+
+
+def refuse_links(folder: Path) -> None:
+    """Anywhere, also in folders that are not packed: a link in store/ would publish
+    whatever file on this computer it points to."""
+    for path in (folder, *folder.rglob("*")):
+        if path.is_symlink():
+            raise PublishError(f"{path.name} is a link; an app folder holds plain files only")
+
+
 def package_files(folder: Path) -> list[Path]:
     files = []
     for path in sorted(folder.rglob("*")):
@@ -238,8 +280,6 @@ def package_files(folder: Path) -> list[Path]:
         # store/ describes the app to the shop, data/ belongs to the user
         if rel.parts[0] in ("store", "data") or any(p.startswith(".") for p in rel.parts):
             continue
-        if path.is_symlink():
-            raise PublishError(f"{rel} is a link; packages hold plain files only")
         if path.is_dir():
             continue
         name = rel.as_posix()
@@ -258,15 +298,23 @@ def package_files(folder: Path) -> list[Path]:
 
 def make_package(folder: Path) -> tuple[bytes, dict, int, int]:
     """(package bytes, manifest, unpacked size, file count). Same input, same bytes."""
+    refuse_links(folder)
     manifest = read_manifest(folder)
+    packed = packed_manifest(manifest)
     files = package_files(folder)
+    names = [p.relative_to(folder).as_posix() for p in files]
+    if "manifest.json" not in names:
+        raise PublishError("the file must be called manifest.json, in lower case")
+    if manifest["entry"] not in names:
+        raise PublishError(f"entry {manifest['entry']} is not one of the packed files")
     out = io.BytesIO()
     unpacked = 0
     with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
         # manifest first: `tar xO` or a quick look finds it at once
         for path in sorted(files, key=lambda p: (p.name != "manifest.json" or p.parent != folder, p)):
-            data = path.read_bytes()
-            info = tarfile.TarInfo(path.relative_to(folder).as_posix())
+            name = path.relative_to(folder).as_posix()
+            data = packed if name == "manifest.json" else path.read_bytes()
+            info = tarfile.TarInfo(name)
             info.size, info.mode = len(data), 0o644
             tar.addfile(info, io.BytesIO(data))
             unpacked += len(data)
@@ -301,8 +349,8 @@ def catalog_entry(folder: Path, site: Path) -> dict:
     listing = {}
     if (store / "listing.json").is_file():
         listing = json.loads((store / "listing.json").read_text(encoding="utf-8"))
-    summary = m.get("summary") or m.get("description") or m["name"]
-    description = listing.get("description") or summary
+    e = shown(m)
+    description = listing.get("description") or e["summary"]
     if len(description.encode()) > MAX_DESCRIPTION:
         raise PublishError(f"description is longer than {MAX_DESCRIPTION} bytes")
 
@@ -310,16 +358,8 @@ def catalog_entry(folder: Path, site: Path) -> dict:
     name = f"packages/{m['id']}-{m['version']}-{digest[:8]}.lzapp"
     (site / "packages").mkdir(parents=True, exist_ok=True)
     (site / name).write_bytes(raw)
-    e = {
-        "id": m["id"], "name": m["name"], "version": m["version"], "author": m["author"],
-        "summary": summary, "description": description,
-        "icon": m.get("glyph") or m.get("icon") or "description",
-        "api_version": m.get("api_version", "0.1"), "permissions": m["permissions"],
-        "url": name, "sha256": digest, "bytes": len(raw), "unpacked": unpacked, "files": files,
-    }
-    for key in ("hue", "color"):
-        if key in m:
-            e[key] = m[key]
+    e.update({"description": description, "url": name, "sha256": digest,
+              "bytes": len(raw), "unpacked": unpacked, "files": files})
     # pictures are for a web page or a later version; the device draws icon + colour
     if (store / "icon.png").is_file():
         png_size(store / "icon.png")
@@ -411,9 +451,13 @@ def cmd_check(args) -> None:
         if len(raw) != a["bytes"] or hashlib.sha256(raw).hexdigest() != a["sha256"]:
             raise PublishError(f"{a['url']} does not match the catalog")
         with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
-            m = json.load(tar.extractfile("manifest.json"))
-        if m["id"] != a["id"] or m["version"] != a["version"]:
-            raise PublishError(f"{a['url']} holds {m['id']} {m['version']}")
+            packed = tar.extractfile("manifest.json").read()
+        m = json.loads(packed)
+        if packed != packed_manifest(m):
+            raise PublishError(f"{a['url']} holds a manifest this tool did not write")
+        for key, value in shown(m).items():
+            if a.get(key) != value:
+                raise PublishError(f"{a['url']} holds {key} {value!r}, the catalog says {a.get(key)!r}")
     print(f"ok: {len(catalog['apps'])} apps, serial {catalog['serial']}")
 
 
