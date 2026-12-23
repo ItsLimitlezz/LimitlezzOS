@@ -286,7 +286,7 @@ static void store(layer_t *l, int idx, const uint32_t *px, bool opaque, int scr_
             c = fit(c, up16(k) * 2);
             /* two rounded halves can exceed the brightest value by nothing, but keep room */
         } else {
-            uint32_t k = w * 32 / 255;
+            uint32_t k = (w * 32 + 127) / 255;
             wp[x] = (uint8_t)k;
             kind = k == 32 && !c ? K_COPY : K_OVER;
             if(kind == K_OVER) c = fit(c, k);

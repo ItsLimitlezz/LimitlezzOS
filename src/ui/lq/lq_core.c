@@ -7,6 +7,7 @@
 #include "lq.h"
 #include "assets/lq_wallpapers.h"
 #include "../scroller.h"
+#include "../ui.h"
 #include <stdlib.h>
 #include <string.h>
 #ifdef LZ_TARGET_TDECK
@@ -549,7 +550,8 @@ static lv_obj_t  *g_lens_obj;      /* committed target, valid until lq_lens_deta
 static bool       g_lens_animate = true;
 
 void lq_lens_set_animate(bool on) { g_lens_animate = on; }
-lv_obj_t *lq_lens_shown(void) { return g_lens_shown ? g_lens : NULL; }
+static bool       g_lens_out;       /* its row was swiped out of the list: hidden until it is back */
+lv_obj_t *lq_lens_shown(void) { return g_lens_shown && !g_lens_out ? g_lens : NULL; }
 
 static void lens_target_del_cb(lv_event_t *e)
 {
@@ -657,6 +659,28 @@ void lq_lens_hide(void)
 
 void lq_lens_detach(void) { g_lens_obj = NULL; }
 
+/* The lens lies above everything, so it would float over the header once its row
+ * has left the list. Only a change of the hidden flag redraws anything. */
+static void lens_hide_out(void)
+{
+    lv_obj_t *list = lz_nav_scroll(), *o = g_lens_obj;
+    while(o && o != list) o = lv_obj_get_parent(o);
+    bool out = false;
+    if(list && o) {
+        lv_area_t a, v;
+        lv_obj_get_coords(g_lens_obj, &a);
+        lv_obj_get_coords(list, &v);
+        out = a.y2 < v.y1 + lv_obj_get_style_pad_top(list, 0) || a.y1 > v.y2;
+    }
+    if(out) {
+        if(!lv_obj_has_flag(g_lens, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
+        g_lens_out = true;                      /* after: the redraw is still the lens's */
+    } else {
+        g_lens_out = false;
+        if(lv_obj_has_flag(g_lens, LV_OBJ_FLAG_HIDDEN)) lv_obj_clear_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 void lq_lens_sync(void)
 {
     if(!g_lens || !g_lens_obj || !g_lens_shown) return;
@@ -665,6 +689,7 @@ void lq_lens_sync(void)
     lv_anim_del(g_lens, NULL);
     lv_obj_set_pos(g_lens, a.x1, a.y1);
     lv_obj_set_size(g_lens, lv_area_get_width(&a), lv_area_get_height(&a));
+    lens_hide_out();
 }
 
 void lq_lens_commit(void)
@@ -699,8 +724,8 @@ void lq_lens_commit(void)
         lens_anim(anim_w, lv_obj_get_width(g_lens), w);
         lens_anim(anim_h, lv_obj_get_height(g_lens), h);
     }
-    if(lv_obj_has_flag(g_lens, LV_OBJ_FLAG_HIDDEN)) lv_obj_clear_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
     g_lens_shown = true;
+    lens_hide_out();
 }
 
 /* ---------------- tile palette ---------------- */
