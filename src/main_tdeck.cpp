@@ -327,14 +327,16 @@ static bool phase_calibrate(void)
     return ok;
 }
 
-/* before LVGL draws: does this refresh change (nearly) the whole screen? A list
- * under the 22-row status bar is 91 %, so scrolling stays on the direct path. */
+/* before LVGL draws: is this another screen? Scrolling also redraws everything
+ * (a list's body lies under the header too), but composing would cost it a third
+ * of its frame rate, so only a rebuild counts. */
 static void render_start_cb(lv_disp_drv_t *drv)
 {
     (void)drv;
     g_composing = false;
+    bool rebuilt = lz_ui_take_rebuilt();
     lv_disp_t *d = _lv_refr_get_disp_refreshing();
-    if(g_disp_mode == DM_DIRECT || !g_frame || !d) return;
+    if(!rebuilt || g_disp_mode == DM_DIRECT || !g_frame || !d) return;
     uint32_t px = 0;
     int last = -1;
     for(int i = 0; i < d->inv_p; i++)

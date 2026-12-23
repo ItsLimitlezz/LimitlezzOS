@@ -23,7 +23,10 @@ bool lz_lazy_fill(void)
     lv_area_t v, a;
     lv_obj_update_layout(g_body);
     lv_obj_get_coords(g_body, &v);
-    int keep = 0;
+    int keep = 0, made = 0;
+    lv_obj_t *rows[LAZY_MAX];
+    lv_disp_enable_invalidation(NULL, false);      /* see reconcile() in vlist.c */
+    lq_build_begin();
     for(int i = 0; i < g_wait_n; i++) {
         lv_obj_t *ph = g_wait[i].ph;
         lv_obj_get_coords(ph, &a);
@@ -32,10 +35,15 @@ bool lz_lazy_fill(void)
         lv_obj_t *row = g_wait[i].cb(lv_obj_get_parent(ph), g_wait[i].idx);
         lv_obj_move_to_index(row, (int32_t)lv_obj_get_index(ph));
         lv_obj_del(ph);
+        rows[made++] = row;
+        lq_build_lay(row);
     }
     bool built = keep != g_wait_n;
     g_wait_n = keep;
+    lq_build_end();
     if(built) lv_obj_update_layout(g_body);
+    lv_disp_enable_invalidation(NULL, true);
+    for(int i = 0; i < made; i++) lv_obj_invalidate(rows[i]);
     return built;
 }
 

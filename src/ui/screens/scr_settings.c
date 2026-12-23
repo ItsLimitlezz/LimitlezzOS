@@ -387,9 +387,7 @@ void lz_scr_system(lv_obj_t *root)
     lv_obj_set_style_pad_column(body, 8, 0);
 
     /* ---- LEFT: battery ring + power summary ---- */
-    lv_obj_t *left = lv_obj_create(body);
-    lv_obj_remove_style_all(left);
-    lv_obj_clear_flag(left, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *left = lq_obj(body);
     lv_obj_set_size(left, 120, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(left, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -444,9 +442,7 @@ void lz_scr_system(lv_obj_t *root)
         { "Air utilization", utilv, (int)rs.util_pct, true },
     };
     for(int i = 0; i < 6; i++) {
-        lv_obj_t *st = lv_obj_create(card);
-        lv_obj_remove_style_all(st);
-        lv_obj_clear_flag(st, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *st = lq_obj(card);
         lv_obj_set_width(st, lv_pct(100));
         lv_obj_set_height(st, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
@@ -554,31 +550,28 @@ void lz_scr_settime(lv_obj_t *root)
     lv_obj_set_style_pad_top(body, 60, 0);
 
     /* HH : MM */
-    lv_obj_t *time_row = lv_obj_create(body);
-    lv_obj_remove_style_all(time_row);
-    lv_obj_clear_flag(time_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *time_row = lq_obj(body);
     lv_obj_set_size(time_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(time_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(time_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(time_row, 8, 0);
     int tvals[2] = { st_h, st_mi };
     for(int f = 0; f < 2; f++) {
-        if(f == 1) lq_label(time_row, ":", LQ_F_HERO, LQ_INK_MUTED);
+        if(f == 1) lv_obj_set_style_pad_bottom(lq_label(time_row, ":", LQ_F_HERO, LQ_INK_MUTED), 5, 0);   /* mid-digit */
         int field = (f == 0) ? 3 : 4;
         bool focused = (st_field == field);
         char v[4]; snprintf(v, sizeof v, "%02d", tvals[f]);
         lv_obj_t *cell = lq_glass(time_row, focused ? LQ_GLASS_LIGHT : LQ_GLASS_DARK, LQ_R_CARD);
         lv_obj_set_size(cell, 54, 48);
         lv_obj_t *t = lq_label(cell, v, LQ_F_HERO, LQ_INK_PRIMARY);
+        lv_obj_set_style_pad_bottom(t, 1, 0);   /* the 22 px digits sit a pixel low in their line */
         lv_obj_center(t);
         if(focused) lq_lens_target(cell, LQ_R_CARD);
     }
 
     /* date Mo - D - Y */
     static const char *MON[12] = { "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec" };
-    lv_obj_t *date_row = lv_obj_create(body);
-    lv_obj_remove_style_all(date_row);
-    lv_obj_clear_flag(date_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *date_row = lq_obj(body);
     lv_obj_set_size(date_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(date_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(date_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);

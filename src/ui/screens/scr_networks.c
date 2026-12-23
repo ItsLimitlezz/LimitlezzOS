@@ -86,9 +86,7 @@ static lv_obj_t *mt_node_row_cb(lv_obj_t *content, int index, int y, bool focuse
     lv_obj_set_y(row, y + 2);
     lq_row_lead_avatar(row, n->shortcode, LQ_NET_MT);
 
-    lv_obj_t *right = lv_obj_create(row);
-    lv_obj_remove_style_all(right);
-    lv_obj_clear_flag(right, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *right = lq_obj(row);
     lv_obj_set_size(right, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
@@ -120,9 +118,7 @@ static void mt_companion_header(lv_obj_t *content)
 
     lq_avatar(card, me->short_name, LQ_NET_MT, 30);
 
-    lv_obj_t *col = lv_obj_create(card);
-    lv_obj_remove_style_all(col);
-    lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *col = lq_obj(card);
     lv_obj_set_flex_grow(col, 1);
     lv_obj_set_height(col, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
@@ -194,6 +190,7 @@ void lz_scr_meshtastic(lv_obj_t *root)
             lv_obj_set_pos(panel, 0, MT_HEADER_H);
             lv_obj_set_width(panel, lv_pct(100));
             lv_obj_set_height(panel, vis_count * MT_STRIDE + 4);
+            lv_obj_set_height(content, MT_HEADER_H + vis_count * MT_STRIDE + 4);   /* or it cuts off the rounded end */
             lv_obj_move_background(panel);
         }
 
@@ -259,9 +256,7 @@ static lv_obj_t *mc_node_row_cb(lv_obj_t *content, int index, int y, bool focuse
 void lz_scr_meshcore(lv_obj_t *root)
 {
     if(!LZ_MESHCORE_ENABLED) {                 /* not receive-ready yet — Alpha */
-        lv_obj_t *col = lv_obj_create(root);
-        lv_obj_remove_style_all(col);
-        lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *col = lq_obj(root);
         lv_obj_set_size(col, 320, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -307,9 +302,7 @@ void lz_scr_meshcore(lv_obj_t *root)
 
     lq_tile(card, 30, LZ_I_KEY, LQ_TILE_AMBER, NULL, false, 0, false);
 
-    lv_obj_t *colm = lv_obj_create(card);
-    lv_obj_remove_style_all(colm);
-    lv_obj_clear_flag(colm, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *colm = lq_obj(card);
     lv_obj_set_flex_grow(colm, 1);
     lv_obj_set_height(colm, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(colm, LV_FLEX_FLOW_COLUMN);
@@ -355,8 +348,10 @@ void lz_scr_meshcore(lv_obj_t *root)
         /* rows sit in one panel, inset like in an lq_group() */
         const int stride = LQ_ROW_H2 + LQ_ROW_GAP;
         g_mc_inset = LQ_GROUP_PAD + lv_obj_get_style_border_width(card, 0);
-        lv_obj_update_layout(body);
-        int top = lv_obj_get_height(head) + 5;
+        /* `head`: the card, the advert group, the note and the section label, 5 px apart */
+        int top = 46 + 5 + 3 + lv_font_get_line_height(LQ_F_LABEL) + 5;
+        if(adv) top += 2 * LQ_ROW_H1 + LQ_ROW_GAP + 2 * g_mc_inset + 5;
+        if(adv && g_mc_note) top += lv_font_get_line_height(LQ_F_META) + 5;
         int panel_h = vis_count * stride - LQ_ROW_GAP + 2 * g_mc_inset;
         lv_obj_add_flag(head, LV_OBJ_FLAG_HIDDEN);
 

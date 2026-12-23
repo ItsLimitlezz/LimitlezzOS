@@ -560,14 +560,12 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
     lv_obj_t *row = lq_row(content, n->name, meta, focused, locked);
     lv_obj_set_y(row, y + 2);
     lv_obj_set_x(row, 2);
-    lv_obj_set_width(row, lv_obj_get_width(content) - 4);
+    lv_obj_set_width(row, LZ_W - 2 * LQ_MARGIN_CONTENT - 4);
 
     lq_row_lead_avatar(row, n->shortcode, n->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
 
     /* right side: SNR / distance on top, last-heard (or "MeshCore") below */
-    lv_obj_t *r = lv_obj_create(row);
-    lv_obj_remove_style_all(r);
-    lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *r = lq_obj(row);
     lv_obj_set_size(r, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
@@ -629,6 +627,7 @@ void lz_scr_contacts(lv_obj_t *root)
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_pos(panel, 0, 0);
     lv_obj_set_size(panel, lv_pct(100), contact_n * CONTACT_STRIDE + 4);
+    lv_obj_set_height(content, contact_n * CONTACT_STRIDE + 4);   /* or it cuts off the rounded end */
     lv_obj_move_background(panel);
 
     lz_nav_set(1, contact_n, contacts_activate);
@@ -689,9 +688,7 @@ void lz_scr_contact(lv_obj_t *root)
     lv_obj_set_style_pad_column(body, 8, 0);
 
     /* ---- LEFT: avatar, name, tag, the two focusable buttons ---- */
-    lv_obj_t *left = lv_obj_create(body);
-    lv_obj_remove_style_all(left);
-    lv_obj_clear_flag(left, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *left = lq_obj(body);
     lv_obj_set_size(left, 116, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(left, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -703,7 +700,7 @@ void lz_scr_contact(lv_obj_t *root)
     lv_obj_t *name = lq_label(left, n->name, LQ_F_HEAD, LQ_INK_PRIMARY);
     lv_obj_set_width(name, lv_pct(100));
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    lq_label_dots(name);
 
     char tagbuf[48];
     snprintf(tagbuf, sizeof tagbuf, "%s \xC2\xB7 %s", lz_net_name(n->net), n->role);
@@ -711,7 +708,7 @@ void lz_scr_contact(lv_obj_t *root)
                              n->net == LZ_NET_MC ? LQ_INK_CORE : LQ_INK_MESH_SOFT);
     lv_obj_set_width(tag, lv_pct(100));
     lv_obj_set_style_text_align(tag, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(tag, LV_LABEL_LONG_DOT);
+    lq_label_dots(tag);
 
     /* Messageable people get a Message button + Add/Saved;
      * infrastructure (Router/Repeater/Sensor/Room) gets Add/Saved + Trace,
@@ -728,16 +725,13 @@ void lz_scr_contact(lv_obj_t *root)
     }
     lv_obj_set_width(b0, lv_pct(100));
     lv_obj_set_width(b1, lv_pct(100));
-    lv_obj_set_style_pad_top(b0, 6, 0);
     lz_nav_track_lens(b0, 0, 13);
     lz_nav_track_lens(b1, 1, 13);
     if(S.focus == 0) lq_lens_target(b0, 13);
     if(S.focus == 1) lq_lens_target(b1, 13);
 
     /* ---- RIGHT: trace note card + spec table ---- */
-    lv_obj_t *right = lv_obj_create(body);
-    lv_obj_remove_style_all(right);
-    lv_obj_clear_flag(right, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *right = lq_obj(body);
     lv_obj_set_flex_grow(right, 1);
     lv_obj_set_height(right, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
@@ -1048,9 +1042,7 @@ void lz_scr_terminal(lv_obj_t *root)
     }
 
     /* live input line: prompt + typed text + blinking block cursor */
-    lv_obj_t *prompt = lv_obj_create(card);
-    lv_obj_remove_style_all(prompt);
-    lv_obj_clear_flag(prompt, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *prompt = lq_obj(card);
     lv_obj_set_width(prompt, lv_pct(100));
     lv_obj_set_height(prompt, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(prompt, LV_FLEX_FLOW_ROW);
@@ -1365,9 +1357,7 @@ void lz_scr_files(lv_obj_t *root)
 
     if(files_at_storage_picker()) {
         /* two volume cards side by side */
-        lv_obj_t *cards = lv_obj_create(body);
-        lv_obj_remove_style_all(cards);
-        lv_obj_clear_flag(cards, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *cards = lq_obj(body);
         lv_obj_set_width(cards, lv_pct(100));
         lv_obj_set_height(cards, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(cards, LV_FLEX_FLOW_ROW);
@@ -1379,9 +1369,7 @@ void lz_scr_files(lv_obj_t *root)
             lv_obj_set_style_pad_all(c, 8, 0);
             lv_obj_set_style_pad_row(c, 3, 0);
             lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-            lv_obj_t *top = lv_obj_create(c);
-            lv_obj_remove_style_all(top);
-            lv_obj_clear_flag(top, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_t *top = lq_obj(c);
             lv_obj_set_size(top, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
             lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
             lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -1391,7 +1379,7 @@ void lz_scr_files(lv_obj_t *root)
             lq_label(top, file_rows[i].name, LQ_F_HEAD, LQ_INK_PRIMARY);
             lv_obj_t *pl = lq_label(c, file_rows[i].path, LZ_F_MONO, LQ_INK_MUTED);
             lv_obj_set_width(pl, lv_pct(100));
-            lv_label_set_long_mode(pl, LV_LABEL_LONG_DOT);
+            lq_label_dots(pl);
             if(i == S.focus) lq_lens_target(c, LQ_R_CARD);
             lz_nav_track_lens(c, i, LQ_R_CARD);
         }

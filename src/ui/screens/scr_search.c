@@ -125,16 +125,12 @@ void lz_scr_search(lv_obj_t *root)
     lq_label(f, empty ? "Search" : S.search_q, LQ_F_HEAD,
              empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
 
-    lv_obj_t *caret = lv_obj_create(f);
-    lv_obj_remove_style_all(caret);
-    lv_obj_clear_flag(caret, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(caret, 2, 16);
+    lv_obj_t *caret = lq_obj(f);
+    lv_obj_set_size(caret, 2, 15);          /* odd, like the 31 px inside the field */
     lv_obj_set_style_bg_color(caret, lq_ink(LQ_INK_MESH), 0);
     lv_obj_set_style_bg_opa(caret, LV_OPA_COVER, 0);
 
-    lv_obj_t *spacer = lv_obj_create(f);
-    lv_obj_remove_style_all(spacer);
-    lv_obj_clear_flag(spacer, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *spacer = lq_obj(f);
     lv_obj_set_flex_grow(spacer, 1);
     lv_obj_set_height(spacer, 1);
 

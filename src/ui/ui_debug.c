@@ -86,7 +86,7 @@ static void walk_one(lv_obj_t *o, lz_dbg_walk_ctx_t *w)
 {
     if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;   /* children too */
     if(o == g_hud_label) return;
-    if(lv_obj_check_type(o, &lv_label_class) && lv_obj_is_visible(o)) {
+    if(lv_obj_has_class(o, &lv_label_class) && lv_obj_is_visible(o)) {
         const char *t = lv_label_get_text(o);
         if(t && t[0] != '\0') {
             char clean[64];
@@ -167,7 +167,7 @@ static bool labels_are_safe(void)
 static lv_obj_t *find_first_label(lv_obj_t *o)
 {
     if(!o) return NULL;
-    if(lv_obj_check_type(o, &lv_label_class)) {
+    if(lv_obj_has_class(o, &lv_label_class)) {
         const char *t = lv_label_get_text(o);
         if(t && t[0] && (unsigned char)t[0] != 0xEE && (unsigned char)t[0] != 0xEF) return o;
     }

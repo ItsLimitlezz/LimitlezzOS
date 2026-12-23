@@ -82,9 +82,7 @@ void lz_scr_control(lv_obj_t *root)
 
         lv_obj_t *tile;
         if(on && !locked) {
-            tile = lv_obj_create(card);
-            lv_obj_remove_style_all(tile);
-            lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+            tile = lq_obj(card);
             lv_obj_set_style_bg_color(tile, LQ_C_MESH, 0);
             lv_obj_set_style_bg_grad_color(tile, LQ_C_ACTION_A, 0);
             lv_obj_set_style_bg_grad_dir(tile, LV_GRAD_DIR_VER, 0);
@@ -107,7 +105,7 @@ void lz_scr_control(lv_obj_t *root)
         lv_obj_t *st = lq_label(tile, state, LQ_F_META, on ? LQ_INK_PRIMARY : LQ_INK_MUTED);
         lv_obj_set_pos(st, 8, 39);
         if(i == 2) {   /* SSIDs can be long: ellipsize instead of overflowing */
-            lv_label_set_long_mode(st, LV_LABEL_LONG_DOT);
+            lq_label_dots(st);
             lv_obj_set_width(st, 64);
         }
         if(S.focus == i) lq_lens_target(tile, LQ_R_CARD);
@@ -134,7 +132,7 @@ void lz_scr_control(lv_obj_t *root)
     lv_obj_t *rxl = lq_label(air, "RX", LQ_F_META, LQ_INK_PRIMARY);
     lv_obj_set_pos(rxl, 8, 20);
     lv_obj_t *rxp = lq_progress(air, 60, rx_pct);
-    lv_obj_set_pos(rxp, 30, 26);
+    lv_obj_set_pos(rxp, 30, 25);
     snprintf(uv, sizeof uv, "%.1f%%", (double)rs.util_pct * rx_pct / 100.0);
     lv_obj_t *rxv = lq_label(air, uv, LQ_F_META, LQ_INK_MUTED);
     lv_obj_align(rxv, LV_ALIGN_TOP_RIGHT, -8, 20);
@@ -142,7 +140,7 @@ void lz_scr_control(lv_obj_t *root)
     lv_obj_t *txl = lq_label(air, "TX", LQ_F_META, LQ_INK_PRIMARY);
     lv_obj_set_pos(txl, 8, 34);
     lv_obj_t *txp = lq_progress(air, 60, tx_pct);
-    lv_obj_set_pos(txp, 30, 40);
+    lv_obj_set_pos(txp, 30, 39);
     snprintf(uv, sizeof uv, "%.1f%%", (double)rs.util_pct * tx_pct / 100.0);
     lv_obj_t *txv = lq_label(air, uv, LQ_F_META, LQ_INK_MUTED);
     lv_obj_align(txv, LV_ALIGN_TOP_RIGHT, -8, 34);

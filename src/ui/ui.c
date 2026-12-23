@@ -503,8 +503,12 @@ static bool focus_step(int from, int to)
     return true;
 }
 
+static bool g_rebuilt;
+bool lz_ui_take_rebuilt(void) { bool r = g_rebuilt; g_rebuilt = false; return r; }
+
 static void build_screen(void)
 {
+    g_rebuilt = true;
     uint32_t t0 = lz_tick_ms();
     lz_svc_ui_drawn();       /* this build shows everything pending */
     convo_scroll_capture();
@@ -522,6 +526,7 @@ static void build_screen(void)
     lv_disp_enable_invalidation(NULL, false);
     lq_lens_detach();        /* its target is about to be deleted too */
     lv_obj_clean(g_root);
+    lq_build_begin();
     /* screens style the root itself (flex flow, bg) — reset it fully so
      * layout from the previous screen can't leak into the next build */
     lv_obj_remove_style_all(g_root);
@@ -554,6 +559,9 @@ static void build_screen(void)
         case LZ_V_SEARCH:     lz_scr_search(g_root); break;
         default: break;
     }
+    lq_build_lay(g_root);
+    lq_build_end();
+    lv_obj_update_layout(g_root);
     place_t *p = place_now();
     if(p && g_scroll) {
         bool moved = p->focus != S.focus;
@@ -927,9 +935,7 @@ void lz_ui_key(lz_key_t k, char c)
 
 lv_obj_t *lz_box(lv_obj_t *parent)
 {
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_remove_style_all(o);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *o = lq_obj(parent);
     /* visual primitive: must not steal taps from the row/handler above it */
     lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
     return o;
@@ -937,8 +943,7 @@ lv_obj_t *lz_box(lv_obj_t *parent)
 
 lv_obj_t *lz_text(lv_obj_t *parent, const char *txt, const lv_font_t *font, lv_color_t color)
 {
-    lv_obj_t *l = lv_label_create(parent);
-    lv_label_set_text(l, txt);
+    lv_obj_t *l = lq_label_text(parent, txt);
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, color, 0);
     return l;
@@ -1123,8 +1128,8 @@ lv_obj_t *lz_battery_glyph(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(nub, LV_OPA_COVER, 0);
     lv_obj_align(nub, LV_ALIGN_RIGHT_MID, 0, 0);
     if(si.usb) {   /* charging/USB bolt over the battery */
-        lv_obj_t *bolt = lz_icon(bwrap, LZ_I_BOLT, &lz_icons_18, lv_color_hex(0x0B0E12));
-        lv_obj_align(bolt, LV_ALIGN_LEFT_MID, 3, 0);
+        lv_obj_t *bolt = lz_icon(bwrap, LZ_I_BOLT, &lq_icons_12, lv_color_hex(0x0B0E12));
+        lv_obj_align(bolt, LV_ALIGN_LEFT_MID, 5, -1);   /* the body is 11 of the 12 rows */
     }
     return bwrap;
 }
