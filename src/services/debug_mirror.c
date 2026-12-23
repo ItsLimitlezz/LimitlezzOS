@@ -247,14 +247,16 @@ void lz_mirror_poll(uint32_t budget_ms)
     if(!g_on) return;
     uint32_t t0 = now();
     if(t0 - g_seen_ms > LZ_MIRROR_TIMEOUT_MS) { putf("bye timeout"); stop(); return; }
-    if(!g_no_ui && t0 - g_ui_ms >= 100) { g_ui_ms = t0; send_ui(); }
+    /* walking every label costs milliseconds too: less often while the picture
+     * is still moving, and within the budget like everything else */
+    if(!g_no_ui && t0 - g_ui_ms >= (g_ndirty ? 250u : 100u)) { g_ui_ms = t0; send_ui(); }
     if(!g_no_ui && t0 - g_perf_ms >= 1000) {
         int fps, heap, batt;
         g_perf_ms = t0;
         lz_mirror_ui_perf(&fps, &heap, &batt);
         putf("p %lu %d %d %d", (unsigned long)t0, fps, heap, batt);
     }
-    for(int scanned = 0; g_on && g_ndirty > 0 && scanned < LZ_MIRROR_TILES; scanned++) {
+    for(int scanned = 0; g_on && g_ndirty > 0 && scanned < LZ_MIRROR_TILES && now() - t0 < budget_ms; scanned++) {
         int t = g_cursor;
         g_cursor = (g_cursor + 1) % LZ_MIRROR_TILES;
         uint8_t bit = (uint8_t)(1u << (t & 7));
@@ -262,7 +264,6 @@ void lz_mirror_poll(uint32_t budget_ms)
         g_dirty[t >> 3] &= (uint8_t)~bit;
         g_ndirty--;
         send_tile(t);
-        if(now() - t0 >= budget_ms) break;
     }
     if(g_ndirty == 0 && g_hash_due) {
         uint8_t b[LZ_MIRROR_TILES * 2];                 /* fixed byte order for the host */

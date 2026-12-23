@@ -23,12 +23,7 @@ static struct {
     int             win_first, win_last;  /* instantiated range, -1 = none */
 } VL;
 
-/* scroll offset remembered across full screen rebuilds (passive refreshes must
- * not yank the list back to the top). Reset on screen entry. */
-static int g_saved_scroll = 0;
 static bool g_pending = false;   /* a reconcile is queued (coalesces scroll bursts) */
-
-void lz_vlist_reset_scroll(void) { g_saved_scroll = 0; }
 
 /* called by lz_rebuild() before it wipes the screen: the body (and its scroll
  * handler) is about to be deleted, so drop our pointers and don't touch them. */
@@ -48,27 +43,6 @@ static void compute_window(int scroll_y, int *out_first, int *out_last)
     if(last < first) last = first;
     *out_first = first;
     *out_last  = last;
-}
-
-static int content_height(void) { return VL.header_h + (VL.count > 0 ? VL.count * VL.stride : 0); }
-
-/* start from the remembered offset, then nudge so the focused item shows */
-static int start_scroll(void)
-{
-    int view_h = lv_obj_get_height(VL.body);
-    if(view_h <= 0) view_h = 200;
-    int max_scroll = content_height() - view_h;
-    if(max_scroll < 0) max_scroll = 0;
-    int sc = clampi(g_saved_scroll, 0, max_scroll);
-    int fi = S.focus - VL.focus_base;
-    if(fi >= 0 && fi < VL.count) {
-        int top = VL.header_h + fi * VL.stride;
-        int bot = top + VL.stride;
-        if(top < sc)               sc = top;
-        else if(bot > sc + view_h) sc = bot - view_h;
-        sc = clampi(sc, 0, max_scroll);
-    }
-    return sc;
 }
 
 static void build_row(int i)
@@ -95,7 +69,6 @@ static void reconcile(int nf, int nl)
     for(int i = nf; i <= nl; i++) build_row(i);
     VL.win_first = nf;
     VL.win_last  = nl;
-    lq_lens_flush();   /* the focused row may have been rebuilt */
 }
 
 /* Reconcile runs deferred (lv_async_call): doing it inside the scroll event
@@ -110,24 +83,24 @@ static void vl_reconcile_async(void *p)
     int sy = lv_obj_get_scroll_y(VL.body);
     int nf, nl;
     compute_window(sy, &nf, &nl);
-    if(nf != VL.win_first || nl != VL.win_last) reconcile(nf, nl);
+    if(nf == VL.win_first && nl == VL.win_last) return;
+    reconcile(nf, nl);
+    lq_lens_flush();   /* the focused row may have been rebuilt */
 }
 
 bool lz_vlist_active(const lv_obj_t *body) { return body && VL.body == body; }
 
-bool lz_vlist_focus_begin(void)
+void lz_vlist_need_row(int focus)
 {
-    lv_obj_scroll_to_y(VL.body, start_scroll(), LV_ANIM_OFF);
-    int fi = S.focus - VL.focus_base;
-    if(fi < 0) return true;                        /* a header row: always there */
-    build_row(fi);                                 /* no-op when it is */
-    if(fi >= VL.count || fi >= VL_MAX || !VL.rows[fi]) return false;
-    if(fi < VL.win_first) VL.win_first = fi;       /* so the next reconcile sees it */
-    if(fi > VL.win_last)  VL.win_last = fi;
-    return true;
+    int i = focus - VL.focus_base;
+    if(i < 0 || i >= VL.count || i >= VL_MAX) return;   /* a header row: always there */
+    build_row(i);                                  /* no-op when it is */
+    if(i < VL.win_first) VL.win_first = i;         /* so the next reconcile sees it */
+    if(i > VL.win_last)  VL.win_last = i;
 }
 
-void lz_vlist_focus_end(void)
+/* no lens flush: the caller commits the lens once, at the end */
+void lz_vlist_settle(void)
 {
     int nf, nl;
     compute_window(lv_obj_get_scroll_y(VL.body), &nf, &nl);
@@ -137,7 +110,6 @@ void lz_vlist_focus_end(void)
 static void vl_scroll_cb(lv_event_t *e)
 {
     (void)e;
-    g_saved_scroll = lv_obj_get_scroll_y(VL.body);
     if(!g_pending) { g_pending = true; lv_async_call(vl_reconcile_async, NULL); }
 }
 
@@ -156,7 +128,7 @@ lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
     VL.win_first = 0;
     VL.win_last = -1;
 
-    int content_h = content_height();
+    int content_h = header_h + (count > 0 ? count * stride : 0);
 
     lv_obj_t *content = lz_box(body);
     VL.content = content;
@@ -164,7 +136,8 @@ lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
     lv_obj_set_height(content, content_h);
 
     lv_obj_update_layout(body);
-    int sc = start_scroll();
+    int max = lv_obj_get_scroll_top(body) + lv_obj_get_scroll_bottom(body);
+    int sc = clampi(lz_nav_kept_scroll(), 0, max > 0 ? max : 0);
 
     int nf, nl;
     compute_window(sc, &nf, &nl);
@@ -174,7 +147,6 @@ lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
 
     lv_obj_add_event_cb(body, vl_scroll_cb, LV_EVENT_SCROLL, NULL);
     if(sc > 0) lv_obj_scroll_to_y(body, sc, LV_ANIM_OFF);
-    g_saved_scroll = sc;
 
     return content;
 }
