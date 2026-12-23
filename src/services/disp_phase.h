@@ -1,8 +1,8 @@
 #pragma once
 /* When may a whole frame be written to the ST7789 without a tear?
  *
- * The panel refreshes 344 lines per pass at about 60 Hz (320 visible, 12 of
- * porch on each side). A visible line is one landscape COLUMN here. If the frame
+ * The panel refreshes 340 lines per pass at 60 Hz (320 visible, 10 of porch on
+ * each side: main_tdeck.cpp sets both registers). A visible line is one landscape COLUMN here. If the frame
  * is written in that same order, the write and the refresh run the same way at
  * nearly the same speed, so they only cross when the write starts just as the
  * refresh is at the top. This header reads the refresh position out of raw GSCAN
@@ -11,9 +11,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define LZ_PHASE_LINES   344     /* lines per pass with the default porches */
+#define LZ_PHASE_LINES   340     /* lines per pass */
 #define LZ_PHASE_VISIBLE 320
-#define LZ_PHASE_TOP     12      /* GSCAN counts from vsync: visible line 0 is 12 */
+#define LZ_PHASE_TOP     10      /* the porch before visible line 0; GSCAN counts from vsync */
+#define LZ_PHASE_LINE_NS 49000   /* FRCTRL2 0Fh: (250 + 16 x 15) clocks at 10 MHz; the oscillator has a tolerance */
 #define LZ_PHASE_MARGIN  10      /* lines kept free on each side of a crossing */
 
 typedef struct {

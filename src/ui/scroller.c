@@ -575,14 +575,13 @@ static bool covered(const lv_area_t *a)
 }
 
 /* the wire is busy: use the time. wait = false: return when there is nothing (more) to do */
-static void pump(uint32_t sent_at, uint32_t sent_px, bool wait)
+static void pump(int buf, bool wait)
 {
     uint32_t t0 = O->us(), spent = T.rows, t1;
     bool tried = false;
     LZ_STAGE(WIRE);
-    while(O->busy()) {
-        int32_t left = (int32_t)(sent_px / 5) - (int32_t)(O->us() - sent_at);       /* 0.2 us per pixel */
-        if(tried || left < (int32_t)g_slice_us / 2) { if(wait) continue; break; }
+    while(O->busy(buf)) {
+        if(tried || O->left_us(buf) < (int)g_slice_us / 2) { if(wait) continue; break; }
         t1 = O->us();
         LZ_STAGE(WALK);
         if(lz_vlist_pump() || lz_lazy_pump()) T.rows += O->us() - t1;
@@ -673,11 +672,14 @@ static void frame(void)
     g_px1 = nx1;
 
     O->begin();
-    uint32_t px_all = 0, sent_at = 0, sent_px = 0;
-    int bi = 0;
+    uint32_t px_all = 0;
+    static int bi;                    /* goes on from the frame before: that buffer is free sooner */
+    const bool queued = O->queued();
+    bool sent = false;
     for(int x = x0; x < x1; bi ^= 1) {
         lz_sc_rect_t r[LZ_SC_RECTS];
         int n = 0, used = 0;
+        if(queued) pump(bi, true);    /* this buffer may still wait to be sent */
         uint32_t t0 = O->us();
         LZ_STAGE(BLEND);
         while(x < x1 && n + 3 <= LZ_SC_RECTS) {               /* strips with the same gaps */
@@ -716,15 +718,14 @@ static void frame(void)
         }
         T.compose += O->us() - t0;
         LZ_STAGE_END(BLEND);
-        if(sent_px) pump(sent_at, sent_px, true);
+        if(!queued && sent) pump(bi, true);
         LZ_STAGE(SEND);
         O->send(r, n);
         LZ_STAGE_END(SEND);
-        sent_at = O->us();
-        sent_px = (uint32_t)(r[n - 1].w * r[n - 1].h);
+        sent = true;
         px_all += (uint32_t)used;
     }
-    pump(sent_at, sent_px, false);    /* the last piece is still on its way */
+    pump(bi, false);                  /* the last pieces are still on their way */
     g_lens_was = F.lens_at;
     if(!F.lens) g_lens_was.x2 = (lv_coord_t)(g_lens_was.x1 - 1);
     g_view = F.view;
