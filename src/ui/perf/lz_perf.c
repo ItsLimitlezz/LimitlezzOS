@@ -63,6 +63,7 @@ static inline miss_t miss_now(void)
 #endif
     return m;
 }
+uint32_t lz_perf_psram_lines(void) { return miss_now().psram; }
 static miss_t miss_since(miss_t a)
 {
     miss_t b = miss_now();
@@ -124,6 +125,8 @@ void __wrap__lv_disp_refr_timer(lv_timer_t *t)
     LZ_STAGE_END(WALK);
 }
 #endif
+
+void lz_prof_refresh(void) { if(lz_prof.on) g.refr_at = miss_now(); }
 
 static const uint32_t HIST_US[4] = { 17000, 20000, 25000, 34000 };
 

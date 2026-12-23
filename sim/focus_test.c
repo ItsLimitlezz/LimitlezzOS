@@ -368,12 +368,12 @@ void focus_seed(void)
         char id[12], name[24], sc[5];
         uint32_t num = 0x7e570000u + (uint32_t)i;
         snprintf(id, sizeof id, "!%08x", (unsigned)num);
-        snprintf(name, sizeof name, "Test node %02d", i);
+        snprintf(name, sizeof name, "Test_node %02d \U0001F989", i);
         snprintf(sc, sizeof sc, "T%02d", i);
         lz_core_on_nodeinfo(num, id, name, sc, 0, "T-Deck", 5.5f);
         lz_node_rt *nd = lz_svc_node_by_num(num);
         if(nd && i < 28) lz_svc_add_contact(nd);
-        if(i < 6) lz_core_on_text(num, lz_svc_identity()->num, "hello there", 1, 5.5f);
+        if(i < 6) lz_core_on_text(num, lz_svc_identity()->num, "low_line \U0001F989 gjy_", 1, 5.5f);
         uint8_t pub[32] = { (uint8_t)(i + 1), 0x57 };
         if(i < 6) lz_core_on_mc_node(pub, name, 1, 4.0f);
     }

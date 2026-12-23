@@ -102,12 +102,12 @@ static bool    g_returning;      /* rebuilding because of lz_back() */
 bool lz_nav_returning(void) { return g_returning; }
 static bool    g_track_full;     /* some object did not fit: rebuild as before */
 #ifdef LZ_TARGET_SIM
-static bool     g_fast = true;
-static unsigned g_rebuilds;
+static bool g_fast = true;
 void lz_nav_set_fast(bool on) { g_fast = on; }
 bool lz_nav_fast(void) { return g_fast; }
-unsigned lz_rebuild_count(void) { return g_rebuilds; }
 #endif
+static unsigned g_rebuilds;
+unsigned lz_rebuild_count(void) { return g_rebuilds; }
 
 lv_obj_t *lz_ui_root(void) { return g_root; }
 lv_obj_t *lz_nav_focus_obj(void) { return g_focus_obj; }
@@ -539,9 +539,7 @@ static void build_screen(void)
     g_built = NULL;
     g_track_n = 0; g_track_full = false;
     lz_sc_reset();
-#ifdef LZ_TARGET_SIM
     g_rebuilds++;
-#endif
     g_cols = 1; g_count = 0; g_activate = NULL; g_scroll = NULL; g_focus_obj = NULL; g_skip = NULL;
     lz_vlist_invalidate();   /* body about to be deleted; drop vlist's pointers */
     lz_lazy_reset();

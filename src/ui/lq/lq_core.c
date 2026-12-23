@@ -133,7 +133,12 @@ static void label_event(const lv_obj_class_t *c, lv_event_t *e)
     if(!o->w_layout && lv_obj_get_style_width(o, LV_PART_MAIN) == LV_SIZE_CONTENT) d.flag |= LV_TEXT_FLAG_FIT;
     lv_obj_init_draw_label_dsc(o, LV_PART_MAIN, &d);
     lv_bidi_calculate_align(&d.align, &d.bidi_dir, l->text);
-    lv_draw_label(dc, &d, &o->coords, l->text, NULL);
+    /* the box LVGL draws for a letter the font lacks ends one row below the text.
+     * LVGL skips a label that is outside the clip area, and with it that row when a
+     * band, or a piece the scroll compositor draws, starts right there */
+    lv_area_t a = o->coords;
+    a.y2++;
+    lv_draw_label(dc, &d, &a, l->text, NULL);
 }
 
 static lv_obj_t *create(const lv_obj_class_t *c, lv_obj_t *parent)

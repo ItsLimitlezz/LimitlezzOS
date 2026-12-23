@@ -152,8 +152,8 @@ int  lz_nav_cols(void);
 #ifdef LZ_TARGET_SIM
 void lz_nav_set_fast(bool on);                /* tests: off = every focus step rebuilds */
 bool lz_nav_fast(void);
-unsigned lz_rebuild_count(void);
 #endif
+unsigned lz_rebuild_count(void);              /* how often the screen was built since boot */
 
 /* --- shared widgets / helpers --- */
 lv_obj_t *lz_box(lv_obj_t *parent);                       /* plain styleless container */

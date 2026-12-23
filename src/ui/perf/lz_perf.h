@@ -41,6 +41,9 @@ typedef enum {
     LZ_P_N
 } lz_stage_t;
 
+/* lines read from PSRAM since boot, by both cores (0 in the simulator) */
+uint32_t lz_perf_psram_lines(void);
+
 typedef void (*lz_perf_out_t)(const char *line);
 
 #if LZ_PROF
@@ -81,11 +84,13 @@ static inline __attribute__((always_inline)) void lz_prof_out(uint8_t was)
 #define LZ_STAGE_END(s) lz_prof_out(prof_##s)
 #define LZ_STAGE_SET(s) do { if(lz_prof.on) lz_prof_to(LZ_P_##s); } while(0)
 void lz_prof_frame(uint32_t px);    /* a frame is finished, px pixels were sent */
+void lz_prof_refresh(void);         /* a frame begins that LVGL does not draw */
 #else
 #define LZ_STAGE(s)     do { } while(0)
 #define LZ_STAGE_END(s) do { } while(0)
 #define LZ_STAGE_SET(s) do { } while(0)
 static inline void lz_prof_frame(uint32_t px) { (void)px; }
+static inline void lz_prof_refresh(void) { }
 #endif
 
 /* `perf frame`: average frame since the last report, then starts over */
