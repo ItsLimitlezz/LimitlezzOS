@@ -499,7 +499,7 @@ static void services_tick(void)
     if(!g_headless) lz_idle_tick();   /* screen-timeout / sleep-after */
     int w = lz_wifi_status();
     if(w != last_wifi) { last_wifi = w; if(S.view == LZ_V_WIFI && !S.wifi_pw_mode) lz_rebuild(); }
-    lz_svc_ui_poll(m_down);
+    lz_svc_ui_poll(m_down || lz_sc_busy() ? LZ_UI_MOVES : LZ_UI_IDLE);
 }
 
 static void pump(int ms)

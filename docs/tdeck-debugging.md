@@ -151,6 +151,27 @@ calculated: 1.05 us for a line from flash, 0.45 us from PSRAM. Flash data is cou
 only where the chip is told that flash data lies; before that was set, the column
 read 0 and those misses may have counted as PSRAM. "n/a" = still not counting.
 
+### What Held A List Up
+
+Two commands name what took so long in the longest gap between two pictures of a
+moving list, in ms: `scrolltest` for its own run, `scroll` for the last flick.
+
+```
+  the longest gap, in ms: card writes 52.3; wait for the wire 9.8; pixels 6.1
+```
+
+The names are the stages of `perf frame`, which does not have to be on. While it is
+off, "drawing by LVGL" is everything LVGL does to draw. A gap above 50 ms also goes
+into the trace (`PERF`), so `dbg dump` still shows it later:
+
+```
+123456 PERF list stood still for 74 ms: card writes 52.3; wait for the wire 9.8
+```
+
+News from the radio never rebuilds the screen under a finger or while a list moves:
+it waits until both are over. If `scrolltest` still says "the screen was rebuilt",
+something calls `lz_rebuild()` directly and should call `lz_svc_ui_later()`.
+
 ## Measure The Touch Screen
 
 Type these on the serial console:
@@ -239,6 +260,8 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `dbg last`         | Print events saved from before the last reset or crash. |
 | `sys`              | System status (versions, uptime, reset reason).         |
 | `perf`             | Performance counters.                                   |
+| `scroll`           | The compositor for lists, the last flick and its longest gap; `scroll old\|new` switches it. |
+| `scrolltest`       | Scrolls the open list and measures it; `scrolltest [old\|new\|jump] [seconds] [pixels per frame]`. |
 | `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp tear paced\|fast [s]`. |
 | `stats`            | Radio and mesh statistics.                              |
 | `rxlog on`         | Log incoming radio packets.                             |

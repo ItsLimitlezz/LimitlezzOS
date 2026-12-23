@@ -4,6 +4,7 @@
 #include "ui_debug.h"
 #include "lq/lq.h"
 #include "pix/lz_pix.h"
+#include "perf/lz_perf.h"
 #include "../services/debug_trace.h"
 #include "../services/debug_mirror.h"
 #include <string.h>
@@ -616,11 +617,13 @@ static void build_screen(void)
 
 void lz_rebuild(void)
 {
+    LZ_STAGE(REBUILD);
     build_screen();
     if(g_count > 0 && S.focus >= g_count) {        /* the list got shorter: use its last item */
         S.focus = g_count - 1;
         build_screen();
     }
+    LZ_STAGE_END(REBUILD);
 }
 
 static unsigned g_visit;

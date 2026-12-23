@@ -143,6 +143,27 @@ bool lz_sc_moving(void)  { return g_moving || g_due; }
 unsigned lz_sc_frames(void) { return g_frames; }
 bool lz_sc_defers(void)  { return g_on && g_ready && g_elig == 1; }
 
+/* scrolltest, see the end of this file */
+static struct {
+    int phase, last;                  /* 0 = old path, 1 = new, 2 = jumps on the new one */
+    int px, dir, secs, start_y;
+    uint32_t t0, jump_at, jumps, jump_us, jump_f0;
+    bool on, was_on, jump_wait;
+    lv_obj_t *body;
+    unsigned visit, rebuilds;
+} B;
+
+static bool touching(void)            /* or a list still glides after a flick */
+{
+    for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
+        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) return true;
+    return false;
+}
+bool lz_sc_busy(void)                 /* from the scroll event until the list has rested */
+{
+    return B.on || g_scrolled || g_due || g_glide_from || (g_moving && lv_tick_elaps(g_last_ms) < SETTLE_MS) || touching();
+}
+
 /* in internal RAM, and never inlined into a function that is not */
 #ifdef LZ_TARGET_TDECK
 #include "esp_attr.h"
@@ -892,15 +913,36 @@ static bool covered(const lv_area_t *a)
  * after a flick, which moves when the finger is read, misses every other turn.
  * After a full frame the next one is due: finger first, then the picture. */
 #define FRAME_MS 12
-static struct { uint32_t t0, t1; int n; bool on; } G;        /* the last glide, for `scroll` */
+static struct { uint32_t t0, t1, gap; int n; bool on; } G;   /* the last glide, for `scroll` */
+static char g_gap_text[80];           /* where its longest gap went, or that of scrolltest */
 static void note_glide(void)
 {
     bool on = false;
     for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
         if(i->proc.state == LV_INDEV_STATE_RELEASED && lv_indev_get_scroll_obj(i) == body_get()) on = true;
-    if(on && !G.on) { G.t0 = O->us(); G.n = 0; }
+    if(on && !G.on) { G.t0 = O->us(); G.n = 0; G.gap = 0; }
     if(on) { G.t1 = O->us(); G.n++; }
     G.on = on;
+}
+
+/* A picture is on its way to the panel. A gap before it that anybody would see is
+ * logged with what took so long, and the longest one of a motion is kept */
+#define GAP_LOG_US 50000
+static uint32_t note_frame(void)
+{
+    const uint32_t now = O->us(), gap = T.last ? now - T.last : 0;
+    const bool longest = gap > (B.on ? T.period_max : G.on ? G.gap : UINT32_MAX);
+    if(longest || (gap > GAP_LOG_US && (B.on || G.on))) {
+        char b[sizeof g_gap_text];
+        lz_prof_longest(b, sizeof b);
+        if(longest) memcpy(g_gap_text, b, sizeof b);
+        if(longest && !B.on) G.gap = gap;
+        if(gap > GAP_LOG_US) lz_dbg_log(LZ_DBG_PERF, NULL, "list stood still for %u ms: %s", (unsigned)(gap / 1000), b);
+    }
+    if(gap > T.period_max) T.period_max = gap;
+    T.last = now;
+    T.frames++;
+    return now;
 }
 
 static void next_frame(uint32_t began_ms)
@@ -1041,7 +1083,7 @@ static void frame(void)
         int n = 0, used = 0;
         if(queued) pump(bi, true);    /* this buffer may still wait to be sent */
         uint32_t t0 = O->us(), m0 = lz_perf_psram_lines();
-        LZ_STAGE(BLEND);
+        LZ_STAGE_ALWAYS(BLEND);
         while(x < x1 && n + 3 <= LZ_SC_RECTS) {               /* strips with the same gaps */
             uint8_t h[4], q[4];
             holes_at(x, true, h);
@@ -1094,12 +1136,8 @@ static void frame(void)
     g_settle = 0;
     g_last_ms = now;
     g_frames++;
-    uint32_t end = O->us();
-    if(T.last && end - T.last > T.period_max) T.period_max = end - T.last;
-    T.last = end;
-    T.frames++;
     T.px += px_all;
-    O->frame(end - t_frame, px_all);
+    O->frame(note_frame() - t_frame, px_all);
     lz_prof_frame(px_all);
 
     if(others_n) {                    /* something else changed as well: LVGL draws that part over it */
@@ -1310,13 +1348,6 @@ static void refr_cb(lv_timer_t *t)
     _lv_disp_refr_timer(t);
 }
 
-static bool touching(void)
-{
-    for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
-        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) return true;
-    return false;
-}
-
 static void bench_step(void);
 
 void lz_sc_run(void)
@@ -1384,23 +1415,7 @@ void lz_sc_init(lv_disp_t *disp, const lz_sc_ops_t *ops)
 
 void lz_sc_time(int what, uint32_t us) { T.time[what] += us; }
 
-void lz_sc_lvgl_frame(void)
-{
-    if(!O) return;
-    uint32_t now = O->us();
-    if(T.last && now - T.last > T.period_max) T.period_max = now - T.last;
-    T.last = now;
-    T.frames++;
-}
-
-static struct {
-    int phase, last;                  /* 0 = old path, 1 = new, 2 = jumps on the new one */
-    int px, dir, secs, start_y;
-    uint32_t t0, jump_at, jumps, jump_us, jump_f0;
-    bool on, was_on, jump_wait;
-    lv_obj_t *body;
-    unsigned visit, rebuilds;
-} B;
+void lz_sc_lvgl_frame(void) { if(O) note_frame(); }
 
 static void say(const char *fmt, ...)
 {
@@ -1420,6 +1435,8 @@ static void bench_phase(int phase)
     lz_sc_enable(phase > 0);
     lv_obj_scroll_to_y(B.body, 0, LV_ANIM_OFF);
     memset(&T, 0, sizeof T);
+    G.gap = 0;                        /* its text goes */
+    g_gap_text[0] = 0;
     B.t0 = O->us();
     B.jumps = B.jump_us = 0;
     B.jump_wait = false;
@@ -1445,6 +1462,7 @@ static void bench_report(uint32_t us)
         T.compose / 1000.0 / f, lv / 1000.0 / f, wait / 1000.0 / f, T.time[LZ_SC_T_TOUCH] / 1000.0 / f,
         rest / 1000.0 / f, (unsigned)(T.px / (T.frames ? T.frames : 1)));
     if(B.phase && T.lines) say("  composing read %.0f lines of PSRAM per frame: at 0.45 us each %.2f ms of its time", T.lines / f, T.lines * 0.00045 / f);
+    if(g_gap_text[0]) say("  the longest gap, in ms: %s", g_gap_text);
     if(lz_rebuild_count() != B.rebuilds) say("  the screen was rebuilt %u times meanwhile: see the longest frame", lz_rebuild_count() - B.rebuilds);
 }
 
@@ -1498,6 +1516,7 @@ bool lz_sc_command(const char *s)
         say("scroll: %s%s, %u frames (%u of the lens only), row of cells %u us, %d colours, %d patterns", g_on ? "new (compositor)" : "old (LVGL)",
             g_failed ? ", no memory" : g_ready ? "" : ", not used yet", g_frames, g_lens_frames, (unsigned)g_slice_us, g_flat_n, g_pat_n);
         if(G.n > 2) say("last glide after a flick: %d frames in %.0f ms = %.1f moves/s", G.n, (G.t1 - G.t0) / 1000.0, (G.n - 1) * 1e6 / (G.t1 - G.t0));
+        if(G.gap) say("  longest gap in it %.1f ms: %s", G.gap / 1000.0, g_gap_text);
         return true;
     }
     if(!word(&s, "scrolltest")) return false;

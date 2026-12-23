@@ -1298,7 +1298,7 @@ static void term_poll_cb(lv_timer_t *t)
     (void)t;
     char l[64]; bool got = false;
     while(lz_backend_mc_cli_pop(l, sizeof l) > 0) { term_put(2, l); got = true; }
-    if(got) lz_rebuild();   /* deletes the screen (and this timer): touch nothing after */
+    if(got) lz_svc_ui_later();
 }
 #endif
 

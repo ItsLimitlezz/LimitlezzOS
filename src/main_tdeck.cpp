@@ -265,9 +265,9 @@ static void monitor_cb(lv_disp_drv_t *drv, uint32_t time_ms, uint32_t px)
     LZ_STAGE(LAST);
     lz_disp_release();
     LZ_STAGE_END(LAST);
-    lz_prof_frame(px);
     lz_sc_time(LZ_SC_T_LVGL, time_ms * 1000);
-    lz_sc_lvgl_frame();
+    lz_sc_lvgl_frame();                  /* it asks what took so long: before the next line */
+    lz_prof_frame(px);
     perf_frame(time_ms, px);
 }
 
@@ -1301,7 +1301,7 @@ static void boot_step(void)
         if(ok && !FFat.exists("/apps")) FFat.mkdir("/apps");
         Serial.printf("[%s] appfs %s\n", ok ? "ok" : "--", ok ? "/appfs" : "not mounted");
         if(ok) lz_svc_set_appfs_root("/appfs");
-        if(ok && (S.view == LZ_V_FILES || S.view == LZ_V_APPSTORE)) lz_rebuild();
+        if(ok && (S.view == LZ_V_FILES || S.view == LZ_V_APPSTORE)) lz_svc_ui_later();
         g_boot_stage++;
         break; }
     case BOOT_PROBES:
@@ -1338,16 +1338,12 @@ static void kb_backlight_update(void)
     lz_input_kb_light(want);
 }
 
-/* finger down, or a list still gliding after a flick */
-static bool ui_touch_busy(void)
-{
-    for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
-        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) return true;
-    return g_touch_down || lz_input_touch_more();
-}
+/* finger down (also one that LVGL has not seen yet), or a list that moves */
+static bool ui_touch_busy(void) { return lz_sc_busy() || g_touch_down || lz_input_touch_more(); }
 
 /* Redraws for what the radio brought in wait while the user is busy: one takes
- * 80-140 ms, and the next key or touch would wait for it. At most 2 s. */
+ * 80-140 ms, and the next key or touch would wait for it. At most 2 s after a key,
+ * but never in the middle of a drag or while a list moves: it would stop there. */
 #define INPUT_QUIET_MS 400
 #define INPUT_HOLD_MS  2000
 static uint32_t g_last_touch_ms;
@@ -1357,10 +1353,11 @@ static void redraw_poll(void)
     uint32_t now = millis();
     if(g_touch_down) g_last_touch_ms = now;
     bool hold = now - g_last_input_ms < INPUT_QUIET_MS || now - g_last_touch_ms < INPUT_QUIET_MS;
-    if(!hold) since = 0;
+    const bool moves = ui_touch_busy();
+    if(!hold || moves) since = 0;
     else if(!since) since = now | 1;
     else if((int32_t)(now - since) > INPUT_HOLD_MS) hold = false;
-    if(lz_svc_ui_poll(hold || ui_touch_busy())) since = 0;
+    if(lz_svc_ui_poll(moves ? LZ_UI_MOVES : hold ? LZ_UI_INPUT : LZ_UI_IDLE)) since = 0;
 }
 
 /* SNTP answers in the background; pick the time up once it is there */
@@ -1462,7 +1459,7 @@ void loop()
         }
         lz_dbg_log(LZ_DBG_SYS, NULL, "wifi status %d -> %d", last_wifi, now);
         last_wifi = now;
-        if(S.view == LZ_V_WIFI && !S.wifi_pw_mode) lz_rebuild();
+        if(S.view == LZ_V_WIFI && !S.wifi_pw_mode) lz_svc_ui_later();
     }
     /* the scan completes asynchronously; refresh the open WiFi screen when fresh
      * results land — status alone may not change (e.g. a re-scan while connected),
@@ -1471,7 +1468,7 @@ void loop()
     uint32_t scan_gen = lz_wifi_scan_gen();
     if(scan_gen != last_scan_gen) {
         last_scan_gen = scan_gen;
-        if(S.view == LZ_V_WIFI && !S.wifi_pw_mode) lz_rebuild();
+        if(S.view == LZ_V_WIFI && !S.wifi_pw_mode) lz_svc_ui_later();
     }
     /* opening the WiFi screen kicks a fresh scan so the list is current */
     static int last_view = -1;

@@ -215,17 +215,20 @@ static void loop_once(int other)
     }
     if(left) sim_clock_us = (sim_clock_us / 1000 + 1) * 1000;
 }
-static int flick(const char *name, int other)
+static void finger_init(void)
 {
     static lv_indev_drv_t drv;
-    if(!g_finger) {
-        lv_indev_drv_init(&drv);
-        drv.type = LV_INDEV_TYPE_POINTER;
-        drv.read_cb = finger_cb;
-        drv.scroll_throw = 1;
-        g_finger = lv_indev_drv_register(&drv);
-        lv_timer_set_period(drv.read_timer, 16);
-    }
+    if(g_finger) return;
+    lv_indev_drv_init(&drv);
+    drv.type = LV_INDEV_TYPE_POINTER;
+    drv.read_cb = finger_cb;
+    drv.scroll_throw = 1;
+    g_finger = lv_indev_drv_register(&drv);
+    lv_timer_set_period(drv.read_timer, 16);
+}
+static int flick(const char *name, int other)
+{
+    finger_init();
     lv_obj_t *b = lz_nav_scroll();
     lv_obj_scroll_to_y(b, 0, LV_ANIM_OFF);
     for(int i = 0; i < 60; i++) loop_once(other);
@@ -254,6 +257,136 @@ static int flick(const char *name, int other)
            name, sim_sender ? "in step" : "send old", other / 1000.0, frames / s, moves / s, stale, late);
     for(int i = 0; i < 200; i++) loop_once(other);
     return stale > 1 || late > 2 || moves + 2 < frames;
+}
+
+/* ---- packets arrive while a list moves ----
+ * Building a screen takes the T-Deck 100 ms: not under a finger, and not while the
+ * list moves. Once it rests the new data must show soon, with one rebuild, and the
+ * list must stay where it stopped. */
+static struct { uint64_t moved, up, built; unsigned early, glides, jumps; } D;     /* up: the finger */
+static void packets(int n) { while(n--) lz_core_on_text(0x31, LZ_BROADCAST, "late news", 1, -5.0f); }
+static void data_turn(void)
+{
+    unsigned n = lz_rebuild_count(), f = lz_sc_frames();
+    int y = lz_nav_scroll() ? lv_obj_get_scroll_y(lz_nav_scroll()) : 0;
+    lz_svc_ui_poll(g_finger_down || lz_sc_busy() ? LZ_UI_MOVES : LZ_UI_IDLE);     /* as redraw_poll() in main_tdeck.cpp */
+    if(lz_rebuild_count() != n) {
+        D.built = sim_clock_us;
+        if(g_finger_down || sim_clock_us - D.moved < 100000) D.early++;
+    }
+    loop_once(2000);
+    if(g_finger_down) D.up = sim_clock_us;
+    if(lz_sc_frames() != f || (lz_nav_scroll() && lv_obj_get_scroll_y(lz_nav_scroll()) != y)) D.moved = sim_clock_us;
+}
+static void data_turns(int ms) { for(uint64_t t0 = sim_clock_us; sim_clock_us - t0 < (uint64_t)ms * 1000; ) data_turn(); }
+
+/* the list has just stopped, or will: is the new data there in time, once, and in place? */
+static int data_after(const char *name, const char *what, unsigned before)
+{
+    int bad = 0, y = lv_obj_get_scroll_y(lz_nav_scroll());
+    bool pinned = false;
+    for(uint64_t t0 = sim_clock_us; lz_rebuild_count() == before && sim_clock_us - t0 < 9000000; data_turn()) {
+        y = lv_obj_get_scroll_y(lz_nav_scroll());
+        pinned = S.view == LZ_V_CONVO && lv_obj_get_scroll_bottom(lz_nav_scroll()) <= 4;     /* follows new messages */
+    }
+    data_turns(400);
+    uint64_t still = D.up > D.moved ? D.up : D.moved;
+    unsigned n = lz_rebuild_count() - before, ms = (unsigned)((D.built - still) / 1000);
+    if(D.early) { bad++; printf("  %s, %s: the screen was rebuilt while the list moved\n", name, what); }
+    if(n != 1) { bad++; printf("  %s, %s: rebuilt %u times, not once\n", name, what, n); }
+    else if(D.built < still || ms > 200) { bad++; printf("  %s, %s: the new data shows after %d ms\n", name, what, (int)ms); }
+    int now = lv_obj_get_scroll_y(lz_nav_scroll());
+    if(now != y && !pinned) { bad++; printf("  %s, %s: the list jumped from %d to %d\n", name, what, y, now); }
+    static lv_color_t px[NPX];
+    memcpy(px, g_fb, sizeof px);
+    lv_obj_invalidate(lv_scr_act());
+    lv_refr_now(NULL);
+    diff_t d = diff(px, g_fb);
+    if(d.px) { bad++; printf("  %s, %s: %ld px are wrong at rest\n", name, what, d.px); }
+    return bad;
+}
+
+static void data_begin(void)
+{
+    lz_svc_ui_drawn();
+    g_finger_down = false;
+    data_turns(400);
+    D.early = 0;
+}
+
+static int data_test(const char *name)
+{
+    int bad = 0;
+    finger_init();
+    lz_svc_set_dirty_cb(lz_rebuild);
+
+    data_begin();                     /* drag, hold still, drag again and let go: it glides */
+    unsigned n = lz_rebuild_count();
+    lv_area_t v;
+    lv_obj_get_coords(lz_nav_scroll(), &v);
+    g_finger_y = v.y2 - 12;
+    g_finger_down = true;
+    for(int i = 0; i < 8; i++) { g_finger_y -= 8; if(i == 3) packets(1); data_turns(16); }
+    data_turns(1500);
+    if(lz_rebuild_count() != n) { bad++; printf("  %s: rebuilt under a resting finger\n", name); }
+    for(int i = 0; i < 6; i++) { g_finger_y -= 14; data_turns(16); }
+    packets(2);
+    g_finger_down = false;
+    data_turns(16);
+    if(lv_indev_get_scroll_obj(g_finger)) D.glides++;
+    bad += data_after(name, "a flick", n);
+
+    data_begin();                     /* the trackball: the list slides after the focus */
+    n = lz_rebuild_count();
+    int y = lv_obj_get_scroll_y(lz_nav_scroll());
+    for(int i = 0; i < 12 && lv_obj_get_scroll_y(lz_nav_scroll()) == y && lz_rebuild_count() == n; i++) { focus_case_key('d'); if(lv_obj_get_scroll_y(lz_nav_scroll()) == y) data_turns(150); }
+    if(lv_obj_get_scroll_y(lz_nav_scroll()) != y && lz_rebuild_count() == n) {
+        packets(1);
+        D.moved = sim_clock_us;
+        D.jumps++;
+        bad += data_after(name, "a trackball jump", n);
+    }
+    return bad;
+}
+
+/* scrolltest stands for a finger: it measures what a finger would see */
+static int data_scrolltest(const char *name)
+{
+    data_begin();
+    unsigned n = lz_rebuild_count();
+    lz_sc_command("scrolltest new 1");
+    data_turns(300);
+    packets(1);
+    data_turns(300);
+    if(!lz_sc_busy() || lz_rebuild_count() != n) { printf("  %s: rebuilt during scrolltest\n", name); return 1; }
+    return data_after(name, "scrolltest", n);
+}
+
+static int data_all(void)
+{
+    int fails = 0, lists = 0;
+    for(int c = 0; ; c++) {
+        const char *name = focus_case_open(c, 0);
+        if(!name) break;
+        if(lz_nav_scroll() && lv_obj_get_scroll_bottom(lz_nav_scroll()) >= 40) {
+            lists++;
+            int bad = data_test(name);
+            if(!strcmp(name, "Settings")) bad += data_scrolltest(name);
+            if(bad) { fails++; printf("FAIL: scroll: new data, %s\n", name); }
+        }
+        focus_case_close(c);
+    }
+    lz_thread_rt *t = lz_svc_channel_thread();        /* and a chat that is read further up */
+    packets(12);
+    S.convo = t;
+    lz_svc_open_thread(t);
+    lz_go(LZ_V_CONVO);
+    draw_lvgl();
+    lv_obj_scroll_by(lz_nav_scroll(), 0, 400, LV_ANIM_OFF);
+    if(data_test("Chat")) { fails++; printf("FAIL: scroll: new data, Chat\n"); }
+    if(!fails) printf("ok  : scroll: %d lists and a chat, %u glides, %u trackball jumps: new data waits until they rest, then shows at once and in place\n", lists, D.glides, D.jumps);
+    lz_svc_set_dirty_cb(NULL);
+    return fails;
 }
 
 int scroll_selftest(const lv_color_t *fb, bool prepared)
@@ -353,6 +486,7 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
         focus_case_close(c);
     }
     if(all_px) fclose(all_px);
+    fails += data_all();
     sim_clock_set(false);
     free(ref); free(snap);
     printf(fails ? "\nSCROLL SELFTEST: %d FAILURE(S)\n" : "\nSCROLL SELFTEST: all passed\n", fails);
