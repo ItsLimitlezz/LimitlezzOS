@@ -25,11 +25,13 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import codecs
 import hashlib
 import http.client
 import ipaddress
 import json
 import os
+import queue
 import re
 import secrets
 import signal
@@ -64,6 +66,9 @@ HTTP_PORT = 8787
 APP_HEADER = "X-TDeck-Mirror"
 OLD_REPLY = b"Open the link that tdeck_mirror.py printed"   # what versions without a permanent link say
 NOTE = b"--- "                # lines the mirror itself adds to a recording
+CARD = b"\x1eB "               # a line about the SD card, see src/services/card_copy.h
+CARD_S = 5.0                  # the device is given up when its next line takes longer
+CARD_RE = re.compile(r"(ls|get \d{1,10} \d{1,3}) [^\0-\x1f]*")
 MANUAL = "manual"             # who holds the port after --release
 RELEASE_S = 300               # a released port is taken back after this long
 RELEASE_MAX_S = 3600
@@ -261,6 +266,18 @@ class Screen:
 
 # ---------------------------------------------------------------- transports
 
+def only_text(line: bytes) -> bytes:
+    """Leaves out what may be the rest of a torn line with a piece of the SD card: there
+    every byte has its top bit set, and unlike a name it is not UTF-8."""
+    def check(m):
+        try:
+            codecs.getincrementaldecoder("utf-8")().decode(m[0])     # its end may be cut off
+            return m[0]
+        except UnicodeDecodeError:
+            return b"?"
+    return re.sub(rb"[\x80-\xff]{8,}", check, line)
+
+
 class Link(threading.Thread):
     """Reads a device, keeps the mirror switched on and reconnects."""
 
@@ -272,6 +289,9 @@ class Link(threading.Thread):
         self.cond = threading.Condition()
         self.held = False             # somebody else needs the device
         self.busy = False             # it is open, or being opened
+        self.card_lock = threading.Lock()
+        self.card_id = secrets.randbelow(1 << 30)
+        self.card_to = None           # who waits for lines about the SD card
 
     # subclasses: open() -> None, read() -> bytes (b"" = nothing yet), write(bytes), close()
 
@@ -281,6 +301,35 @@ class Link(threading.Thread):
                 self.write(line.encode() + b"\n")
             except (OSError, ValueError, AttributeError):
                 pass                       # not connected; the reader notices
+
+    def card(self, what: str) -> list:
+        """Asks for a part of the SD card and returns the lines of the answer. These are
+        private files: nobody else gets to see them, neither the page nor the recording."""
+        with self.card_lock:
+            self.card_id += 1
+            got, lines = [], queue.Queue()
+            self.card_to = (b"%d " % self.card_id, lines)
+            self.send("@sd %d %s" % (self.card_id, what))
+            try:
+                while not got or got[-1][:1] not in (b"z", b"e"):
+                    got.append(lines.get(timeout=CARD_S))
+            except queue.Empty:
+                pass
+            self.card_to = None
+            return got
+
+    def _take(self, line: bytes):
+        """One line from the device."""
+        line, about_card, rest = line.partition(CARD)
+        to = self.card_to
+        if about_card and to and rest.startswith(to[0]):
+            to[1].put(rest[len(to[0]):])
+        if about_card and not line:
+            return
+        line = only_text(line)
+        if self.record:
+            self.record.write(self.screen.name, line)
+        self.screen.feed(line)
 
     def hold(self, seconds: float) -> bool:
         """Close the device and keep it closed. True once it is really closed."""
@@ -338,7 +387,7 @@ class Link(threading.Thread):
 
     def _pump(self):
         buf, last_on, last_full, heard = b"", 0.0, 0.0, time.monotonic()
-        while not (self.stopping or self.held):
+        while not self.stopping and (self.card_to or not self.held):      # a piece of the card first
             now = time.monotonic()
             if now - last_on > KEEPALIVE_S:
                 last_on = now
@@ -354,9 +403,7 @@ class Link(threading.Thread):
             buf += got
             *lines, buf = buf.split(b"\n")
             for line in lines:
-                if self.record:
-                    self.record.write(self.screen.name, line)
-                self.screen.feed(line)
+                self._take(line)
 
 
 class SerialLink(Link):
@@ -747,6 +794,8 @@ def make_handler(hub: Hub, token: str, releases: "Releases", page: bytes, about:
                 path = urlparse(self.path).path
                 if path in ("/release", "/resume"):
                     return self._port(path, msg)
+                if path == "/sd":
+                    return self._card(hub.links[msg["src"]], msg["what"])
                 link, lines = hub.links[msg["src"]], msg["lines"]
                 if not all(check_input(v) for v in lines):
                     raise ValueError
@@ -756,10 +805,26 @@ def make_handler(hub: Hub, token: str, releases: "Releases", page: bytes, about:
                 link.send(v)
             return self._reply(204)
 
-        def _port(self, path, msg):
+        def _is_here(self) -> bool:
             peer = self.client_address[0]
-            if not (ipaddress.ip_address(peer).is_loopback or peer == self.connection.getsockname()[0]):
-                return self._reply(403, b"only on the computer that runs the mirror")
+            if ipaddress.ip_address(peer).is_loopback or peer == self.connection.getsockname()[0]:
+                return True
+            self._reply(403, b"only on the computer that runs the mirror")
+            return False
+
+        def _card(self, link, what):
+            """The SD card for tdeck_backup.py, never over the network."""
+            if not self._is_here():
+                return None
+            if not CARD_RE.fullmatch(what) or len(what.encode()) > 300:
+                raise ValueError
+            if link.held or link.screen.link != "connected":
+                return self._reply(409, ("the T-Deck is " + link.screen.link).encode())
+            return self._reply(200, b"\n".join(link.card(what)), "application/octet-stream")
+
+        def _port(self, path, msg):
+            if not self._is_here():
+                return None
             who = msg["who"]
             if not (isinstance(who, str) and 0 < len(who) < 40):
                 raise ValueError
@@ -1106,7 +1171,7 @@ def serve(a) -> int:
         token = load_key()
         page = PAGE.read_bytes()
         hub.server["version"] = version = hashlib.sha256(page).hexdigest()[:12]
-        about = {"pid": os.getpid(), "code": code_version()}
+        about = {"pid": os.getpid(), "code": code_version(), "card": True}      # knows /sd
         releases = Releases(hub, config_dir() / ("mirror-released-%d" % a.http))
         try:
             srv = Server((a.bind, a.http), make_handler(

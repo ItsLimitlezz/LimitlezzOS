@@ -1,5 +1,6 @@
 /* ui_mirror: what the USB mirror needs to know from the UI (debug_mirror.h). */
 #include "ui_debug.h"
+#include "../services/card_copy.h"
 #include "../services/debug_mirror.h"
 #include "../services/debug_trace.h"
 #include <stdarg.h>
@@ -16,6 +17,17 @@ void lz_mirror_ui_key(const char *name, int ch)
             lz_ui_key((lz_key_t)k, (char)ch);
             return;
         }
+}
+
+bool lz_card_ui_locked(bool again)
+{
+    static bool pin;
+    if(again) {
+        lz_security_status_t st;
+        lz_svc_security_status(&st);
+        pin = st.configured;                   /* a damaged one counts as well */
+    }
+    return pin && S.view == LZ_V_LOCK;
 }
 
 int lz_mirror_ui_texts(void (*fn)(void *, int, int, int, int, const char *), void *ctx)

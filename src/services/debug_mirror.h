@@ -22,6 +22,7 @@
  * Host -> device lines start with '@' (not echoed, don't keep the screen awake):
  *   @on (also the keep-alive)  @off  @full  @key <name>  @char <code>
  *   @down <x> <y>  @move <x> <y>  @up
+ *   @sd ...: see card_copy.h
  *
  * Runs on the UI task only. Costs nothing but one branch per flush when off.
  */
