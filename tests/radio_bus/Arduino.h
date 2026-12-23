@@ -92,6 +92,7 @@ board_spi_regs_t board_spi_regs(void);
 /* ---- FreeRTOS ---- */
 typedef struct Task *TaskHandle_t;
 typedef int      BaseType_t;
+typedef unsigned UBaseType_t;
 typedef uint32_t TickType_t;
 typedef int      portMUX_TYPE;
 #define pdTRUE  1
@@ -107,6 +108,8 @@ typedef int      portMUX_TYPE;
 #define portYIELD_FROM_ISR(...) (void)0
 BaseType_t   xTaskCreatePinnedToCore(void (*fn)(void *), const char *name, uint32_t stack, void *arg, int prio, TaskHandle_t *out, int core);
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
+UBaseType_t  uxTaskPriorityGet(TaskHandle_t t);
+void         vTaskPrioritySet(TaskHandle_t t, UBaseType_t prio);
 uint32_t     ulTaskNotifyTake(BaseType_t clear, TickType_t ms);
 void         xTaskNotifyGive(TaskHandle_t t);
 void         vTaskNotifyGiveFromISR(TaskHandle_t t, BaseType_t *woken);

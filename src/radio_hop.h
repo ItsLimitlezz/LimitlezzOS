@@ -53,7 +53,7 @@
 #define AGC_QUIET_MS      60000u   /* no packet for this long: reset the gain control, then once per this */
 #define HOP_FOREVER       0xFFFFFFFFu
 #define HOP_TASK_STACK    3072
-#define HOP_TASK_PRIO     10       /* loopTask is 1; both on core 1 */
+#define HOP_TASK_PRIO     LZ_RADIO_PRIO      /* on core 1, like the main loop and the display's task */
 #define RXQ_N             16
 
 #define HOP_IRQ_EVENTS (RADIOLIB_SX126X_IRQ_RX_DONE | RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED | \
@@ -813,7 +813,7 @@ static uint32_t hop_sleep(void)
 static uint32_t hop_step(void)
 {
     if(H.st == HS_TX) {
-        bool late = us_reached(micros(), H.tx_deadline);
+        bool late = radio.dead || us_reached(micros(), H.tx_deadline);
         if(!late && digitalRead(PIN_LORA_DIO1) == LOW) return hop_sleep();
         bool ok = radio.irqs() & RADIOLIB_SX126X_IRQ_TX_DONE;
         if(!ok && !late) return 1;

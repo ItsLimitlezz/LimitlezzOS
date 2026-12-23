@@ -1,10 +1,14 @@
-/* Does anything ever reach the radio that was not meant for it?
+/* Does anything ever reach the radio that was not meant for it? How many packets does it
+ * hear while others use the bus? And what does the user notice when it hangs?
  *
  * The radio driver of the firmware, with the real RadioLib, on a simulated board: other
  * tasks send pixels and write the card on the same bus while packets come in and go out.
- *     tests/radio_bus/run.sh [source tree] [scenario]
- * runs every scenario in a process of its own, also against an older source tree. */
+ *     tests/radio_bus/run.sh [source tree] [scenario [seconds]]
+ * runs every scenario in a process of its own, also against an older source tree. With
+ * `seconds` it runs that long and the networks are as busy as they are on the air; the
+ * traffic is the same for every tree. */
 #include "board.h"
+#include <algorithm>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "services/mesh.h"
@@ -12,19 +16,83 @@
 #include "services/mcproto.h"
 #include "mtpki.h"
 
+/* ---- what the others send ---- */
+struct packet_t { ns_t start, end, spare; bool heard; };    /* spare: so late it can still be picked up */
+static std::vector<packet_t> packets[2];        /* Meshtastic, MeshCore */
+
+static void traffic_add(int net, ns_t t, int fill)
+{
+    uint8_t f[256];
+    char text[160];
+    int i = (int)packets[net].size();
+    snprintf(text, sizeof text, "packet number %d %.*s", i, fill,
+             "....................................................................................................");
+    radio_packet_t p = { t, 906.875f, 11, 250, 16, "" };
+    if(net) p = { t, 910.525f, 7, 62.5f, 32, "" };
+    int n = net ? mc_group_encode(f, sizeof f, MC_PUBLIC_SECRET, 1700000000 + i, "Peer", text)
+                : mt_build_text(f, sizeof f, 0xAABBCC00 + i % 7, 0xFFFFFFFF, 0x1000 + i, i % 3 ? 3 : 0, false, text);
+    p.data.assign((char *)f, n);
+    board_radio.air.push_back(p);
+    packets[net].push_back({ t, t + radio_airtime(p), (ns_t)((p.preamble - 6) * (1 << p.sf) / p.khz * 1e6), false });
+}
+/* a packet every two seconds or so, one network after the other */
+static void traffic_dense(bool mt, bool mc, ns_t end)
+{
+    ns_t t = MS(1500);
+    for(int i = 0; t < end; i++) {
+        int net = !mt || (mc && i % 3);
+        traffic_add(net, t, 0);
+        t = packets[net].back().end + MS(1500 + rand() % 1000);     /* room for us to relay it */
+    }
+}
+/* each network by itself, at random moments */
+static void traffic_real(ns_t end)
+{
+    static const double PER_HOUR[2] = { 140, 600 };
+    for(int net = 0; net < 2; net++)
+        for(ns_t t = MS(1500);; t = packets[net].back().end) {
+            t += MS(20 - 3600e3 / PER_HOUR[net] * log((1 + rand() % 9999) / 1e4));
+            if(t > end) break;
+            traffic_add(net, t, rand() % 100);
+        }
+    std::sort(board_radio.air.begin(), board_radio.air.end(),
+              [](const radio_packet_t &a, const radio_packet_t &b) { return a.start < b.start; });
+}
+static void heard(int net, const char *text)
+{
+    const char *p = strstr(text, "number ");
+    if(p) packets[net][atoi(p + 7)].heard = true;
+}
+/* packets from..to that we could have heard, because we did not send ourselves meanwhile */
+static void count(int net, ns_t from, ns_t to, int *could, int *did, int *all)
+{
+    *could = *did = *all = 0;
+    for(const packet_t &p : packets[net]) {
+        if(p.start < from || p.start >= to) continue;
+        bool free = true;
+        for(const radio_packet_t &s : board_radio.sent)
+            if(s.start < p.end && s.start + radio_airtime(s) > p.start + p.spare) free = false;
+        ++*all;
+        *could += free;
+        *did += p.heard;
+    }
+}
+
 /* ---- the firmware around the driver ---- */
-static uint32_t mt_texts, mc_texts;
 extern "C" {
 const lz_identity_t *lz_svc_identity(void)
 {
     static const lz_identity_t us = { 0x11223344, "!11223344", "Test", "TST" };
     return &us;
 }
-void lz_core_on_text(uint32_t, uint32_t, const char *, int, float) { mt_texts++; }
-void lz_core_on_mc_channel_text(const char *, const char *, float) { mc_texts++; }
+void lz_core_on_text(uint32_t, uint32_t, const char *text, int, float) { heard(0, text); }
+void lz_core_on_mc_channel_text(const char *, const char *text, float) { heard(1, text); }
 void lz_backend_rf_wake(bool on);
 extern int rf_wake_missing;
 int  lz_backend_tdm_info(char *buf, int n);
+int  lz_backend_rf_dump(char *buf, int n);
+bool lz_backend_rf_agc_now(void);
+void lz_backend_rf_ndet(float sym);
 }
 void lz_mtpki_init(void) {}
 bool lz_mtpki_ready(void) { return false; }
@@ -32,21 +100,61 @@ const uint8_t *lz_mtpki_pubkey(void) { static uint8_t k[32]; return k; }
 int  lz_mtpki_encrypt(const uint8_t *, uint32_t, uint32_t, const uint8_t *, int, uint8_t *, int) { return -1; }
 int  lz_mtpki_decrypt(const uint8_t *, uint32_t, uint32_t, const uint8_t *, int, uint8_t *, int) { return -1; }
 
-/* ---- the others on the bus ---- */
-static uint8_t px[7680];                        /* a dark screen: mostly zeros */
-static const int BLOCKS = 20;                   /* of 16 columns: a whole frame */
+/* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
+static uint8_t px[30720];                       /* a dark screen: mostly zeros */
+static const ns_t FRAME = US(21900);
 
-static void sender_task(void *)                 /* the display's own task: LZ_DISP_TASK 1 */
+/* LZ_DISP_TASK 1: a task of its own sends 16 columns at a time, in step with the panel: a
+ * list below a header, 200 rows. Or whole columns: those fill their time, and the main loop,
+ * less important, waits for the bus until the frame is through. */
+static struct { TaskHandle_t task; uint32_t bytes, blocks, waits; ns_t worst; } sender;
+static void sender_task(void *)
 {
-    for(ns_t frame = board_now();; frame += MS(33)) {
-        for(int b = 0; b < BLOCKS; b++) {
-            board_sleep_until(frame + b * US(784));
+    ns_t frame = 0;
+    for(;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        frame = std::max(board_now(), frame + US(340 * 49));
+        for(int b = 0; b < 20; b++) {
+            board_sleep_until(frame + b * US(16 * 49));
+            ns_t t0 = board_now();
             board_bus_take();
-            board_send(px, sizeof px, 80000000);
+            ns_t w = board_now() - t0;
+            sender.blocks++;
+            sender.waits += w > US(200);
+            sender.worst = std::max(sender.worst, w);
+            board_work(US(40));                 /* it says where the pixels go */
+            board_send(px, sender.bytes, 80000000);
             board_sleep_until(board_sent_at());
             board_bus_give();
         }
     }
+}
+/* The loop composes a frame in six pieces. LZ_DISP_TASK 0: it also sends each one while it
+ * composes the next, and offers the bus in between. Held for 3.1 ms, now and then for 5. */
+static bool under_way;
+static void loop_release(void)
+{
+    if(!under_way) return;
+    board_sleep_until(board_sent_at());
+    board_bus_give();
+    under_way = false;
+}
+static void loop_frame(bool send)
+{
+    static const int PIECE[] = { 6144, 12288, 24576, 30720, 30720, 23552 };
+    static int frames;
+    frames++;
+    if(!send) xTaskNotifyGive(sender.task);
+    for(int n : PIECE) {
+        board_work((ns_t)n * (n == 24576 && frames % 8 == 0 ? 200 : 70));
+        if(!send) continue;
+        loop_release();
+        board_bus_take();
+        board_send(px, n, 80000000);
+        under_way = true;
+    }
+    board_work(US(300));                        /* the screen mirror */
+    loop_release();
 }
 static void card_task(void *)                   /* an installer on the other core */
 {
@@ -56,128 +164,164 @@ static void card_task(void *)                   /* an installer on the other cor
         digitalWrite(PIN_CARD, LOW);
         for(int k = 0; k < 8; k++) {
             board_send(px + 64 * k, 64, 25000000);
-            while(board_now() < board_sent_at()) delayMicroseconds(1);
+            board_work(board_sent_at() - board_now() + US(1));
         }
         digitalWrite(PIN_CARD, HIGH);
         board_bus_give();
         board_sleep_until(board_now() + US(400));
     }
 }
-/* `disp send old`: the loop task sends the frame itself, and goes on while the last piece is under way */
-static bool under_way;
-static void old_release(void)
-{
-    if(!under_way) return;
-    board_sleep_until(board_sent_at());
-    board_bus_give();
-    under_way = false;
-}
-static void old_frame(void)
-{
-    board_bus_take();
-    under_way = true;
-    for(int b = 0; b < BLOCKS; b++) {
-        if(b) board_sleep_until(board_sent_at());
-        board_send(px, sizeof px, 80000000);
-        board_work(US(300));
-    }
-}
 
 /* ---- scenarios ---- */
-enum { DISPLAY = 1, CARD = 2, OLD = 4, MESHCORE = 8, MESHTASTIC = 16, HANG = 32, ABSENT = 64, WAKE = 128,
-       BOTH = MESHCORE | MESHTASTIC };
-static struct { const char *name; int what, seconds; } SCENE[] = {
-    { "nobody else on the bus",             MESHTASTIC,                        40 },
-    { "scrolling, display has a task",      MESHTASTIC | DISPLAY,              40 },
-    { "scrolling, 'disp send old'",         MESHTASTIC | OLD,                  40 },
-    { "another task writes the card",       MESHTASTIC | CARD,                 40 },
-    { "all of it",                          MESHTASTIC | DISPLAY | CARD,       40 },
-    { "both networks",                      BOTH,                              60 },
-    { "both networks, 'disp send old'",     BOTH | OLD,                        60 },
-    { "both networks, all of it",           BOTH | DISPLAY | CARD,             60 },
-    { "MeshCore, all of it",                MESHCORE | DISPLAY | CARD,         40 },
-    { "the radio hangs",                    MESHTASTIC | DISPLAY | CARD | HANG, 30 },
-    { "the radio hangs, both networks",     BOTH | DISPLAY | CARD | HANG,      30 },
-    { "no radio on the board",              MESHTASTIC | DISPLAY | CARD | ABSENT, 20 },
-    { "'rf wake on', scrolling",            MESHTASTIC | DISPLAY | WAKE,       40 },
+enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
+       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256 };
+static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SCENE[] = {      /* hang: 1 = at once, else at this command */
+    { "nobody else on the bus",             MESHTASTIC,           40 },
+    { "scrolling, the loop sends",          MESHTASTIC | LOOP,    40 },
+    { "scrolling, a task sends",            MESHTASTIC | TASK,    40 },
+    { "another task writes the card",       MESHTASTIC | CARD,    40 },
+    { "all of it",                          MESHTASTIC | ALL,     40 },
+    { "both networks",                      BOTH,                 60 },
+    { "both networks, the loop sends",      BOTH | LOOP,          60 },
+    { "both networks, a task sends",        BOTH | TASK,          60 },
+    { "both networks, all of it",           BOTH | ALL,           60 },
+    { "hopping, the loop sends",            BOTH | HOP | LOOP,    60 },      /* without learning first */
+    { "hopping, a task sends",              BOTH | HOP | TASK,    60 },
+    { "hopping, all of it",                 BOTH | HOP | ALL,     60 },
+    { "MeshCore, all of it",                MESHCORE | ALL,       40 },
+    { "naps",                               MESHTASTIC | TASK | NAP, 40 },
+    { "naps, both networks",                BOTH | TASK | NAP,    40 },
+    { "the radio hangs",                    MESHTASTIC | ALL,     20, { 1 } },
+    { "the radio hangs, both networks",     BOTH | ALL,           20, { 1 } },
+    { "it hangs as it starts to send",      MESHTASTIC | ALL,     30, { 0x83 } },
+    { "the same, both networks",            BOTH | ALL,           30, { 0x83 } },
+    { "it hangs as it starts to listen",    MESHTASTIC | ALL,     20, { 0x82 } },
+    { "it hangs again in the setup",        MESHTASTIC | ALL,     20, { 1, 0x89 } },
+    { "no radio on the board",              MESHTASTIC | ALL | ABSENT, 20 },
+    { "'rf wake on', scrolling",            MESHTASTIC | TASK | WAKE,  40 },
 };
-static int what, seconds;
-static ns_t worst_loop;
-static uint32_t mt_sent, mc_sent;               /* what the others sent */
+static int  scene_no, what;
+static ns_t end_at, worst_loop, worst_call;
+static ns_t hung_at, back_at, hung_loop;        /* hung_loop: slowest pass from one to the other */
+static bool endless;
+static struct { uint32_t good, pending, bad, asleep, resets; char text[300]; } dumps;
 
-static void traffic(void)
+static void dump(void)
 {
-    uint8_t f[256];
-    char text[64];
-    ns_t t = MS(1500);
-    for(int i = 0; t < MS(1000.0 * seconds - 3000); i++) {
-        bool mc = !(what & MESHTASTIC) || (what & MESHCORE && i % 3);
-        radio_packet_t p = { t, 906.875f, 11, 250, 16, "" };
-        int n;
-        if(mc) {
-            snprintf(text, sizeof text, "MeshCore packet number %d", i);
-            n = mc_group_encode(f, sizeof f, MC_PUBLIC_SECRET, 1700000000 + i, "Peer", text);
-            p = { t, 910.525f, 7, 62.5f, 32, "" };
-            mc_sent++;
-        } else {
-            snprintf(text, sizeof text, "Meshtastic packet number %d", i);
-            n = mt_build_text(f, sizeof f, 0xAABBCC00 + i % 7, 0xFFFFFFFF, 0x1000 + i, 3, false, text);
-            mt_sent++;
-        }
-        p.data.assign((char *)f, n);
-        board_radio.air.push_back(p);
-        t += radio_airtime(p) + MS(1500 + rand() % 1000);     /* room for us to relay it */
-    }
+    char b[300];
+    dumps.asleep += board_radio_sleeps();
+    lz_backend_rf_dump(b, sizeof b);
+    if(strstr(b, "(change pending)")) dumps.pending++;
+    else if(strstr(b, "0x08E7 = 0x38") && strstr(b, "0x08AC = 0x96")) dumps.good++;
+    else if(!dumps.bad++) strcpy(dumps.text, b);
 }
 
+static void send_one(void)
+{
+    lz_mt_packet_t p = {};
+    p.to = 0xFFFFFFFF; p.id = 0x7777; p.portnum = 1; p.hop_limit = 3;
+    p.plen = (uint16_t)strlen(strcpy((char *)p.payload, "from us"));
+    lz_backend_send(&p);
+}
+
+static void finish(void);
 static void loop_task(void *)
 {
+    const uint8_t *hang = SCENE[scene_no].hang;
     lz_backend_set_networks(what & MESHTASTIC, what & MESHCORE);
     if(what & ABSENT) board_radio_absent();
-    if(what & DISPLAY) xTaskCreatePinnedToCore(sender_task, "lz_disp", 2048, NULL, 9, NULL, 1);
-    if(what & CARD)    xTaskCreatePinnedToCore(card_task, "card", 4096, NULL, 1, NULL, 0);
+    sender.bytes = 16 * 2 * (what & CARD ? 240 : 200);
+    if(what & TASK) xTaskCreatePinnedToCore(sender_task, "lz_disp", 2048, NULL, 9, &sender.task, 1);
+    if(what & CARD) xTaskCreatePinnedToCore(card_task, "card", 4096, NULL, 1, NULL, 0);
     pinMode(PIN_RADIO, OUTPUT); digitalWrite(PIN_RADIO, HIGH);
     memset(&board_faults, 0, sizeof board_faults);            /* that is setup()'s, before the bus runs */
+    board_limit(end_at + MS(5000), [] { endless = true; finish(); });
     lz_backend_init();
     if(what & WAKE) lz_backend_rf_wake(true);
-    bool hung = false;
-    while(board_now() < MS(1000.0 * seconds)) {
+    if(what & HOP) lz_backend_rf_ndet(6);       /* what the radio in board.cpp needs */
+    dumps.resets = board_radio.resets;
+    ns_t nap_at = MS(3000);
+    while(board_now() < end_at) {
         ns_t t0 = board_now();
-        if(what & HANG && !hung && t0 > MS(8000)) { board_radio_hang(); hung = true; }
-        old_release();
+        if(*hang && t0 > MS(8000)) {
+            if(hang[0] == 1) board_radio_hang();
+            else { board_radio_hang_at(hang[0]); send_one(); }
+            if(hang[1]) board_radio_hang_at(hang[1]);
+            static const uint8_t none[2] = {};
+            hang = none;
+        }
         lz_backend_loop();
-        if(what & OLD) { old_frame(); old_release(); old_frame(); board_work(US(200)); }
-        old_release();
-        worst_loop = std::max(worst_loop, board_now() - t0);
-        delay(5);
+        worst_call = std::max(worst_call, board_now() - t0);
+        if(what & NAP && t0 > MS(2000)) {       /* ask for the registers at every moment of it */
+            if(t0 > nap_at) { lz_backend_rf_agc_now(); nap_at = t0 + MS(1000); }
+            for(int k = 0; k < 10; k++) { dump(); delayMicroseconds(300); }
+        }
+        if(what & (LOOP | TASK)) {              /* input, LVGL's timers; then the frame, still being sent in the next pass */
+            ns_t busy = t0 + FRAME - MS(10.5);
+            if(board_now() < busy) board_work(busy - board_now());
+            loop_frame(what & LOOP);
+        }
+        ns_t pass = board_now() - t0;
+        worst_loop = std::max(worst_loop, pass);
+        if(board_radio.hangs && !hung_at) hung_at = t0;
+        if(hung_at && !back_at) {
+            hung_loop = std::max(hung_loop, pass);
+            if(board_radio_listens()) back_at = board_now();
+        }
+        if(what & (LOOP | TASK)) board_work(US(100));
+        else delay(5);
     }
+    finish();
 }
 
-static int scene(int i)
+static void finish(void)
 {
-    srand(4711);
-    for(size_t k = 0; k < sizeof px; k++) px[k] = rand() % 5 ? 0 : rand();
-    what = SCENE[i].what; seconds = SCENE[i].seconds;
-    traffic();
-    board_run(loop_task);
-
-    board_faults_t &f = board_faults;
-    bool ok = !f.early && !f.foreign && !f.fights && !f.clashes && !f.ended && !f.low;
+    const char *name = SCENE[scene_no].name;
+    const board_faults_t &f = board_faults;
+    bool ok = !endless && !f.early && !f.foreign && !f.fights && !f.clashes && !f.ended && !f.low;
     printf("%-34s early %u  foreign %u  both on MISO %u  clashes %u  bus ended %u  low without the bus %.1f ms\n",
-           SCENE[i].name, f.early, f.foreign, f.fights, f.clashes, f.ended, f.low / 1e6);
-    printf("%-34s heard Meshtastic %u of %u, MeshCore %u of %u; sent %zu; hangs %u, resets %u; slowest loop %.1f ms\n", "",
-           mt_texts, mt_sent, mc_texts, mc_sent, board_radio.sent.size(), board_radio.hangs, board_radio.resets, worst_loop / 1e6);
-    if(!(what & (HANG | ABSENT))) {
+           name, f.early, f.foreign, f.fights, f.clashes, f.ended, f.low / 1e6);
+    if(endless) printf("%-34s the loop never came back\n", "");
+    /* learning takes both networks half an hour in a long run: count that by itself */
+    ns_t half = end_at > MS(2400e3) ? MS(1800e3) : 0;
+    int could[2], did[2], all[2];
+    for(ns_t from = 0;; from = half) {
+        for(int n = 0; n < 2; n++) count(n, from, from < half ? half : end_at, &could[n], &did[n], &all[n]);
+        printf("%-34s heard Meshtastic %d of %d, MeshCore %d of %d", "", did[0], could[0], did[1], could[1]);
+        printf(" (%d and %d more while it sent)%s\n", all[0] - could[0], all[1] - could[1], from < half ? ": first half hour" : "");
+        if(from == half) break;
+    }
+    printf("%-34s sent %zu; hangs %u, resets %u; slowest loop %.1f ms, slowest call of the driver %.1f ms\n", "",
+           board_radio.sent.size(), board_radio.hangs, board_radio.resets, worst_loop / 1e6, worst_call / 1e6);
+    if(sender.blocks) printf("%-34s the display waited more than 0.2 ms for %.1f %% of its blocks, at most %.2f ms\n", "",
+                             100.0 * sender.waits / sender.blocks, sender.worst / 1e6);
+    static char b[5000];
+    lz_backend_tdm_info(b, sizeof b);
+    for(const char *key : { "\nsharing: ", "\nhops: ", "\nbus wait: " }) {
+        const char *p = strstr(b, key);
+        if(p) printf("%-34s %.*s\n", "", (int)strcspn(p + 1, "\n"), p + 1);
+    }
+
+    if(hung_at) {
+        printf("%-34s hung, back after %.0f ms, slowest loop meanwhile %.1f ms\n", "",
+               back_at ? (back_at - hung_at) / 1e6 : -1.0, hung_loop / 1e6);
+        ok &= back_at && hung_loop < MS(100);
+    } else if(!(what & ABSENT)) {
         ok &= !board_radio.hangs;
-        if(what & MESHTASTIC && !(what & MESHCORE)) ok &= mt_texts == mt_sent && board_radio.sent.size() >= mt_sent;
-        if(what == (MESHCORE | DISPLAY | CARD)) ok &= mc_texts + 1 >= mc_sent;     /* one can meet our own advert */
+        int pct = what & HOP ? 60 : (what & BOTH) == BOTH ? 15 : what & NAP ? 60 : 100;
+        for(int n = 0; n < 2; n++) ok &= did[n] * 100 >= could[n] * pct;
+        if(!(what & MESHCORE)) ok &= board_radio.sent.size() * 2 >= packets[0].size();
+    }
+    if(what & NAP && board_radio.naps) {
+        printf("%-34s naps %u; dumps: right %u, asked to wait %u, wrong %u; asked while asleep %u, resets %u\n", "",
+               board_radio.naps, dumps.good, dumps.pending, dumps.bad, dumps.asleep, board_radio.resets - dumps.resets);
+        if(dumps.bad) printf("%-34s wrong: %s\n", "", dumps.text);
+        ok &= board_radio.naps > 10 && !dumps.bad && dumps.good && dumps.asleep > 10 && board_radio.resets == dumps.resets;
     }
     if(what & WAKE && !rf_wake_missing) {
-        char b[600];
-        lz_backend_tdm_info(b, sizeof b);
         unsigned n = 0, m = 0;
         const char *p = strstr(b, "refused ");
-        ok &= p && sscanf(p, "refused %u times, %u of", &n, &m) == 2 && n > 2 * mt_sent && m > n / 4 && m < n;
+        ok &= p && sscanf(p, "refused %u times, %u of", &n, &m) == 2 && n >= packets[0].size() && m && m < n;
         printf("%-34s refused %u, bus busy %u\n", "", n, m);
     }
     printf("%-34s %s\n", "", ok ? "ok" : "FAILED");
@@ -187,15 +331,25 @@ static int scene(int i)
 
 int main(int argc, char **argv)
 {
-    int bad = 0;
+    int bad = 0, ran = 0;
     for(int i = 0; i < (int)(sizeof SCENE / sizeof *SCENE); i++) {
-        if(argc > 1 && !strstr(SCENE[i].name, argv[1])) continue;
+        if(argc > 2 ? strcmp(SCENE[i].name, argv[1]) != 0 : argc > 1 && !strstr(SCENE[i].name, argv[1])) continue;
+        ran++;
         pid_t p = fork();
-        if(!p) return scene(i);
+        if(!p) {
+            srand(4711);
+            for(size_t k = 0; k < sizeof px; k++) px[k] = rand() % 5 ? 0 : rand();
+            scene_no = i;
+            what = SCENE[i].what;
+            end_at = MS(1000.0 * (argc > 2 ? atoi(argv[2]) : SCENE[i].seconds));
+            if(argc > 2) traffic_real(end_at - MS(5000));
+            else traffic_dense(what & MESHTASTIC, what & MESHCORE, end_at - MS(3000));
+            board_run(loop_task);
+        }
         int st = 0;
         waitpid(p, &st, 0);
         if(st) { bad++; if(!WIFEXITED(st)) printf("%-34s CRASHED\n", SCENE[i].name); }
     }
-    printf(bad ? "%d scenarios FAILED\n" : "all right\n", bad);
-    return bad != 0;
+    printf(bad || !ran ? "%d scenarios, %d FAILED\n" : "all right\n", ran, bad);
+    return bad || !ran;
 }

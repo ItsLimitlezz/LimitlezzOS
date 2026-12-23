@@ -8,12 +8,11 @@
  * the ordinary RadioLib calls must be redone (apply_profile) after leaveHop().
  *
  * A chip that hangs keeps BUSY high. The first command that waits LZ_BUSY_MS for it
- * sets `dead`; everything here then returns at once until revive().
+ * sets `dead` (lz_radio_hal.h); everything here then returns at once until revive().
  */
 #pragma once
 #include "lz_radio_hal.h"
 
-#define LZ_BUSY_MS    20           /* longest legitimate BUSY is about 5 ms (TCXO start) */
 #define LZ_WARM_US    6000         /* TCXO start: 5 ms */
 #define LZ_SPI_SLOW   2000000u     /* RadioLib's clock */
 #define LZ_SPI_FAST   8000000u     /* the chip allows 16 MHz */
@@ -30,7 +29,8 @@ typedef struct {
 
 class LzRadio : public SX1262 {
 public:
-    explicit LzRadio(Module *m) : SX1262(m) {}      /* made with an LzRadioHal */
+    LzRadio(LzRadioHal *h, uint32_t cs, uint32_t irq, uint32_t rst, uint32_t busy)
+        : SX1262(new Module(h, cs, irq, rst, busy)), dead(h->dead), asleep(h->asleep), m_hal(h) {}
 
     /* RadioLib calls this before every receive and transmit. Its own version selects the
      * chip before it has the bus, to wake it up (lz_radio_hal.h). Only nap() puts ours to
@@ -41,25 +41,21 @@ public:
         return SX126x::standby(standbyXOSC ? RADIOLIB_SX126X_STANDBY_XOSC : RADIOLIB_SX126X_STANDBY_RC, wake);
     }
 
-    volatile bool dead = false;         /* BUSY never ended: only a hardware reset helps */
+    volatile bool &dead;                /* BUSY never ended: only a hardware reset helps */
+    volatile bool &asleep;              /* between two steps of nap(): it takes no commands, and that is no fault */
+    volatile bool napping = false;      /* from the first step of a nap to the last */
     uint32_t      clock = LZ_SPI_SLOW;
     uint32_t      got_us = 0;           /* when the last retune got the bus */
     uint8_t       fetchAt = 0;          /* where the last packet began in the chip's buffer */
     uint32_t      slowed = 0;           /* transfer errors that made us leave the fast clock */
 
-    /* wait until the chip takes commands */
+    /* wait until the chip takes commands; false = it does not */
     bool ready(void)
     {
-        if(dead) return false;
-        if(digitalRead(getMod()->getGpio()) == LOW) return true;
-        uint32_t t0 = micros();
-        while(digitalRead(getMod()->getGpio()) != LOW)
-            if(micros() - t0 > LZ_BUSY_MS * 1000u) { dead = true; return false; }
-        return true;
+        while(!dead && !asleep && m_hal->digitalRead(getMod()->getGpio()) != LOW) {}
+        return !dead && !asleep;
     }
-    /* for RadioLib's own calls */
-    void busyTimeout(uint32_t ms) { getMod()->spiConfig.timeout = ms; }
-    void revive(void) { dead = asleep = false; standbyXOSC = false; clock = LZ_SPI_SLOW; }
+    void revive(void) { m_hal->revive(); napping = standbyXOSC = false; clock = LZ_SPI_SLOW; }
 
     /* stay on the crystal in standby, also after a transmit */
     void enterHop(void)
@@ -131,16 +127,18 @@ public:
      * gain, PA clamping, IQ, sensitivity patch. Call it with step 0, 1, 2 ... from
      * standby or receive; returns the us to wait before the next step, 0 = done: then
      * napGood() tells whether the chip is all right. It is then in crystal standby and
-     * must be tuned again. */
+     * must be tuned again. Whoever drives the radio must leave it alone between the
+     * steps; other tasks can only get at it with reg(), which looks first. */
     uint32_t nap(int step)
     {
         static const uint16_t R[5] = { RADIOLIB_SX126X_REG_OCP_CONFIGURATION, RADIOLIB_SX126X_REG_RX_GAIN,
                                        RADIOLIB_SX126X_REG_TX_CLAMP_CONFIG, RADIOLIB_SX126X_REG_IQ_CONFIG, 0x08B5 };
         uint32_t wait = 0;
-        hal().take(SPISettings(LZ_SPI_SLOW, MSBFIRST, SPI_MODE0));      /* these settings must be right */
+        m_hal->take(SPISettings(LZ_SPI_SLOW, MSBFIRST, SPI_MODE0));      /* these settings must be right */
         switch(step) {
             case 0:
                 napOk = false;
+                napping = true;
                 for(int i = 0; i < 5; i++) _keep[i] = peek(R[i]);
                 put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_RC);
                 put(RADIOLIB_SX126X_CMD_CLEAR_DEVICE_ERRORS, 0, 0);
@@ -150,9 +148,9 @@ public:
                 break;
             case 1:
                 raw()[0] = RADIOLIB_SX126X_CMD_GET_STATUS; raw()[1] = 0;
-                hal().digitalWrite(getMod()->getCs(), LOW);     /* wakes it; BUSY is high while asleep */
+                m_hal->digitalWrite(getMod()->getCs(), LOW);    /* wakes it; BUSY is high while asleep */
                 SPI.transferBytes(raw(), raw(), 2);
-                hal().digitalWrite(getMod()->getCs(), HIGH);
+                m_hal->digitalWrite(getMod()->getCs(), HIGH);
                 delayMicroseconds(1);
                 asleep = false;
                 put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_RC);
@@ -177,6 +175,7 @@ public:
             default: {                                  /* what went wrong since step 0 */
                 uint8_t *b = ask(RADIOLIB_SX126X_CMD_GET_DEVICE_ERRORS, 2);
                 napErr = dead ? 0xFFFF : (uint16_t)(b[2] << 8 | b[3]);
+                napping = false;
                 break;
             }
         }
@@ -188,7 +187,6 @@ public:
     bool napGood(void) { return !dead && napOk && !napErr && isLora(); }
     bool     napOk = false;
     uint16_t napErr = 0;                /* datasheet table 13-86; 0xFFFF = no answer */
-    volatile bool asleep = false;       /* any access would find it busy */
 
     /* the chip's whole packet buffer as it is now (test: `rf peek`) */
     void peekBuffer(uint8_t *dst)
@@ -386,33 +384,34 @@ public:
         close();
         return !dead && strcmp(v, "SX1262") == 0 || !dead && strcmp(v, "SX1261") == 0;
     }
-    /* one register, -1 = no answer */
+    /* One register. -1 = no answer, or not now: ask again. For any task: a nap of the
+     * task that drives the radio can begin while we wait for the bus. */
     int reg(uint16_t addr)
     {
         open();
-        int v = asleep ? -1 : peek(addr);   /* the radio task may have started a nap meanwhile */
+        int v = napping ? -1 : peek(addr);
         close();
         return dead ? -1 : v;
     }
 
 private:
+    LzRadioHal *m_hal;
     uint8_t  _keep[5];
     uint32_t _w[66];                    /* one command with its data; the SPI driver works in words */
     uint8_t *raw(void) { return (uint8_t *)_w; }
     static uint8_t pattern(int k, int i) { return k & 1 ? (uint8_t)(i * 37 + k * 91) : (i & 1 ? 0xAA : 0x55); }
 
     /* the bus is ours from open() to close() */
-    LzRadioHal &hal(void) { return *static_cast<LzRadioHal *>(getMod()->hal); }
-    void open(void)  { hal().take(SPISettings(clock, MSBFIRST, SPI_MODE0)); }
-    void close(void) { hal().spiEndTransaction(); }
+    void open(void)  { m_hal->take(SPISettings(clock, MSBFIRST, SPI_MODE0)); }
+    void close(void) { m_hal->spiEndTransaction(); }
 
     /* exchange n bytes of the buffer with the chip */
     bool xfer(int n)
     {
         if(!ready()) return false;
-        hal().digitalWrite(getMod()->getCs(), LOW);
+        m_hal->digitalWrite(getMod()->getCs(), LOW);
         SPI.transferBytes(raw(), raw(), n);
-        hal().digitalWrite(getMod()->getCs(), HIGH);
+        m_hal->digitalWrite(getMod()->getCs(), HIGH);
         delayMicroseconds(1);           /* BUSY takes up to 0.6 us to rise */
         return true;
     }

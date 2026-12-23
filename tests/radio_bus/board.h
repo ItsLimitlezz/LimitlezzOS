@@ -18,6 +18,7 @@ void board_run(void (*fn)(void *));             /* run fn as Arduino's loop task
 ns_t board_now(void);
 void board_work(ns_t t);                        /* compute for so long */
 void board_sleep_until(ns_t t);
+void board_limit(ns_t t, void (*fn)(void));     /* call fn if a fake function is still called after t: an endless loop */
 
 /* ---- the bus, as the display and SD drivers use it ---- */
 void board_bus_take(void);
@@ -44,11 +45,13 @@ struct board_radio_t {
     uint32_t heard;                             /* packets it received */
     uint32_t resets;                            /* falling edges of its reset line */
     uint32_t naps;                              /* times it was sent to sleep */
-    uint32_t hangs;                             /* times it hung after a command it does not know */
+    uint32_t hangs;                             /* times it hung, by itself or after a command it does not know */
 };
 extern board_radio_t board_radio;
 void board_radio_hang(void);                    /* as seen on the device: BUSY and DIO1 stay high until a reset */
+void board_radio_hang_at(uint8_t op);           /* the same, but when this command comes next */
 bool board_radio_hung(void);
 void board_radio_absent(void);                  /* no radio on the board at all */
 bool board_radio_listens(void);
+bool board_radio_sleeps(void);
 ns_t radio_airtime(const radio_packet_t &p);

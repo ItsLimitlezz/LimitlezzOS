@@ -2,6 +2,11 @@
 int rf_wake_missing;                            /* the tree under test is older than `rf wake` */
 __attribute__((weak)) void lz_backend_rf_wake(_Bool on) { (void)on; rf_wake_missing = 1; }
 
+/* and what older trees do not have */
+__attribute__((weak)) _Bool lz_backend_rf_agc_now(void) { return 0; }
+__attribute__((weak)) void lz_backend_rf_ndet(float sym) { (void)sym; }
+__attribute__((weak)) int lz_backend_rf_dump(char *buf, int n) { (void)n; *buf = 0; return 0; }
+
 #define NOTHING(name) __attribute__((weak)) long name(void) { return 0; }
 __attribute__((weak)) unsigned lz_svc_packet_id(void) { static unsigned id = 0x5000; return ++id; }
 NOTHING(lz_core_on_ack)

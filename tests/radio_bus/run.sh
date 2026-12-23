@@ -1,6 +1,7 @@
 #!/bin/sh
 # The radio driver and the real RadioLib on a simulated shared bus, see radio_bus_test.cpp.
 #   tests/radio_bus/run.sh [source tree] [part of a scenario's name]
+#   tests/radio_bus/run.sh <source tree> <name> <seconds>
 # LIBDEPS: where PlatformIO put RadioLib and LVGL (default: this tree's)
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,4 +24,4 @@ for f in "$here"/*.cpp "$tree/src/backend_sx1262.cpp" "$R/Module.cpp" "$R/Hal.cp
          "$R/protocols/PhysicalLayer/PhysicalLayer.cpp" "$R/utils/CRC.cpp"; do ${CXX:-c++} -std=c++17 $flags -c "$f" & done
 wait
 ${CXX:-c++} *.o -o radio_bus_test
-./radio_bus_test ${2:+"$2"}
+./radio_bus_test ${2:+"$2"} ${3:+"$3"}

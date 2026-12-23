@@ -53,8 +53,8 @@ extern "C" void lz_mtc_note_tx(uint32_t id, bool sent);   /* a queued message le
 #define RF_TCXO_V       1.8f
 
 /* shares the global SPI bus that main_tdeck sets up (SCK40/MISO38/MOSI41) */
-static LzRadioHal radio_hal(PIN_LORA_NSS);
-static LzRadio radio(new Module(&radio_hal, PIN_LORA_NSS, PIN_LORA_DIO1, PIN_LORA_RESET, PIN_LORA_BUSY));
+static LzRadioHal radio_hal(PIN_LORA_NSS, PIN_LORA_BUSY);
+static LzRadio radio(&radio_hal, PIN_LORA_NSS, PIN_LORA_DIO1, PIN_LORA_RESET, PIN_LORA_BUSY);
 
 static volatile bool g_chip_lost;         /* the SX1262 needs a hardware reset; chip_service() does it */
 static volatile bool g_dio_flag;          /* DIO1 rose: RX_DONE while listening, TX_DONE while g_tx_cur >= 0 */
@@ -146,7 +146,7 @@ static void drain_rx(void)
     if(g_tx_cur >= 0) return;
     if(!g_dio_flag && digitalRead(PIN_LORA_DIO1) == LOW) return;
     g_dio_flag = false;
-    uint16_t irq = radio.getIrqStatus();
+    uint16_t irq = radio.irqs();
     if(irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED) {
         g_pre_ms = (millis() - 1) | 1u;                 /* never in the future. Noise does this too: tx_service() waits for a header, not longer */
         radio.irqClear(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
@@ -626,7 +626,7 @@ static void tx_poll(uint32_t now)
     if(!g_dio_flag && !late && digitalRead(PIN_LORA_DIO1) == LOW) return;
     g_dio_flag = false;
     if(g_tx_cad) {
-        uint16_t irq = radio.getIrqStatus();
+        uint16_t irq = radio.irqs();
         if(!(irq & RADIOLIB_SX126X_IRQ_CAD_DONE) && !late) return;
         if(cad_clear(&g_txq[g_tx_cur], irq, now)) { tx_start(now); return; }
         g_tx_cur = -1;
@@ -634,7 +634,7 @@ static void tx_poll(uint32_t now)
         rx_start();
         return;
     }
-    if(radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_TX_DONE) tx_finish(RADIOLIB_ERR_NONE, now);
+    if(radio.irqs() & RADIOLIB_SX126X_IRQ_TX_DONE) tx_finish(RADIOLIB_ERR_NONE, now);
     else if(late) tx_finish(RADIOLIB_ERR_TX_TIMEOUT, now);
 }
 
@@ -667,7 +667,7 @@ static void tx_service(uint32_t now)
          * airtime so a stuck header cannot hold the queue */
         const rf_prof_t *p = &g_prof[g_active];
         bool pre = g_pre_ms && now - g_pre_ms < (uint32_t)((p->preamble + 17) * prof_tsym_ms(p));     /* a header must follow */
-        if(pre || (radio.getIrqStatus() & (RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_RX_DONE | RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED))) {
+        if(pre || (radio.irqs() & (RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_RX_DONE | RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED))) {
             if(!e->rx_hold_until) e->rx_hold_until = (now + (g_active == PROF_MT ? 2000u : 600u)) | 1u;
             if(!time_reached(now, e->rx_hold_until)) return;
         }
@@ -764,7 +764,7 @@ static void front_apply(void)
 /* apply settings changed from the UI/console. Only called with no frame on the air. */
 static void cfg_apply(void)
 {
-    if(g_cfg_front && !(g_listening && (radio.getIrqStatus() &
+    if(g_cfg_front && !(g_listening && (radio.irqs() &
                         (RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_RX_DONE)))) {
         g_cfg_front = false;
         bool rx = g_listening;
@@ -1898,16 +1898,16 @@ extern "C" int lz_backend_mc_peers(char *buf, int n)
 static int radio_setup(void)
 {
     radio.revive();
-    radio.busyTimeout(100);              /* RadioLib waits 1 s for BUSY by itself */
+    radio_hal.busy_ms = 50;              /* patience: this must not fail for a slow crystal */
     int st = radio.begin(RF_FREQ_MHZ, RF_BW_KHZ, RF_SF, RF_CR,
                          RF_SYNCWORD, g_tx_dbm, RF_PREAMBLE, RF_TCXO_V);
+    radio_hal.busy_ms = LZ_BUSY_MS;
     if(st != RADIOLIB_ERR_NONE) return st;
     front_apply();
     radio.setDio2AsRfSwitch(true);
     radio.setCRC(true);                  /* Meshtastic uses hardware CRC */
     radio.setDio1Action(on_dio1);
-    radio.busyTimeout(LZ_BUSY_MS);
-    return st;
+    return radio.dead ? RADIOLIB_ERR_SPI_CMD_TIMEOUT : st;      /* it hung on the way */
 }
 
 /* A chip that lost its settings (brown-out, static discharge) or hangs gets a
@@ -1942,20 +1942,24 @@ static bool chip_service(uint32_t now)          /* true = the radio is not usabl
         digitalWrite(PIN_LORA_RESET, HIGH);
         g_fix.st = FIX_HIGH; g_fix.at = now + 10;
     } else {
-        radio.revive();
         uint32_t t0 = millis();
-        /* look before begin(), which tries for 10 s if nobody is there */
+        radio.revive();
+        radio_hal.hold();                       /* or this takes 200 ms while the screen scrolls */
+        /* look before begin(), which tries ten times if nobody is there */
         bool ok = digitalRead(PIN_LORA_BUSY) == LOW && radio.present() && radio_setup() == RADIOLIB_ERR_NONE;
+        if(ok) {                                /* tune and listen again */
+            g_dio_flag = g_chip_lost = false;
+            if(g_net_mt != g_net_mc) apply_profile(g_net_mt ? PROF_MT : PROF_MC);
+            else g_cfg_net = true;
+        }
+        radio_hal.unhold();
         if(g_fix.fails < 3) g_fix.fails++;
         g_fix.st = ok ? FIX_NONE : FIX_WAIT;
         g_fix.at = now + backoff[g_fix.fails];
         if(!ok) { lz_dbg_log(LZ_DBG_ERR, NULL, "radio: SX1262 does not answer"); return true; }
         g_fix.n++; g_fix.ok_ms = millis(); g_fix.ms = g_fix.ok_ms - t0;
-        g_dio_flag = false;
-        g_cfg_net = true;                       /* tune and listen again */
-        g_chip_lost = false;
         lz_dbg_log(LZ_DBG_ERR, NULL, "radio: SX1262 is back (setup took %lu ms)", (unsigned long)g_fix.ms);
-        return false;
+        return g_chip_lost;
     }
     return true;
 }
@@ -1969,7 +1973,7 @@ static void chip_check(uint32_t now)
     last = now;
     if(radio.receiving()) {
         bad = 0;
-        if(!g_pre_ms && !(radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_HEADER_VALID)) floor_add(g_active, radio.getRSSI(false));
+        if(!g_pre_ms && !(radio.irqs() & RADIOLIB_SX126X_IRQ_HEADER_VALID)) floor_add(g_active, radio.getRSSI(false));
         return;
     }
     if(++bad >= CHIP_FAULTS || !radio.isLora()) { bad = 0; g_chip_lost = true; }
@@ -1984,8 +1988,8 @@ static bool agc_service(uint32_t now)
     static bool on;
     if(!on) {
         bool due = g_agc_on && now - g_agc.ms >= AGC_QUIET_MS && now - g_rx_ms >= AGC_QUIET_MS;
-        if(!(g_agc.now || due) || !g_listening || txq_free() != TXQ_N) return false;
-        if((g_pre_ms && now - g_pre_ms < 2000) || (radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_HEADER_VALID)) return false;
+        if(!(g_agc.now || due) || !g_listening || g_dio_flag || txq_free() != TXQ_N) return false;
+        if((g_pre_ms && now - g_pre_ms < 2000) || (radio.irqs() & RADIOLIB_SX126X_IRQ_HEADER_VALID)) return false;
         on = true; at = now;
         g_agc.step = 0;
         g_listening = false;
@@ -2077,8 +2081,10 @@ extern "C" void lz_backend_rf_wake(bool on) { radio.wake = on; }
 extern "C" int lz_backend_rf_dump(char *buf, int n)
 {
     if(!g_ok) return snprintf(buf, n, "[--] radio not running");
-    if(g_chip_lost || radio.asleep) return snprintf(buf, n, "[--] the radio chip is being reset, try again");
+    if(g_chip_lost) return snprintf(buf, n, "[--] the radio chip is being reset, try again");
     int o = radio.reg(RADIOLIB_SX126X_REG_OCP_CONFIGURATION), g = radio.reg(RADIOLIB_SX126X_REG_RX_GAIN);
+    if(o < 0 || g < 0) return snprintf(buf, n, radio.dead ? "[--] the radio chip does not answer"
+                                                          : "[--] gain control reset under way (change pending)");
     return snprintf(buf, n, "0x08E7 = 0x%02x  current limit %.1f mA (set: %d)\n"
                             "0x08AC = 0x%02x  rx gain %s (set: %s)%s",
                     (unsigned)o & 0xFF, o * 2.5, g_ocp_ma,
@@ -2095,7 +2101,9 @@ void lz_backend_loop(void)
     uint32_t now = millis();
     tx_expire(now);
 
+    if(radio.dead) g_chip_lost = true;                      /* whichever call found out */
     if(g_chip_lost) {
+        if(g_tx_cur >= 0) tx_finish(RADIOLIB_ERR_TX_TIMEOUT, now);      /* that frame will be tried again */
         if(g_hop_on) { hand_out(now); hop_drain(); }        /* book what the hopper did last */
         if(chip_service(now)) return;
     }
@@ -2115,10 +2123,10 @@ void lz_backend_loop(void)
             tx_poll(now);
             if(g_tx_cur >= 0) return;
         }
+        if(agc_service(now)) return;         /* before anything else: the chip may be asleep */
         /* Process a completed packet FIRST: a retune (apply_profile -> standby)
          * would drop the frame still in the radio buffer. */
         drain_rx();
-        if(agc_service(now)) return;
         chip_check(now);
         if(g_chip_lost) return;
         cfg_apply();

@@ -1,13 +1,13 @@
+#define _XOPEN_SOURCE 700                       /* for ucontext.h on macOS */
+#define _DARWIN_C_SOURCE
 #include "board.h"
 #include <algorithm>
-#include <condition_variable>
-#include <mutex>
-#include <thread>
+#include <ucontext.h>
 
 static const ns_t NEVER = UINT64_MAX;
 
 /* ================= tasks =================
- * Each task is a thread, and exactly one of them runs at a time. Every call of a
+ * Exactly one of them runs at a time. Every call of a
  * fake function costs some virtual time on the caller's core; then the task whose
  * turn it is by then goes on: the core that is behind, and on it the most important
  * task that is ready. So tasks can be interrupted between any two calls. */
@@ -19,10 +19,8 @@ struct Task {
     uint32_t    notes = 0;
     uint64_t    waits_bus = 0;                  /* its place in the queue */
     bool        waits_note = false, gone = false;
-    std::thread thread;
-    std::condition_variable cv;
+    ucontext_t  at;                             /* where it is, while others run */
 };
-static std::mutex M;                            /* held by the thread that runs */
 static std::vector<Task *> tasks;
 static Task *me;
 static ns_t core_time[2];
@@ -31,6 +29,7 @@ static ns_t isr_time;
 
 static void wire_run(ns_t t);
 static void radio_run(ns_t t);
+static ns_t radio_next(ns_t t);
 static void low_check(ns_t t);
 
 static Task *whose_turn(ns_t *when)
@@ -51,24 +50,15 @@ static Task *whose_turn(ns_t *when)
     return best;
 }
 
-static void next_turn(std::unique_lock<std::mutex> &l)
+static void next_turn(void)
 {
-    Task *self = me;
     ns_t t;
-    Task *n = whose_turn(&t);
+    Task *n = whose_turn(&t), *self = me;
     if(!n) { fprintf(stderr, "board: every task waits forever\n"); abort(); }
     core_time[n->core] = t;
     if(n == self) return;
     me = n;
-    n->cv.notify_one();
-    if(!self->gone) self->cv.wait(l, [&] { return me == self; });
-}
-static std::unique_lock<std::mutex> *held;      /* the running thread's */
-static void next_turn(void)
-{
-    std::unique_lock<std::mutex> *l = held;
-    next_turn(*l);
-    held = l;
+    swapcontext(&self->at, &n->at);
 }
 
 ns_t board_now(void) { return in_isr ? isr_time : core_time[me->core]; }
@@ -77,20 +67,30 @@ void board_work(ns_t left)
 {
     if(in_isr) return;
     while(left) {
-        ns_t now = core_time[me->core], step = std::min(left, US(5));
-        for(Task *t : tasks)                    /* not past the moment a more important one wakes up */
-            if(t->core == me->core && t->prio > me->prio && t->wake > now && t->wake - now < step) step = t->wake - now;
+        ns_t now = core_time[me->core], step = std::min(left, std::max(radio_next(now), now + US(1)) - now);
+        for(Task *t : tasks) {                  /* not past the moment another one has something to do */
+            if(t == me || t->gone || t->wake == NEVER) continue;
+            ns_t a = std::max(t->wake, core_time[t->core]);
+            if(a > now) step = std::min(step, a - now);
+            else if(t->core != me->core) step = std::min(step, US(5));
+        }
         core_time[me->core] = now + step;
         left -= step;
+        radio_run(now + step);                  /* its interrupts come on time */
         next_turn();
     }
 }
+static ns_t limit = NEVER;
+static void (*limit_fn)(void);
+void board_limit(ns_t t, void (*fn)(void)) { limit = t; limit_fn = fn; }
+
 /* a call of a fake function: it takes this long, then the world is as it is by then */
 static ns_t tick(ns_t cost)
 {
     if(in_isr) return isr_time;
     board_work(cost);
     ns_t now = board_now();
+    if(now > limit) { limit = NEVER; limit_fn(); }
     wire_run(now);
     radio_run(now);
     low_check(now);
@@ -104,14 +104,11 @@ void board_sleep_until(ns_t t)
     me->wake = 0;
 }
 
-static void task_main(Task *t)
+static void task_main(void)
 {
-    std::unique_lock<std::mutex> l(M);
-    t->cv.wait(l, [&] { return me == t; });
-    held = &l;
-    t->fn(t->arg);
-    t->gone = true;
-    next_turn(l);
+    me->fn(me->arg);
+    me->gone = true;
+    next_turn();
 }
 BaseType_t xTaskCreatePinnedToCore(void (*fn)(void *), const char *, uint32_t, void *arg, int prio, TaskHandle_t *out, int core)
 {
@@ -120,8 +117,11 @@ BaseType_t xTaskCreatePinnedToCore(void (*fn)(void *), const char *, uint32_t, v
     t->wake = board_now();
     tasks.push_back(t);
     if(out) *out = t;
-    t->thread = std::thread(task_main, t);
-    t->thread.detach();
+    getcontext(&t->at);
+    t->at.uc_stack.ss_size = 1 << 20;
+    t->at.uc_stack.ss_sp = malloc(t->at.uc_stack.ss_size);
+    t->at.uc_link = NULL;
+    makecontext(&t->at, task_main, 0);
     tick(US(20));
     return pdPASS;
 }
@@ -130,12 +130,12 @@ void board_run(void (*fn)(void *))
     Task *t = new Task;
     t->prio = 1; t->core = 1; t->fn = fn; t->arg = NULL;
     tasks.push_back(t);
-    std::unique_lock<std::mutex> l(M);
     me = t;
-    held = &l;
     fn(NULL);
 }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return me; }
+UBaseType_t uxTaskPriorityGet(TaskHandle_t t) { return (UBaseType_t)(t ? t : me)->prio; }
+void vTaskPrioritySet(TaskHandle_t t, UBaseType_t prio) { (t ? t : me)->prio = (int)prio; tick(US(2)); }
 uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t ms)
 {
     tick(US(1));
@@ -325,6 +325,7 @@ static struct {
     int      step;                              /* what comes next: preamble, header, end */
     size_t   gone;                              /* packets before this one are over */
 } R;
+static uint8_t hang_op;                         /* 0 = none */
 static void (*dio1_isr)(void);
 void attachInterrupt(uint8_t, void (*fn)(void), int) { dio1_isr = fn; }
 
@@ -359,6 +360,8 @@ static void go(int mode, ns_t t)
 }
 static void hang(ns_t t) { go(R_HUNG, t); board_radio.hangs++; dio_update(t); }
 void board_radio_hang(void)    { hang(board_now()); }
+void board_radio_hang_at(uint8_t op) { hang_op = op; }
+bool board_radio_sleeps(void)  { return R.mode == R_SLEEP; }
 bool board_radio_hung(void)    { return R.mode == R_HUNG; }
 bool board_radio_listens(void) { return R.mode == R_RX; }
 
@@ -375,7 +378,7 @@ static void radio_run(ns_t t)
     for(size_t i = R.gone; R.mode == R_RX && R.hears < 0 && i < air.size() && air[i].start <= t; i++) {
         const radio_packet_t &p = air[i];
         double ts = sym_ns(p.sf, p.khz);
-        ns_t from = std::max(p.start, std::max(R.since, R.busy_to));
+        ns_t from = std::max(p.start, R.since);
         if(fabsf(p.mhz - R.mhz) > 0.01f || p.sf != R.sf || p.khz != R.khz) continue;
         if(from + 6 * ts > p.start + p.preamble * ts || t < from + 6 * ts) continue;      /* it needs 6 symbols */
         R.hears = (int)i;
@@ -393,12 +396,29 @@ static void radio_run(ns_t t)
             board_radio.heard++;
             R.hears = -1;
             R.since = at;
-            R.gone = std::max(R.gone, (size_t)(&p - air.data()) + 1);
             irq_raise(I_RX, at);
             break;
         }
         irq_raise(R.step++ ? I_HEADER : I_PREAMBLE, at);
     }
+}
+
+/* when the next thing can happen in there */
+static ns_t radio_next(ns_t t)
+{
+    if(R.mode == R_TX || R.mode == R_CAD) return R.until;
+    if(R.mode != R_RX) return NEVER;
+    auto &air = board_radio.air;
+    ns_t at = NEVER;
+    for(size_t i = R.hears < 0 ? R.gone : R.hears; i < air.size(); i++) {
+        const radio_packet_t &p = air[i];
+        double ts = sym_ns(p.sf, p.khz);
+        if(R.hears >= 0 && R.step) return p.start + (R.step == 1 ? (ns_t)((p.preamble + 12.25) * ts) : radio_airtime(p));
+        ns_t seen = std::max(p.start, R.since) + (ns_t)(6 * ts) + 1;
+        if(seen >= t) at = std::min(at, seen);
+        if(p.start > t) break;
+    }
+    return at;
 }
 
 static void radio_reset(bool low, ns_t t)
@@ -430,7 +450,11 @@ int digitalRead(uint8_t pin)
 static void radio_select(ns_t t)
 {
     R.in.clear();
-    if(R.mode == R_SLEEP) { go(R_RC, t); R.busy_to = t + (R.cold ? MS(3.5) : US(340)); }
+    if(R.mode == R_SLEEP) {
+        go(R_RC, t);
+        R.busy_to = t + (R.cold ? MS(3.5) : US(340));
+        R.regs[0x08AC] = 0x94;                  /* the receive gain is lost in sleep */
+    }
 }
 /* one byte in, and the one that comes out at the same time */
 static uint8_t radio_clock(uint8_t mosi, ns_t t)
@@ -461,10 +485,11 @@ static void radio_deselect(ns_t t)              /* the command is complete */
     if(c.empty()) return;
     size_t n = c.size();
     c.resize(std::max<size_t>(n, 16));
+    if(hang_op && c[0] == hang_op) { hang_op = 0; hang(t); return; }
     ns_t busy = US(1), start = R.mode == R_RC ? R.tcxo : 0;
     switch(c[0]) {
         case 0x80: busy = US(30) + (c[1] & 1 ? start : 0); go(c[1] & 1 ? R_XOSC : R_RC, t); break;
-        case 0x82: busy = US(80) + start; go(R_RX, t); break;
+        case 0x82: busy = US(80) + start; go(R_RX, t); R.since = t + busy; break;
         case 0x83: {
             radio_packet_t p = { t, R.mhz, R.sf, R.khz, R.preamble, "" };
             for(int k = 0; k < R.len; k++) p.data += (char)R.ram[(uint8_t)(R.tx_base + k)];
