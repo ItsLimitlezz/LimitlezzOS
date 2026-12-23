@@ -29,6 +29,7 @@ extern "C" void lz_backend_rf_slots(bool on)              __attribute__((weak));
 extern "C" void lz_backend_rf_repay(int pct)              __attribute__((weak));
 extern "C" void lz_backend_rf_ndet(float sym)             __attribute__((weak));
 extern "C" void lz_backend_rf_relearn(void)               __attribute__((weak));
+extern "C" void lz_backend_rf_crash(void)                 __attribute__((weak));
 extern "C" void lz_backend_rf_reset(void)                 __attribute__((weak));
 extern "C" void lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync) __attribute__((weak));
 extern "C" int  lz_backend_mc_id(char *buf, int n)        __attribute__((weak));
@@ -76,6 +77,7 @@ static void cmd_help(void)
         "  rf                   show radio profile + TDM schedule\n"
         "  rf hop | rf slots    both networks on: hop fast (default) or fixed 500 ms slots\n"
         "  rf repay <0-100>     time given back to the other network after a packet (25)\n"
+        "  rf crash             test: reset the radio chip and see it recover\n"
         "  rf ndet <4-10>|auto|relearn  preamble symbols the hop windows allow for (auto)\n"
         "  rf reset             zero the radio counters\n"
         "  rf mc <f> <bw> <sf> <cr> [sync]  tune MeshCore RF (e.g. rf mc 910.525 62.5 7 5)\n"
@@ -216,6 +218,7 @@ static void cmd_rf(char *args)
         if(!strcmp(args, "hop"))        { lz_backend_rf_slots(false); Serial.println("[ok] both networks on: hop"); }
         else if(!strcmp(args, "slots")) { lz_backend_rf_slots(true);  Serial.println("[ok] both networks on: fixed slots"); }
         else if(!strcmp(args, "reset")) { lz_backend_rf_reset(); Serial.println("[ok] radio counters reset"); }
+        else if(strcmp(args, "crash") == 0 && lz_backend_rf_crash) { lz_backend_rf_crash(); Serial.println("[ok] radio chip reset; it should be back within seconds"); }
         else if(strcmp(args, "ndet auto") == 0) { lz_backend_rf_ndet(0); Serial.println("[ok] preamble symbols as learned"); }
         else if(strcmp(args, "ndet relearn") == 0 && lz_backend_rf_relearn) { lz_backend_rf_ndet(0); lz_backend_rf_relearn(); Serial.println("[ok] learning again, with slots"); }
         else if(sscanf(args, "ndet %f", &sym) == 1) { lz_backend_rf_ndet(sym); Serial.println("[ok] preamble symbols set (4 to 10)"); }

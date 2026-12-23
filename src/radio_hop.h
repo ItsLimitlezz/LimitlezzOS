@@ -40,6 +40,7 @@
 #define HOP_TX_QUIET_MAX  3000u    /* ms a due frame may wait for a full quiet window */
 #define HOP_CHECK_US      10000000u /* how often the timing is judged */
 #define HOP_CHECK_BAD     3        /* bad checks in a row before falling back to slots */
+#define CHIP_FAULTS       3        /* faults in a row before the chip gets a hardware reset */
 #define HOP_RETRY_MS      300000u  /* try hopping again after this long on slots */
 #define HOP_MIN_CATCH     55       /* %: below this, blind slots are as good */
 #define HOP_FOREVER       0xFFFFFFFFu
@@ -215,7 +216,7 @@ typedef struct {
     uint32_t pre[2], hdr[2], hdr_err[2], crc[2], rx[2], falseh[2], lead_n[2];
     uint32_t win_n[2], win_max_us[2], lead_max_us[2], gap_max_us[2];
     uint64_t win_us[2], lead_us[2], listen_us[2], tx_us[2], hold_us[2], false_us[2];
-    uint32_t repay_n, reply_n, busy, faults, rxq_full, fallbacks, checks;
+    uint32_t repay_n, reply_n, busy, faults, rxq_full, fetch_err, fallbacks, checks;
 } hop_stats_t;
 static hop_stats_t g_hs;
 
@@ -264,7 +265,8 @@ static struct {
     uint32_t tx_t0, tx_deadline;
     uint32_t end[2];                       /* last time each network was heard */
     uint32_t check_t0, fell_ms;            /* timing judgement */
-    uint32_t c_win[2], c_n[2], c_retune, c_rn, c_faults;
+    uint32_t c_win[2], c_n[2], c_false[2], c_retune, c_rn, c_faults;
+    uint8_t  bad_rx, bad_tx;               /* faults in a row */
     uint8_t  bad;
     float    ndet[2];                      /* the windows were built for these */
     bool     look;                         /* checking a silent network with slots */
@@ -319,15 +321,20 @@ static void hop_judge(uint32_t now)
 {
     if(g_hop_fell && millis() - H.fell_ms > HOP_RETRY_MS) g_hop_fell = false;
     if(!us_reached(now, H.check_t0 + HOP_CHECK_US)) return;
+    if(!radio.isLora()) { g_chip_lost = true; return; }      /* a reset right between two commands */
     bool bad = H.c_faults >= 3;
     if(!H.slots && H.c_n[0] && H.c_n[1] && H.c_rn) {
         float w[2] = { H.c_win[0] / 1000.0f / H.c_n[0], H.c_win[1] / 1000.0f / H.c_n[1] };
         float cycle = w[0] + w[1] + 2.0f * H.c_retune / 1000.0f / H.c_rn;
+        /* false preambles keep us on a network for longer. They cost slots even more,
+         * so they count in what `rf` shows but not in the choice between the two. */
+        float f[2] = { H.c_false[0] / 1000.0f / H.c_n[0], H.c_false[1] / 1000.0f / H.c_n[1] };
         float est = 100;
         for(int i = 0; i < 2; i++) {
             float e = 100.0f * (w[i] + hop_spare_ms(i)) / cycle;
-            g_hop_est[i] = e < 0 ? 0 : e > 100 ? 100 : (int)e;
             if(e < est) est = e;
+            e = 100.0f * (w[i] + hop_spare_ms(i) + f[i]) / (cycle + f[0] + f[1]);
+            g_hop_est[i] = e < 0 ? 0 : e > 100 ? 100 : (int)e;
         }
         hop_windows();                                /* the retune time may have changed */
         bad = bad || est < HOP_MIN_CATCH;
@@ -340,7 +347,7 @@ static void hop_judge(uint32_t now)
         g_hs.fallbacks++;
     }
     H.check_t0 = now;
-    H.c_win[0] = H.c_win[1] = H.c_n[0] = H.c_n[1] = H.c_retune = H.c_rn = H.c_faults = 0;
+    H.c_win[0] = H.c_win[1] = H.c_n[0] = H.c_n[1] = H.c_false[0] = H.c_false[1] = H.c_retune = H.c_rn = H.c_faults = 0;
 }
 
 /* still finding out what a network that is being heard needs? */
@@ -381,12 +388,11 @@ static void hop_deaf_check(void)
     H.look_ms = ms;
 }
 
-/* choose where to listen next and go there. force = the receiver must be restarted */
-static void hop_next(bool force)
+/* choose where to listen next and go there. force = the receiver must be restarted,
+ * else the caller has grabbed the bus. false = the chip was not listening any more. */
+static bool hop_next(bool force)
 {
     uint32_t now = micros();
-    hop_judge(now);
-    hop_deaf_check();
     if(H.ndet[0] != hop_ndet(0) || H.ndet[1] != hop_ndet(1)) {
         H.ndet[0] = hop_ndet(0); H.ndet[1] = hop_ndet(1);
         H.hop_heard[0] = H.hop_heard[1] = 0;
@@ -422,11 +428,12 @@ static void hop_next(bool force)
         H.next = 1 - p; H.owe_probe = false;
     }
 
-    if(force || p != H.prof) {
-        uint32_t a = micros();
-        radio.fastRx(g_hrf[p], HOP_IRQ_RX);
+    bool ok = true;
+    if(!force && p == H.prof) { radio.release(); ok = radio.receiving(); }
+    else {
+        ok = radio.fastRx(g_hrf[p], force ? HOP_IRQ_RX : 0, !force) || force;
         now = micros();
-        uint32_t us = now - a;
+        uint32_t us = now - radio.got_us;
         g_hs.retune_us += us; g_hs.retune_n++;
         if(us > g_hs.retune_max_us) g_hs.retune_max_us = us;
         if(!g_hs.retune_min_us || us < g_hs.retune_min_us) g_hs.retune_min_us = us;
@@ -443,12 +450,16 @@ static void hop_next(bool force)
     H.due = now + len;
     H.st = HS_LISTEN;
     g_active = p;
+    return ok;
 }
 
-/* the chip stopped listening by itself, or a transmit never ended: set it up again */
-static void hop_fault(void)
+/* The chip stopped listening by itself, or a transmit never ended: set it up again.
+ * If it forgot its settings, hangs, or this happens several times in a row, only a
+ * reset helps. */
+static void hop_fault(uint8_t *row)
 {
     g_hs.faults++; H.c_faults++;
+    if(++*row >= CHIP_FAULTS || !radio.isLora()) { g_chip_lost = true; return; }
     radio.enterHop();
 }
 
@@ -469,7 +480,7 @@ static void hop_read(uint16_t irq)
 {
     int p = H.prof;
     uint32_t head = g_rxq_head;
-    bool bad = irq & (RADIOLIB_SX126X_IRQ_CRC_ERR | RADIOLIB_SX126X_IRQ_HEADER_ERR);
+    bool bad = irq & RADIOLIB_SX126X_IRQ_CRC_ERR;     /* a header error would be from another packet */
     if(bad) g_hs.crc[p]++;
     else if(head - __atomic_load_n(&g_rxq_tail, __ATOMIC_ACQUIRE) >= RXQ_N) g_hs.rxq_full++;
     else {
@@ -481,9 +492,9 @@ static void hop_read(uint16_t irq)
             g_hs.rx[p]++;
             H.heard_ms[p] = millis();
             __atomic_store_n(&g_rxq_head, head + 1, __ATOMIC_RELEASE);
-        }
+        } else g_hs.fetch_err++;
     }
-    radio.irqClear(RADIOLIB_SX126X_IRQ_ALL);
+    radio.irqClear(irq);                            /* only what we saw: the next packet may be on its way */
 }
 
 /* the chip reported something while listening */
@@ -495,13 +506,21 @@ static void hop_irq(uint16_t irq)
     uint32_t seen = g_dio_us;                       /* when it happened, if we were kept waiting */
     if(now - seen > 2 * f->hdr_us) seen = now;
     if(irq & RADIOLIB_SX126X_IRQ_RX_DONE) {
+        /* we were late: with the header of this packet seen before, these belong to the next */
+        uint16_t more = H.st == HS_PKT ? irq & (RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED | RADIOLIB_SX126X_IRQ_HEADER_VALID) : 0;
         if(H.st == HS_LISTEN) { H.st = HS_PKT; H.hold_t0 = seen; }
         hop_read(irq);
         hop_hold_end(micros());
         if(H.kind == HW_REPLY) H.due = H.quiet;     /* that was what we waited for */
+        if(more) {
+            H.hold_t0 = H.quiet;
+            H.st = more & RADIOLIB_SX126X_IRQ_HEADER_VALID ? HS_PKT : HS_PRE;
+            H.limit = H.quiet + (H.st == HS_PKT ? f->pkt_us : f->hdr_us);
+            if(H.st == HS_PKT) g_hs.hdr[p]++; else g_hs.pre[p]++;
+        }
     } else if(irq & RADIOLIB_SX126X_IRQ_HEADER_ERR) {
         g_hs.hdr_err[p]++;
-        radio.irqClear(RADIOLIB_SX126X_IRQ_ALL);
+        radio.irqClear(irq);
         hop_hold_end(now);
     } else if(irq & RADIOLIB_SX126X_IRQ_HEADER_VALID) {
         radio.irqClear(RADIOLIB_SX126X_IRQ_HEADER_VALID | (irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED));
@@ -553,9 +572,9 @@ static bool hop_try_tx(uint32_t now)
     uint32_t ms = millis();
     bool quiet = us_reached(now, H.quiet + g_hrf[H.prof].sniff_us) || ms - e->not_before > HOP_TX_QUIET_MAX;
     if(!time_reached(ms, e->not_before) || !quiet || g_hop_stop) { hand_set(h, HAND_READY); return false; }
-    uint16_t irq = radio.getIrqStatus();
+    uint16_t irq = radio.irqs();
     if(irq & HOP_IRQ_EVENTS) { hand_set(h, HAND_READY); hop_irq(irq); return true; }
-    if(e->csma < TX_CSMA_TRIES && radio.getRSSI(false) >= -95.0f) {
+    if(e->csma < TX_CSMA_TRIES && radio.rssiNow() >= -95.0f) {
         g_hs.busy++;
         e->csma++;
         e->not_before = ms + tx_backoff_ms(e);
@@ -566,7 +585,7 @@ static bool hop_try_tx(uint32_t now)
     hop_leave(now);
     H.tx_t0 = now;
     H.tx_deadline = now + e->toa_us + e->toa_us / 2 + 250000u;
-    radio.fastTx(g_hrf[H.prof], e->frame, e->len);
+    if(!radio.fastTx(g_hrf[H.prof], e->frame, e->len)) H.tx_deadline = now;      /* no answer from the chip */
     H.st = HS_TX;
     return true;
 }
@@ -590,7 +609,7 @@ static void hop_tx_end(bool ok, uint32_t now)
     h->st = ok ? RADIOLIB_ERR_NONE : RADIOLIB_ERR_TX_TIMEOUT;
     h->done_ms = millis();
     hand_set(h, HAND_DONE);
-    if(!ok) hop_fault();
+    if(ok) H.bad_tx = 0; else hop_fault(&H.bad_tx);
 }
 
 /* how long to sleep if nothing happens, in ms */
@@ -619,31 +638,33 @@ static uint32_t hop_step(void)
     if(H.st == HS_TX) {
         bool late = us_reached(micros(), H.tx_deadline);
         if(!late && digitalRead(PIN_LORA_DIO1) == LOW) return hop_sleep();
-        bool ok = radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_TX_DONE;
+        bool ok = radio.irqs() & RADIOLIB_SX126X_IRQ_TX_DONE;
         if(!ok && !late) return 1;
         hop_tx_end(ok, micros());
-        if(!g_hop_stop) hop_next(true);
+        if(!g_hop_stop && !g_chip_lost) hop_next(true);
         else H.st = HS_START;                               /* nothing to account for when parking */
     }
-    if(g_hop_stop) {
+    if(g_hop_stop || g_chip_lost || radio.dead) {
+        if(radio.dead) g_chip_lost = true;
         if(H.st >= HS_LISTEN) hop_leave(micros());
         H.st = HS_OFF;
         g_hop_parked = true;
         return HOP_FOREVER;
     }
     if(H.st == HS_OFF) return HOP_FOREVER;
-    if(H.st == HS_START) { radio.enterHop(); hop_next(true); return hop_sleep(); }
+    if(H.st == HS_START) { radio.enterHop(); radio.pickClock(); hop_next(true); return hop_sleep(); }
 
-    if(digitalRead(PIN_LORA_DIO1) == HIGH) hop_irq(radio.getIrqStatus());
+    if(digitalRead(PIN_LORA_DIO1) == HIGH) hop_irq(radio.irqs());
     uint32_t now = micros();
 
     if((H.st == HS_PRE || H.st == HS_PKT) && us_reached(now, H.limit)) {
-        uint16_t irq = radio.getIrqStatus();                /* the bus may have kept us waiting */
+        uint16_t irq = radio.irqs();                        /* the bus may have kept us waiting */
         if(irq & HOP_IRQ_EVENTS) hop_irq(irq);
         now = micros();
         if((H.st == HS_PRE || H.st == HS_PKT) && us_reached(now, H.limit)) {
             g_hs.falseh[H.prof]++;
             g_hs.false_us[H.prof] += now - H.hold_t0;
+            H.c_false[H.prof] += now - H.hold_t0;
             hop_hold_end(now);
         }
     }
@@ -652,25 +673,32 @@ static uint32_t hop_step(void)
         now = micros();
     }
     if(H.st == HS_LISTEN && us_reached(now, H.due)) {
-        /* first touch of the bus: this is where a busy bus delays us, and the
-         * receiver keeps going meanwhile. Look again before leaving. */
-        uint16_t irq = radio.getIrqStatus();
-        uint32_t got = micros();
-        uint32_t bus = got - now, late = got - H.due;
+        hop_judge(now);
+        hop_deaf_check();
+        if(g_chip_lost) return 1;
+        /* waiting for the bus is what makes us late, and the receiver keeps going
+         * meanwhile. Look at its interrupt line again before leaving. */
+        now = micros();
+        bool free = radio.grab();
+        uint32_t got = micros(), bus = got - now, late = got - H.due;
         g_hs.bus_us += bus;
         if(bus > g_hs.bus_max_us) g_hs.bus_max_us = bus;
         g_hs.hop_n++;
         g_hs.late_us += late;
         if(late > g_hs.late_max_us) g_hs.late_max_us = late;
         if(late > HOP_LATE_US) g_hs.late++;
-        if(irq & HOP_IRQ_EVENTS) {
-            hop_irq(irq);
-            if(H.st != HS_LISTEN) return hop_sleep();
+        if(!free) {
+            hop_irq(radio.irqs());
+            if(H.st != HS_LISTEN || !us_reached(micros(), H.due) || radio.dead) return hop_sleep();
+            if(!radio.grab()) return 1;
         }
-        bool sick = !radio.receiving();
         hop_leave(micros());
-        if(sick) hop_fault();
-        hop_next(sick);
+        if(hop_next(false)) H.bad_rx = 0;
+        else {
+            hop_fault(&H.bad_rx);
+            if(g_chip_lost) return 1;
+            hop_next(true);
+        }
     }
     return hop_sleep();
 }
@@ -707,7 +735,10 @@ static void hop_wake(void);
 /* hand the radio to the hopper. false = not possible, stay on one network */
 static bool hop_start(void)
 {
-    if(!hop_rf_build()) return false;
+    if(!hop_rf_build()) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "radio: MeshCore bandwidth %.1f kHz not possible, Meshtastic only", (double)g_prof[PROF_MC].bw);
+        return false;
+    }
     if(!g_rxq) g_rxq = (rxq_t *)heap_caps_calloc(RXQ_N, sizeof(rxq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if(!g_rxq) g_rxq = (rxq_t *)calloc(RXQ_N, sizeof(rxq_t));
     if(!g_rxq) return false;
@@ -739,6 +770,6 @@ static bool hop_stop(void)
     if(!__atomic_load_n(&g_hop_parked, __ATOMIC_ACQUIRE)) return false;
     g_hop_on = false;
     lz_radio_shares_bus = false;
-    radio.leaveHop();
+    if(!g_chip_lost) radio.leaveHop();
     return true;
 }

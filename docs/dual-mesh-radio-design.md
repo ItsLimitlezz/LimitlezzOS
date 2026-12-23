@@ -11,43 +11,60 @@ The model and every table can be reproduced with `python scripts/tdm_sim.py` (`-
 
 ## As built
 
-Stage 3 (hopping) with stage 1 (slots) as the run-time fallback, in `src/radio_hop.h`, `src/lz_radio.h`, `src/sd_bus.cpp` and `src/backend_sx1262.cpp`. **Nothing here has been measured on a T-Deck yet**: the numbers come from running the firmware code against a simulated SX1262, with 6 symbols assumed for detection.
+Stage 3 (hopping) with stage 1 (slots) as the run-time fallback, in `src/radio_hop.h`, `src/lz_radio.h`, `src/sd_bus.cpp` and `src/backend_sx1262.cpp`. **Nothing here has been measured on a T-Deck yet**: the numbers come from running the firmware code against a simulated SX1262, with 6 preamble symbols needed for detection unless noted.
 
-**Serial commands.** `rf` shows the counters, `rf reset` zeroes them, `rf hop` / `rf slots` choose the mode, `rf repay <0-100>` sets the repayment, `rf ndet <4-10>` sets how many preamble symbols the windows allow for. None of them survive a reboot.
+**Serial commands.** `rf` shows the counters, `rf reset` zeroes them, `rf hop` / `rf slots` choose the mode, `rf repay <0-100>` sets the repayment, `rf ndet <4-10>` sets by hand how many preamble symbols the chip needs (`rf ndet auto` returns to the measured value), `rf ndet relearn` measures again, and `rf crash` resets the chip to test the recovery. Settings do not survive a reboot; what was measured does.
 
 **What differs from the plan below, and why**
 
 - *No new bus mutex.* LovyanGFX, the SD library and RadioLib already take the same lock, the one inside Arduino's SPI bus object, and it has priority inheritance. What was missing was short hold times: while both networks are on, the display gives the bus up every 48 rows (3 ms) and SD requests are cut to 4 KB (9 ms). The card keeps the bus while it programs; releasing it then is possible but needs stricter error checks than a first version had, so it was taken out.
 - *The task runs on core 1 at priority 10*, above the main loop on the same core, so it gets the bus the moment the loop gives it up.
-- *RadioLib's cached members are private*, so a subclass cannot update them. The hopper sends the commands itself (9 per retune) and the normal RadioLib setup is redone when hopping stops.
+- *RadioLib's cached members are private*, so a subclass cannot update them. The hopper sends the commands itself and the normal RadioLib setup is redone when hopping stops. A retune is one batch: the bus is taken once, the interrupt line is checked, and 7 commands go out at 8 MHz (2 MHz if a write and read-back test of the chip's buffer fails).
+- *Uneven windows.* See below: at 6 symbols it is 54 / 28 ms, not 52 / 44 ms.
+- *A lost chip is revived.* If it forgot its settings, holds BUSY for 20 ms, or fails three times in a row, the main loop pulses NRESET and runs the full setup in small steps. Current limit and receive gain are written back as they last were. Further tries wait 1, 10 and 60 seconds.
 - *Seven SPI transactions per retune holds only outside RadioLib's setters.* With `RADIOLIB_SPI_PARANOID` each write adds a status read, and `setPacketParams()` adds two register accesses.
 - *After a transmit the chip falls back to `STDBY_RC`*, which would restart the TCXO. The fallback mode is set to `STDBY_XOSC` while hopping.
 - *Lateness alone is not a reason to fall back.* Even 100 ms late, hopping beats slots. The firmware falls back when the catch rate expected from the measured windows is under 55 %, or after repeated chip faults, for 30 s in a row. It tries again after 5 minutes.
 - *Relaying stays on* with both networks on (the owner's decision).
 - *MeshCore reply windows* (130 to 400 ms) open for every DM, because the hop count is not known at that point.
 
-**If the chip needs more symbols than assumed, Meshtastic goes silent.** The 52 ms window is 6.4 symbols long. With 8 needed, hopping hears about 0.1 % of Meshtastic packets, with no error of any kind. So a network that is silent for 15 minutes gets a 3 minute check with slots. Packets heard there with their whole preamble show how many symbols the chip needs, and the windows grow to match. `rf` prints the same measurement, so a run with `rf slots` answers the question directly.
+**The windows follow what the chip needs.** A window that is too short for a packet hears nothing, with no error of any kind, and the datasheet does not say how many preamble symbols the SX1262 needs. So it is measured for each network:
 
-**Simulated catch rates, Meshtastic / MeshCore**
+- A network without a measurement keeps the radio on slots while it is being heard (30 minutes since the last packet). Slots catch every kind of packet about half of the time. Once it is silent, hopping starts with windows for 8 symbols.
+- 20 packets heard in slots with their whole preamble settle the number: the 95th percentile, in quarter symbols. Packets heard while hopping can only raise it, because those that need more than the window allows are missing.
+- The windows allow half a symbol more. If the MeshCore window fits into Meshtastic's spare preamble it takes just that, so Meshtastic misses nothing. Otherwise both get the same catch rate.
+- A 3 minute check with slots runs twice a day, and when a network has been silent for 15 minutes. If most packets heard there would have been missed, the network is measured again.
 
-| Case | Firmware | `tdm_sim.py` |
+| Symbols needed | Windows | Meshtastic / MeshCore (firmware, simulated) |
 |---|---|---|
-| Hopping, isolated packets | 86.7 / 85.6 % | 84 / 84 % |
-| Slots 50/50, isolated packets | 56.8 / 59.1 % | 54 / 55 % |
-| Hopping, balanced load, packets | 76.8 / 76.7 % | 73.8 / 76.0 % |
-| Hopping, balanced load, messages | 98.4 / 94.1 % | 97.2 / 94.5 % |
-| Hopping, busy Meshtastic, packets | 65.8 / 70.1 % | 63.6 / 67.6 % |
-| Isolated, 5 / 7 / 8 / 9 symbols needed (windows adapted) | 97 / 98, 75 / 73, 64 / 64, 46 / 54 % | |
+| 4 | 38 / 62 ms | 99.6 / 99.5 % |
+| 4.5 | 42 / 54 ms | 99.6 / 99.5 % |
+| 5 | 46 / 46 ms | 99.6 / 96.6 % |
+| 5.5 | 50 / 38 ms | 99.4 / 89.2 % |
+| 6 | 54 / 29 ms | 99.7 / 84.0 % |
+| 6.5 | 58 / 21 ms | 99.6 / 76.5 % |
+| 7 | 64 / 44 ms | 73.4 / 73.8 % |
+| 8 | 73 / 40 ms | 64.0 / 63.8 % |
+| 9 | 81 / 36 ms | 48.1 / 57.2 % |
+| one in five 6, the rest 8 | 73 / 40 ms | 69.0 / 65.3 % |
 
-The firmware does slightly better because its simulated retune takes 0.8 ms, not 2 ms.
+In the first 1000 seconds after a first boot, whatever the chip needs, slots give 47 to 70 % on both.
+
+| Case, 6 symbols | Meshtastic / MeshCore |
+|---|---|
+| Slots 50/50, isolated packets | 56.7 / 58.8 % |
+| Balanced load with relaying, packets | 76.9 / 73.0 % |
+| Balanced load with relaying, messages | 98.8 / 92.1 % |
+| Busy Meshtastic with relaying, packets | 62.7 / 62.7 % |
+| Busy Meshtastic with relaying, messages | 94.3 / 84.7 % |
+| One false preamble per second of listening | 94.0 / 71.3 % |
 
 | Bus load, isolated packets | Catch rate | Lateness avg / max |
 |---|---|---|
-| Small UI updates at 60 fps (1 to 5 ms holds) | 86.1 / 83.9 % | 0.9 / 6 ms |
-| Constant redraw (5 to 20 ms holds) | 81.6 / 82.1 % | 7.6 / 21 ms |
-| UI plus SD saves, bus free while the card programs (not built) | 86.8 / 85.6 % | 1.6 / 101 ms |
-| UI plus SD saves with whole requests | 84.1 / 84.9 % | 2.8 / 400 ms |
-| Bus held 100 to 300 ms all the time | 58.4 / 58.1 % | 150 / 299 ms |
+| Small UI updates at 60 fps (1 to 5 ms holds) | 99.5 / 82.6 % | 0.8 / 6 ms |
+| Constant redraw (5 to 20 ms holds) | 95.7 / 81.2 % | 7.5 / 21 ms |
+| UI plus SD saves with whole requests | 97.8 / 82.0 % | 2.6 / 400 ms |
+| Bus held 100 to 300 ms all the time | 55.3 / 58.0 % | 150 / 300 ms |
 
 ## 1. Summary
 

@@ -55,6 +55,7 @@ extern "C" void lz_mtc_note_tx(uint32_t id, bool sent);   /* a queued message le
 /* shares the global SPI bus that main_tdeck sets up (SCK40/MISO38/MOSI41) */
 static LzRadio radio(new Module(PIN_LORA_NSS, PIN_LORA_DIO1, PIN_LORA_RESET, PIN_LORA_BUSY));
 
+static volatile bool g_chip_lost;         /* the SX1262 needs a hardware reset; chip_service() does it */
 static volatile bool g_dio_flag;          /* DIO1 rose: RX_DONE while listening, TX_DONE while g_tx_cur >= 0 */
 static bool          g_ok;
 static int           g_begin_state = 0x7FFF;   /* RadioLib begin() return code */
@@ -114,17 +115,20 @@ static void rx_start(void)
  * Never call this while a frame is on the air. */
 static void apply_profile(int which)
 {
-    if(!g_ok) return;
+    if(!g_ok || g_chip_lost) return;
     const rf_prof_t *p = &g_prof[which];
-    radio.standby();
-    radio.setFrequency(p->freq);
-    radio.setBandwidth(p->bw);
-    radio.setSpreadingFactor(p->sf);
-    radio.setCodingRate(p->cr);
-    radio.setSyncWord(p->sync);
-    radio.setPreambleLength(p->preamble);
-    rx_start();
     g_active = which;
+    /* a chip that hangs costs 20 ms, not that much per command */
+    bool up = radio.ready();
+    if(up) { radio.standby();                       up = radio.ready(); }
+    if(up) { radio.setFrequency(p->freq);           up = radio.ready(); }
+    if(up) { radio.setBandwidth(p->bw);             up = radio.ready(); }
+    if(up) { radio.setSpreadingFactor(p->sf);       up = radio.ready(); }
+    if(up) { radio.setCodingRate(p->cr);            up = radio.ready(); }
+    if(up) { radio.setSyncWord(p->sync);            up = radio.ready(); }
+    if(up) { radio.setPreambleLength(p->preamble);  up = radio.ready(); }
+    if(up) rx_start();
+    else   g_chip_lost = true;
 }
 
 static void handle_rx(int prof, uint8_t *buf, int len, float snr, int rssi);   /* fwd */
@@ -506,7 +510,9 @@ static void tx_finish(int st, uint32_t now)
     bool ok = st == RADIOLIB_ERR_NONE;
     if(ok) radio.finishTransmit();          /* clears TX_DONE, standby */
     g_dio_flag = false;                     /* that edge was TX_DONE, not a packet */
-    if(ok) rx_start();
+    static uint8_t bad;                     /* radio errors in a row */
+    if(ok) { bad = 0; rx_start(); }
+    else if(++bad >= CHIP_FAULTS || !radio.isLora()) { bad = 0; g_listening = false; g_chip_lost = true; }
     else   apply_profile(g_active);         /* reconfigure fully after a radio error */
     g_tx_cur = -1;
     tx_done(i, st, now);
@@ -633,6 +639,17 @@ static void hop_service(uint32_t now)
     hand_out(millis());
 }
 
+/* Transmit current limit and receive gain as they are in the chip, whoever set
+ * them: written back after a reset. -1 = not read yet. */
+static int g_keep_ocp = -1, g_keep_gain = -1;
+static void radio_keep(void)
+{
+    if(!radio.isLora()) return;
+    int ocp = radio.reg(RADIOLIB_SX126X_REG_OCP_CONFIGURATION), gain = radio.reg(RADIOLIB_SX126X_REG_RX_GAIN);
+    if(ocp > 0 && ocp <= 0x38) g_keep_ocp = ocp;
+    if(gain == RADIOLIB_SX126X_RX_GAIN_BOOSTED || gain == RADIOLIB_SX126X_RX_GAIN_POWER_SAVING) g_keep_gain = gain;
+}
+
 /* apply settings changed from the UI/console. Only called with no frame on the air. */
 static void cfg_apply(void)
 {
@@ -646,7 +663,7 @@ static void cfg_apply(void)
             tx_failed(e);
             e->used = false;
         }
-        if(g_net_mt && g_net_mc && hop_start()) return;   /* share the radio */
+        if(g_net_mt && g_net_mc) { radio_keep(); if(hop_start()) return; }   /* share the radio */
         if(g_net_mt)      apply_profile(PROF_MT);
         else if(g_net_mc) apply_profile(PROF_MC);
         else { radio.standby(); g_listening = false; }    /* neither: stop listening */
@@ -1708,6 +1725,88 @@ extern "C" int lz_backend_mc_peers(char *buf, int n)
 
 /* ================= backend contract ================= */
 
+/* the whole chip setup from a hardware reset on; also used to revive it */
+static int radio_setup(void)
+{
+    radio.revive();
+    radio.busyTimeout(100);              /* RadioLib waits 1 s for BUSY by itself */
+    int st = radio.begin(RF_FREQ_MHZ, RF_BW_KHZ, RF_SF, RF_CR,
+                         RF_SYNCWORD, g_tx_dbm, RF_PREAMBLE, RF_TCXO_V);
+    if(st != RADIOLIB_ERR_NONE) return st;
+    radio.setDio2AsRfSwitch(true);
+    radio.setCRC(true);                  /* Meshtastic uses hardware CRC */
+    radio.setDio1Action(on_dio1);
+    radio.busyTimeout(LZ_BUSY_MS);
+    return st;
+}
+
+/* A chip that lost its settings (brown-out, static discharge) or hangs gets a
+ * hardware reset and the full setup, in small steps so the UI keeps running. If it
+ * does not help, or not for long, the next try waits 1 s, then 10 s, then 60 s. */
+enum { FIX_NONE, FIX_WAIT, FIX_LOW, FIX_HIGH };
+static struct { uint8_t st, fails; uint32_t at, ok_ms, n, ms; } g_fix;
+
+static bool chip_service(uint32_t now)          /* true = the radio is not usable now */
+{
+    static const uint32_t backoff[] = { 0, 1000, 10000, 60000 };
+    if(!g_chip_lost) return false;
+    if(g_fix.st == FIX_NONE) {
+        if(!hop_stop()) return true;            /* the hopper lets go first */
+        if(g_fix.n && now - g_fix.ok_ms > 600000u) g_fix.fails = 0;      /* it had worked for a while */
+        g_listening = false;
+        g_fix.st = FIX_WAIT;
+        g_fix.at = now + backoff[g_fix.fails];
+        lz_dbg_log(LZ_DBG_ERR, NULL, "radio: SX1262 %s, resetting it", radio.dead ? "hangs" : "lost its settings");
+        return true;
+    }
+    if(!time_reached(now, g_fix.at)) return true;
+    if(g_fix.st == FIX_WAIT) {
+        digitalWrite(PIN_LORA_RESET, LOW);
+        g_fix.st = FIX_LOW; g_fix.at = now + 2;
+    } else if(g_fix.st == FIX_LOW) {
+        digitalWrite(PIN_LORA_RESET, HIGH);
+        g_fix.st = FIX_HIGH; g_fix.at = now + 10;
+    } else {
+        radio.revive();
+        uint32_t t0 = millis();
+        /* look before begin(), which tries for 10 s if nobody is there */
+        bool ok = digitalRead(PIN_LORA_BUSY) == LOW && radio.present() && radio_setup() == RADIOLIB_ERR_NONE;
+        if(g_fix.fails < 3) g_fix.fails++;
+        g_fix.st = ok ? FIX_NONE : FIX_WAIT;
+        g_fix.at = now + backoff[g_fix.fails];
+        if(!ok) { lz_dbg_log(LZ_DBG_ERR, NULL, "radio: SX1262 does not answer"); return true; }
+        if(g_keep_ocp > 0)  radio.regSet(RADIOLIB_SX126X_REG_OCP_CONFIGURATION, (uint8_t)g_keep_ocp);
+        if(g_keep_gain > 0) radio.setRxBoostedGainMode(g_keep_gain == RADIOLIB_SX126X_RX_GAIN_BOOSTED);
+        g_fix.n++; g_fix.ok_ms = millis(); g_fix.ms = g_fix.ok_ms - t0;
+        g_dio_flag = false;
+        g_cfg_net = true;                       /* tune and listen again */
+        g_chip_lost = false;
+        lz_dbg_log(LZ_DBG_ERR, NULL, "radio: SX1262 is back (setup took %lu ms)", (unsigned long)g_fix.ms);
+        return false;
+    }
+    return true;
+}
+
+/* one network on: is the chip still listening? (the hopper checks at every hop) */
+static void chip_check(uint32_t now)
+{
+    static uint32_t last;
+    static uint8_t bad;
+    if(!g_listening || g_tx_cur >= 0 || now - last < 2000) return;
+    last = now;
+    if(radio.receiving()) { bad = 0; radio_keep(); return; }
+    if(++bad >= CHIP_FAULTS || !radio.isLora()) { bad = 0; g_chip_lost = true; }
+    else apply_profile(g_active);
+}
+
+/* test: reset the chip behind the driver's back (`rf crash`) */
+extern "C" void lz_backend_rf_crash(void)
+{
+    digitalWrite(PIN_LORA_RESET, LOW);
+    delayMicroseconds(200);
+    digitalWrite(PIN_LORA_RESET, HIGH);
+}
+
 static void learn_load(void)
 {
     Preferences p;
@@ -1738,13 +1837,9 @@ void lz_backend_init(void)
     pinMode(PIN_LORA_RESET, OUTPUT);
     digitalWrite(PIN_LORA_RESET, LOW);  delay(10);
     digitalWrite(PIN_LORA_RESET, HIGH); delay(10);
-    int st = radio.begin(RF_FREQ_MHZ, RF_BW_KHZ, RF_SF, RF_CR,
-                         RF_SYNCWORD, g_tx_dbm, RF_PREAMBLE, RF_TCXO_V);
+    int st = radio_setup();
     g_begin_state = st;
     if(st != RADIOLIB_ERR_NONE) { g_ok = false; return; }
-    radio.setDio2AsRfSwitch(true);
-    radio.setCRC(true);                  /* Meshtastic uses hardware CRC */
-    radio.setDio1Action(on_dio1);
     rx_start();
     g_txq = (txq_t *)heap_caps_calloc(TXQ_N, sizeof(txq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if(!g_txq) g_txq = (txq_t *)calloc(TXQ_N, sizeof(txq_t));
@@ -1774,6 +1869,10 @@ void lz_backend_loop(void)
 
     uint32_t now = millis();
 
+    if(g_chip_lost) {
+        if(g_hop_on) { hand_out(now); hop_drain(); }        /* book what the hopper did last */
+        if(chip_service(now)) return;
+    }
     if(g_hop_on) {
         hop_service(now);
         if(g_cfg_net || g_cfg_tune || g_cfg_power) {
@@ -1793,6 +1892,8 @@ void lz_backend_loop(void)
         /* Process a completed packet FIRST: a retune (apply_profile -> standby)
          * would drop the frame still in the radio buffer. */
         drain_rx();
+        chip_check(now);
+        if(g_chip_lost) return;
         cfg_apply();
     }
     now = millis();
@@ -2074,6 +2175,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         "MeshCore:   %.3f MHz BW%.1f SF%d   rx %lu  crc %lu  tx %lu\n"
         "relays: queued %lu sent %lu, not needed %lu, too late %lu, better copy %lu\n"
         "last MeshCore advert to all: %s\n"
+        "radio chip: %s, reset %lu times, last setup took %lu ms\n"
         "switches: %lu",
         mode, (unsigned long)w[0], (unsigned long)w[1],
         act == PROF_MT ? "Meshtastic" : "MeshCore",
@@ -2084,7 +2186,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         (unsigned long)g_rx_mc, (unsigned long)(s.crc[1] + g_crc_n[1]), (unsigned long)g_tx_n[1],
         (unsigned long)g_relays.queued, (unsigned long)g_relays.sent, (unsigned long)g_relays.cancelled,
         (unsigned long)g_relays.expired, (unsigned long)g_relays.better,
-        adv,
+        adv, g_chip_lost ? "NOT ANSWERING" : "ok", (unsigned long)g_fix.n, (unsigned long)g_fix.ms,
         (unsigned long)s.hops);
     if(!g_hop_on || k >= n) return k;
 
@@ -2122,8 +2224,9 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
     }
     if(k < n)
         k += snprintf(buf + k, n - k,
-            "\nrepay windows %lu, reply windows %lu, channel busy %lu, chip faults %lu, lost in queue %lu, fallbacks %lu, silent checks %lu%s, stack free %lu",
-            (unsigned long)s.repay_n, (unsigned long)s.reply_n, (unsigned long)s.busy, (unsigned long)s.faults,
+            "\nSPI %lu MHz, repay windows %lu, reply windows %lu, channel busy %lu, chip faults %lu, failed reads %lu, lost in queue %lu, fallbacks %lu, silent checks %lu%s, stack free %lu",
+            (unsigned long)(radio.clock / 1000000u), (unsigned long)s.repay_n, (unsigned long)s.reply_n,
+            (unsigned long)s.busy, (unsigned long)s.faults, (unsigned long)s.fetch_err,
             (unsigned long)s.rxq_full, (unsigned long)s.fallbacks, (unsigned long)s.checks, H.look ? " (now)" : "",
 #ifndef LZ_HOP_HOST
             (unsigned long)hop_stack_free());
