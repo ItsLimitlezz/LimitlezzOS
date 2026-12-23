@@ -131,6 +131,25 @@ stay open: it lets go of the T-Deck during the test.
 - `--rounds N` repeats the tour (default 2) and reports the median, but the worst
   value for `max ms` and `stall ms`.
 
+### Where A Frame's Time Goes
+
+On the console, with Wi-Fi and the mirror off:
+
+```
+perf frame        # starts counting; now scroll a list for a few seconds
+perf frame        # the average frame, stage by stage; starts over
+perf frame off
+perf empty        # redraws this screen 50 times with parts of the drawing left out
+```
+
+`perf frame` measures from the end of one refresh to the end of the next. The stages
+add up to that. Frames smaller than a quarter of the screen, and the first one
+after a pause, are left out. `perf empty` sends nothing to the panel: "nothing
+drawn" is what the object tree, the styles and the text layout cost by themselves.
+
+The cache misses are counted by the chip, for both cores together. "about ms" is
+calculated: 1.05 us for a line from flash, 0.45 us from PSRAM.
+
 ## What The Trace Is
 
 The firmware console runs at 115200 baud over USB serial. Debug trace lines
