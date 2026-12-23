@@ -1292,6 +1292,12 @@ void* tlsf_realloc(tlsf_t tlsf, void* ptr, size_t size)
 
 		tlsf_assert(!block_is_free(block) && "block already marked as free");
 
+		/* LimitlezzOS: too large for the allocator. 0 would pass below as "shrink". */
+		if (!adjust)
+		{
+			return 0;
+		}
+
 		/*
 		** If the next block is used, or when combined with the current
 		** block, does not offer enough space, we must reallocate and copy.
