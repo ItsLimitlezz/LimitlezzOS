@@ -56,9 +56,15 @@ static struct { char link[PATH_MAX], to[PATH_MAX]; } g_twin[4];
 static int g_twins;
 #endif
 
-/* the lock is our own: the thread sanitizer does not know SDL's */
+/* The lock is our own: the thread sanitizer does not know SDL's. Waiting for it must not
+ * change errno, or a file that is not there looks like a card that fails. */
 static bool g_locked;
-static void lock(void)   { while(__atomic_test_and_set(&g_locked, __ATOMIC_ACQUIRE)) SDL_Delay(0); }
+static void lock(void)
+{
+    int e = errno;
+    while(__atomic_test_and_set(&g_locked, __ATOMIC_ACQUIRE)) SDL_Delay(0);
+    errno = e;
+}
 static void unlock(void) { __atomic_clear(&g_locked, __ATOMIC_RELEASE); }
 
 void cf_set(const char *name, long at, int times)
