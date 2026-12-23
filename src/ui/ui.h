@@ -130,6 +130,9 @@ void lz_nav_track_lens(lv_obj_t *obj, int idx, int radius);
 void lz_nav_forget_place(void);               /* the list shows something else now: start at its top */
 void lz_nav_tab_changed(void);                /* S.*_tab was changed: show that tab where it was left */
 int  lz_nav_kept_scroll(void);                /* offset this screen will be scrolled to (vlist) */
+/* A sorted list is built again: was[] and now[] are what its rows show. If it is
+ * scrolled, the rows on the screen stay in their place, and the focus on its row. */
+void lz_nav_follow(void *const *was, int was_n, void *const *now, int n, int stride);
 bool lz_nav_returning(void);                  /* true while lz_back() builds the screen */
 void lz_nav_untrack(lv_obj_t *obj);           /* a tracked object is about to be deleted (vlist) */
 void lz_on_click(lv_obj_t *obj, void (*fn)(void));  /* tap handler for chrome elements */

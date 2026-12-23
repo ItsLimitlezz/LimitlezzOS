@@ -261,42 +261,98 @@ static int flick(const char *name, int other)
 
 /* ---- packets arrive while a list moves ----
  * Building a screen takes the T-Deck 100 ms: not under a finger, and not while the
- * list moves. Once it rests the new data must show soon, with one rebuild, and the
- * list must stay where it stopped. */
-static struct { uint64_t moved, up, built; unsigned early, glides, jumps; } D;     /* up: the finger */
-static void packets(int n) { while(n--) lz_core_on_text(0x31, LZ_BROADCAST, "late news", 1, -5.0f); }
+ * list moves. Once it rests the new data must show soon, with one rebuild, and what
+ * is on the screen must stay in its place, also when the news sorts the list again
+ * or pushes the oldest message out of a chat. */
+static void packets(int n)            /* for the channel, and for the last chat of the list, which moves to its top */
+{
+    static int no;
+    lz_thread_rt *last = NULL;
+    for(int i = 0; i < lz_svc_thread_count_all(); i++) {
+        lz_thread_rt *t = lz_svc_thread_at(i);
+        if(!t->is_channel && t->net == LZ_NET_MT) last = t;
+    }
+    while(n--) {
+        char s[24];
+        snprintf(s, sizeof s, "late news %d", ++no);
+        lz_core_on_text(0x31, LZ_BROADCAST, s, 1, -5.0f);
+        if(last) lz_core_on_text(last->node_num, lz_svc_identity()->num, s, 1, -5.0f);
+    }
+}
+
+/* the texts that are fully in the view of the list, and their lines */
+typedef struct { char s[28]; int y; } text_t;
+static struct {
+    uint64_t moved, up, built;        /* up: the finger */
+    unsigned early, glides, jumps, kept;
+    text_t was[80];                   /* right before the rebuild */
+    int was_n;
+    bool follows;                     /* it shows what is new: a chat at its end, a list at its top; or a chat at the end of the list goes */
+} D;
+static int texts(lv_obj_t *o, const lv_area_t *v, text_t *out, int max)
+{
+    lv_area_t a;
+    int n = 0;
+    lv_obj_get_coords(o, &a);
+    if(max < 1 || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return 0;
+    if(lv_obj_has_class(o, &lv_label_class)) {
+        if(a.y1 < v->y1 || a.y2 > v->y2) return 0;
+        snprintf(out->s, sizeof out->s, "%s", lv_label_get_text(o));
+        out->y = a.y1;
+        return 1;
+    }
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) n += texts(lv_obj_get_child(o, (int32_t)i), v, out + n, max - n);
+    return n;
+}
+static int list_texts(text_t *out, int max)
+{
+    lv_area_t v;
+    lv_obj_get_coords(lz_nav_scroll(), &v);
+    return texts(lz_nav_scroll(), &v, out, max);
+}
 static void data_turn(void)
 {
+    static text_t t[80];
     unsigned n = lz_rebuild_count(), f = lz_sc_frames();
-    int y = lz_nav_scroll() ? lv_obj_get_scroll_y(lz_nav_scroll()) : 0;
+    lv_obj_t *b = lz_nav_scroll();
+    int y = b ? lv_obj_get_scroll_y(b) : 0, tn = b ? list_texts(t, 80) : 0;
+    bool follows = b && (S.view == LZ_V_CONVO ? lv_obj_get_scroll_bottom(b) <= 4 : y < 17 || lv_obj_get_scroll_bottom(b) < 33);
     lz_svc_ui_poll(g_finger_down || lz_sc_busy() ? LZ_UI_MOVES : LZ_UI_IDLE);     /* as redraw_poll() in main_tdeck.cpp */
     if(lz_rebuild_count() != n) {
         D.built = sim_clock_us;
+        D.was_n = tn; D.follows = follows;
+        memcpy(D.was, t, sizeof t);
+        y = (b = lz_nav_scroll()) ? lv_obj_get_scroll_y(b) : 0;      /* it may keep the rows in place by scrolling */
         if(g_finger_down || sim_clock_us - D.moved < 100000) D.early++;
     }
     loop_once(2000);
     if(g_finger_down) D.up = sim_clock_us;
-    if(lz_sc_frames() != f || (lz_nav_scroll() && lv_obj_get_scroll_y(lz_nav_scroll()) != y)) D.moved = sim_clock_us;
+    if(lz_sc_frames() != f || (b && lv_obj_get_scroll_y(b) != y)) D.moved = sim_clock_us;
 }
 static void data_turns(int ms) { for(uint64_t t0 = sim_clock_us; sim_clock_us - t0 < (uint64_t)ms * 1000; ) data_turn(); }
 
 /* the list has just stopped, or will: is the new data there in time, once, and in place? */
 static int data_after(const char *name, const char *what, unsigned before)
 {
-    int bad = 0, y = lv_obj_get_scroll_y(lz_nav_scroll());
-    bool pinned = false;
-    for(uint64_t t0 = sim_clock_us; lz_rebuild_count() == before && sim_clock_us - t0 < 9000000; data_turn()) {
-        y = lv_obj_get_scroll_y(lz_nav_scroll());
-        pinned = S.view == LZ_V_CONVO && lv_obj_get_scroll_bottom(lz_nav_scroll()) <= 4;     /* follows new messages */
-    }
+    static text_t now[80];
+    int bad = 0;
+    for(uint64_t t0 = sim_clock_us; lz_rebuild_count() == before && sim_clock_us - t0 < 9000000; ) data_turn();
     data_turns(400);
     uint64_t still = D.up > D.moved ? D.up : D.moved;
     unsigned n = lz_rebuild_count() - before, ms = (unsigned)((D.built - still) / 1000);
     if(D.early) { bad++; printf("  %s, %s: the screen was rebuilt while the list moved\n", name, what); }
     if(n != 1) { bad++; printf("  %s, %s: rebuilt %u times, not once\n", name, what, n); }
     else if(D.built < still || ms > 200) { bad++; printf("  %s, %s: the new data shows after %d ms\n", name, what, (int)ms); }
-    int now = lv_obj_get_scroll_y(lz_nav_scroll());
-    if(now != y && !pinned) { bad++; printf("  %s, %s: the list jumped from %d to %d\n", name, what, y, now); }
+    int now_n = list_texts(now, 80), kept = 0;
+    for(int i = 0; i < D.was_n; i++) for(int j = 0; j < now_n; j++) if(D.was[i].y == now[j].y && !strcmp(D.was[i].s, now[j].s)) { kept++; break; }
+    if(getenv("LZ_DATA")) printf("   %s, %s: scroll %d of %d, %d of %d texts kept%s\n", name, what, lv_obj_get_scroll_y(lz_nav_scroll()),
+                                 lv_obj_get_scroll_y(lz_nav_scroll()) + lv_obj_get_scroll_bottom(lz_nav_scroll()), kept, D.was_n, D.follows ? ", follows" : "");
+    if(!D.follows) D.kept++;
+    if(!D.was_n && n) { bad++; printf("  %s, %s: no texts found\n", name, what); }
+    else if(!D.follows && kept * 10 < D.was_n * 8) {
+        bad++;
+        printf("  %s, %s: the list jumped, %d of %d texts are where they were; first '%s' at line %d, now '%s' at %d\n", name, what, kept, D.was_n, D.was[0].s, D.was[0].y, now[0].s, now[0].y);
+    }
     static lv_color_t px[NPX];
     memcpy(px, g_fb, sizeof px);
     lv_obj_invalidate(lv_scr_act());
@@ -324,7 +380,7 @@ static int data_test(const char *name)
     unsigned n = lz_rebuild_count();
     lv_area_t v;
     lv_obj_get_coords(lz_nav_scroll(), &v);
-    g_finger_y = v.y2 - 12;
+    g_finger_y = v.y2 - 60;           /* not on the input line of a chat */
     g_finger_down = true;
     for(int i = 0; i < 8; i++) { g_finger_y -= 8; if(i == 3) packets(1); data_turns(16); }
     data_turns(1500);
@@ -376,15 +432,21 @@ static int data_all(void)
         }
         focus_case_close(c);
     }
-    lz_thread_rt *t = lz_svc_channel_thread();        /* and a chat that is read further up */
-    packets(12);
+    for(uint32_t i = 6; i < 28; i++) lz_core_on_text(0x7e570000u + i, lz_svc_identity()->num, "one more chat", 1, 5.5f);     /* see focus_seed() */
+    S.view = LZ_V_HOME;
+    S.msg_tab = LZ_TAB_DMS;
+    lz_go(LZ_V_MESSAGES);
+    draw_lvgl();
+    if(data_test("Messages, many chats")) { fails++; printf("FAIL: scroll: new data, many chats\n"); }
+    lz_thread_rt *t = lz_svc_channel_thread();        /* and a full chat that is read further up */
+    packets(LZ_TAIL_MAX);
     S.convo = t;
     lz_svc_open_thread(t);
     lz_go(LZ_V_CONVO);
     draw_lvgl();
     lv_obj_scroll_by(lz_nav_scroll(), 0, 400, LV_ANIM_OFF);
     if(data_test("Chat")) { fails++; printf("FAIL: scroll: new data, Chat\n"); }
-    if(!fails) printf("ok  : scroll: %d lists and a chat, %u glides, %u trackball jumps: new data waits until they rest, then shows at once and in place\n", lists, D.glides, D.jumps);
+    if(!fails) printf("ok  : scroll: %d lists and a chat, %u glides, %u trackball jumps: new data waits until they rest, then shows at once, and nothing on the screen moves (%u times in the middle of a list)\n", lists + 1, D.glides, D.jumps, D.kept);
     lz_svc_set_dirty_cb(NULL);
     return fails;
 }

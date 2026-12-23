@@ -251,13 +251,16 @@ void lz_scr_messages(lv_obj_t *root)
     else lv_obj_set_style_opa(mc_chip, LV_OPA_70, 0);   /* locked, but still legible */
 
     bool dms = (S.msg_tab == LZ_TAB_DMS);
-    int tn = lz_svc_thread_count_all();
+    int tn = lz_svc_thread_count_all(), was_n = vis_thread_count;
+    lz_thread_rt *was[LZ_MAX_THREADS];
+    memcpy(was, vis_threads, sizeof was);
     vis_thread_count = 0;
     for(int i = 0; i < tn; i++) {
         lz_thread_rt *th = lz_svc_thread_at(i);   /* newest-first */
         if(th->is_channel != !dms) continue;      /* DMs and channels live on separate tabs */
         if(filter_match(th->net)) vis_threads[vis_thread_count++] = th;
     }
+    lz_nav_follow((void *const *)was, was_n, (void *const *)vis_threads, vis_thread_count, LQ_ROW_H2 + LQ_ROW_GAP);
 
     /* a reply moves the chat to the top: follow it instead of its old place */
     if(lz_nav_returning())

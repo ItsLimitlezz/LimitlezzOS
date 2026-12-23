@@ -383,6 +383,7 @@ lz_thread_rt *lz_svc_thread_for_node(lz_node_rt *n);    /* find or create */
 lz_thread_rt *lz_svc_channel_thread(void);              /* LongFast broadcast channel */
 void lz_svc_open_thread(lz_thread_rt *t);               /* load tail, clear unread */
 int  lz_svc_tail(const lz_msg_rt **out);                /* tail of the open thread */
+unsigned lz_svc_tail_gone(void);                        /* how many made room at its start since boot */
 int  lz_svc_heard_count(const lz_thread_rt *t);   /* relays heard for our last MT send in t; -1 = none tracked */
 int  lz_svc_heard_selftest(char *buf, int n);     /* 0 = ok */
 bool lz_svc_send_text(lz_thread_rt *t, const char *text);

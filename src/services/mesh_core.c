@@ -1324,12 +1324,16 @@ void lz_svc_open_thread(lz_thread_rt *t)
 
 int lz_svc_tail(const lz_msg_rt **out) { *out = g_tail; return g_tail_count; }
 
+static unsigned g_tail_gone;
+unsigned lz_svc_tail_gone(void) { return g_tail_gone; }
+
 static void tail_push(bool self, const char *text, uint32_t ts, uint8_t status,
                       uint32_t pkt_id, uint8_t retries, uint8_t fail_reason)
 {
     lz_msg_rt *m;
     if(g_tail_count < LZ_TAIL_MAX) m = &g_tail[g_tail_count++];
     else { memmove(&g_tail[0], &g_tail[1], sizeof(lz_msg_rt) * (LZ_TAIL_MAX - 1));
+           g_tail_gone++;
            m = &g_tail[LZ_TAIL_MAX - 1]; }
     memset(m, 0, sizeof *m);
     m->self = self; m->ts = ts;
