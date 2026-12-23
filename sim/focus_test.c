@@ -420,8 +420,11 @@ void focus_ages(void)
     for(int i = 0; i < lz_svc_thread_count_all(); i++) lz_svc_thread_at(i)->last_ts = mid_minute(lz_svc_thread_at(i)->last_ts);
 }
 
+void sim_store_demo(void);     /* appstore_test.c */
+
 void focus_seed(void)
 {
+    sim_store_demo();
     /* long lists (not longer: 64-bit objects fill the 96 KB LVGL heap sooner): more heard nodes, contacts and chats than fit on screen */
     same_time();
     S.net_mc = true;
@@ -462,9 +465,6 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
     g_fb = fb; g_flushed = flushed;
     setvbuf(stdout, NULL, _IOLBF, 0);
     lz_note_activity();
-    extern void sim_store_demo(void);
-    sim_store_demo();
-
     focus_seed();
     lz_sc_enable(false);          /* LVGL's own drawing; scroll_test.c compares the compositor with it */
 

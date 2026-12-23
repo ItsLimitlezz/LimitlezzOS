@@ -63,7 +63,7 @@ static void store_tick(lv_timer_t *t)
         changed = true;
     }
     if(changed && (here || ((S.view == LZ_V_HOME || S.view == LZ_V_SEARCH) && lz_as_phase() == LZ_AS_IDLE))) {
-        lz_rebuild();                   /* Home and search show the new app */
+        lz_svc_ui_later();              /* Home and search show the new app */
     } else if(here && g_pct_label) {
         char s[24];
         progress_text(s, sizeof s);

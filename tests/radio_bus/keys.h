@@ -12,3 +12,6 @@ bool keys_judge(void);
 void keys_text(uint32_t from, const char *text);
 void board_keys(int ms);                        /* so long it takes */
 void keys_log(const char *fmt, ...);
+void held_plan(void);                           /* our name and keys are on a card that fails, until later */
+void held_run(ns_t now);
+bool held_judge(void);

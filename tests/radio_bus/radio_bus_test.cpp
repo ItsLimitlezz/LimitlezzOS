@@ -131,7 +131,7 @@ void lz_dbg_log(uint32_t, const char *, const char *fmt, ...)
 /* ---- scenarios ---- */
 enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
        ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096, SLOW = 8192,
-       KEYS = 16384, DEC23 = 32768 };
+       KEYS = 16384, DEC23 = 32768, HELD = 65536 };
 static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
@@ -240,6 +240,7 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "'rf mc', both networks",             BOTH | HOP | CARD | BAND, 40 },
     { "no radio on the board",              MESHTASTIC | ALL | ABSENT, 20 },
     { "'rf wake on', all of it",            MESHTASTIC | ALL | WAKE,  40 },
+    { "our name and keys on a bad card",    BOTH | TASK | HELD,   50 },      /* the keys are back after 20 s, the name after 32 */
     { "an hour like 23 December",           BOTH | LOOP | DEC23, 3600 },      /* packets as measured, and the firmware had learned what it had then */
     { "keys and signatures, MeshCore",      MESHCORE | TASK | KEYS,   400 },     /* once without and once with the key task */
     { "keys and signatures, Meshtastic",    MESHTASTIC | TASK | KEYS, 400 },
@@ -358,6 +359,7 @@ static void loop_task(void *)
         }
         if(what & BAND) band_run(t0);
         if(what & KEYS) keys_run(t0);
+        if(what & HELD) held_run(t0);
         bool full = keys_full();
         ns_t t1 = board_now();
         lz_backend_loop();
@@ -451,6 +453,7 @@ static void finish(void)
         printf("%-34s refused %u, bus busy %u\n", "", n, m);
     }
     if(what & KEYS) keys_finish(worst_call);
+    if(what & HELD) ok &= held_judge();
     printf("%-34s %s\n", "", ok ? "ok" : "FAILED");
     fflush(stdout);
     _exit(!ok);                                 /* the other tasks are still there */
@@ -569,6 +572,7 @@ int main(int argc, char **argv)
             as_measured = what & DEC23;
             if(as_measured) learned_until_then();
             if(what & KEYS) keys_plan((what & BOTH) / MESHTASTIC, end_at - MS(8000));
+            else if(what & HELD) held_plan();
             else if(argc > 2 || as_measured) traffic_real(end_at - MS(5000));
             else traffic_dense(what & MESHTASTIC, what & MESHCORE, end_at - MS(3000));
             board_run(loop_task);

@@ -17,6 +17,8 @@
 static const uint32_t US = 0x11223344;                          /* lz_svc_identity() */
 static const uint8_t KEY[32] = { 0x5A, 7, 7, 7 };               /* our MeshCore key; the public one is the same here */
 static bool on;
+enum { NAME = 2, MC_KEY = 4, MT_KEY = 8 };                      /* LZ_FILE_*, which older trees do not have */
+static unsigned held;                                           /* files on the card that cannot be read right now */
 
 static struct result_t { char log[1 << 18]; int n, nets, keys_ms, full_ms; double handled[500], acked[500], loop, call; } *res;    /* both runs */
 static int run;                                                 /* 1 = with the key task */
@@ -76,7 +78,10 @@ void lz_core_on_heard(uint32_t from, float) { keys_log("heard %x", from); }
 void lz_core_on_tx_sent(uint32_t id) { if(id < 0x5000) keys_log("sent %x", id); }
 void lz_core_on_mc_dm(const uint8_t *, const char *name, const char *text, float) { keys_log("%s: %s", name, text); dm_handled(text); }
 void lz_core_on_mc_dm_self(const uint8_t *, const char *name, const char *text) { keys_log("to %s: %s", name, text); }
-bool lz_store_load_mc_key(uint8_t *prv) { memcpy(prv, KEY, 32); return on; }
+bool lz_store_load_mc_key(uint8_t *prv) { if(held & MC_KEY) return false; memcpy(prv, KEY, 32); return on; }
+unsigned lz_store_held(void) { return held; }
+void lz_backend_keys_again(void);
+bool lz_backend_mc_advert_now(bool flood);
 void lz_backend_mc_open(const char *name);
 bool lz_backend_mc_dm(const char *name, const char *text);
 bool lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync, char *why, int n);
@@ -114,7 +119,7 @@ static void mt_blob(const uint8_t *key, uint32_t id, const uint8_t *in, int n, u
     for(int i = 0; tag && i < 8; i++) tag[i] = (uint8_t)(h >> i);
 }
 void lz_mtpki_init(void) {}
-bool lz_mtpki_ready(void) { return on; }
+bool lz_mtpki_ready(void) { return on && !(held & MT_KEY); }
 const uint8_t *lz_mtpki_pubkey(void) { return KEY; }
 int  lz_mtpki_encrypt(const uint8_t *k, uint32_t, uint32_t id, const uint8_t *plain, int n, uint8_t *out, int)
 {
@@ -368,6 +373,70 @@ void keys_run(ns_t now)
             lz_backend_mc_tune(915.0f, 62.5f, 7, 5, -1, why, sizeof why);
         }
     }
+}
+
+/* ---- Our name and keys are on a card that fails. Nobody may hear of another name or key
+ * from us, and once they can be read all is as ever. ---- */
+static int held_step, held_early, held_asked;
+void held_plan(void)
+{
+    on = true;
+    held = NAME | MC_KEY | MT_KEY;
+    for(uint8_t &b : mc[0].pub) b = (uint8_t)rand();
+    strcpy(mc[0].name, "PeerA");
+}
+static void frames_with_name(int n[2])
+{
+    n[0] = n[1] = 0;
+    for(const radio_packet_t &s : board_radio.sent) {
+        const uint8_t *d = (const uint8_t *)s.data.data();
+        mt_frame_t f;
+        mt_data_t m;
+        mc_pkt_t p;
+        if(s.sf == 7) n[1] += mc_parse(d, (int)s.data.size(), &p) && p.payload_type == MC_PAYLOAD_ADVERT;
+        else if(mt_header_read(d, (int)s.data.size(), &f)) {
+            mt_crypt(f.payload, f.plen, f.from, f.id);
+            n[0] += mt_data_decode(f.payload, f.plen, &m) && m.portnum == MT_PORT_NODEINFO;
+        }
+    }
+}
+void held_run(ns_t now)
+{
+    static const int AT[] = { 8000, 12000, 20000, 32000 };
+    if(held_step == 4 || now < MS(AT[held_step])) return;
+    key_packet_t k = { 1, "", -1 };
+    int n[2];
+    switch(held_step++) {
+        case 0:
+            k = advert(mc[0]);
+            inside_rx(1, k.data.data(), (int)k.data.size());
+            k = to_us(mc[0], 'D');
+            k.data[2] = 0;                      /* for a key that begins with 0, as ours seems to, while it is missing */
+            break;
+        case 1: held_asked += lz_backend_mc_advert_now(true); return;
+        case 2:
+            held = NAME;
+            lz_backend_keys_again();
+            held_asked += lz_backend_mc_advert_now(true);
+            k = to_us(mc[0], 'D');
+            break;
+        case 3:
+            frames_with_name(n);
+            held_early = n[0] + n[1];
+            held = 0;
+            return;
+    }
+    inside_rx(1, k.data.data(), (int)k.data.size());
+}
+bool held_judge(void)
+{
+    extern int inside_no_key;
+    int n[2];
+    frames_with_name(n);
+    bool opened = res[run].handled[1] >= 0;
+    printf("%-34s our name went out %d times too early (asked: %d), then %d and %d times; %d secrets without our key; the message then %s\n", "",
+           held_early, held_asked, n[0] - held_early, n[1], inside_no_key, opened ? "opened" : "NOT OPENED");
+    return !held_early && !held_asked && n[0] && n[1] && !inside_no_key && opened;
 }
 
 /* ---- the verdict ---- */

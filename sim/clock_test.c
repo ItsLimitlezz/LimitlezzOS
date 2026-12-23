@@ -267,6 +267,15 @@ static void chats(void)
     power_cycle();
     lz_core_on_text(0x51, me, "again", 0, 1.0f);
     check(chat(0x51)->last_ts > chat(0x52)->last_ts, "no saved time: the newest chat is the start");
+
+    /* the card gave them only later, and at the next start not again */
+    sim_reset_dir(DIR);
+    g_flash = 0;
+    power_cycle();
+    lz_tk_newest(T);
+    uint32_t was = lz_tk_now();
+    restart(2000);
+    check(unset() && was > T && lz_tk_now() >= was, "no saved time: a chat that was read later is the start too, also after a restart");
 }
 
 /* a MeshCore advert / a Meshtastic position from node n that says it is `t` */

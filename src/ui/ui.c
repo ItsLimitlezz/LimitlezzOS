@@ -336,8 +336,8 @@ static bool live(void)
         case LZ_V_CONTACT:    return lz_contact_live();
         case LZ_V_SETTINGS:   return lz_settings_live();
         /* these show nothing of it */
-        case LZ_V_APPSTORE: case LZ_V_LOCALAPP: case LZ_V_LOCALAPP_RUN:
-        case LZ_V_FILES: case LZ_V_WIFI: case LZ_V_TERMINAL:
+        case LZ_V_APPSTORE: case LZ_V_STOREAPP: case LZ_V_LOCALAPP: case LZ_V_LOCALAPP_RUN:
+        case LZ_V_FILES: case LZ_V_STORAGE: case LZ_V_WIFI: case LZ_V_TERMINAL:
         case LZ_V_SETTIME: case LZ_V_TZPICK: case LZ_V_TOUCHCAL: return true;
         default: return false;
     }

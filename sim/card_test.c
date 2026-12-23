@@ -757,6 +757,64 @@ static void test_busy(void)
     S.view = LZ_V_HOME; S.nav_depth = 0; lz_rebuild();
 }
 
+/* ---- the screens follow by themselves ---- */
+
+static void test_screens(void)
+{
+    put_all_back();
+    cf_set("home.cfg", -1, 0);
+    boot();
+    lz_storage_first_ms = 1;
+    loops(100);
+    unsigned n = lz_rebuild_count();
+    cf_clear();
+    loops(400);
+    check(!lz_store_held() && lz_rebuild_count() > n, "Home is built anew when its layout can be read again");
+
+    lz_storage_first_ms = 10000;
+    put_all_back();
+    cf_set("nodes.db", -1, 0);
+    boot();
+    S.view = LZ_V_SETTINGS; S.nav_depth = 0; S.focus = 0; lz_rebuild();
+    bool row = says(lz_ui_root(), "SD card trouble");
+    lz_go(LZ_V_STORAGE);
+    loops(400);
+    n = lz_rebuild_count();
+    writes(0x9001, "news");
+    loops(400);
+    check(S.view == LZ_V_STORAGE && lz_rebuild_count() == n, "the page about files that cannot be read is not built anew for a message");
+    cf_state = LZ_CARD_OTHER;
+    loops(50);
+    check(says(lz_ui_root(), "This is a different SD card"), "... but when another card is in");
+    cf_state = LZ_CARD_GONE;
+    loops(50);
+    lz_as_app_opened();
+    lz_ui_key(LZ_K_ENTER, 0);
+    bool wait = says(lz_ui_root(), "The card is in use");
+    lz_as_app_closed();
+    loops(100);
+    check(wait && says(lz_ui_root(), "It still cannot be read") && says(lz_ui_root(), "does not answer"), "... and when the card did not answer after all");
+    lz_back();
+    cf_clear();
+    lz_storage_first_ms = 1;
+    lz_store_hold(LZ_FILE_NODES, false, "nodes.db");
+    loops(20);
+    lz_store_hold(LZ_FILE_NODES, true, "nodes.db");
+    loops(400);
+    check(row && S.view == LZ_V_SETTINGS && !lz_store_held() && !says(lz_ui_root(), "SD card trouble"), "Settings: the row about them goes when all is well");
+
+    S.view = LZ_V_LOCK; S.nav_depth = 0; lz_rebuild();
+    cf_state = LZ_CARD_OTHER;
+    loops(50);
+    bool other = says(lz_ui_root(), "Different SD card");
+    cf_state = LZ_CARD_OK;
+    loops(50);
+    check(other && !says(lz_ui_root(), "SD card"), "Lock: says that it is another card, until the right one is back");
+    lz_storage_first_ms = 10000;
+    cf_clear();
+    S.view = LZ_V_HOME; lz_rebuild();
+}
+
 /* ---- messages while the card is out, dead or full ---- */
 
 static lz_msg_rt g_ring[LZ_TAIL_MAX];
@@ -1020,6 +1078,7 @@ int card_selftest(void)
     test_rename();
     test_give_up();
     test_busy();
+    test_screens();
     test_unsaved();
     test_no_card();
 

@@ -1162,7 +1162,7 @@ typedef union { mc_dm_msg_t dm; mc_path_msg_t path; mc_response_t resp; } mc_ope
  * With `ready`, only while that takes no new secret: false = the key task works on one. */
 static const lz_node_rt *mc_sender(const mc_pkt_t *p, mc_open_t *o, bool *ready = NULL)
 {
-    if(p->payload_len < 20 || p->payload_len % 16 != 4 || p->payload[0] != g_mc_pub[0]) return NULL;
+    if(p->payload_len < 20 || p->payload_len % 16 != 4 || p->payload[0] != g_mc_pub[0] || mc_is_zeroes(g_mc_pub, 32)) return NULL;
     const lz_node_rt *n;
     int nn = lz_svc_nodes(&n);
     for(; nn > 0; nn--, n++) {
@@ -1532,7 +1532,8 @@ static bool mc_adv_sign(uint8_t *frame, int n, bool later)
 /* queue one advert */
 static bool broadcast_mc_advert(bool flood, uint8_t flags)
 {
-    if(!g_mc_id_ok) return false;
+    /* without our name on hand this would tell the whole mesh a wrong one */
+    if(!g_mc_id_ok || (lz_store_held() & LZ_FILE_IDENTITY)) return false;
     uint8_t frame[160];
     int n = build_mc_advert(frame, sizeof frame, flood);
     if(n <= 0) return false;

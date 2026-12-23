@@ -2878,7 +2878,7 @@ static lz_retry_t storage_retry(bool restart)
     if(held & (LZ_FILE_MC_KEY | LZ_FILE_MT_KEY)) lz_backend_keys_again();
     if(g_storage_cb) g_storage_cb();
     if(held && !lz_store_held()) lz_dbg_log(LZ_DBG_SYS, NULL, "store: all files read, saving again");
-    mark_dirty();
+    lz_svc_ui_later();                    /* no news from the radio: names, looks, the note */
     return lz_store_held() ? LZ_RETRY_FAILED : LZ_RETRY_OK;
 }
 
@@ -2912,12 +2912,12 @@ bool lz_svc_storage_give_up(unsigned files)
 static void storage_poll(void)
 {
     int st = lz_store_card_state();
-    if(st != g_card_state) { g_card_state = st; mark_dirty(); }     /* the note changes */
+    if(st != g_card_state) { g_card_state = st; lz_svc_ui_later(); }     /* the note changes */
     if(g_saving) {
         if(lz_store_save_unsaved()) return;                         /* one message per pass */
         g_saving = false;
         if(g_threads_dirty) threads_save_now();                     /* it could not be saved either */
-        mark_dirty();
+        lz_svc_ui_later();
     }
     if(!(lz_store_held() || g_drill || lz_store_unsaved()) || !lz_store_file_root()) {
         g_retry_gap = 0;
@@ -2929,7 +2929,7 @@ static void storage_poll(void)
     if(g_waiting && !may_restart()) return;
     lz_retry_t r = storage_retry(g_asked);
     if(r == LZ_RETRY_SOON) return;
-    if(g_asked) mark_dirty();             /* the screen says that it is still to come */
+    if(g_asked) lz_svc_ui_later();        /* the screen says that it is still to come */
     g_asked = false;
     if(r == LZ_RETRY_OK) g_drill = false;
     uint32_t most = lz_store_card_works() ? 600000 : 120000;

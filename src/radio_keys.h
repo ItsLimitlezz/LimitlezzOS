@@ -4,9 +4,10 @@
  * node 56 (MeshCore) or 34 (Meshtastic): up to six pictures of a list that scrolls. So a
  * task on the other core does it, one job at a time, and the secrets are kept: every
  * message to or from a node needs the same one.
- * The task sees its job and our own keys, which do not change after the start, and nothing
- * else. A packet that needs something waits in the queue until it is there, with all that
- * came after it (rx_drain): the main loop handles them in the order they came, as ever. */
+ * The task sees its job and our own keys, and nothing else. Those do not change once they
+ * are there, and nobody asks before: the card may fail at the start. A packet that needs
+ * something waits in the queue until it is there, with all that came after it (rx_drain):
+ * the main loop handles them in the order they came, as ever. */
 
 static uint8_t g_mc_prv[32], g_mc_pub[32];      /* our MeshCore identity */
 

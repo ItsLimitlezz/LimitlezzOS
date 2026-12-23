@@ -192,6 +192,7 @@ void lz_tk_newest(uint32_t newest)
     if(g_src != LZ_TIME_UNSET || newest < now || newest >= lz_tk_floor() + VOTE_AHEAD_S) return;
     g_shown += newest + 1 - now;
     g_at_start += newest + 1 - now;
+    keep();
 }
 
 void lz_tk_set(uint32_t epoch, lz_time_src_t src)

@@ -1,7 +1,14 @@
 /* The driver itself, and what the test does to it from the inside. */
 #include "keys.h"
 #include "services/mc_x25519.h"
-static void slow_dh(uint8_t *secret, const uint8_t *pub, const uint8_t *prv) { board_keys(56); mc_ed25519_dh(secret, pub, prv); }
+int inside_no_key;                              /* secrets made without our key */
+static void slow_dh(uint8_t *secret, const uint8_t *pub, const uint8_t *prv)
+{
+    static const uint8_t none[32] = {};
+    inside_no_key += !memcmp(prv, none, 32);
+    board_keys(56);
+    mc_ed25519_dh(secret, pub, prv);
+}
 #define mc_ed25519_dh slow_dh
 #include "backend_sx1262.cpp"
 

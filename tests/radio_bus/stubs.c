@@ -8,6 +8,7 @@ __attribute__((weak)) void lz_backend_rf_ndet(float sym) { (void)sym; }
 __attribute__((weak)) void lz_backend_rf_cad(_Bool on) { (void)on; }
 __attribute__((weak)) int lz_backend_rf_dump(char *buf, int n) { (void)n; *buf = 0; return 0; }
 __attribute__((weak)) void lz_backend_mc_open(const char *name) { (void)name; }
+__attribute__((weak)) void lz_backend_keys_again(void) {}
 
 #define NOTHING(name) __attribute__((weak)) long name(void) { return 0; }
 __attribute__((weak)) unsigned lz_svc_packet_id(void) { static unsigned id = 0x5000; return ++id; }
