@@ -104,6 +104,18 @@ no while something is installed, and stops a mere refresh of the list. From then
 until `lz_as_app_closed()` no install and no refresh starts. A Lua app counts as
 closed only when its task has ended and its memory is back.
 
+**The SD card may be started again while an app is open.** That happens after read
+errors, and it makes every open file worthless. So the app side never opens a file: the
+main loop does, one small piece at a time, and holds `lz_card_use()` for exactly as long
+as the file is open. The restart takes the same lock the other way round and does not
+happen while anybody holds it. It waits up to a minute for the app or the install to
+end. After that an install is stopped, and for an app the next moment without an open
+file is good enough, so a long game does not keep the card from working again.
+
+**Not readable is not the same as not there.** A value, a package file or a folder that
+cannot be read is an error with a clear text, never "nothing saved". A new value goes to
+a second file first and replaces the old one only after the old one could be read.
+
 ### Limits
 
 | Limit | Value | What happens |
@@ -139,7 +151,7 @@ the app side holds nothing that others wait for. It takes no locks, opens no fil
 and never touches the SPI bus; the main loop does all of that. The log then says
 `had to be halted`. No known script gets there.
 
-The watchdog restarts the device when the idle task of core 0 gets no time for 5
+The watchdog restarts the device when the idle task of core 0 gets no time for 15
 seconds. So the app sleeps for a tick every 100 ms of work. If it has not slept for a
 second, the main loop lowers its priority to that of the idle task, and the two share
 the core.

@@ -81,6 +81,28 @@ functions. Not available: `load`, `require`, `dofile`, `io`, `os`, `debug`,
 A function whose permission is missing raises an error that names the permission.
 `mesh_read`, `mesh_send`, `notifications` and `network_wifi` have no functions yet.
 
+### When the SD card fails
+
+`storage.get` gives you the default only when nothing was saved under that key. If the
+card cannot be read, it raises an error, because a saved value is not known then.
+`storage.set` raises one when the value was not saved. It also does so when the old
+value cannot be read: what is there is never replaced unseen. `app.read` and
+`gfx.image` say whether a file is missing or cannot be read.
+
+An error ends the app. Catch it if the app can go on without the value:
+
+```lua
+local ok, best = pcall(storage.get, "best", 0)
+if not ok then best = nil end             -- not known: show "?"
+
+local saved = pcall(storage.set, "best", score)
+if not saved then print("not saved") end  -- tell the player
+```
+
+Do not go on as if nothing had been saved. The card may work again a second later, and
+a lower score would then replace the best one. Read the value again before you save;
+`keep_best()` in `brick-out` shows how.
+
 ### Limits
 
 1 MB of memory, 96 KB program file, 5 seconds to start, 2 seconds per frame, 64 KB
@@ -369,6 +391,8 @@ include:
 - `unsupported SDK`
 - `bad permissions`
 - `missing entry file`
+- `the SD card cannot be read`: the card has a problem, not the package. Nothing was
+  changed; open App Store again
 - launch errors such as `bad action effect`, `unsupported action effect`,
   `missing input permission`, `missing storage permission`, or `app data over quota`
 

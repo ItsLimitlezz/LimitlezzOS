@@ -133,6 +133,23 @@ Until step 5 nothing about the installed app changes. If the power goes during
 step 5, the next look at the apps folder finishes the update or puts the old
 version back. `data/` is moved, never copied or deleted.
 
+### If the SD card fails
+
+"Cannot be read" is never taken for "is not there". If the old version, its `data/`, the
+note on whose app it is or a manifest cannot be read, the install stops with **SD card
+problem** and leaves everything as it is; the next look at the apps folder tidies up once
+the card can be read. The same goes for removing an app and for kept data.
+
+After read errors the main loop starts the card again, which makes all open files
+worthless. The installer therefore holds `lz_card_use()` from start to end, and the
+restart waits for it: a minute, then the install is stopped cleanly and says **SD card
+problem**. **Try again** in Settings, SD card trouble, does not stop an install; it says
+that one is running.
+
+The main loop waits when the installer is using a slow card. The watchdog
+(`src/loop_watchdog.cpp`) lets that pass as long as the card gets on, for a minute at
+most. If neither of the two gets on for 15 seconds, the T-Deck restarts.
+
 ### Whose app is it?
 
 `apps/.from-<id>` holds the source (0 Official, 1 Community) and the first 16 bytes

@@ -1,6 +1,6 @@
 # Device test: App Store and Lua apps
 
-About 50 minutes. You need the T-Deck with an SD card, a computer on the same
+About 70 minutes. You need the T-Deck with an SD card, a computer on the same
 Wi-Fi, and this repository. Nothing goes on the internet: the computer plays the
 store. Note for each step: works, or what you saw instead.
 
@@ -123,6 +123,28 @@ Put the first address and key back afterwards.
 | 36 | Open that row, press Enter once more | "Delete this data?" names Pocket Calc. Enter cancels, the row is still there |
 | 37 | Open it again, choose **Delete** | The row is gone. Installed again, Pocket Calc has no last result |
 
+**SD card trouble.** Copy the card to a computer first. Pull it straight out, and always
+put the same one back.
+
+| # | Do this | This should happen |
+| --- | --- | --- |
+| 38 | Press **Get** on Brick Out and pull the card out while it counts up | **SD card problem** within half a minute. No restart |
+| 39 | Put the card back, wait ten seconds, press **Get** again | It installs |
+| 40 | Get a best score. Raise the version, build, **Update**, and pull the card out near the end. Put it back, open the store | The old or the new version is there and opens. The best score is the same |
+| 41 | Play Brick Out, pull the card out, get more points than the best score, lose all lives | "SD card problem: this score is not saved". You can play on |
+| 42 | Put the card back, wait ten seconds, open Brick Out again | The old best score is there |
+| 43 | Start an install and at once open a chat, scroll it, send a message | Short waits at most, no restart. Note the longest one |
+
+After read errors the T-Deck starts the card again by itself. The console command
+`sd again` does the same with a good card. It is one step slower afterwards, until the
+T-Deck restarts.
+
+| # | Do this | This should happen |
+| --- | --- | --- |
+| 44 | Start an install, then type `sd again` | The install ends normally. Only then the log says `sd: started again at 10 MHz: ok` |
+| 45 | Play Brick Out, type `sd again`, play on for two minutes | After about a minute one short stop and the same line in the log. The game goes on, and a new best score is saved |
+| 46 | With no app open, type `sd again`, then open Pocket Calc | The line in the log comes at once. The app opens |
+
 ## 5. Numbers to send back
 
 From the serial log, after steps 6 and 9:
@@ -131,6 +153,7 @@ From the serial log, after steps 6 and 9:
 - `APP  ... frames, script ... us on average, ... at most`
 - `APP  peak ... KB, stack left ..., longest without a pause ...`
 - `appstore: ...` lines after an install
+- `watchdog restart, loop() was in: ...`, if it ever appears after a restart
 
 What they tell: above 33,000 us on average, Brick Out cannot reach 30 frames per
 second. `stack left` should be above 12,000 with the sample apps. After programs 25
