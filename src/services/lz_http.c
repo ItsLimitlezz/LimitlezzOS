@@ -11,6 +11,8 @@
 
 extern uint32_t lz_tick_ms(void);
 
+uint32_t lz_http_head_ms = 20000;
+
 static bool is_https(const char *url) { return strncmp(url, "https://", 8) == 0; }
 static bool is_url(const char *url)   { return is_https(url) || strncmp(url, "http://", 7) == 0; }
 
@@ -60,7 +62,7 @@ static int read_line(lz_http_t *h)
         if(h->in_pos >= h->in_n) {
             int e = fill(h);
             if(e) return e;
-            if(h->in_n == 0) return LZ_HTTP_LOST;
+            if(h->in_n == 0 || lz_tick_ms() - h->head_t0 > lz_http_head_ms) return LZ_HTTP_LOST;
         }
         char c = (char)h->in[h->in_pos++];
         if(c == '\n') break;
@@ -106,6 +108,7 @@ static int request(lz_http_t *h, uint32_t from, char *location, int location_cap
                      path && *path == '/' ? "" : "/", path ? path : "", host_n, host, range);
     if(n >= (int)sizeof h->line) return LZ_HTTP_BAD;
     if(!lz_net_send(h->net, h->line, n)) return LZ_HTTP_LOST;
+    h->head_t0 = lz_tick_ms();
 
     int e = read_line(h);
     if(e) return e;
@@ -160,6 +163,7 @@ int lz_http_read(lz_http_t *h, uint8_t *buf, int cap, int *got)
     while(*got < cap && !h->body_done) {
         if(h->chunked && h->left <= 0) {
             /* -1 = the first chunk, 0 = one just ended (its CRLF comes first) */
+            h->head_t0 = lz_tick_ms();
             int e = h->left == 0 ? read_line(h) : LZ_HTTP_OK;
             if(!e) e = read_line(h);
             if(e) return e;

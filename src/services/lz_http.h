@@ -14,6 +14,11 @@ extern "C" {
 
 #define LZ_URL_MAX 256
 
+/* A server that sends headers one byte at a time never counts as silent. This is
+ * the most all of them together may take. (A slow body only takes long: it has a
+ * size, shows a percentage and can be cancelled.) */
+extern uint32_t lz_http_head_ms;
+
 enum {
     LZ_HTTP_OK = 0,
     LZ_HTTP_UNREACHABLE,        /* no connection */
@@ -32,6 +37,7 @@ typedef struct {
     int64_t  total;             /* size of the whole file, -1 = not told */
     int64_t  left;              /* body bytes to come, -1 = until the end */
     bool     chunked, body_done;
+    uint32_t head_t0;           /* when the headers, or a line between chunks, began */
     int      in_n, in_pos;
     uint8_t  in[512];
     char     line[512];
