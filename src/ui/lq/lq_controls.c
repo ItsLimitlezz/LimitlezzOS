@@ -736,6 +736,8 @@ lv_obj_t *lq_bubble(lv_obj_t *parent, const char *text, bool outgoing,
     lv_txt_get_size(&sz, text, LQ_F_BODY, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(tl, sz.x < 208 ? sz.x + 1 : 208);
+    /* a message can be 200 line breaks, and 32 of those too tall for LVGL's 16-bit places */
+    if (sz.y > 600) lv_obj_set_style_max_height(tl, 600, 0);
 
     /* meta row */
     if (meta) {

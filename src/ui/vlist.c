@@ -10,10 +10,13 @@
 
 #define VL_BUFFER 2          /* rows kept above and below the viewport */
 #define VL_MAX    256        /* >= LZ_MAX_NODES; tracked rows */
+#define PART_PX   8100       /* LVGL takes a place or a size above 8191 px for a percentage */
+#define PART_OVER 40         /* the panel goes on for so long where the list is cut: its round end is not seen */
 
 static struct {
     lv_obj_t       *body;     /* scroll container */
-    lv_obj_t       *content;  /* tall inner panel (absolute-positioned rows) */
+    lv_obj_t       *part[2];  /* tall inner panel (absolute-positioned rows); the second holds the end of a very long list */
+    int             cut, cut_row;     /* where the second begins, and its first row */
     int             header_h;
     int             count;
     int             stride;
@@ -30,7 +33,7 @@ static bool g_pending = false;   /* a reconcile is queued (coalesces scroll burs
 
 /* called by lz_rebuild() before it wipes the screen: the body (and its scroll
  * handler) is about to be deleted, so drop our pointers and don't touch them. */
-void lz_vlist_invalidate(void) { VL.body = NULL; VL.content = NULL; }
+void lz_vlist_invalidate(void) { VL.body = VL.part[0] = VL.part[1] = NULL; }
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -52,11 +55,11 @@ static void build_row(int i)
 {
     if(i < 0 || i >= VL.count || i >= VL_MAX) return;
     if(VL.rows[i]) return;
-    int y = VL.header_h + i * VL.stride;
+    int p = i >= VL.cut_row, y = VL.header_h + i * VL.stride - (p ? VL.cut : 0);
     bool focused = (S.focus == VL.focus_base + i);
     bool screen = lq_building();       /* the whole screen is being built: laid out at its end */
     if(!screen) lq_build_begin();
-    VL.rows[i] = VL.cb(VL.content, i, y, focused, VL.ctx);
+    VL.rows[i] = VL.cb(VL.part[p], i, y, focused, VL.ctx);
     VL.seen[i % 32] = VL.look(i);
     if(!screen) { lq_build_lay(VL.rows[i]); lq_build_end(); }
 }
@@ -78,13 +81,14 @@ static void reconcile(int nf, int nl)
     /* Without this, every style set on every new object and every step of its
      * layout works out which area to redraw. Anything else that waits for the
      * layout goes first, and the new rows are invalidated once, in place. */
-    uint32_t old = lv_obj_get_child_cnt(VL.content);
+    uint32_t old = 0;
+    for(int i = nf; i <= nl; i++) if(VL.rows[i]) old |= 1u << (i - nf);
     lv_obj_update_layout(VL.body);
     lv_disp_enable_invalidation(NULL, false);
     for(int i = nf; i <= nl; i++) build_row(i);
     lv_obj_update_layout(VL.body);
     lv_disp_enable_invalidation(NULL, true);
-    for(uint32_t i = old; i < lv_obj_get_child_cnt(VL.content); i++) lv_obj_invalidate(lv_obj_get_child(VL.content, (int32_t)i));
+    for(int i = nf; i <= nl; i++) if(VL.rows[i] && !(old >> (i - nf) & 1)) lv_obj_invalidate(VL.rows[i]);
     VL.win_first = nf;
     VL.win_last  = nl;
     lz_sc_building(false);
@@ -193,11 +197,16 @@ lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
     VL.win_last = -1;
 
     int content_h = header_h + (count > 0 ? count * stride : 0);
-
-    lv_obj_t *content = lz_box(body);
-    VL.content = content;
-    lv_obj_set_width(content, lv_pct(100));
-    lv_obj_set_height(content, content_h);
+    VL.cut_row = content_h > PART_PX ? (PART_PX - header_h) / stride : count;
+    VL.cut = header_h + VL.cut_row * stride;
+    for(int p = 0; p < 2 && (!p || VL.cut_row < count); p++) {
+        lv_obj_t *o = VL.part[p] = lz_box(body);
+        lv_obj_set_width(o, lv_pct(100));
+        lv_obj_set_height(o, p ? content_h - VL.cut : VL.cut);
+        if(!p) continue;
+        lv_obj_add_flag(o, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_set_y(o, VL.cut);
+    }
 
     /* where the list was: the content is as tall as it will be, but nothing is
      * laid out yet, and laying out a half-built screen costs as much as building it */
@@ -213,5 +222,19 @@ lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
 
     lv_obj_add_event_cb(body, vl_scroll_cb, LV_EVENT_SCROLL, NULL);
 
-    return content;
+    return VL.part[0];
+}
+
+void lz_vlist_panel(int y, int h)
+{
+    for(int p = 0; p < 2 && VL.part[p]; p++) {
+        const bool goes_on = !p && VL.part[1];
+        const int top = p ? -PART_OVER : y, end = goes_on ? VL.cut + PART_OVER : y + h - (p ? VL.cut : 0);
+        lv_obj_t *o = lq_glass(VL.part[p], LQ_GLASS_DARK, LQ_R_CARD);
+        lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_pos(o, 0, top);
+        lv_obj_set_size(o, lv_pct(100), end - top);
+        lv_obj_move_background(o);                         /* the rows are there already */
+        if(!goes_on) lv_obj_set_height(VL.part[p], end);   /* or it cuts off the rounded end */
+    }
 }

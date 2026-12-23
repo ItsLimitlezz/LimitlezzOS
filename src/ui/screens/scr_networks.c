@@ -83,7 +83,7 @@ static lv_obj_t *mt_node_row_cb(lv_obj_t *content, int index, int y, bool focuse
 
     lv_obj_t *row = lq_row(content, n->name, meta, focused, false);
     lv_obj_set_height(row, MT_ROW_H);
-    lv_obj_set_y(row, y + 2);
+    lv_obj_set_y(row, y);
     lq_row_lead_avatar(row, n->shortcode, LQ_NET_MT);
 
     lv_obj_t *right = lq_obj(row);
@@ -209,20 +209,10 @@ void lz_scr_meshtastic(lv_obj_t *root)
         /* Virtualized: only the on-screen rows (+2 buffer above/below) are ever
          * built as LVGL objects, recycled in place as the list scrolls — so a
          * large mesh can't exhaust the object pool. focus 0/1 = companion rows. */
-        lv_obj_t *content = lz_vlist(body, MT_HEADER_H, vis_count, MT_STRIDE,
+        lv_obj_t *content = lz_vlist(body, MT_HEADER_H + 2, vis_count, MT_STRIDE,
                                      MT_HEADER_ROWS, mt_node_row_cb, NULL, node_look);
 
-        /* glass panel behind the node rows (rows are already built: send it back) */
-        if(vis_count > 0) {
-            lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, LQ_R_CARD);
-            lv_obj_add_flag(panel, LV_OBJ_FLAG_IGNORE_LAYOUT);
-            lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_pos(panel, 0, MT_HEADER_H);
-            lv_obj_set_width(panel, lv_pct(100));
-            lv_obj_set_height(panel, vis_count * MT_STRIDE + 4);
-            lv_obj_set_height(content, MT_HEADER_H + vis_count * MT_STRIDE + 4);   /* or it cuts off the rounded end */
-            lv_obj_move_background(panel);
-        }
+        if(vis_count > 0) lz_vlist_panel(MT_HEADER_H, vis_count * MT_STRIDE + 4);
 
         mt_companion_header(content);
         lz_nav_set(1, vis_count + MT_HEADER_ROWS, mt_nodes_activate);
@@ -379,13 +369,7 @@ void lz_scr_meshcore(lv_obj_t *root)
 
         lv_obj_t *content = lz_vlist(body, top + g_mc_inset, vis_count, stride, adv,
                                      mc_node_row_cb, (void *)(intptr_t)adv, node_look);
-        lv_obj_set_height(content, top + panel_h);
-
-        lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, LQ_R_CARD);
-        lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_pos(panel, 0, top);
-        lv_obj_set_size(panel, lv_pct(100), panel_h);
-        lv_obj_move_background(panel);
+        lz_vlist_panel(top, panel_h);
 
         lv_obj_set_parent(head, content);
         lv_obj_set_pos(head, 0, 0);

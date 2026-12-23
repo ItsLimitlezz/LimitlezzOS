@@ -148,6 +148,9 @@ static int clamp_i(int v, int lo, int hi)
     return v;
 }
 
+/* LV_COORD_MAX, 8191 px, may be short of the end of 32 long messages */
+static void scroll_to_end(void) { lv_obj_scroll_to_y(g_scroll, INT16_MAX, LV_ANIM_OFF); }
+
 static void convo_scroll_capture(void)
 {
     if(g_convo_skip_capture) {
@@ -705,7 +708,7 @@ static void build_screen(void)
     } else if(S.view == LZ_V_CONVO && g_scroll) {
         lv_obj_update_layout(g_scroll);
         if(g_convo_force_bottom || g_convo_stick_bottom)
-            lv_obj_scroll_to_y(g_scroll, LV_COORD_MAX, LV_ANIM_OFF);
+            scroll_to_end();
         else
             lv_obj_scroll_to_y(g_scroll, g_convo_scroll_y, LV_ANIM_OFF);
         g_convo_force_bottom = false;
@@ -713,7 +716,7 @@ static void build_screen(void)
     } else if(S.view == LZ_V_TERMINAL && g_scroll) {
         /* console stays pinned to the newest line */
         lv_obj_update_layout(g_scroll);
-        lv_obj_scroll_to_y(g_scroll, LV_COORD_MAX, LV_ANIM_OFF);
+        scroll_to_end();
     }
     lz_lazy_fill();          /* after the scroll: only the rows that are visible */
     lv_obj_update_layout(g_root);
@@ -902,7 +905,7 @@ static void convo_send(void)
     lz_rebuild();
     if(g_scroll) {
         lv_obj_update_layout(g_scroll);
-        lv_obj_scroll_to_y(g_scroll, LV_COORD_MAX, LV_ANIM_OFF);
+        scroll_to_end();
     }
 }
 

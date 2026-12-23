@@ -6,7 +6,9 @@
  * only the rows in the viewport plus a small buffer (2 above / 2 below) and
  * recycles them as the list scrolls — rows that leave the window are deleted,
  * rows that enter are created. The full scroll height is preserved by a tall
- * content panel, so the scrollbar and touch momentum behave normally.
+ * content panel, so the scrollbar and touch momentum behave normally. LVGL's
+ * coordinates end at 8191 px: the rows beyond (from the 201st node on, say) are
+ * in a second panel below the first.
  *
  * Rows are recycled in place for touch-drag/momentum (so a fling is never
  * interrupted by destroying the container under the finger) and for
@@ -39,6 +41,9 @@ typedef lv_obj_t *(*lz_vlist_row_cb)(lv_obj_t *content, int index, int y, bool f
  * (and calls lz_nav_track on them). */
 lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
                    int focus_base, lz_vlist_row_cb cb, void *ctx, uint32_t (*look)(int index));
+
+/* the glass panel behind the rows, h px from y on; the list ends where it ends */
+void lz_vlist_panel(int y, int h);
 
 /* news: build the rows again whose look() is another one than when they were built */
 void lz_vlist_refresh(void);

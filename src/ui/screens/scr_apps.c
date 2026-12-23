@@ -843,8 +843,7 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
         snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", n->id, n->role);
 
     lv_obj_t *row = lq_row(content, n->name, meta, focused, locked);
-    lv_obj_set_y(row, y + 2);
-    lv_obj_set_x(row, 2);
+    lv_obj_set_pos(row, 2, y);
     lv_obj_set_width(row, LZ_W - 2 * LQ_MARGIN_CONTENT - 4);
 
     lq_row_lead_avatar(row, n->shortcode, n->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
@@ -919,16 +918,8 @@ void lz_scr_contacts(lv_obj_t *root)
         return;
     }
 
-    lv_obj_t *content = lz_vlist(body, 0, contact_n, CONTACT_STRIDE, 0, contact_row_cb, NULL, contact_look);
-
-    /* one glass panel behind the rows */
-    lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, 12);
-    lv_obj_add_flag(panel, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_pos(panel, 0, 0);
-    lv_obj_set_size(panel, lv_pct(100), contact_n * CONTACT_STRIDE + 4);
-    lv_obj_set_height(content, contact_n * CONTACT_STRIDE + 4);   /* or it cuts off the rounded end */
-    lv_obj_move_background(panel);
+    lz_vlist(body, 2, contact_n, CONTACT_STRIDE, 0, contact_row_cb, NULL, contact_look);
+    lz_vlist_panel(0, contact_n * CONTACT_STRIDE + 4);
 
     lz_nav_set(1, contact_n, contacts_activate);
     lz_nav_set_skip(contact_locked);

@@ -33,7 +33,7 @@ extern bool sim_wire_free, sim_sender;
 extern uint32_t sim_px_ns, sim_row_us, sim_piece_us;
 void sim_clock_set(bool own);
 static void wait_ms(int ms) { sim_clock_us += (uint64_t)ms * 1000; }
-/* LZ_SCROLL_ONLY=f: only the flicks; p pictures, l lens, d new data, h Home */
+/* LZ_SCROLL_ONLY=f: only the flicks; p pictures, l lens, d new data, h Home, t very tall lists */
 static bool part(char p) { const char *o = getenv("LZ_SCROLL_ONLY"); return !o || strchr(o, p); }
 
 /* pixels to scroll by; k = the next letter of KEYS */
@@ -207,6 +207,7 @@ static void finger_cb(lv_indev_drv_t *d, lv_indev_data_t *data)
     data->point.y = (lv_coord_t)g_finger_y;
     data->state = g_finger_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     lz_glide_step(g_finger, g_finger_down, lv_tick_get());
+    lz_press_aim(g_finger, data);
 }
 static void loop_once(int other)
 {
@@ -785,6 +786,267 @@ static int home_tests(void)
     return fails;
 }
 
+/* ================= lists taller than LVGL's coordinates ================= */
+
+/* An object can be 8191 px tall, a place in a list 32767 px away. Every one of 250 nodes,
+ * and a chat of little but line breaks, must be reachable to the last row by trackball, by
+ * finger and by flicks; the last row opens; and the header still tells the true number. */
+static const struct { const char *name; lz_view_t view; lz_net_t net; int n; const char *count; } TALL[] = {
+    { "202 nodes",            LZ_V_MESHTASTIC, LZ_NET_MT, 202, "202 nodes" },
+    { "203 nodes",            LZ_V_MESHTASTIC, LZ_NET_MT, 203, "203 nodes" },
+    { "206 nodes",            LZ_V_MESHTASTIC, LZ_NET_MT, 206, "206 nodes" },
+    { "250 nodes",            LZ_V_MESHTASTIC, LZ_NET_MT, 250, "250 nodes" },
+    { "241 MeshCore nodes",   LZ_V_MESHCORE,   LZ_NET_MC, 241, "241 contacts" },
+    { "244 MeshCore nodes",   LZ_V_MESHCORE,   LZ_NET_MC, 244, "244 contacts" },
+    { "250 MeshCore nodes",   LZ_V_MESHCORE,   LZ_NET_MC, 250, "250 contacts" },
+    { "250 contacts",         LZ_V_CONTACTS,   LZ_NET_MT, 250, "250 saved" },
+    { "chat of line breaks",  LZ_V_CONVO },
+};
+#define NTALL (int)(sizeof TALL / sizeof TALL[0])
+#define END_TEXT "that was it"
+
+/* the store full, n nodes of this network beside the T-Deck's own. same: they all look alike */
+static const lz_node_rt *g_last_node;
+static void nodes_are(lz_net_t net, int n, bool same)
+{
+    const lz_node_rt *nds;
+    for(uint32_t i = 0; lz_svc_nodes(&nds) < LZ_MAX_NODES; i++) {
+        char id[12];
+        snprintf(id, sizeof id, "!%08x", (unsigned)(0x7e580000u + i));
+        lz_core_on_nodeinfo(0x7e580000u + i, id, id, "N", 0, "T-Deck", 5.5f);
+    }
+    for(int i = 0, k = 0; i < LZ_MAX_NODES; i++) {
+        lz_node_rt *d = (lz_node_rt *)&nds[i];
+        if(d->num == lz_svc_identity()->num) d->num = 0x7e580000u + LZ_MAX_NODES;      /* it is no other node: the list leaves it out */
+        d->net = k++ < n ? net : net == LZ_NET_MT ? LZ_NET_MC : LZ_NET_MT;
+        if(k == n) g_last_node = d;
+        d->contact = true;
+        snprintf(d->role, sizeof d->role, "Client");
+        snprintf(d->name, sizeof d->name, same ? "Node" : "Node %03d", k);
+        if(!same) continue;
+        snprintf(d->shortcode, sizeof d->shortcode, "N");
+        snprintf(d->hw, sizeof d->hw, "T-Deck");
+        snprintf(d->dist, sizeof d->dist, "1 hop");
+        d->snr = 5.5f;
+        d->last_heard = nds[0].last_heard;
+    }
+}
+
+void lz_store_append(const char *addr, const lz_msg_rt *m);
+static void tall_chat(void)
+{
+    static lz_thread_rt t = { .net = LZ_NET_MT, .node_num = 0x7e570003u, .messageable = true };
+    const lz_msg_rt *have;
+    snprintf(t.addr, sizeof t.addr, "ttall");
+    snprintf(t.name, sizeof t.name, "Test_node 03");
+    snprintf(t.path, sizeof t.path, "2 hops");
+    lz_svc_open_thread(&t);
+    for(int i = lz_svc_tail(&have); i < LZ_TAIL_MAX; i++) {
+        lz_msg_rt m = { .self = i % 5 == 1, .ts = 1781270580u + (uint32_t)i * 60, .status = LZ_MSG_DELIVERED };
+        memset(m.text, i % 4 == 2 ? 'W' : '\n', sizeof m.text - 1);       /* most are 199 line breaks */
+        for(size_t k = 0; i % 4 == 1 && k < sizeof m.text - 1; k += 2) m.text[k] = (char)('a' + k % 26);
+        if(i % 4 == 3) snprintf(m.text, sizeof m.text, i == LZ_TAIL_MAX - 1 ? END_TEXT : "ok");
+        lz_store_append("ttall", &m);
+    }
+    S.convo = &t;
+    lz_svc_open_thread(&t);
+}
+
+static void tall_open(int c, int look, bool same)
+{
+    g_finger_down = false;
+    S.focus = 0; S.hints = false; S.nav_depth = 0; S.draft[0] = 0;
+    S.mt_tab = S.mc_tab = 0;
+    S.settings.look = look; lq_set_look((lq_look_t)look);
+    S.view = TALL[c].view;
+    if(TALL[c].n) nodes_are(TALL[c].net, TALL[c].n, same);
+    else tall_chat();
+    focus_ages();
+    lz_nav_forget_place();
+    lz_rebuild();
+    if(!TALL[c].n) lv_obj_scroll_to_y(lz_nav_scroll(), 0, LV_ANIM_OFF);     /* it opens at its end */
+    draw_lvgl();
+}
+
+static bool shows(lv_obj_t *in, const char *text)
+{
+    static text_t t[120];
+    const lv_area_t all = { 0, 0, LZ_W - 1, LZ_H - 1 };
+    for(int i = 0, n = texts(in, &all, t, 120); i < n; i++) if(strstr(t[i].s, text)) return true;
+    return false;
+}
+
+/* by px up (a list goes on by as much), in ms; hold: then it stops before it lifts */
+static void drag(int by, int ms, bool hold)
+{
+    const int from = 165;
+    g_finger_x = LZ_W / 2;
+    g_finger_y = from;
+    g_finger_down = true;
+    loop_once(3000);
+    for(uint64_t t0 = sim_clock_us; sim_clock_us - t0 < (uint64_t)ms * 1000; loop_once(3000)) g_finger_y = from - by * (int)((sim_clock_us - t0) / 1000) / ms;
+    g_finger_y = from - by;
+    for(int i = 0; i < (hold ? 16 : 1); i++) loop_once(3000);
+    g_finger_down = false;
+    do loop_once(3000); while(lv_indev_get_scroll_obj(g_finger));
+}
+
+/* the list has gone as far as it goes: is that its last row, whole, as LVGL draws it? */
+static int at_the_end(int c, const char *how)
+{
+    static lv_color_t px[NPX];
+    int bad = 0;
+    char last[16] = END_TEXT;
+    lv_obj_t *b = lz_nav_scroll();
+    for(int i = 0; i < 60; i++) loop_once(3000);
+    if(TALL[c].n) snprintf(last, sizeof last, "Node %03d", TALL[c].n);
+    if(lv_obj_get_scroll_bottom(b) > 0 || !shows(b, last))
+        { bad++; printf("  %s, %s: stops at %d, %d px before the end\n", TALL[c].name, how, lv_obj_get_scroll_y(b), lv_obj_get_scroll_bottom(b)); }
+    memcpy(px, g_fb, sizeof px);
+    draw_lvgl();
+    diff_t d = diff(px, g_fb);
+    if(d.px) { bad++; printf("  %s, %s: at the end %ld px are wrong, %d,%d..%d,%d\n", TALL[c].name, how, d.px, d.x1, d.y1, d.x2, d.y2); }
+    return bad;
+}
+
+/* it opens, and going back shows the list where it was; a chat stays at its end */
+static int last_opens(int c, const char *how)
+{
+    const int y = lv_obj_get_scroll_y(lz_nav_scroll());
+    const lz_view_t v = S.view;
+    if(!TALL[c].n) {
+        lz_rebuild();
+        if(lv_obj_get_scroll_bottom(lz_nav_scroll()) <= 0) return 0;
+        printf("  %s: opens %d px before its end\n", TALL[c].name, lv_obj_get_scroll_bottom(lz_nav_scroll()));
+        return 1;
+    }
+    if(!strcmp(how, "by trackball")) lz_ui_key(LZ_K_ENTER, 0);
+    else {                                                           /* a tap */
+        g_finger_y = LZ_H - 14 - 20;
+        g_finger_down = true;  for(int i = 0; i < 16; i++) loop_once(3000);
+        g_finger_down = false; for(int i = 0; i < 16; i++) loop_once(3000);
+    }
+    const bool ok = S.view == LZ_V_CONTACT && S.contact_sel == g_last_node;
+    if(S.view != v) lz_back();
+    draw_lvgl();
+    if(ok && S.view == v && lv_obj_get_scroll_y(lz_nav_scroll()) == y) return 0;
+    printf("  %s, %s: the last row %s\n", TALL[c].name, how, ok ? "is somewhere else on the way back" : "does not open");
+    return 1;
+}
+
+static int tall_ends(int c)
+{
+    int bad = 0, n = 0;
+    lv_area_t v;
+    tall_open(c, 0, false);
+    lv_obj_t *b = lz_nav_scroll();
+    lv_obj_get_coords(b, &v);
+    if(TALL[c].count && !shows(lz_ui_root(), TALL[c].count)) { bad++; printf("  %s: the header says something else\n", TALL[c].name); }
+    for(uint32_t i = 1; i < lv_obj_get_child_cnt(b); i++)
+        if(lv_obj_get_child(b, (int32_t)i)->coords.y1 < lv_obj_get_child(b, (int32_t)i - 1)->coords.y2) { bad++; printf("  %s: part %u is in the wrong place\n", TALL[c].name, (unsigned)i); break; }
+
+    for(; n < 3000 && (TALL[c].n ? S.focus < lz_nav_count() - 1 : lv_obj_get_scroll_bottom(b) > 0); n++) {
+        const int f = S.focus;
+        lv_area_t a;
+        lz_ui_key(LZ_K_DOWN, 0);
+        loop_once(3000);
+        if(!TALL[c].n) continue;
+        if(lz_nav_focus_obj()) lv_obj_get_coords(lz_nav_focus_obj(), &a);
+        if(S.focus != f + 1 || !lz_nav_focus_obj() || a.y1 < 45 || a.y2 > v.y2) { bad++; printf("  %s, by trackball: row %d is not there\n", TALL[c].name, S.focus); break; }
+    }
+    bad += at_the_end(c, "by trackball");
+    bad += last_opens(c, "by trackball");
+
+    for(int fast = 0; fast < 2; fast++) {
+        const char *how = fast ? "by flicks" : "by finger";
+        tall_open(c, 0, false);
+        b = lz_nav_scroll();
+        for(n = 0; n < 400 && lv_obj_get_scroll_bottom(b) > 0; n++) drag(110, fast ? 110 : 160, !fast);
+        bad += at_the_end(c, how);
+        bad += last_opens(c, how);
+    }
+    return bad;
+}
+
+/* Around the place where a list of nodes is cut in two, and at its end; all along the chat.
+ * LVGL draws first, then the compositor. */
+#define PLACES 90
+static int tall_pictures(int c, int look, lv_color_t *ref, int *worst, double *jump)
+{
+    int at[PLACES], n = 0, bad = 0;
+    for(int run = 0; run < 2; run++) {
+        lz_sc_enable(run);
+        tall_open(c, look, false);
+        lv_obj_t *b = lz_nav_scroll();
+        const int end = lv_obj_get_scroll_bottom(b);
+        if(!run) {
+            for(int y = TALL[c].n ? 7700 : 0; y < end && n < PLACES - 4; y += !TALL[c].n ? n % 3 ? 11 : end / 25 : n % 4 ? 17 : 5) at[n++] = y;
+            at[n++] = end; at[n++] = end - 6; at[n++] = end - 90; at[n++] = end;
+        }
+        for(int i = 0; i < n; i++) {
+            const bool moves = lv_obj_get_scroll_y(b) != at[i];
+            lv_obj_scroll_to_y(b, (lv_coord_t)at[i], LV_ANIM_OFF);
+            if(!run) { draw_lvgl(); memcpy(ref + (size_t)i * NPX, g_fb, NPX * sizeof *ref); continue; }
+            turn(); turn();
+            diff_t d = diff(ref + (size_t)i * NPX, g_fb);
+            int x = 0, y = 0;
+            double j = block_jump(ref + (size_t)i * NPX, g_fb, &x, &y);
+            if(j > *jump) *jump = j;
+            if(d.max > *worst) *worst = d.max;
+            if((lv_obj_get_scroll_y(b) != at[i] || (moves && !lz_sc_moving()) || d.max > (look ? 24 : 40)) && !bad++) {
+                printf("  %s: at %d of %d differs by %d in %ld px, %d,%d..%d,%d\n", TALL[c].name, at[i], end, d.max, d.px, d.x1, d.y1, d.x2, d.y2);
+                if(getenv("LZ_SCROLL_SHOTS")) { save(getenv("LZ_SCROLL_SHOTS"), TALL[c].name, look, i, "lvgl", ref + (size_t)i * NPX); save(getenv("LZ_SCROLL_SHOTS"), TALL[c].name, look, i, "new", g_fb); }
+            }
+        }
+        rest();
+    }
+    diff_t d = diff(ref + (size_t)(n - 1) * NPX, g_fb);
+    if(d.px) { bad++; printf("  %s: at rest %ld px differ, %d,%d..%d,%d\n", TALL[c].name, d.px, d.x1, d.y1, d.x2, d.y2); }
+    return bad;
+}
+
+/* nodes that look alike: a list of them looks the same again a row further, also at the cut */
+static int tall_seam(int c, int look, int row, lv_color_t *ref)
+{
+    int bad = 0;
+    lz_sc_enable(false);
+    tall_open(c, look, true);
+    lv_obj_t *b = lz_nav_scroll();
+    for(int o = 0; o < row; o += 7) for(int i = 0; i < 12; i++) {
+        lv_obj_scroll_to_y(b, (lv_coord_t)(4000 + o + (i ? (3800 / row + i) * row : 0)), LV_ANIM_OFF);
+        draw_lvgl();
+        if(!i) { memcpy(ref, g_fb, NPX * sizeof *ref); continue; }
+        diff_t d = diff(ref, g_fb);
+        if(d.px && getenv("LZ_SCROLL_SHOTS")) { save(getenv("LZ_SCROLL_SHOTS"), TALL[c].name, look, o * 100, "seam0", ref); save(getenv("LZ_SCROLL_SHOTS"), TALL[c].name, look, o * 100 + i, "seam", g_fb); }
+        if(d.px && !bad++) printf("  %s: at %d the rows look different, %ld px, %d,%d..%d,%d\n", TALL[c].name, lv_obj_get_scroll_y(b), d.px, d.x1, d.y1, d.x2, d.y2);
+    }
+    return bad;
+}
+
+static int tall_tests(void)
+{
+    int fails = 0, worst = 0, lists = 0;
+    double jump = 0;
+    lv_color_t *ref = malloc((size_t)PLACES * NPX * sizeof *ref);
+    finger_init();
+    S.net_mc = true;
+    for(int c = 0; c < NTALL; c++) {
+        if(TALL[c].view == LZ_V_MESHCORE && !LZ_MESHCORE_ENABLED) continue;
+        lists++;
+        int bad = tall_ends(c);
+        for(int look = 0; look < 3 && (!TALL[c].n || TALL[c].n == 250); look++) {
+            bad += tall_pictures(c, look, ref, &worst, &jump);
+            if(TALL[c].n && TALL[c].view != LZ_V_CONTACTS) bad += tall_seam(c, look, TALL[c].view == LZ_V_MESHTASTIC ? 40 : 33, ref);
+        }
+        lz_sc_enable(true);
+        if(bad) { fails++; printf("FAIL: scroll: %s\n", TALL[c].name); }
+    }
+    if(jump > 6.5) { fails++; printf("FAIL: scroll: tall lists, visible jump when the list comes to rest\n"); }
+    if(!fails) printf("ok  : scroll: %d very tall lists: trackball, finger and flicks reach the last row, and it opens; the pictures differ from LVGL's by at most %d of 255, no block by more than %.2f\n", lists, worst, jump);
+    free(ref);
+    return fails;
+}
+
 int scroll_selftest(const lv_color_t *fb, bool prepared)
 {
     static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
@@ -880,6 +1142,7 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
     if(all_px) fclose(all_px);
     if(part('d')) fails += data_all();
     if(part('h')) fails += home_tests();
+    if(part('t')) fails += tall_tests();            /* last: they fill the node table */
     sim_clock_set(false);
     free(ref); free(snap);
     printf(fails ? "\nSCROLL SELFTEST: %d FAILURE(S)\n" : "\nSCROLL SELFTEST: all passed\n", fails);
