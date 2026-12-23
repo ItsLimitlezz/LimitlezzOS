@@ -86,7 +86,7 @@ A function whose permission is missing raises an error that names the permission
 1 MB of memory, 96 KB program file, 5 seconds to start, 2 seconds per frame, 64 KB
 of storage with 64 keys and four writes per second. An app that breaks a limit or
 has an error is closed with a message; the device goes on. An app does not start
-while the App Store is working or internal memory is low.
+while another app is being installed or when internal memory is low.
 
 ### Tips
 

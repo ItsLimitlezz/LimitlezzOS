@@ -229,6 +229,7 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - [`docs/tdeck-user-guide.md`](docs/tdeck-user-guide.md) - practical on-device user guide.
 - [`docs/tdeck-app-developer-guide.md`](docs/tdeck-app-developer-guide.md) - local app developer guide (Lua apps, API 0.2, and SDK 0.1).
 - [`docs/tdeck-app-runtime.md`](docs/tdeck-app-runtime.md) - how Lua apps run, limits, cost, and why Lua.
+- [`docs/tdeck-apps-device-test.md`](docs/tdeck-apps-device-test.md) - step-by-step device test of the App Store and Lua apps.
 - [`docs/tdeck-hardware-test-matrix.md`](docs/tdeck-hardware-test-matrix.md) - release-candidate hardware validation matrix.
 - [`docs/tdeck-upgrade-path.md`](docs/tdeck-upgrade-path.md) - current USB artifact upgrade and rollback path.
 - [`docs/tdeck-release-artifacts.md`](docs/tdeck-release-artifacts.md) - release binary attachment runbook.

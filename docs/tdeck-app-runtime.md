@@ -75,7 +75,7 @@ stops nothing else.
 
 | What | Size | Where | When |
 | --- | --- | --- | --- |
-| Task stack | 24 KB | internal | only while an app runs |
+| Task stack | 16 KB | internal | only while an app runs |
 | Task record, runtime variables | about 0.7 KB | internal | |
 | Script memory, the hard cap | 1 MB | PSRAM | only while an app runs |
 | Canvas | 135 KB | PSRAM | only while an app runs |
@@ -83,16 +83,23 @@ stops nothing else.
 
 The stack must be internal: this SDK is built without support for stacks in PSRAM.
 
-**App and App Store never work at the same time.** Before an app starts, the
-runtime checks that the App Store is idle, that at least 48 KB of internal RAM are
-free (24 KB stack plus 24 KB that stay free) and that the stack fits in one block.
-Otherwise it says so and does not start. The check runs twice: when the app is
-opened and right before the task is created. The App Store part becomes active by
-itself as soon as `src/services/appstore.h` is in the tree.
+**Why 16 KB.** Not guessed: the test suite ran with the stack frame sizes of the real
+T-Deck build added up along every call. Both samples need about 3.2 KB, most of it
+while the program is read. Formatting a number adds up to 1.3 KB. Apps may use
+12 KB; the last 4 KB are kept for error messages and interrupts. A script that goes
+deeper gets the error "C stack overflow", never a crash. The log shows the real
+figure after each run; if it confirms this, 12 KB would do.
 
-The other direction is covered by the screens: installs start from the App Store,
-and an app that runs has the screen. Code that starts installs without a screen
-must check `lz_rt_state() == LZ_RT_OFF` first.
+**Room.** An app starts only if 40 KB of internal RAM are free (16 KB stack plus
+24 KB that stay free for Wi-Fi and the system) and the stack fits in one block. The
+check runs when the app is opened and again right before its task is created. A
+refused app says what to switch off.
+
+**An app and an install never run at the same time.** One rule for both directions:
+`lz_as_app_opened()` in `appstore.c`. Whatever starts an app asks it first; it says
+no while something is installed, and stops a mere refresh of the list. From then
+until `lz_as_app_closed()` no install and no refresh starts. A Lua app counts as
+closed only when its task has ended and its memory is back.
 
 ### Limits
 
@@ -126,14 +133,13 @@ a Close button.
 
 ## Cost
 
-| | Before (863dd2c) | With runtime | Growth |
-| --- | --- | --- | --- |
-| `tdeck` firmware.bin | 2,409,360 B | 2,580,064 B | 170,704 B (measured) |
-| `tdeck` static RAM | 204,452 B | 204,796 B | 344 B (measured) |
-| `tdeck-meshcore` firmware.bin | 2,411,904 B | 2,582,624 B | 170,720 B (measured) |
+| `tdeck` build, all measured | firmware.bin | static RAM |
+| --- | --- | --- |
+| Runtime alone, against 863dd2c | +170,704 B | +344 B |
+| Runtime and App Store, against 33ee895 | +209,936 B, now 2,782,736 B | -2,696 B, now 204,060 B |
 
-The CI limit is 2,600,000 B, so about 20 KB are left. The app slot holds 5 MB.
-Growth is Lua, the maths functions it needs, the 20 px font (used by no screen
+The CI limit is 3,000,000 B. The app slot holds 5 MB.
+The runtime's growth is Lua, the maths functions it needs, the 20 px font (used by no screen
 before) and about 20 KB of our own code. Text size 40 is the 20 px font doubled: a
 real 48 px font would add 92 KB.
 
@@ -169,6 +175,8 @@ function. Proposed rules:
    messages that start with the app's own tag.
 
 ## Not tested on a T-Deck
+
+The steps are in [`tdeck-apps-device-test.md`](tdeck-apps-device-test.md).
 
 Script speed and frame rate, PSRAM and cache load next to the UI, the real stack
 use, free internal RAM with Wi-Fi on, SD timing, the watchdog, receiving messages
