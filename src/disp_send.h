@@ -18,12 +18,18 @@
  * 12 rows: composing them by columns would take a whole refresh per band.
  *
  * Every block sets its own window, so nothing that happens on the bus between two
- * blocks can shift the picture. */
+ * blocks can shift the picture.
+ *
+ * And no block can reach the radio or the SD card, whatever other code does with
+ * their selects: see snd_cut(). */
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
+#include <soc/gpio_struct.h>
+#include <soc/gpio_sig_map.h>
+#include <esp_rom_gpio.h>
 
 #define SND_PRIO      9                  /* loopTask 1, radio task 10; all on core 1 */
 #define SND_STACK     2048               /* deepest call path 720 bytes, one interrupt frame and the vector registers 540 */
@@ -81,6 +87,59 @@ static void IRAM_ATTR snd_until(uint32_t t)
     }
 }
 
+/* ---- the radio and the card, on the same wires ----
+ * A chip reads every byte that is clocked while its select is low. Only who holds
+ * the bus may pull one low. RadioLib pulled the radio's low first and asked for the
+ * bus then: a block of pixels became a command, and one of them hung the radio. That
+ * is mended (lz_radio_hal.h), but the next library may do it again, so:
+ * - During a block both selects are cut off from their output bits and driven high.
+ *   Who pulls one low meanwhile has it low once the block is through.
+ * - One that is low when the sender gets the bus belongs to somebody about to ask
+ *   for it. The sender gives the bus back and looks again every 0.2 ms. After 5 ms
+ *   it raises the select itself: a driver lowers it again when it has the bus. */
+#define SND_CUT       (SIG_IN_FUNC208_IDX | 1 << 10)     /* a constant 1; bit 10: the pin stays an output */
+#define SND_DODGE_US  5000
+static_assert(RADIO_CS < 32 && SDCARD_CS >= 32, "snd_low() reads one from each register");
+static struct {                          /* since the start; [radio, card] */
+    volatile uint32_t before[2], during[2];      /* found low before a block; pulled low during one */
+    volatile uint32_t missed;            /* during a block, and the pin was connected again: bytes may have got through */
+    volatile uint32_t raised, wait_max;
+    uint32_t ns;                         /* what all this costs per block */
+} g_snd_sel;
+
+static inline __attribute__((always_inline)) void snd_cut(uint32_t from)
+{
+    GPIO.func_out_sel_cfg[RADIO_CS].val = from;
+    GPIO.func_out_sel_cfg[SDCARD_CS].val = from;
+}
+static inline __attribute__((always_inline)) uint32_t snd_low(void)       /* wanted low: 1 the radio's, 2 the card's */
+{
+    return (~GPIO.out >> RADIO_CS & 1) | (~GPIO.out1.val >> (SDCARD_CS - 32) & 1) << 1;
+}
+static void snd_count(volatile uint32_t *n, uint32_t low) { if(low & 1) n[0]++; if(low & 2) n[1]++; }
+static void snd_caught(uint32_t low)
+{
+    snd_count(g_snd_sel.during, low);
+    if((low & 1 && (GPIO.func_out_sel_cfg[RADIO_CS].val & 0x1FF) != SIG_IN_FUNC208_IDX) ||      /* pinMode() does that */
+       (low & 2 && (GPIO.func_out_sel_cfg[SDCARD_CS].val & 0x1FF) != SIG_IN_FUNC208_IDX)) g_snd_sel.missed++;
+}
+static void snd_dodge(uint32_t low)
+{
+    const uint32_t t0 = micros();
+    snd_count(g_snd_sel.before, low);
+    while(low && micros() - t0 < SND_DODGE_US) {
+        lcd.endWrite();
+        snd_until(micros() + 200);       /* asleep, without the bus: they get on */
+        lcd.startWrite();
+        low = snd_low();
+    }
+    if(low & 1) digitalWrite(RADIO_CS, HIGH);
+    if(low & 2) digitalWrite(SDCARD_CS, HIGH);
+    if(low) g_snd_sel.raised++;
+    const uint32_t w = micros() - t0;
+    if(w > g_snd_sel.wait_max) g_snd_sel.wait_max = w;
+}
+
 static bool     g_snd_held, g_snd_sending;
 static uint32_t g_snd_t0, g_snd_gone;    /* bus taken; when the present transfer is through */
 static uint32_t g_snd_freed;             /* bus given back; 0 = not within a frame */
@@ -91,6 +150,8 @@ static void IRAM_ATTR snd_take(void)
     uint32_t t = micros();
     if(g_snd_freed && t - g_snd_freed < g_snd_st.gap_min) g_snd_st.gap_min = t - g_snd_freed;
     lcd.startWrite();
+    if(uint32_t low = snd_low()) snd_dodge(low);
+    snd_cut(SND_CUT);
     g_snd_t0 = micros();
     if(g_snd_t0 - t > g_snd_st.wait_max) g_snd_st.wait_max = g_snd_t0 - t;
     g_snd_held = true;
@@ -107,6 +168,8 @@ static void IRAM_ATTR snd_give(void)
 {
     if(!g_snd_held) return;
     snd_wire();
+    if(uint32_t low = snd_low()) snd_caught(low);
+    snd_cut(SIG_GPIO_OUT_IDX);
     uint32_t held = micros() - g_snd_t0;
     if(held > g_snd_st.hold_max) g_snd_st.hold_max = held;
     g_snd_st.blocks++;
@@ -198,9 +261,38 @@ static void IRAM_ATTR snd_task(void *)
 
 /* ---------------- for the UI task ---------------- */
 
+/* Does the cut-off work, there and back, read from the pins themselves? With the bus
+ * in hand and nothing clocked. If it does not, there is no sender task. */
+static bool snd_cut_works(void)
+{
+    bool ok = true;
+    esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ONE_INPUT, SIG_IN_FUNC208_IDX, false);
+    lcd.startWrite();
+    for(uint8_t pin : { RADIO_CS, SDCARD_CS }) {
+        ok = ok && digitalRead(pin);
+        snd_cut(SND_CUT);
+        digitalWrite(pin, LOW);
+        delayMicroseconds(1);
+        ok = ok && digitalRead(pin);
+        snd_cut(SIG_GPIO_OUT_IDX);
+        delayMicroseconds(1);
+        ok = ok && !digitalRead(pin);
+        digitalWrite(pin, HIGH);
+        delayMicroseconds(1);
+        ok = ok && digitalRead(pin);
+    }
+    const uint32_t c = ESP.getCycleCount();
+    for(int i = 0; i < 16; i++) { snd_low(); snd_cut(SND_CUT); snd_low(); snd_cut(SIG_GPIO_OUT_IDX); }
+    g_snd_sel.ns = (ESP.getCycleCount() - c) * 1000 / 16 / getCpuFrequencyMhz();
+    lcd.endWrite();
+    if(!ok) Serial.println("[!!] the radio's and the card's select cannot be held high");
+    return ok;
+}
+
 static bool snd_start(void)
 {
     if(g_snd_task) return true;
+    if(!snd_cut_works()) return false;
     const esp_timer_create_args_t a = { .callback = snd_timer_cb, .arg = NULL, .dispatch_method = ESP_TIMER_TASK,
                                         .name = "lz_disp", .skip_unhandled_events = true };
     g_snd_st.gap_min = UINT32_MAX;
@@ -246,4 +338,17 @@ static uint32_t snd_frame_start(void)
      * refreshes ahead. More than that is a clock that has gone round. */
     if((int32_t)(t - now) < 0 || t - now > 3 * period) t = now;
     return last = t;
+}
+
+/* loop(): somebody pulled a select low without the bus. Kept off, but tell */
+static void snd_report(void)
+{
+    static uint32_t told, at;
+    const uint32_t n = g_snd_sel.before[0] + g_snd_sel.before[1] + g_snd_sel.during[0] + g_snd_sel.during[1];
+    if(n == told || millis() - at < 5000) return;
+    told = n;
+    at = millis();
+    lz_dbg_log(LZ_DBG_ERR, NULL, "selected without the bus: radio %u, sd %u times; %u not kept off the pixels",
+               (unsigned)(g_snd_sel.before[0] + g_snd_sel.during[0]), (unsigned)(g_snd_sel.before[1] + g_snd_sel.during[1]),
+               (unsigned)g_snd_sel.missed);
 }

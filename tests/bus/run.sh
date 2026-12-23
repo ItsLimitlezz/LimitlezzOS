@@ -10,14 +10,15 @@ shift $((OPTIND - 1))
 out=${out:-${TMPDIR:-/tmp}/lz-bus-${rev:-tree}}
 ard=${ARDUINO:-$HOME/.platformio/packages/framework-arduinoespressif32}
 rl=${RADIOLIB:-.pio/libdeps/tdeck-meshcore/RadioLib/src}
-mkdir -p "$out/src" "$out/stub/freertos" "$out/cut"
-for f in main_tdeck.cpp disp_send.h backend_sx1262.cpp ui/scroller.c ui/scroller.h; do
+mkdir -p "$out/src" "$out/stub/freertos" "$out/stub/soc" "$out/cut"
+for f in main_tdeck.cpp disp_send.h backend_sx1262.cpp lz_radio_hal.h ui/scroller.c ui/scroller.h; do
     if [ -n "$rev" ]; then git show "$rev:src/$f" > "$out/src/$(basename $f)" 2>/dev/null || rm -f "$out/src/$(basename $f)"
     else cp "src/$f" "$out/src/"; fi
 done
-[ -z "$DRIVER" ] || git show "$DRIVER:src/backend_sx1262.cpp" > "$out/src/backend_sx1262.cpp"
+# DRIVER=<rev>: the radio code of that revision
+for f in backend_sx1262.cpp lz_radio_hal.h; do [ -z "$DRIVER" ] || git show "$DRIVER:src/$f" > "$out/src/$f" 2>/dev/null || rm -f "$out/src/$f"; done
 python3 "$here/cut.py" "$out/src" "$out/cut"
-for h in Arduino.h pins_arduino.h sdkconfig.h io_pin_remap.h esp32-hal-log.h esp_system.h esp_timer.h freertos/{FreeRTOS,task,queue,semphr}.h; do echo '#include "sim.h"' > "$out/stub/$h"; done
+for h in Arduino.h pins_arduino.h sdkconfig.h io_pin_remap.h esp32-hal-log.h esp_system.h esp_timer.h esp_rom_gpio.h soc/{gpio_struct,gpio_sig_map,spi_struct}.h freertos/{FreeRTOS,task,queue,semphr}.h; do echo '#include "sim.h"' > "$out/stub/$h"; done
 for h in ff.h diskio.h diskio_impl.h esp_vfs_fat.h; do echo '#include "fat.h"' > "$out/stub/$h"; done
 cp "$ard/cores/esp32/esp32-hal-spi.h" "$out/stub/"
 cxx="${CXX:-clang++} -std=c++20 -funsigned-char -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment -w -DARDUINO=10812 -DESP32 -DRADIOLIB_LOW_LEVEL=0 $DEFS"

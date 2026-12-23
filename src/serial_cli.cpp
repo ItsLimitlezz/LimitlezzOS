@@ -81,6 +81,7 @@ static void cmd_help(void)
         "  disp                 how the picture is sent, timing, longest bus hold\n"
         "  disp send paced|fast|old  in step with the panel, at full speed, or without the display task\n"
         "  disp tear paced|fast [s]  test picture: two colours in one refresh = a tear (flickers)\n"
+        "  disp guard [s]       test: selects radio and SD at the wrong moment; pixels must not reach them\n"
         "  disp swap cpu|panel  who swaps the two bytes of a pixel; wrong colours = the panel does not\n"
         "  disp line <ns>       time the panel takes per line, 49000 by default\n"
         "  disp mode direct|whole|scan|sync  how a screen change is sent (until reboot)\n"
@@ -889,7 +890,7 @@ static void dispatch(char *line)
         else Serial.println("[--] display perf not present");
     }
     else if(!strcmp(line, "disp")) {
-        if(lz_disp_cmd) { char b[640]; lz_disp_cmd(args, b, sizeof b); Serial.print(b); }
+        if(lz_disp_cmd) { char b[960]; lz_disp_cmd(args, b, sizeof b); Serial.print(b); }
         else Serial.println("[--] display modes not present");
     }
     else if(!strcmp(line, "scroll") || !strcmp(line, "scrolltest")) {

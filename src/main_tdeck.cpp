@@ -17,6 +17,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <SPI.h>
+#include <soc/spi_struct.h>
 
 /* Display speed (Liquid UI 60 FPS work). LZ_DISP_FAST=1: SPI 80 MHz, partial
  * refresh in internal-RAM bands, DMA flush. LZ_DISP_FAST=0: the proven 40 MHz
@@ -647,39 +648,89 @@ static void send_mode(int m)
     g_send = m;
 }
 
-/* A test picture: below row 50 everything is orange in one frame and blue in the
- * next. A refresh that shows both is a torn one. Blocks this task meanwhile. */
+/* A frame of one colour below row 50, sent from one buffer over and over */
+enum { TEST_TOP = 50, TEST_ROWS = LZ_H - TEST_TOP, TEST_W = 80 };
+static_assert(TEST_W * TEST_ROWS <= LZ_W * LZ_BAND_ROWS && LZ_W % TEST_W == 0, "a strip fits a band");
+static void test_colour(int b, uint16_t c)
+{
+    lz_pix_fill((uint16_t *)band_mem[b], TEST_W * TEST_ROWS, TEST_W * TEST_ROWS, 1, c);
+    to_panel(band_mem[b], TEST_W * TEST_ROWS);
+}
+static void test_frame(int b)
+{
+    snd_wait(b);
+    const uint32_t slot = snd_frame_start();
+    for(int x = 0; x < LZ_W; x += TEST_W) {
+        snd_job_t j = {};
+        j.x = x; j.w = TEST_W; j.y[0] = TEST_TOP; j.h[0] = TEST_ROWS;
+        j.n = 1; j.buf = b;
+        j.slot = slot + (uint32_t)x * g_line_ns / 1000;
+        j.fl = (cpu_swaps() ? 0 : SND_LE) | (g_send == DS_PACED ? SND_PACED : 0) | (x ? 0 : SND_WAIT) | (x + TEST_W == LZ_W ? SND_LAST : 0);
+        snd_put(&j);
+    }
+}
+
+/* Orange in one frame and blue in the next. A refresh that shows both is a torn one.
+ * Blocks this task meanwhile. */
 static int tear_test(int mode, int secs, char *buf, int n)
 {
-    enum { TOP = 50, ROWS = LZ_H - TOP, W = 80 };
-    static_assert(W * ROWS <= LZ_W * LZ_BAND_ROWS && LZ_W % W == 0, "a strip fits a band");
     const int was = g_send;
     if(!g_snd_task) return snprintf(buf, n, "[--] no display task\n");
     send_mode(mode);
-    for(int b = 0; b < 2; b++) {
-        lz_pix_fill((uint16_t *)band_mem[b], W * ROWS, W * ROWS, 1, b ? 0x4B3F : 0xD3A0);     /* about equally bright */
-        to_panel(band_mem[b], W * ROWS);
-    }
+    test_colour(0, 0xD3A0);
+    test_colour(1, 0x4B3F);              /* about equally bright */
     uint32_t t0 = millis(), frames = 0;
-    for(; millis() - t0 < (uint32_t)secs * 1000 && !Serial.available(); frames++) {
-        const int b = frames & 1;
-        snd_wait(b);
-        const uint32_t slot = snd_frame_start();
-        for(int x = 0; x < LZ_W; x += W) {
-            snd_job_t j = {};
-            j.x = x; j.w = W; j.y[0] = TOP; j.h[0] = ROWS;
-            j.n = 1; j.buf = b;
-            j.slot = slot + (uint32_t)x * g_line_ns / 1000;
-            j.fl = (cpu_swaps() ? 0 : SND_LE) | (mode == DS_PACED ? SND_PACED : 0) | (x ? 0 : SND_WAIT) | (x + W == LZ_W ? SND_LAST : 0);
-            snd_put(&j);
-        }
-    }
+    for(; millis() - t0 < (uint32_t)secs * 1000 && !Serial.available(); frames++) test_frame(frames & 1);
     snd_idle();
     uint32_t ms = millis() - t0;
     send_mode(was);
     lv_obj_invalidate(lv_scr_act());
     return snprintf(buf, n, "tear test %s: %u frames in %.1f s = %.1f/s, line %u ns\n", DS_NAME[mode],
                     (unsigned)frames, ms / 1000.0, frames * 1000.0 / (ms ? ms : 1), (unsigned)g_line_ns);
+}
+
+/* Breaks the rule of the bus on purpose, all the time: pulls a select low without
+ * having the bus, somewhere in a block, leaves it low for a while, then reads the
+ * radio's settings the way its driver does. Black frames: zeros are no command for the
+ * radio or the card, should any get there. Blocks this task meanwhile. */
+extern "C" int lz_backend_rf_dump(char *buf, int n);
+static int guard_test(int secs, char *buf, int n)
+{
+    const int was = g_send;
+    char want[200], is[200];
+    if(!g_snd_task) return snprintf(buf, n, "[--] no display task\n");
+    send_mode(DS_PACED);
+    test_colour(0, 0);
+    test_colour(1, 0);
+    lz_backend_rf_dump(want, sizeof want);
+    const uint32_t d0 = g_snd_sel.during[0] + g_snd_sel.during[1], b0 = g_snd_sel.before[0] + g_snd_sel.before[1];
+    const uint32_t m0 = g_snd_sel.missed, r0 = g_snd_sel.raised;
+    uint32_t t0 = millis(), tries = 0, hits = 0;
+    bool well = true;
+    for(; !hits && well && millis() - t0 < (uint32_t)secs * 1000 && !Serial.available(); tries++) {
+        for(int b = 0; b < 2; b++) if(!snd_busy(b)) test_frame(b);
+        const int pin = tries % 4 == 3 ? SDCARD_CS : RADIO_CS;
+        const uint32_t hold = tries % 64 == 63 ? 8000 : tries % 8 == 6 ? 1500 : 50;
+        delayMicroseconds(tries * 37 % 900);     /* every place in a block has its turn */
+        digitalWrite(pin, LOW);
+        for(uint32_t t = micros(); micros() - t < hold;) {
+            noInterrupts();                      /* the sender cannot come between the two looks */
+            hits += !digitalRead(pin) && GPSPI2.cmd.usr;     /* low while bytes go out, and they are not ours */
+            interrupts();
+        }
+        if(pin == SDCARD_CS) digitalWrite(pin, HIGH);
+        lz_backend_rf_dump(is, sizeof is);
+        well = !strcmp(want, is);
+    }
+    snd_idle();
+    const uint32_t ms = millis() - t0;
+    send_mode(was);
+    lv_obj_invalidate(lv_scr_act());
+    const bool through = hits || g_snd_sel.missed != m0;
+    return snprintf(buf, n, "guard test: %u selects without the bus in %.1f s, %u during a block, %u before one, %u raised\n%s%s\n", (unsigned)tries, ms / 1000.0,
+                    (unsigned)(g_snd_sel.during[0] + g_snd_sel.during[1] - d0), (unsigned)(g_snd_sel.before[0] + g_snd_sel.before[1] - b0),
+                    (unsigned)(g_snd_sel.raised - r0), through ? "[!!] STOP: pixels reached a chip. Restart the device" :
+                    well ? "[ok] no pixel reached the radio or the card" : "[!!] STOP: the radio does not answer as before. Restart the device. It says:\n", through || well ? "" : is);
 }
 
 static int name_of(const char *s, const char *const *names, int n)
@@ -692,7 +743,7 @@ static int name_of(const char *s, const char *const *names, int n)
 extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
 {
     static const char USAGE[] = "usage: disp [send paced|fast|old] [mode direct|whole|scan|sync]\n"
-                                "            [swap cpu|panel] [line <ns>] [tear paced|fast [seconds]]\n";
+                                "            [swap cpu|panel] [line <ns>] [tear paced|fast [seconds]] [guard [seconds]]\n";
     if(!strncmp(args, "mode ", 5)) {
         int m = name_of(args + 5, DM_NAME, DM_COUNT);
         if(m == DM_COUNT) return snprintf(buf, n, USAGE);
@@ -723,6 +774,9 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
         int m = name_of(what, DS_NAME, DS_OLD);
         if(m == DS_OLD || secs < 1 || secs > 60) return snprintf(buf, n, USAGE);
         return tear_test(m, secs, buf, n);
+    } else if(!strncmp(args, "guard", 5)) {
+        int secs = args[5] ? atoi(args + 5) : 10;
+        return secs < 1 || secs > 600 ? snprintf(buf, n, USAGE) : guard_test(secs, buf, n);
     } else if(*args) return snprintf(buf, n, USAGE);
 
     int k = snprintf(buf, n, "sending: %s; full-screen changes: %s, %u so far, last took %.1f ms after a %.1f ms wait\n",
@@ -731,10 +785,14 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
     else k += snprintf(buf + k, n - k,
         "since last asked: longest bus hold %.2f ms, longest wait for the bus %.2f ms\n"
         "%u blocks, %u more than %.1f ms late (worst %.1f ms), smallest gap %d us\n"
-        "bytes swapped by the %s, line %u ns, task stack free %u bytes\n",
+        "bytes swapped by the %s, line %u ns, task stack free %u bytes\n"
+        "since the start, selected without the bus: radio %u times before a block, %u during one; sd %u and %u\n"
+        "  not kept off the pixels: %u; longest wait %.1f ms, %u raised; guard takes %u ns a block\n",
         g_snd_st.hold_max / 1000.0, g_snd_st.wait_max / 1000.0, (unsigned)g_snd_st.blocks, (unsigned)g_snd_st.late,
         SND_LATE_US / 1000.0, g_snd_st.late_max / 1000.0, g_snd_st.gap_min == UINT32_MAX ? -1 : (int)g_snd_st.gap_min,
-        cpu_swaps() ? "CPU" : "panel", (unsigned)g_line_ns, (unsigned)uxTaskGetStackHighWaterMark(g_snd_task));
+        cpu_swaps() ? "CPU" : "panel", (unsigned)g_line_ns, (unsigned)uxTaskGetStackHighWaterMark(g_snd_task),
+        (unsigned)g_snd_sel.before[0], (unsigned)g_snd_sel.during[0], (unsigned)g_snd_sel.before[1], (unsigned)g_snd_sel.during[1],
+        (unsigned)g_snd_sel.missed, g_snd_sel.wait_max / 1000.0, (unsigned)g_snd_sel.raised, (unsigned)g_snd_sel.ns);
     if(g_cal_phase.period_us && k < n)
         k += snprintf(buf + k, n - k, "panel refresh measured: %.2f ms (%.1f Hz), %u bad position reads\n",
                       g_cal_phase.period_us / 1000.0, 1e6 / g_cal_phase.period_us, (unsigned)g_phase_bad);
@@ -1520,6 +1578,7 @@ void loop()
         lz_disp_release();               /* the pause below is also for whoever waits for the bus */
         LZ_STAGE_END(LAST);
     }
+    snd_report();
 #endif
     LZ_STAGE(DELAY);
 #if LZ_DISP_FAST

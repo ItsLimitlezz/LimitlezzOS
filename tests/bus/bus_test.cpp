@@ -92,6 +92,7 @@ static int g_active;
 #include "radio.inc"
 static void on_dio1(void) { g_dio_flag = true; }
 static struct { uint32_t sent, failed, heard, retunes, next_tx, slot, deadline, tx_every; bool both, sending; } R;
+extern "C" int lz_backend_rf_dump(char *b, int n) { return snprintf(b, n, "current limit %d, receive gain %d", radio.reg(RADIOLIB_SX126X_REG_OCP_CONFIGURATION), radio.reg(RADIOLIB_SX126X_REG_RX_GAIN)); }
 
 static int radio_begin(void)
 {
@@ -209,10 +210,11 @@ static uint32_t g_seed = 1;                  /* the test's own numbers: the same
 static int rnd(int n) { g_seed = g_seed * 1103515245u + 12345u; return (int)((g_seed >> 12) % n); }
 static uint16_t g_want[320][240];
 static uint32_t g_pictures, g_wrong;
+static bool g_rogue;                         /* somebody else may have the bus at any time */
 static void check(const char *what)
 {
     snd_idle();
-    if(!bus_free()) sim_error("%s: the bus is still taken", what);
+    if(!g_rogue && !bus_free()) sim_error("%s: the bus is still taken", what);
     int bad = 0;
     for(int x = 0; x < 320; x++) for(int y = 0; y < 240; y++) if(g_panel[x][y] != g_want[x][y] && !bad++ && g_verbose) printf("  %s: (%d,%d) %04x, not %04x\n", what, x, y, g_panel[x][y], g_want[x][y]);
     g_pictures++;
@@ -300,6 +302,7 @@ static void scroll_frame(int ns_px)
 static bool g_fail;
 static const char *const MODE[] = { "paced", "fast", "old" };
 static int g_mode = DS_PACED;
+static bool g_mix;
 static bool start(int mode)
 {
     pinMode(BOARD_TFT_CS, OUTPUT); pinMode(SDCARD_CS, OUTPUT); pinMode(RADIO_CS, OUTPUT);
@@ -329,6 +332,13 @@ static void result(const char *name, bool want_faults)
     printf("%s: %s\n", name, bad ? "FAULTS" : "clean");
 }
 
+#if HAS_GUARD
+static void guard_print(void)
+{
+    printf("  selected without the bus: radio %u times before a block, %u during one, card %u and %u; %u not kept off, %u raised, longest wait %.1f ms\n",
+           g_snd_sel.before[0], g_snd_sel.during[0], g_snd_sel.before[1], g_snd_sel.during[1], g_snd_sel.missed, g_snd_sel.raised, g_snd_sel.wait_max / 1000.0);
+}
+#endif
 /* the UI loop, as in loop(): radio, card, LVGL, a moving list. How long does the radio live? */
 static void run(int mode, int secs, bool both, int tx_every, bool installer)
 {
@@ -354,6 +364,9 @@ static void run(int mode, int secs, bool both, int tx_every, bool installer)
         lz_disp_release();
         snd_report();
         if(i % 25 == 24) check("scroll");
+#if HAS_SENDER
+        if(g_mix && i % 60 == 59) { g_mode = rnd(3); send_mode(g_mode); lvgl_frame(rnd(2)); }      /* `disp send` while everything moves */
+#endif
         if(i % 6 == 5) delay(1); else yield();
         longest = std::max(longest, now_ns() - p0);
         if(!radio_ok() && !broken) { broken = now_ns() - t0; how = radio_state(); }
@@ -362,7 +375,7 @@ static void run(int mode, int secs, bool both, int tx_every, bool installer)
         else if(now_ns() - seen > 2000000000ull && !deaf) deaf = seen - t0;
     }
     snd_idle();
-    printf("%s, %s, a message every %d s%s, %d s: %u frames (longest pass %.1f ms), %u of %u pictures wrong\n", MODE[mode], both ? "two networks" : "one network", tx_every / 1000,
+    printf("%s, %s, a message every %d s%s, %d s: %u frames (longest pass %.1f ms), %u of %u pictures wrong\n", g_mix ? "all three in turn" : MODE[mode], both ? "two networks" : "one network", tx_every / 1000,
            installer ? ", installer on core 0" : "", secs, g_frames, longest / 1e6, g_wrong, g_pictures);
     printf("  radio: %u commands, %u retunes, %u sent and %u failed, heard %u of %u, %u garbage commands; card: %u rounds, %u bad\n",
            radio_frames(), R.retunes, R.sent, R.failed, radio_heard(false), radio_heard(true), radio_bad(), C.n, C.bad);
@@ -370,6 +383,9 @@ static void run(int mode, int secs, bool both, int tx_every, bool installer)
     if(broken) printf("  radio wrong for the first time after %.3f s: %s\n", broken / 1e9, how.c_str());
     if(deaf) printf("  radio DEAF from %.3f s on\n", deaf / 1e9);
     if(!radio_ok()) printf("  radio at the end: %s\n", radio_state());
+#if HAS_GUARD
+    guard_print();
+#endif
 #if HAS_SENDER
     char b[1200];
     if(g_verbose) { lz_disp_cmd("", b, sizeof b); printf("%s", b); }
@@ -415,9 +431,91 @@ static void sweep(int mode)
 }
 #endif
 
+#if HAS_GUARD
+/* `disp guard`, as on the device. broken: with a pin matrix that ignores the guard */
+static void guard(int secs, bool broken)
+{
+    char cmd[20], b[1200];
+    start(DS_PACED);
+    faults_clear();
+    g_no_cut = broken;
+    snprintf(cmd, sizeof cmd, "guard %d", secs);
+    lz_disp_cmd(cmd, b, sizeof b);
+    printf("%s", b);
+    faults_print("  ");
+    const bool says = !strstr(b, "[ok]"), is = faults();
+    if(says != is || is != broken) g_fail = true;
+    if(broken && !g_fail) { printf("found, as it should be: "); _exit(!(fflush(stdout), puts("ok") >= 0)); }
+}
+/* A task that never heard of the bus lock, on either core and at any priority, pulls
+ * the selects low while a list moves; every eighth time for good. */
+static struct { int pins; bool mode; volatile bool stop, done; uint32_t n; } G;
+static void rogue(void *)
+{
+    while(!G.stop) {
+        delayMicroseconds(rand() % 1500);
+        if(!(rand() % 4)) delay(1 + rand() % 5);
+        const int pin = G.pins == 2 && rand() & 1 ? SDCARD_CS : RADIO_CS, how = rand() % 8;
+        G.n++;
+        if(G.mode && !(rand() % 4)) pinMode(pin, OUTPUT);
+        digitalWrite(pin == RADIO_CS ? SDCARD_CS : RADIO_CS, HIGH);       /* its own bytes are not the subject */
+        digitalWrite(pin, LOW);
+        if(how == 7) continue;                                  /* and leaves it so */
+        delayMicroseconds(how & 1 ? rand() % 100 : rand() % 3000);
+        if(pin == RADIO_CS) { SPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0)); uint8_t b[2] = { 0xC0, 0 }; SPI.transferBytes(b, b, 2); }
+        digitalWrite(pin, HIGH);
+        if(pin == RADIO_CS) SPI.endTransaction();
+    }
+    G.done = true;
+    for(;;) delay(1000);
+}
+static void rogues(int secs)
+{
+    start(DS_PACED);
+    g_rogue = true;
+    for(int k = 0; k < 8; k++) {
+        const int core = k & 1, prio = k & 2 ? 12 : 1;          /* above and below the sender (9) */
+        const auto s0 = g_snd_sel.missed;
+        G = { 2, k >= 4, false, false, 0 };
+        faults_clear();
+        g_frames = 0;
+        xTaskCreatePinnedToCore(rogue, "rogue", 0, nullptr, prio, nullptr, core);
+        const uint64_t t0 = now_ns();
+        while(now_ns() - t0 < secs * 1000000000ull) { scroll_frame(25); check("scroll"); snd_report(); yield(); }
+        G.stop = true;
+        while(!G.done) delay(1);
+        snd_idle();
+        digitalWrite(RADIO_CS, HIGH); digitalWrite(SDCARD_CS, HIGH);
+        /* pinMode() in the middle of a block opens it: nobody does that, but the sender must notice */
+        const uint32_t missed = g_snd_sel.missed - s0, hit = g_fault[F_TWO].n;
+        printf("core %d, priority %2d%s: %6u selects, %4u frames: %u transfers reached a chip, the sender knows of %u blocks\n", core, prio, k >= 4 ? ", and pinMode()" : "", G.n, g_frames, hit, missed);
+        if(k < 4 ? hit || missed || !radio_ok() : hit && !missed) { g_fail = true; faults_print("    "); printf("    %s\n", radio_state()); }
+        faults_clear();
+        if(!radio_ok()) radio_begin();
+    }
+    guard_print();
+}
+#endif
+/* no radio chip answers: does the start of the radio leave the display and the card alone? */
+static void nochip(void)
+{
+    start(g_mode);
+    radio_power(false);
+    faults_clear();
+    printf("radio start without a chip: %d\n", radio_begin());
+    for(int i = 0; i < 20; i++) { scroll_frame(25); check("scroll"); }
+    card_round(1000);
+    faults_print("  ");
+    if(panel_dark()) { printf("  the display's clock and data pin are cut off\n"); g_fail = true; }
+    radio_power(true);
+    faults_clear();
+    radio_begin();
+}
+
 static int usage(void)
 {
-    puts("bus_test run <paced|fast|old> <seconds> <one|two> <ms between messages> [installer] | sweep <mode> | rogue | nochip | trace | hang");
+    puts("bus_test run <paced|fast|old|mix> <seconds> <one|two> <ms between messages> [installer]\n"
+         "         sweep <paced|fast|old> | guard <seconds> [broken] | rogue <seconds> | nochip <paced|old>");
     return 2;
 }
 int main(int argc, char **argv)
@@ -432,7 +530,13 @@ int main(int argc, char **argv)
     auto mode = [&](const std::string &s) { return s == "old" ? (int)DS_OLD : s == "fast" ? (int)DS_FAST : (int)DS_PACED; };
     bool ok = true;
     sim_main([&] {
+        g_mix = arg(2, "") == "mix";
         if(w == "run") run(mode(arg(2, "paced")), atoi(arg(3, "10").c_str()), arg(4, "one") == "two", atoi(arg(5, "10000").c_str()), arg(6, "") == "installer");
+        else if(w == "nochip") g_mode = mode(arg(2, "paced")), nochip();
+#if HAS_GUARD
+        else if(w == "guard") guard(atoi(arg(2, "5").c_str()), arg(3, "") == "broken");
+        else if(w == "rogue") rogues(atoi(arg(2, "5").c_str()));
+#endif
 #if HAS_SENDER
         else if(w == "sweep") sweep(mode(arg(2, "paced")));
 #endif

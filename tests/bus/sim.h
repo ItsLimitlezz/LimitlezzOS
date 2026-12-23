@@ -90,8 +90,8 @@ inline void ledcAttachPin(uint8_t, uint8_t) {}
 inline void ledcDetachPin(uint8_t) {}
 inline double ledcWriteTone(uint8_t, double) { return 0; }
 inline void ledcWrite(uint8_t, uint32_t) {}
-inline void noInterrupts(void) {}
-inline void interrupts(void) {}
+void noInterrupts(void);                     /* no other task on this core until interrupts() */
+void interrupts(void);
 inline long random(long a, long b) { return a + rand() % (b - a); }
 inline long random(long a) { return rand() % a; }
 struct SerialT { template<class... A> void printf(const char *, A...) {} template<class T> void println(T) {} template<class T> void print(T) {} bool available(void) { return false; } };
@@ -121,8 +121,13 @@ extern GpioDev GPIO;
 enum { SIG_IN_FUNC208_IDX = 208, SIG_GPIO_OUT_IDX = 256, GPIO_MATRIX_CONST_ONE_INPUT = 0x38, GPIO_MATRIX_CONST_ZERO_INPUT = 0x3C };
 void esp_rom_gpio_connect_in_signal(uint32_t gpio, uint32_t sig, bool inv);
 void esp_rom_gpio_connect_out_signal(uint32_t gpio, uint32_t sig, bool inv, bool oen_inv);
+bool spi_busy(void);
+struct SpiDev { struct { struct { operator bool() const { return spi_busy(); } } usr; } cmd; };
+extern SpiDev GPSPI2;
 struct EspT { uint32_t getCycleCount(void); };
 extern EspT ESP;
+inline uint32_t getCpuFrequencyMhz(void) { return 240; }
+extern bool g_no_cut;                        /* a pin matrix that does not do as the guard wants */
 
 /* ---- the simulation's own ---- */
 void spend(uint64_t ns);                     /* the task works for this long */
@@ -130,7 +135,6 @@ uint64_t now_ns(void);
 void at(uint64_t ns, std::function<void()>);
 bool sim_main(std::function<void()> body);   /* runs body as loopTask: core 1, priority 1 */
 void spi_begin_wire(const void *out, uint32_t n, uint8_t *in, uint32_t hz, bool dc, bool dma);     /* returns at once */
-bool spi_busy(void);
 void spi_wait(void);
 bool bus_mine(void);                         /* this task holds the bus lock */
 bool bus_free(void);

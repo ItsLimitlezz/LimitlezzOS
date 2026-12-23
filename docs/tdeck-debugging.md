@@ -183,6 +183,17 @@ It must stay at 0. `rf wake on` lets RadioLib try again. That is safe, because i
 still refused, but counted. The second number says how often it would have hit the radio:
 it only grows when another task uses the bus. `rf wake off` ends it.
 
+The display has a guard of its own (`src/disp_send.h`). While pixels go out, the select
+lines of the radio and the card are held high, whatever other code does with them. If
+one is low before a block of pixels, the display waits for up to 5 ms, then raises it.
+`disp` shows how often that happened, and the log gets a line. All of it should be 0;
+"not kept off the pixels" must be. `disp guard 60` proves the guard on the device: it
+selects both chips at the wrong moment, thousands of times, and reads the radio's
+settings each time. It ends with `[ok]`, or at the first fault with `[!!] STOP`.
+
+`tests/bus/run.sh` runs the display code, the radio class, RadioLib and the SD library
+on a simulated bus with real select lines; see `usage()` in `bus_test.cpp`.
+
 `tests/radio_bus/run.sh` runs the radio driver with the real RadioLib on a simulated
 board, where other tasks scroll and write the card. It needs a firmware build first, for
 the libraries, and takes less than a minute. Give it the path of an older source tree to
@@ -262,7 +273,7 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `dbg last`         | Print events saved from before the last reset or crash. |
 | `sys`              | System status (versions, uptime, reset reason).         |
 | `perf`             | Performance counters.                                   |
-| `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp tear paced\|fast [s]`. |
+| `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp tear paced\|fast [s]`, `disp guard [s]`. |
 | `stats`            | Radio and mesh statistics.                              |
 | `rxlog on`         | Log incoming radio packets.                             |
 

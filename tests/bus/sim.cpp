@@ -27,7 +27,7 @@ void sim_error(const char *fmt, ...)
 static const uint64_t NEVER = UINT64_MAX, SWITCH_NS = 2500;
 struct Task {
     const char *name; int prio, base, core;
-    bool ready = true, gone = false;
+    bool ready = true, gone = false, alone = false;
     uint64_t left = 0, wake = NEVER, since = 0;      /* work to do; end of its wait; in this state since */
     const void *on = nullptr;
     uint32_t note = 0; int held = 0;
@@ -49,6 +49,7 @@ static Task *next_task(void)
 {
     for(;;) {
         for(int c = 0; c < 2; c++) {
+            if(g_cur[c] && g_cur[c]->alone && g_cur[c]->ready) continue;
             Task *b = nullptr;
             for(Task *t : g_tasks) {
                 if(t->core != c || !t->ready || t->gone) continue;
@@ -134,6 +135,10 @@ bool sim_main(std::function<void()> body)
     return true;
 }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return me; }
+void noInterrupts(void) { me->alone = true; }
+void interrupts(void) { me->alone = false; resched(); }
+SpiDev GPSPI2;
+bool g_no_cut;
 int uxTaskGetStackHighWaterMark(TaskHandle_t) { return 1234; }
 void vTaskDelay(TickType_t n) { if(n) block(nullptr, tick_end(n)); }
 void delay(uint32_t ms) { vTaskDelay(ms); }
@@ -381,7 +386,7 @@ RegOut::operator uint32_t() const
     for(int i = 0; i < 32 && bank * 32 + i < 54; i++) if(pad ? level(bank * 32 + i) : g_pin[bank * 32 + i].latch) v |= 1u << i;
     return v;
 }
-void RegSel::operator=(uint32_t v) { spend(30); g_pin[pin].sel = v; pins_changed(); }
+void RegSel::operator=(uint32_t v) { spend(30); if(!g_no_cut) g_pin[pin].sel = v; pins_changed(); }
 RegSel::operator uint32_t() const { spend(60); return g_pin[pin].sel; }
 GpioDev::GpioDev() : out{ 0, false }, out1{ { 1, false } }, in{ 0, true }, in1{ { 1, true } } { for(int i = 0; i < 54; i++) func_out_sel_cfg[i].val.pin = i; }
 GpioDev GPIO;
