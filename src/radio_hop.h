@@ -321,7 +321,11 @@ static void hop_judge(uint32_t now)
 {
     if(g_hop_fell && millis() - H.fell_ms > HOP_RETRY_MS) g_hop_fell = false;
     if(!us_reached(now, H.check_t0 + HOP_CHECK_US)) return;
-    if(!radio.isLora()) { g_chip_lost = true; return; }      /* a reset right between two commands */
+    if(!radio.isLora()) {                                    /* a reset right between two commands? */
+        if(!radio.goSlow(false) || !radio.isLora()) { g_chip_lost = true; return; }
+        radio.slowed++;                                      /* no, a bad read */
+    }
+    if(!radio.tuned(g_hrf[H.prof])) radio.goSlow();          /* the next hop writes it again */
     bool bad = H.c_faults >= 3;
     if(!H.slots && H.c_n[0] && H.c_n[1] && H.c_rn) {
         float w[2] = { H.c_win[0] / 1000.0f / H.c_n[0], H.c_win[1] / 1000.0f / H.c_n[1] };
@@ -459,6 +463,7 @@ static bool hop_next(bool force)
 static void hop_fault(uint8_t *row)
 {
     g_hs.faults++; H.c_faults++;
+    radio.goSlow(false);
     if(++*row >= CHIP_FAULTS || !radio.isLora()) { g_chip_lost = true; return; }
     radio.enterHop();
 }

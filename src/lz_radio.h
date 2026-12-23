@@ -35,6 +35,7 @@ public:
     volatile bool dead = false;         /* BUSY never ended: only a hardware reset helps */
     uint32_t      clock = LZ_SPI_SLOW;
     uint32_t      got_us = 0;           /* when the last retune got the bus */
+    uint32_t      slowed = 0;           /* transfer errors that made us leave the fast clock */
 
     /* wait until the chip takes commands */
     bool ready(void)
@@ -63,16 +64,30 @@ public:
     void leaveHop(void)
     {
         standbyXOSC = false;
+        clock = LZ_SPI_SLOW;            /* RadioLib does not check what it reads */
         open();
         put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_RC);
         put(RADIOLIB_SX126X_CMD_SET_RX_TX_FALLBACK_MODE, RADIOLIB_SX126X_RX_TX_FALLBACK_MODE_STDBY_RC);
         close();
     }
 
+    /* Something read back wrong, or the chip did not do as told: the wires may not
+     * carry the fast clock (any more, or while the display uses them). Slow until the
+     * next setup; for good after three proven errors. true = it was fast. */
+    bool goSlow(bool proven = true)
+    {
+        if(clock == LZ_SPI_SLOW) return false;
+        clock = LZ_SPI_SLOW;
+        slowed += proven;
+        return true;
+    }
+
     /* Try the fast clock on the chip's buffer; keep the slow one if a single bit is
-     * wrong. In standby only. */
+     * wrong. In standby only. Good once is no proof on a shared bus, so every packet
+     * is read twice, every frame to send is read back, and see goSlow(). */
     void pickClock(void)
     {
+        if(slowed >= 3) return;
         clock = LZ_SPI_FAST;
         for(int k = 0; k < 8 && clock == LZ_SPI_FAST; k++) {
             open();
@@ -125,6 +140,15 @@ public:
         return rx;
     }
 
+    /* does the chip hold what the last retune wrote? */
+    bool tuned(const hop_rf_t &f)
+    {
+        open();
+        uint8_t a = peek(RADIOLIB_SX126X_REG_LORA_SYNC_WORD_MSB), b = peek(RADIOLIB_SX126X_REG_LORA_SYNC_WORD_MSB + 1);
+        close();
+        return !dead && a == f.sync[0] && b == f.sync[1];
+    }
+
     /* send on the profile that is tuned now; DIO1 rises when it is done */
     bool fastTx(const hop_rf_t &f, const uint8_t *data, uint8_t len)
     {
@@ -132,10 +156,19 @@ public:
         put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_XOSC);
         packetParams(f, len);
         irqParams(RADIOLIB_SX126X_IRQ_TX_DONE);
-        uint8_t *b = raw();
-        b[0] = RADIOLIB_SX126X_CMD_WRITE_BUFFER; b[1] = 0;
-        memcpy(b + 2, data, len);
-        xfer(2 + len);
+        for(int k = 0; k < 2; k++) {
+            uint8_t *b = raw();
+            b[0] = RADIOLIB_SX126X_CMD_WRITE_BUFFER; b[1] = 0;
+            memcpy(b + 2, data, len);
+            xfer(2 + len);
+            b[0] = RADIOLIB_SX126X_CMD_READ_BUFFER; b[1] = 0;
+            memset(b + 2, 0, len + 1);
+            if(!xfer(3 + len) || memcmp(b + 3, data, len) == 0 || !goSlow()) break;
+            close(); open();                            /* once more, slower */
+            put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_XOSC);
+            packetParams(f, len);
+            irqParams(RADIOLIB_SX126X_IRQ_TX_DONE);
+        }
         put(RADIOLIB_SX126X_CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF);
         /* datasheet 15.1: modulation quality with 500 kHz bandwidth */
         uint8_t s = peek(RADIOLIB_SX126X_REG_SENSITIVITY_CONFIG);
@@ -148,22 +181,33 @@ public:
         return !dead;
     }
 
-    /* the finished packet; returns its length, 0 = nothing usable */
+    /* the finished packet; returns its length, 0 = nothing usable. The radio's own
+     * checksum does not cover the way to us, so read it until two copies agree. */
     int fetch(uint8_t *buf, int cap, float *snr, int16_t *rssi)
     {
-        int len = 0;
-        open();
-        uint8_t *b = ask(RADIOLIB_SX126X_CMD_GET_RX_BUFFER_STATUS, 2);      /* length, start in the chip's buffer */
-        int n = b[2], at = b[3];
-        if(!dead && n && n <= cap) {
-            b[0] = RADIOLIB_SX126X_CMD_READ_BUFFER; b[1] = (uint8_t)at;
-            memset(b + 2, 0, n + 1);
-            if(xfer(3 + n)) { memcpy(buf, b + 3, n); len = n; }
-            b = ask(RADIOLIB_SX126X_CMD_GET_PACKET_STATUS, 3);              /* RSSI, SNR, RSSI of the signal */
-            *snr = (int8_t)b[3] / 4.0f;
-            *rssi = (int16_t)(-(int)b[4] / 2);
+        int len = 0, n = -1;
+        for(int k = 0; k < 4 && !dead; k++) {
+            open();
+            uint8_t *b = ask(RADIOLIB_SX126X_CMD_GET_RX_BUFFER_STATUS, 2);      /* length, start in the chip's buffer */
+            int m = b[2], at = b[3];
+            if(m && m <= cap) {
+                b[0] = RADIOLIB_SX126X_CMD_READ_BUFFER; b[1] = (uint8_t)at;
+                memset(b + 2, 0, m + 1);
+                xfer(3 + m);
+            }
+            bool same = m == n && (m == 0 || m > cap || memcmp(buf, b + 3, m) == 0);
+            if(same) len = m <= cap ? m : 0;
+            else if(m && m <= cap) memcpy(buf, b + 3, m);
+            n = m;
+            if(same) {
+                b = ask(RADIOLIB_SX126X_CMD_GET_PACKET_STATUS, 3);              /* RSSI, SNR, RSSI of the signal */
+                *snr = (int8_t)b[3] / 4.0f;
+                *rssi = (int16_t)(-(int)b[4] / 2);
+            }
+            close();
+            if(same) break;
+            if(k) goSlow();                             /* the second copy differs from the first */
         }
-        close();
         return dead ? 0 : len;
     }
 

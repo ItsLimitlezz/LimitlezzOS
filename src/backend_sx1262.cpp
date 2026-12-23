@@ -2275,8 +2275,8 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
     }
     if(k < n)
         k += snprintf(buf + k, n - k,
-            "\nSPI %lu MHz, repay windows %lu, reply windows %lu, channel busy %lu, chip faults %lu, failed reads %lu, lost in queue %lu, fallbacks %lu, silent checks %lu%s, stack free %lu",
-            (unsigned long)(radio.clock / 1000000u), (unsigned long)s.repay_n, (unsigned long)s.reply_n,
+            "\nSPI %lu MHz (slowed down %lu times), repay windows %lu, reply windows %lu, channel busy %lu, chip faults %lu, failed reads %lu, lost in queue %lu, fallbacks %lu, silent checks %lu%s, stack free %lu",
+            (unsigned long)(radio.clock / 1000000u), (unsigned long)radio.slowed, (unsigned long)s.repay_n, (unsigned long)s.reply_n,
             (unsigned long)s.busy, (unsigned long)s.faults, (unsigned long)s.fetch_err,
             (unsigned long)s.rxq_full, (unsigned long)s.fallbacks, (unsigned long)s.checks, H.look ? " (now)" : "",
 #ifndef LZ_HOP_HOST
