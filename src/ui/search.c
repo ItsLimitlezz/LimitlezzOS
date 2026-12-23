@@ -6,6 +6,7 @@
  */
 #include "search.h"
 #include "ui.h"
+#include "../services/cold_mem.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -90,7 +91,8 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
     if(cap > LZ_SEARCH_MAX) cap = LZ_SEARCH_MAX;
     if(!q || !q[0]) return 0;
 
-    static lz_search_result_t cand[LZ_SEARCH_CAND_MAX];
+    static lz_search_result_t *cand;
+    if(!cand && !(cand = (lz_search_result_t *)lz_cold_calloc(LZ_SEARCH_CAND_MAX, sizeof *cand))) return 0;
     int n = 0;
     int qlen = (int)strlen(q);
 

@@ -5,6 +5,7 @@
  */
 #include "mesh.h"
 #include "debug_trace.h"
+#include "cold_mem.h"
 #include "app_catalog_fetch.h"
 #include <string.h>
 #include <stdio.h>
@@ -1317,7 +1318,8 @@ static void track_loaded_delivery(lz_thread_rt *t)
 /* one saved DM chat per call; false = all done */
 bool lz_svc_init_history_step(void)
 {
-    static lz_msg_rt ring[LZ_TAIL_MAX];
+    static lz_msg_rt *ring;
+    if(!ring && !(ring = (lz_msg_rt *)lz_cold_calloc(LZ_TAIL_MAX, sizeof *ring))) return false;
     while(g_history_i < g_thread_count && g_threads[g_history_i].is_channel) g_history_i++;
     if(g_history_i >= g_thread_count) return false;
     int t = g_history_i++;

@@ -5,6 +5,7 @@
 #include "../lq/lq.h"
 #include "../../services/app_permissions.h"
 #include "../../services/debug_trace.h"
+#include "../../services/cold_mem.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1082,7 +1083,7 @@ static void blink_del_cb(lv_event_t *e)
  * appends to the scrollback. Same commands work over USB serial on hardware. */
 #define TERM_MAX   80
 #define TERM_COLS  44
-static char    g_term[TERM_MAX][64];
+static char  (*g_term)[64];             /* TERM_MAX lines, from the first use on */
 static uint8_t g_term_kind[TERM_MAX];   /* 0 dim, 1 cmd, 2 out, 3 err */
 static int     g_term_n;
 static char    g_term_in[TERM_COLS];
@@ -1090,6 +1091,7 @@ static bool    g_term_seeded;
 
 static void term_put(uint8_t kind, const char *s)
 {
+    if(!g_term && !(g_term = (char (*)[64])lz_cold_calloc(TERM_MAX, sizeof *g_term))) return;
     if(g_term_n >= TERM_MAX) {           /* scroll the ring up by one */
         memmove(g_term[0], g_term[1], sizeof(g_term[0]) * (TERM_MAX - 1));
         memmove(g_term_kind, g_term_kind + 1, TERM_MAX - 1);
@@ -1382,7 +1384,7 @@ typedef struct {
     bool storage_root;
 } file_row_t;
 
-static file_row_t file_rows[FILE_ROW_MAX];
+static file_row_t *file_rows;           /* FILE_ROW_MAX, from the first use on */
 static int file_n;
 static bool file_more;
 static char file_root[96];
@@ -1531,6 +1533,7 @@ static bool files_read(void)
 {
     file_n = 0;
     file_more = false;
+    if(!file_rows && !(file_rows = (file_row_t *)lz_cold_calloc(FILE_ROW_MAX, sizeof *file_rows))) return false;
     if(files_at_storage_picker()) {
         for(int i = 0; i < file_root_n && file_n < FILE_ROW_MAX; i++) {
             file_row_t *r = &file_rows[file_n++];

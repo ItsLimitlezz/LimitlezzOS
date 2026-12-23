@@ -2428,6 +2428,11 @@ void lz_store_append(const char *addr, const lz_msg_rt *m)
                ok ? "store: msg saved %s" : "store: write failed %s", name);
 }
 
+static void msgs_reverse(lz_msg_rt *m, int from, int to)
+{
+    for(to--; from < to; from++, to--) { lz_msg_rt t = m[from]; m[from] = m[to]; m[to] = t; }
+}
+
 /* stream the log once, keep the last `cap` records in the caller's ring;
  * returns count stored (ring is in arrival order) */
 int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
@@ -2492,9 +2497,9 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
 
     /* un-rotate: oldest first */
     if(count == cap && head != 0) {
-        static lz_msg_rt tmp[LZ_TAIL_MAX];
-        for(int i = 0; i < count; i++) tmp[i] = ring[(head + i) % cap];
-        memcpy(ring, tmp, sizeof(lz_msg_rt) * count);
+        msgs_reverse(ring, 0, head);             /* a rotation is three reversals */
+        msgs_reverse(ring, head, cap);
+        msgs_reverse(ring, 0, cap);
     }
     lz_dbg_log(LZ_DBG_SYS, NULL, "store: loaded %d msgs %s", count, name);
     return count;
