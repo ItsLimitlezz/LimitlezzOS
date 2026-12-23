@@ -1,8 +1,9 @@
 # T-Deck App Developer Guide
 
 This guide explains how to build local LimitlezzOS apps for the current SDK
-0.1 foreground shell. It documents what works today. Network catalog installs,
-arbitrary script execution, richer Lua APIs, background tasks, and direct mesh
+0.1 foreground shell. It documents what works today. To offer an app in the App
+Store, see [`tdeck-network-app-catalog.md`](tdeck-network-app-catalog.md). Arbitrary
+script execution, richer Lua APIs, background tasks, and direct mesh
 send/receive APIs are still roadmap work.
 
 For the lower-level manifest reference, see
@@ -10,7 +11,8 @@ For the lower-level manifest reference, see
 
 ## Current App Model
 
-SDK 0.1 apps are local packages discovered from SD or appfs. Accepted packages
+SDK 0.1 apps are packages on the SD card or appfs, copied by hand or installed by
+the App Store. Accepted packages
 appear in Home and App Store, then launch into a safe foreground shell.
 
 Current guarantees:
@@ -29,8 +31,6 @@ Not implemented yet:
 
 - arbitrary Lua/script execution
 - background tasks
-- network catalog download/update
-- app package signatures or SHA verification
 - mesh send/receive APIs
 - notifications API behavior
 - raw hardware, radio, filesystem, or kernel access

@@ -370,45 +370,24 @@ Exit criteria:
 
 Goal: let users install and update apps from a repository.
 
+Status: implemented and tested in the simulator against a local server
+(`tests/test_appstore.py`); not yet tested on hardware, and no public server or
+key is configured. See `docs/tdeck-network-app-catalog.md`.
+
 Deliverables:
 
-- Define catalog `index.json` schema: app id, name, version, author,
-  description, icon id/color, permissions, package URL, SHA256, size,
-  compatibility, screenshots if desired. Implemented in
-  `docs/tdeck-network-app-catalog.md` with `docs/examples/app-catalog-index.json`,
-  `scripts/validate_app_catalog.py`, Firmware CI validation, and matching
-  firmware validation for `limitlezz.app.catalog.v1`.
-- Fetch catalog over Wi-Fi. Initial implementation: bounded T-Deck HTTP/HTTPS
-  catalog fetch transport gated on connected Wi-Fi, plus serial
-  `app catalog fetch <url>` / `refresh <url>`.
-- Cache catalog for offline browsing. Implemented: validated refresh writes a
-  bounded atomic metadata cache, `app catalog status` validates that refreshed
-  cache first, and `app catalog clear` removes it.
-- Download app zip/package.
-- Verify SHA256 before install. Initial foundation: reusable package-file SHA256
-  hashing and expected-hash verification helpers with native simulator coverage.
-- Extract to app staging directory, then atomically promote to installed directory.
-  Initial foundation: hidden staging directories, manifest-id validation, live
-  app backup/rollback promotion, and staging discard helpers.
-- Show update badges on installed apps.
-- Show update badges on installed apps. Initial implementation: local App Store
-  rows compare manifest versions with catalog metadata and display update chips
-  plus detail status when a newer catalog version exists.
-- Support uninstall/delete with data retention choice.
-- Add plain-language permission prompts. Initial implementation: local app
-  detail and foreground metadata now show a bounded `Access` summary generated
-  from the manifest permission bits, while keeping raw permission IDs visible
-  for diagnostics.
-- Support uninstall/delete with data retention choice. Initial implementation:
-  local App Store details expose keep-data and delete-data removal paths; retained
-  data is hidden from app scanning and restored on reinstall.
-- Add plain-language permission prompts.
-- Add catalog/source settings suitable for community repos without confusing first-time users.
-- Add plain-language permission prompts.
-- Add catalog/source settings suitable for community repos without confusing
-  first-time users. Initial implementation: Settings persists an App source
-  selector with `Official`, `Community`, and `Local only`; App Store reflects
-  the selected source and hides catalog examples in local-only mode.
+- Signed catalog (Ed25519), cached for offline browsing. Done.
+- HTTPS with certificate checks. Done; untested on hardware.
+- Resumable package download, SHA-256 check, safe unpacking. Done.
+- Atomic install and update that keeps app data and survives a power cut. Done.
+- App Store list and app page: permissions, size, Get / progress / Cancel /
+  Open / Update, plain-language errors. Done.
+- Uninstall with a choice to keep the data. Done.
+- App sources: Official, Community (own address and key on the card), Local
+  only. Done.
+- Publisher tools for a static site. Done: `scripts/appstore.py`.
+- Choose a host, make the production key, publish the first apps. Open.
+- Icons and screenshots on the device. Open.
 
 Exit criteria:
 

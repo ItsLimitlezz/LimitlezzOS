@@ -1,83 +1,63 @@
-# T-Deck App Catalog Schema
+# App Store file formats
 
-This is the first Network App Store increment. It defines and validates the
-`index.json` shape and can refresh a bounded catalog cache over Wi-Fi, but it
-does not download, install, update, or uninstall packages yet.
+What `scripts/appstore.py` writes and the firmware reads. How to use it:
+[`tdeck-network-app-catalog.md`](tdeck-network-app-catalog.md).
 
-Catalog indexes can be loaded from:
-
-- `/sd/limitlezz/catalog/index.json`
-- `/appfs/catalog/index.json`
-- the refreshed cache file, `app_catalog.json`, written by `app catalog fetch`
-
-The index must fit in `4096` bytes and use this top-level shape:
-
-```json
-{
-  "schema": "limitlezz.app.catalog.v1",
-  "generated_at": "2026-06-18T00:00:00Z",
-  "apps": []
-}
-```
-
-Each app entry is bounded and fail-closed:
-
-```json
-{
-  "id": "weather.mesh",
-  "name": "Weather Mesh",
-  "version": "0.1.0",
-  "author": "Limitless",
-  "summary": "Local weather dashboard",
-  "description": "Local weather reports",
-  "icon": "weather",
-  "hue": 48,
-  "api_version": "0.1",
-  "permissions": ["display", "network_wifi"],
-  "package_url": "https://apps.example.invalid/weather.mesh.zip",
-  "package_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "package_bytes": 32768,
-  "compatibility": {
-    "min_os": "0.95.0",
-    "api_versions": ["0.1"],
-    "targets": ["tdeck", "sim"]
-  },
-  "screenshots": [
-    {
-      "url": "https://apps.example.invalid/weather.bmp",
-      "width": 320,
-      "height": 240,
-      "sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
-    }
-  ]
-}
-```
-
-Validation rules:
-
-- `id` uses the same safe token rules as local app manifests.
-- `api_version` must be supported by the local SDK compatibility gate.
-- `permissions` must use the existing allowlist.
-- `package_url` and screenshot URLs must be HTTPS in published catalogs.
-- `package_sha256` must be exactly 64 lowercase hex characters.
-- `package_bytes` must be nonzero and no more than `2 MB` for this first
-  package path.
-- `compatibility.api_versions` must include the entry's `api_version`, and
-  `compatibility.targets` must include `tdeck` or `sim`.
-- `hue`, if present, must be `-1` or `0..359`.
-- The catalog can list up to `24` apps.
-
-Serial diagnostics:
+## The site
 
 ```text
-app catalog status
-app catalog test
-app catalog fetch https://example.invalid/limitlezz/catalog/index.json
-app catalog clear
+catalog.lzcat                       the signed list; the only file devices ask for by name
+index.json                          the same list, readable, not signed, for a web page
+packages/<id>-<version>-<hash>.lzapp
+icons/<id>.png                      optional
+screenshots/<id>-<n>.png            optional
 ```
 
-`app catalog fetch` downloads bounded JSON over Wi-Fi, validates it, and only
-then writes the refreshed cache. `app catalog status` validates that refreshed
-cache first, then legacy `/catalog/index.json` files if present. `app catalog
-test` runs a built-in valid/invalid schema selftest so hardware smoke can prove
-the parser without requiring Wi-Fi or SD setup.
+## catalog.lzcat
+
+```text
+LZCAT1\n
+<Ed25519 signature of everything after this line, 128 hex digits>\n
+<JSON, UTF-8>
+```
+
+At most 96 KB. The signature covers the exact bytes of the JSON.
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `limitlezz.app.catalog.v2` |
+| `serial` | Whole number above 0 that grows with every list. The tool uses the time in seconds. |
+| `generated_at` | For people |
+| `apps` | Up to 64 entries; more are ignored |
+
+Each app:
+
+| Field | Rule |
+| --- | --- |
+| `id` | Up to 23 of `A-Z a-z 0-9 . _ -`, no spaces, does not start or end with a dot, no `..`. Never change it: Home stores it. |
+| `version` | Up to 15 characters, numbers like `1.2.0` |
+| `name`, `author`, `summary` | Up to 31, 27 and 71 bytes |
+| `description` | Up to 240 bytes |
+| `icon` (or `glyph`), `hue` (or `color`) | As in the manifest |
+| `api_version`, `permissions` | As in the manifest. With one this firmware doesn't know, the app is shown as needing newer firmware. |
+| `url` | Up to 159 characters, relative to `catalog.lzcat` or absolute |
+| `sha256`, `bytes` | Of the package |
+| `unpacked`, `files` | Total size and number of its files |
+| `icon_url`, `screenshots` | Optional; not shown on the device |
+
+Unknown fields are ignored. An entry that breaks a rule is left out. A list that
+is not valid JSON is refused.
+
+## .lzapp
+
+An uncompressed `ustar` archive; `tar tvf` shows what is in it.
+
+- Regular files only. No folder entries, links, or long-name extensions.
+- Names up to 80 characters: letters, digits, space, `.`, `_`, `-`, and `/` between
+  up to 3 folders. No part starts with a dot or a space, or ends with one.
+- `manifest.json` at the top; see [`tdeck-local-app-manifest.md`](tdeck-local-app-manifest.md).
+- No `data/`.
+- Up to 64 files, 16 folders, 2 MB. Ends with two empty blocks.
+- `id`, `version` and `permissions` in the manifest equal those in the list.
+
+The same input always gives the same bytes.

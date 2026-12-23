@@ -1,8 +1,10 @@
 # Local App Manifest
 
-Local apps are the first V0.95 app-platform step. They are scanned from local
-storage only; there is no network catalog, download, or script runtime in this
-step.
+Every app is a folder with a manifest on local storage, whether it was copied by
+hand or installed by the App Store
+([`tdeck-network-app-catalog.md`](tdeck-network-app-catalog.md)). There is no script
+runtime yet. Folders whose name starts with a dot belong to the installer and are
+not apps.
 
 ## Search Paths
 
@@ -169,13 +171,12 @@ The current firmware scans local app manifests and can open them in a safe
 foreground shell with bounded foreground actions, including a storage-scoped
 counter effect, a permission-gated `notify:` feedback request, and read-only
 `{time}` / `{battery}` value injection. Script execution, richer sandbox API
-injection, richer data APIs, and network catalog installs remain later
-app-platform work. Permission metadata is parsed and displayed now so packages
+injection and richer data APIs remain later app-platform work. Permission metadata is parsed and displayed now so packages
 can fail closed before richer runtime APIs are added, and apps that declare
 `storage` get a scoped `data/` directory prepared under their own package.
 counter effect, bounded launch/action fault snapshots, and read-only `{time}` /
 `{battery}` value injection. Script execution, richer sandbox API injection,
-richer data APIs, and network catalog installs remain later app-platform work.
+and richer data APIs remain later app-platform work.
 Permission metadata is parsed and displayed now so packages can fail closed
 before richer runtime APIs are added, and apps that declare `storage` get a
 scoped `data/` directory prepared under their own package.
