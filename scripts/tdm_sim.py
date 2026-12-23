@@ -94,6 +94,10 @@ PROF = (
     Profile("MeshCore US narrow", 910.525, 62.5, 7, 5, 32, 0x12),
 )
 
+ADVERT_LEN = 122
+RETUNE = 0.3      # one change of network in the firmware, simulated chip (not measured on a T-Deck)
+LATE = 3.0        # usual lateness of a change
+
 # Bytes on air. Approximate sizes, used for airtime tables and traffic mixes.
 TYPICAL = (
     (("routing ACK", 26), ("short text", 42), ("position/telemetry", 46),
@@ -158,6 +162,9 @@ class Config:
     proc: float = 2.0            # read and handle a received frame
     traffic: tuple = (Traffic(), Traffic())
     own: tuple = (OwnTx(), OwnTx())
+    relay: str = "none"          # Meshtastic messages we hear: none | always | cancel (as a stock client:
+                                 # not if a neighbour's copy is heard while ours is waiting)
+    adverts_h: float = 0.0       # our MeshCore adverts per hour
     # fairness
     payback: bool = False        # repay exclusive time with a priority window
     repay: float = 1.0           # fraction of exclusive time that becomes debt (1 = strict)
@@ -184,6 +191,8 @@ class Result:
     exclusive: list = field(default_factory=lambda: [0.0, 0.0])
     gap_max: list = field(default_factory=lambda: [0.0, 0.0])
     gaps: list = field(default_factory=lambda: [[], []])
+    air: dict = field(default_factory=lambda: {"own": 0.0, "relay": 0.0, "advert": 0.0})   # ms we transmitted
+    relays: list = field(default_factory=lambda: [0, 0])      # sent, cancelled
     duration: float = 0.0
 
     def catch(self, n: int) -> float:
@@ -254,8 +263,15 @@ class Sim:
                     t += self.rng.expovariate(o.rate) * 1000.0
                     if t >= self.end:
                         break
-                    self.tx.append((t, n))
-        self.tx.sort()
+                    self.tx.append((t, n, "own", o.length, None))
+        if cfg.adverts_h > 0:
+            t = self.rng.uniform(0.0, 3600e3 / cfg.adverts_h)
+            while t < self.end:
+                self.tx.append((t, MC, "advert", ADVERT_LEN, None))
+                t += 3600e3 / cfg.adverts_h
+        self.tx.sort(key=lambda e: e[0])
+        self.waiting = {}            # message id -> our relay of it, still queued
+        self.dropped = set()
         self.txi = 0
 
     # ---- bookkeeping -----------------------------------------------------
@@ -307,6 +323,8 @@ class Sim:
             if decided > until:
                 break                                   # the switch aborts this packet
             self.res.caught[n] += 1
+            if n == MT and cfg.relay != "none":
+                self.relay_heard(i)
             self.got[n].add(self.mid[n][i])
             charged += en[i] - max(u, s)
             count += 1
@@ -317,6 +335,25 @@ class Sim:
         self.idx[n] = i
         self.t = u if (stop_on_rx and count) else max(u, until)
         return charged, count
+
+    def relay_heard(self, i: int) -> None:
+        """A Meshtastic packet was received: queue our relay, or drop the one waiting."""
+        msg = self.mid[MT][i]
+        if msg in self.got[MT]:
+            if self.cfg.relay == "cancel" and msg in self.waiting:
+                del self.waiting[msg]
+                self.dropped.add(msg)
+                self.res.relays[1] += 1
+            return
+        air = self.en[MT][i] - self.st[MT][i]
+        if self.cfg.relay == "cancel":      # 16 slots of 28 ms for routers, then up to 2^CW slots
+            delay = (16 + self.rng.randrange(1 << self.rng.randint(3, 8))) * 28.0
+        else:
+            delay = self.rng.uniform(200.0, 1200.0)
+        at = self.en[MT][i] + delay
+        k = bisect.bisect_right([e[0] for e in self.tx[self.txi:self.txi + 200]], at) + self.txi
+        self.tx.insert(k, (at, MT, "relay", air, msg))
+        self.waiting[msg] = at
 
     def probe_rx(self, n: int, listen_ms: float) -> None:
         self.tune(n)
@@ -366,15 +403,17 @@ class Sim:
         self.charge(n, self.t - start, repayment)
         self.last_end[n] = self.t
 
-    def transmit(self, n: int) -> None:
+    def transmit(self, n: int, kind: str, length: float) -> None:
         o = self.cfg.own[n]
         self.tune(n)
-        air = self.rng.uniform(0.0, 50.0) + PROF[n].airtime(o.length)
+        on_air = length if kind == "relay" else PROF[n].airtime(int(length))    # a relay is as long as what it repeats
+        self.res.air[kind] += on_air
+        air = self.rng.uniform(0.0, 50.0) + on_air
         self.t += air
         self.res.tuned[n] += air
         self.charge(n, air)
         self.last_end[n] = self.t
-        if o.reply_ms > 0:
+        if o.reply_ms > 0 and kind == "own":
             self.exclusive_window(n, o.reply_ms, stop_on_rx=True)
 
     # ---- main loop -------------------------------------------------------
@@ -407,9 +446,15 @@ class Sim:
         owe_probe = False       # after an exclusive episode the other network is probed first
         while self.t < self.end:
             if not owe_probe and self.txi < len(self.tx) and self.tx[self.txi][0] <= self.t:
-                n = self.tx[self.txi][1]
+                _, n, kind, length, msg = self.tx[self.txi]
                 self.txi += 1
-                self.transmit(n)
+                if kind == "relay":
+                    if msg in self.dropped:
+                        self.dropped.discard(msg)
+                        continue
+                    self.waiting.pop(msg, None)
+                    self.res.relays[0] += 1
+                self.transmit(n, kind, length)
                 nxt = 1 - n
                 owe_probe = True
                 continue
@@ -474,6 +519,20 @@ def sniff_windows(n: float, retune: float, margin: float = 3.0):
     if e[MC] >= l_mt + 2 * retune:
         # MeshCore is already fully covered: give Meshtastic all the slack it can use
         l_mc = max(d[MC] + margin, min(l_mc, e[MT] - 2 * retune))
+    return l_mt, l_mc
+
+
+def firmware_windows(need: float, retune: float = RETUNE):
+    """The rule in the firmware (hop_windows() in src/radio_hop.h). `need` is the measured
+    number of preamble symbols; each window allows half a symbol more. If the MeshCore
+    window fits into Meshtastic's spare preamble it takes just that and Meshtastic misses
+    nothing; otherwise both get the same catch rate."""
+    least = [(need + 0.5) * PROF[i].tsym + 1.0 for i in (MT, MC)]
+    spare = [spare_preamble(PROF[i], need, need) for i in (MT, MC)]
+    l_mt, l_mc = least[MT], spare[MT] - 2 * retune - LATE
+    if l_mc < least[MC]:
+        l_mt += 2.0
+        l_mc = max(least[MC], l_mt + spare[MT] - spare[MC])
     return l_mt, l_mc
 
 
@@ -687,6 +746,46 @@ def report_load(hours: float, seed: int) -> None:
     print("blind = time between two listening periods on that network, 99th percentile / longest.")
 
 
+def report_windows(packets: int, seed: int) -> None:
+    section("7. The windows the firmware uses, by the preamble symbols the chip needs")
+    print(f"{'needs':>6}{'windows ms':>14}{'catch % Meshtastic/MeshCore':>30}{'windows for 6':>18}{'for 8':>14}")
+    rate = 0.004
+    for need in (4, 5, 6, 6.5, 7, 8, 9):
+        cells = []
+        for win in (firmware_windows(need), firmware_windows(6), firmware_windows(8)):
+            res = []
+            for n in (MT, MC):
+                cfg = Config(probe=(("rx", win[MT]), ("rx", win[MC])), retune=RETUNE, late=2 * LATE,
+                             n_det=need, n_lock=need, traffic=isolated(n, 40, rate))
+                res.append(simulate(cfg, packets / 4 / rate, seed).catch(n))
+            cells.append(f"{pct(res[MT]).strip()}/{pct(res[MC]).strip()}")
+        w = firmware_windows(need)
+        print(f"{need:6g}{f'{w[MT]:.0f}/{w[MC]:.0f}':>14}{cells[0]:>30}{cells[1]:>18}{cells[2]:>14}")
+    print("Windows shorter than the chip needs hear nothing in this model (last two columns).")
+
+
+def report_airtime(hours: float, seed: int) -> None:
+    section("8. What we put on the air, seconds per hour")
+    print("before: every message relayed once after 0.2-1.2 s, a MeshCore advert every 4 minutes;")
+    print("after:  relays wait 0.45-7.6 s and are dropped when a neighbour's copy is heard,")
+    print("        adverts twice a day at most.")
+    w = firmware_windows(6)
+    own = (OwnTx(rate=1 / 60.0, length=42, reply_ms=300.0), OwnTx(rate=1 / 60.0, length=40, reply_ms=250.0))
+    for title, traffic in LOADS:
+        print(f"\nLoad: {title}")
+        print(f"{'':8}{'relays':>9}{'adverts':>9}{'own msgs':>10}{'relays sent/dropped':>21}{'packets %':>14}{'messages %':>14}")
+        for label, relay, adv in (("before", "always", 15.0), ("after", "cancel", 1 / 12.0)):
+            cfg = Config(probe=(("rx", w[MT]), ("rx", w[MC])), retune=RETUNE, late=2 * LATE, own=own,
+                         payback=True, repay=0.25, relay=relay, adverts_h=adv, traffic=traffic)
+            r = simulate(cfg, hours * 3600.0, seed)
+            air = {k: v / 1000.0 / hours for k, v in r.air.items()}
+            print(f"{label:8}{air['relay']:9.0f}{air['advert']:9.2f}{air['own']:10.0f}"
+                  f"{f'{r.relays[0]}/{r.relays[1]}':>21}"
+                  f"{pct(r.catch(MT)).strip():>7}/{pct(r.catch(MC)).strip():<6}"
+                  f"{pct(r.deliver(MT)).strip():>7}/{pct(r.deliver(MC)).strip():<6}")
+    print("\nThe neighbours' copies follow 0.5-4 s apart here; how many relays are dropped depends on that\nand on signal strength: we wait longest, and drop most, when the sender is close.")
+
+
 def radiolib_airtime_us(prof: Profile, length: int) -> int:
     """Port of RadioLib 6.6.0 SX126x::getTimeOnAir() integer arithmetic (SF7..12)."""
     sym_us = int(((1000 * 10) << prof.sf) / (prof.bw_khz * 10))
@@ -707,6 +806,26 @@ def selftest(seed: int) -> int:
                 print(f"airtime mismatch {NAMES[n]} {length} B: {mine:.3f} ms != RadioLib {lib:.3f} ms")
                 ok = False
     print("airtime against RadioLib getTimeOnAir():", "agree" if ok else "MISMATCH")
+    # the firmware's windows (docs/dual-mesh-radio-design.md, "As built")
+    for need, a, b in ((4, 38, 62), (5, 46, 46), (6, 54, 29), (7, 64, 44), (8, 73, 40), (9, 81, 36)):
+        w = firmware_windows(need)
+        if abs(w[MT] - a) > 1.0 or abs(w[MC] - b) > 1.0:
+            print(f"windows for {need} symbols: {w[MT]:.1f}/{w[MC]:.1f} ms, the firmware uses {a}/{b}")
+            ok = False
+    # relays: every message heard gives exactly one relay or one cancelled relay
+    w = firmware_windows(6)
+    sent = {}
+    for relay in ("none", "always", "cancel"):
+        r = simulate(Config(probe=(("rx", w[MT]), ("rx", w[MC])), retune=RETUNE, late=2 * LATE,
+                            relay=relay, traffic=LOADS[0][1]), 36000.0, seed)
+        sent[relay] = r.relays[0]
+        heard = r.delivered[MT] if relay != "none" else 0
+        if not heard - 3 <= sum(r.relays) <= heard or (relay == "always" and r.relays[1]):
+            print(f"relay {relay}: {heard} messages heard, {r.relays[0]} relayed, {r.relays[1]} dropped")
+            ok = False
+    if not 0 == sent["none"] < sent["cancel"] < sent["always"]:
+        print("relay counts:", sent)
+        ok = False
     print("selftest:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
@@ -728,6 +847,8 @@ def main() -> int:
     report_scenarios(packets, args.seed)
     report_jitter(packets, args.seed)
     report_load(hours, args.seed)
+    report_windows(packets, args.seed)
+    report_airtime(hours, args.seed)
     return 0 if ok else 1
 
 
