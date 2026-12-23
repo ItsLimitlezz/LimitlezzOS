@@ -75,6 +75,7 @@
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <signal.h>
+#include <unistd.h>
 #include <sys/resource.h>
 #endif
 #endif
@@ -3180,6 +3181,138 @@ static int codec_selftest(void)
         lz_dbg_ring_clear();
     }
 #endif
+
+    /* 21. power cuts: small files are the old or the new version, never neither */
+    {
+        extern void lz_store_init(const char *datadir);
+        extern int  lz_store_test_cut;
+        extern void lz_store_save_settings(const lz_user_settings_t *s);
+        extern bool lz_store_load_settings(lz_user_settings_t *s);
+        extern void lz_store_save_identity(const char *longn, const char *shortn);
+        extern bool lz_store_load_identity(char *longn, int ln, char *shortn, int sn);
+        extern void lz_store_save_mc_key(const uint8_t *k);
+        extern bool lz_store_load_mc_key(uint8_t *k);
+        extern void lz_store_save_mt_key(const uint8_t *k);
+        extern bool lz_store_load_mt_key(uint8_t *k);
+        extern bool lz_store_security_status(lz_security_status_t *out);
+        extern bool lz_store_security_set_pin(const char *pin, char *err, int err_cap);
+        extern bool lz_store_security_check_pin(const char *pin);
+        extern bool lz_store_security_clear_pin(const char *pin, char *err, int err_cap);
+        #define P(f) "lzdata_cuts/" f
+        #define PUT(f, text) do { FILE *w_ = fopen(P(f), "wb"); if(w_) { fputs(text, w_); fclose(w_); } } while(0)
+        #define THERE(f) (path_size(P(f)) >= 0)
+        const char *dir = "lzdata_cuts";
+        char err[64], ln[24], sn[6];
+        uint8_t k1[32], k2[32], k[32];
+        lz_user_settings_t s1, s2, sg;
+        memset(&s1, 0, sizeof s1); s1.net_mt = true; s1.bright = 40;
+        s2 = s1; s2.bright = 90; s2.look = 2;
+        for(int i = 0; i < 32; i++) { k1[i] = (uint8_t)(i + 1); k2[i] = (uint8_t)(200 - i); }
+
+        /* first cut at every step, with a second cut at every step of the next save */
+        bool set_ok = true, id_ok = true, pin_ok = true, both = true;
+        for(int c = 1; c <= 4; c++) for(int d = 0; d <= 4; d++) {
+            sim_reset_dir(dir); sim_mkdirs(dir);
+            lz_store_init(dir);
+            lz_store_test_cut = 0;
+            lz_store_save_settings(&s1);
+            lz_store_save_identity("Old name", "OLD");
+            lz_store_security_set_pin("1111", err, sizeof err);
+            lz_store_test_cut = c; lz_store_save_settings(&s2);
+            lz_store_test_cut = c; lz_store_save_identity("New name", "NEW");
+            lz_store_test_cut = c; both = both && !lz_store_security_set_pin("2222", err, sizeof err);
+            lz_store_init(dir);                                  /* reboot */
+            lz_store_test_cut = d; lz_store_save_settings(&s2);
+            lz_store_test_cut = d; lz_store_save_identity("New name", "NEW");
+            lz_store_test_cut = d; lz_store_security_set_pin("2222", err, sizeof err);
+            lz_store_test_cut = 0;
+            lz_store_init(dir);
+            memset(&sg, 0, sizeof sg);
+            set_ok = set_ok && lz_store_load_settings(&sg) &&
+                     ((sg.bright == 40 && sg.look == 0) || (sg.bright == 90 && sg.look == 2)) &&
+                     (d || sg.bright == 90);
+            id_ok = id_ok && lz_store_load_identity(ln, sizeof ln, sn, sizeof sn) &&
+                    ((!strcmp(ln, "Old name") && !strcmp(sn, "OLD")) || (!strcmp(ln, "New name") && !strcmp(sn, "NEW"))) &&
+                    (d || !strcmp(sn, "NEW"));
+            lz_security_status_t st;
+            pin_ok = pin_ok && lz_store_security_status(&st) && st.configured && st.valid &&
+                     (lz_store_security_check_pin("1111") != lz_store_security_check_pin("2222")) &&
+                     (d || lz_store_security_check_pin("2222"));
+        }
+        CHECK(set_ok, "power cut: settings survive two cuts in a row");
+        CHECK(id_ok, "power cut: the names survive two cuts in a row");
+        CHECK(pin_ok && both, "power cut: the PIN is the old or the new one, never gone");
+
+        /* keys: the very first save is cut; after it, a key once stored never changes */
+        bool key_ok = true;
+        for(int c = 1; c <= 4; c++) {
+            sim_reset_dir(dir); sim_mkdirs(dir);
+            lz_store_init(dir);
+            lz_store_test_cut = c; lz_store_save_mc_key(k1);
+            lz_store_test_cut = c; lz_store_save_mt_key(k1);
+            lz_store_test_cut = 0;
+            lz_store_init(dir);
+            bool mc = lz_store_load_mc_key(k), whole = !mc || !memcmp(k, k1, 32);
+            bool mt = lz_store_load_mt_key(k); whole = whole && (!mt || !memcmp(k, k1, 32));
+            key_ok = key_ok && whole && mc == mt && mc == (c >= 3);
+            lz_store_save_mc_key(mc ? k2 : k1);                  /* k2 must be refused */
+            lz_store_save_mt_key(mt ? k2 : k1);
+            key_ok = key_ok && lz_store_load_mc_key(k) && !memcmp(k, k1, 32) &&
+                     lz_store_load_mt_key(k) && !memcmp(k, k1, 32);
+        }
+        CHECK(key_ok, "power cut: keys are whole or absent, and a good key is never replaced");
+
+        /* damaged files: a whole .tmp wins, and the damaged one is kept */
+        sim_reset_dir(dir); sim_mkdirs(dir);
+        lz_store_init(dir);
+        PUT("settings.cfg", "5 1 0 0 3");
+        CHECK(!lz_store_load_settings(&sg) && THERE("settings.cfg"), "damaged: broken settings are not used, nor deleted");
+        PUT("settings.cfg.tmp", "5 1 0 0 3 0 74 1 0 0 0 0 0 0 0");      /* no newline: cut off */
+        CHECK(!lz_store_load_settings(&sg), "damaged: a cut-off .tmp is not used");
+        lz_store_save_settings(&s2);
+        CHECK(lz_store_load_settings(&sg) && sg.bright == 90 && path_size(P("settings.cfg.bad")) == 9,
+              "damaged: saving over broken settings keeps them as .bad");
+        PUT("mc_id.txt", "0102");
+        lz_store_save_mc_key(k2);
+        CHECK(lz_store_load_mc_key(k) && !memcmp(k, k2, 32) && path_size(P("mc_id.txt.bad")) == 4,
+              "damaged: a new key does not erase the broken one");
+        rename(P("mc_id.txt"), P("mc_id.txt.tmp")); PUT("mc_id.txt", "");
+        CHECK(lz_store_load_mc_key(k) && !memcmp(k, k2, 32) && !THERE("mc_id.txt.tmp"),
+              "damaged: an empty key file is replaced by its .tmp");
+        PUT("identity.txt", "Base|B1");                                   /* hand-made, no newline */
+        CHECK(lz_store_load_identity(ln, sizeof ln, sn, sizeof sn) && !strcmp(ln, "Base") && !strcmp(sn, "B1"),
+              "old files: identity without a newline still loads");
+        PUT("security.cfg", "1|pin-sha256|2048|00");
+        lz_security_status_t st;
+        CHECK(!lz_store_security_status(&st) && st.configured && !st.valid && !strcmp(st.error, "corrupt verifier"),
+              "damaged: a broken PIN file is reported, not taken for no PIN");
+        PUT("security.cfg", "");
+        CHECK(!lz_store_security_status(&st) && st.configured && !st.valid && !strcmp(st.error, "empty verifier"),
+              "damaged: an empty PIN file is reported too");
+        lz_store_security_set_pin("3333", err, sizeof err);
+        lz_store_test_cut = 3; lz_store_security_set_pin("4444", err, sizeof err); lz_store_test_cut = 0;
+        CHECK(THERE("security.cfg.tmp") && lz_store_security_check_pin("3333") &&
+              lz_store_security_clear_pin("3333", err, sizeof err) &&
+              !lz_store_security_status(&st) && !st.configured, "power cut: a removed PIN does not come back from a .tmp");
+#ifndef _WIN32
+        if(geteuid() != 0) {              /* a card that fails for a moment */
+            lz_store_save_settings(&s1);
+            chmod(P("mc_id.txt"), 0); chmod(P("settings.cfg"), 0);
+            bool none = !lz_store_load_mc_key(k);
+            lz_store_save_mc_key(k1);
+            lz_store_save_settings(&s2);
+            chmod(P("mc_id.txt"), 0600); chmod(P("settings.cfg"), 0600);
+            CHECK(none && lz_store_load_mc_key(k) && !memcmp(k, k2, 32) && lz_store_load_settings(&sg) && sg.bright == 40,
+                  "damaged: files that cannot be read just now are not replaced");
+        }
+#endif
+        #undef P
+        #undef PUT
+        #undef THERE
+        lz_store_init(NULL);
+        sim_reset_dir(dir);
+        lz_dbg_ring_clear();
+    }
 
     { char herr[64] = ""; CHECK(lz_svc_heard_selftest(herr, sizeof herr) == 0, "mesh: heard-by relay counting"); }
 

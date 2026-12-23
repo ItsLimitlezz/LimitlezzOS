@@ -90,14 +90,119 @@ static bool commit_tmp(FILE *f, const char *tmp, const char *path)
     return true;
 }
 
-/* Power lost between that remove and rename leaves only a complete .tmp. */
+/* Power lost between that remove and rename leaves only a complete .tmp. Put it
+ * in place first: the next save starts by overwriting the .tmp. */
 static FILE *open_or_tmp(const char *path)
 {
     FILE *f = fopen(path, "r");
     if(f) return f;
     char tmp[132];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if(rename(tmp, path) == 0) return fopen(path, "r");
     return fopen(tmp, "r");
+}
+
+/* ---- one-line files: settings, identity, keys, PIN verifier ----
+ * At any moment at least one good copy is on the card, as the file or as its
+ * .tmp. The first damaged one is kept as <name>.bad. */
+#define LZ_LINE_MAX 180
+typedef bool (*lz_line_fn)(const char *line, void *out);   /* parse; out may be NULL */
+enum { LINE_NONE, LINE_BAD, LINE_GOOD, LINE_ERROR };      /* ERROR = there, but the card fails */
+
+#ifndef LZ_TARGET_TDECK
+int lz_store_test_cut;         /* selftest: "power fails" at the n-th step of a save, 0 = never */
+static bool power_cut(void) { return lz_store_test_cut > 0 && --lz_store_test_cut == 0; }
+#else
+static inline bool power_cut(void) { return false; }
+#endif
+
+static int line_read(const char *path, bool is_tmp, lz_line_fn parse, void *out)
+{
+    FILE *f = fopen(path, "r");
+    if(!f) return errno == ENOENT ? LINE_NONE : LINE_ERROR;
+    char line[LZ_LINE_MAX];
+    bool ok = fgets(line, sizeof line, f) != NULL, failed = ferror(f) != 0;
+    fclose(f);
+    if(!ok) return failed ? LINE_ERROR : LINE_BAD;
+    size_t n = strcspn(line, "\r\n");
+    if(is_tmp && !line[n]) return LINE_BAD;            /* cut off while it was written */
+    line[n] = 0;
+    return parse(line, out) ? LINE_GOOD : LINE_BAD;
+}
+
+static void line_set_aside(const char *path)           /* a damaged file */
+{
+    char bad[132];
+    struct stat st;
+    snprintf(bad, sizeof bad, "%s.bad", path);
+    if(stat(path, &st) == 0 && st.st_size > 0 && stat(bad, &st) != 0) {
+        if(rename(path, bad) == 0)
+            lz_dbg_log(LZ_DBG_ERR, NULL, "store: damaged file kept as %s", dbg_base(bad));
+    } else {
+        remove(path);                                  /* empty, or an earlier one is kept already */
+    }
+}
+
+/* Read <name>; if it is missing or damaged but its .tmp is whole, a save was
+ * interrupted: finish it. */
+static int line_load(const char *name, lz_line_fn parse, void *out)
+{
+    if(!g_persist) return LINE_NONE;
+    char path[128], tmp[132];
+    snprintf(path, sizeof path, "%s/%s", g_dir, name);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    int st = line_read(path, false, parse, out);
+    if(st == LINE_GOOD || st == LINE_ERROR || line_read(tmp, true, parse, out) != LINE_GOOD) return st;
+    if(st == LINE_BAD) line_set_aside(path);
+    if(rename(tmp, path) != 0) lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
+    else                       lz_dbg_log(LZ_DBG_SYS, NULL, "store: finished an interrupted save of %s", name);
+    return LINE_GOOD;
+}
+
+/* `text` ends with a newline. The old file goes only after the new one was
+ * written, closed and read back. */
+static bool line_save(const char *name, const char *text, lz_line_fn parse)
+{
+    if(!g_persist) return false;
+    char path[128], tmp[132], back[LZ_LINE_MAX];
+    snprintf(path, sizeof path, "%s/%s", g_dir, name);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    /* finish an interrupted save first: its .tmp may be the only good copy. And a
+     * file that cannot be read right now may be fine: leave it alone */
+    if(line_load(name, parse, NULL) == LINE_ERROR) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s cannot be read, not replaced", name);
+        return false;
+    }
+
+    FILE *f = fopen(tmp, "w");
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
+        return false;
+    }
+    if(power_cut()) { fclose(f); return false; }
+    size_t len = strlen(text), half = len / 2;
+    bool ok = fwrite(text, 1, half, f) == half;
+    if(power_cut()) { fclose(f); return false; }
+    ok = fwrite(text + half, 1, len - half, f) == len - half && ok;
+    ok = !ferror(f) && ok;
+    if(fclose(f) != 0) ok = false;
+    if(power_cut()) return false;
+    f = ok ? fopen(tmp, "r") : NULL;
+    ok = f && fgets(back, sizeof back, f) && strcmp(back, text) == 0;
+    if(f) fclose(f);
+    if(!ok) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: write failed %s", dbg_base(tmp));
+        remove(tmp);
+        return false;
+    }
+    if(line_read(path, false, parse, NULL) == LINE_BAD) line_set_aside(path);
+    else remove(path);
+    if(power_cut()) return false;
+    if(rename(tmp, path) != 0) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
+        return false;                                  /* the .tmp is good: the next load uses it */
+    }
+    return true;
 }
 
 /* ---- where to start reading a chat log ----
@@ -2802,6 +2907,32 @@ static void security_pin_kdf(const char *pin, const char *salt, uint32_t rounds,
     hex32(out_hex, digest);
 }
 
+typedef struct { char salt[17], verifier[65]; uint32_t rounds; } pin_rec_t;
+
+static bool security_parse(const char *text, void *out)
+{
+    char line[LZ_LINE_MAX];
+    snprintf(line, sizeof line, "%s", text);
+    char *cur = line;
+    char *ver = field(&cur), *kind = field(&cur), *roundf = field(&cur),
+         *saltf = field(&cur), *hashf = cur;
+    char *rend = NULL;
+    unsigned long r = roundf ? strtoul(roundf, &rend, 10) : 0;
+    bool ok = ver && strcmp(ver, "1") == 0 &&
+              kind && strcmp(kind, "pin-sha256") == 0 &&
+              roundf && saltf && hashf &&
+              is_hex_n(saltf, 16) && is_hex_n(hashf, 64) &&
+              rend && *rend == 0 &&
+              r >= 1 && r <= 65536u;
+    if(ok && out) {
+        pin_rec_t *p = (pin_rec_t *)out;
+        snprintf(p->salt, sizeof p->salt, "%s", saltf);
+        snprintf(p->verifier, sizeof p->verifier, "%s", hashf);
+        p->rounds = (uint32_t)r;
+    }
+    return ok;
+}
+
 static bool security_load(char salt[17], char verifier[65], uint32_t *rounds,
                           lz_security_status_t *status)
 {
@@ -2814,50 +2945,30 @@ static bool security_load(char salt[17], char verifier[65], uint32_t *rounds,
         if(status) snprintf(status->error, sizeof status->error, "storage unavailable");
         return false;
     }
-
-    char path[128];
-    path_for(path, sizeof path, "security.cfg");
-    FILE *f = fopen(path, "r");
-    if(!f) return false;
-    char line[180];
-    bool have_line = fgets(line, sizeof line, f) != NULL;
-    fclose(f);
-    if(!have_line) {
+    pin_rec_t rec;
+    int got = line_load("security.cfg", security_parse, &rec);
+    if(got == LINE_NONE) return false;
+    if(got != LINE_GOOD) {
         if(status) {
+            char path[128];
+            struct stat st;
+            path_for(path, sizeof path, "security.cfg");
             status->configured = true;
             status->valid = false;
-            snprintf(status->error, sizeof status->error, "empty verifier");
+            snprintf(status->error, sizeof status->error, "%s",
+                     got == LINE_ERROR ? "verifier cannot be read" :
+                     stat(path, &st) == 0 && st.st_size == 0 ? "empty verifier" : "corrupt verifier");
         }
         return false;
     }
-    line[strcspn(line, "\r\n")] = 0;
-    char *cur = line;
-    char *ver = field(&cur), *kind = field(&cur), *roundf = field(&cur),
-         *saltf = field(&cur), *hashf = cur;
-    char *rend = NULL;
-    unsigned long r = roundf ? strtoul(roundf, &rend, 10) : 0;
-    bool ok = ver && strcmp(ver, "1") == 0 &&
-              kind && strcmp(kind, "pin-sha256") == 0 &&
-              roundf && saltf && hashf &&
-              is_hex_n(saltf, 16) && is_hex_n(hashf, 64) &&
-              rend && *rend == 0 &&
-              r >= 1 && r <= 65536u;
-    if(!ok) {
-        if(status) {
-            status->configured = true;
-            status->valid = false;
-            snprintf(status->error, sizeof status->error, "corrupt verifier");
-        }
-        return false;
-    }
-    if(salt) snprintf(salt, 17, "%s", saltf);
-    if(verifier) snprintf(verifier, 65, "%s", hashf);
-    if(rounds) *rounds = (uint32_t)r;
+    if(salt) snprintf(salt, 17, "%s", rec.salt);
+    if(verifier) snprintf(verifier, 65, "%s", rec.verifier);
+    if(rounds) *rounds = rec.rounds;
     if(status) {
         status->configured = true;
         status->valid = true;
-        status->rounds = (uint32_t)r;
-        snprintf(status->salt, sizeof status->salt, "%s", saltf);
+        status->rounds = rec.rounds;
+        snprintf(status->salt, sizeof status->salt, "%s", rec.salt);
         snprintf(status->error, sizeof status->error, "ok");
     }
     return true;
@@ -2879,22 +2990,10 @@ bool lz_store_security_set_pin(const char *pin, char *err, int err_cap)
     security_make_salt(salt);
     security_pin_kdf(pin, salt, LZ_SECURITY_KDF_ROUNDS, verifier);
 
-    char path[128], tmp[132];
-    path_for(path, sizeof path, "security.cfg");
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-        set_security_err(err, err_cap, "verifier write failed");
-        return false;
-    }
-    fprintf(f, "1|pin-sha256|%u|%s|%s\n",
-            (unsigned)LZ_SECURITY_KDF_ROUNDS, salt, verifier);
-    fclose(f);
-    remove(path);
-    if(rename(tmp, path) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
-        remove(tmp);
+    char line[LZ_LINE_MAX];
+    snprintf(line, sizeof line, "1|pin-sha256|%u|%s|%s\n",
+             (unsigned)LZ_SECURITY_KDF_ROUNDS, salt, verifier);
+    if(!line_save("security.cfg", line, security_parse)) {
         set_security_err(err, err_cap, "verifier save failed");
         return false;
     }
@@ -2930,8 +3029,10 @@ bool lz_store_security_clear_pin(const char *pin, char *err, int err_cap)
         set_security_err(err, err_cap, "PIN rejected");
         return false;
     }
-    char path[128];
+    char path[128], tmp[132];
     path_for(path, sizeof path, "security.cfg");
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    remove(tmp);                         /* first, or it would bring the PIN back */
     remove(path);
     set_security_err(err, err_cap, "ok");
     return true;
@@ -2989,57 +3090,49 @@ int lz_store_load_threads(lz_thread_rt *out, int cap)
 
 /* ---- identity (set once during onboarding) ---- */
 
+typedef struct { char *longn, *shortn; int ln, sn; } identity_out_t;
+
+static bool identity_parse(const char *line, void *out)
+{
+    const char *bar = strchr(line, '|');
+    if(!bar || bar == line) return false;
+    if(out) {
+        identity_out_t *o = (identity_out_t *)out;
+        snprintf(o->longn, (size_t)o->ln, "%.*s", (int)(bar - line), line);
+        snprintf(o->shortn, (size_t)o->sn, "%s", bar + 1);
+    }
+    return true;
+}
+
 void lz_store_save_identity(const char *longn, const char *shortn)
 {
-    if(!g_persist) return;
-    char path[128];
-    path_for(path, sizeof path, "identity.txt");
-    FILE *f = fopen(path, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
-        return;
-    }
-    fprintf(f, "%s|%s\n", longn, shortn);
-    fclose(f);
+    char line[LZ_LINE_MAX];
+    snprintf(line, sizeof line, "%s|%s", longn, shortn);
+    for(char *p = line; *p; p++) if((unsigned char)*p < 32) *p = ' ';      /* it has to stay one line */
+    snprintf(line + strlen(line), sizeof line - strlen(line), "\n");
+    line_save("identity.txt", line, identity_parse);
 }
 
 bool lz_store_load_identity(char *longn, int ln, char *shortn, int sn)
 {
-    if(!g_persist) return false;
-    char path[128];
-    path_for(path, sizeof path, "identity.txt");
-    FILE *f = fopen(path, "r");
-    if(!f) return false;
-    char line[96];
-    bool ok = false;
-    if(fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\r\n")] = 0;
-        char *bar = strchr(line, '|');
-        if(bar) {
-            *bar = 0;
-            snprintf(longn, ln, "%s", line);
-            snprintf(shortn, sn, "%s", bar + 1);
-            ok = longn[0] != 0;
-        }
-    }
-    fclose(f);
-    return ok;
+    identity_out_t o = { longn, shortn, ln, sn };
+    return line_load("identity.txt", identity_parse, &o) == LINE_GOOD;
 }
 
 /* ---- user settings ---- */
 
+static bool settings_parse_line(const char *line, lz_user_settings_t *s);
+static bool settings_parse(const char *line, void *out)
+{
+    lz_user_settings_t scratch;
+    return settings_parse_line(line, out ? (lz_user_settings_t *)out : &scratch);
+}
+
 void lz_store_save_settings(const lz_user_settings_t *s)
 {
     if(!g_persist || !s) return;
-    char path[128], tmp[132];
-    path_for(path, sizeof path, "settings.cfg");
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-        return;
-    }
-    fprintf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+    char line[LZ_LINE_MAX];
+    snprintf(line, sizeof line, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
             LZ_SETTINGS_SCHEMA_VERSION,
             s->net_mt ? 1 : 0, s->net_mc ? 1 : 0, lz_airtime_mode_clamp(s->airtime),
             s->tx, s->gps ? 1 : 0,
@@ -3047,10 +3140,7 @@ void lz_store_save_settings(const lz_user_settings_t *s)
             s->clock24 ? 1 : 0, s->save ? 1 : 0, s->developer ? 1 : 0,
             lz_app_source_clamp(s->app_source),
             (s->look >= 0 && s->look <= 2) ? s->look : 0);
-    fclose(f);
-    remove(path);
-    if(rename(tmp, path) != 0)
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
+    line_save("settings.cfg", line, settings_parse);
 }
 
 /* ---- small text files next to the settings ---- */
@@ -3133,16 +3223,7 @@ static bool settings_parse_line(const char *line, lz_user_settings_t *s)
 
 bool lz_store_load_settings(lz_user_settings_t *s)
 {
-    if(!g_persist || !s) return false;
-    char path[128];
-    path_for(path, sizeof path, "settings.cfg");
-    FILE *f = fopen(path, "r");
-    if(!f) return false;
-    char line[160];
-    bool have_line = fgets(line, sizeof line, f) != NULL;
-    fclose(f);
-    if(!have_line) return false;
-    return settings_parse_line(line, s);
+    return s && line_load("settings.cfg", settings_parse, s) == LINE_GOOD;
 }
 
 static bool settings_test_check(bool ok, char *err, int err_cap, const char *msg)
@@ -3269,81 +3350,41 @@ bool lz_store_load_wifi(char *ssid, int sn, char *pass, int pn, int *autoconnect
     return ok;
 }
 
-/* ---- MeshCore Ed25519 identity (32-byte private seed, hex) ---- */
+/* ---- private keys: MeshCore Ed25519 seed, Meshtastic X25519 key (32 bytes, hex) ---- */
 
-void lz_store_save_mc_key(const uint8_t *prv32)
+static bool key_parse(const char *hex, void *out)
+{
+    if(strlen(hex) < 64) return false;
+    uint8_t key[32];
+    for(int i = 0; i < 32; i++) {
+        unsigned b;
+        if(sscanf(hex + i * 2, "%02x", &b) != 1) return false;
+        key[i] = (uint8_t)b;
+    }
+    if(out) memcpy(out, key, sizeof key);
+    return true;
+}
+
+/* A new key is only made when none could be read. If a good one turns up after
+ * all (the card stumbled for a moment), it stays: it is who the user is. */
+static void key_save(const char *name, const uint8_t *prv32)
 {
     if(!g_persist) return;
-    char path[128];
-    path_for(path, sizeof path, "mc_id.txt");
-    FILE *f = fopen(path, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
+    if(line_load(name, key_parse, NULL) == LINE_GOOD) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s already holds a key, kept it", name);
         return;
     }
-    for(int i = 0; i < 32; i++) fprintf(f, "%02x", prv32[i]);
-    fputc('\n', f);
-    fclose(f);
+    char line[66];
+    for(int i = 0; i < 32; i++) snprintf(line + i * 2, 3, "%02x", prv32[i]);
+    line[64] = '\n';
+    line[65] = 0;
+    line_save(name, line, key_parse);
 }
 
-bool lz_store_load_mc_key(uint8_t *prv32)
-{
-    if(!g_persist) return false;
-    char path[128];
-    path_for(path, sizeof path, "mc_id.txt");
-    FILE *f = fopen(path, "r");
-    if(!f) return false;
-    char hex[80];
-    bool ok = false;
-    if(fgets(hex, sizeof hex, f) && strlen(hex) >= 64) {
-        ok = true;
-        for(int i = 0; i < 32; i++) {
-            unsigned b;
-            if(sscanf(hex + i * 2, "%02x", &b) != 1) { ok = false; break; }
-            prv32[i] = (uint8_t)b;
-        }
-    }
-    fclose(f);
-    return ok;
-}
-
-/* ---- Meshtastic PKI X25519 identity (32-byte private key, hex) ---- */
-
-void lz_store_save_mt_key(const uint8_t *prv32)
-{
-    if(!g_persist) return;
-    char path[128];
-    path_for(path, sizeof path, "mt_pki.txt");
-    FILE *f = fopen(path, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
-        return;
-    }
-    for(int i = 0; i < 32; i++) fprintf(f, "%02x", prv32[i]);
-    fputc('\n', f);
-    fclose(f);
-}
-
-bool lz_store_load_mt_key(uint8_t *prv32)
-{
-    if(!g_persist) return false;
-    char path[128];
-    path_for(path, sizeof path, "mt_pki.txt");
-    FILE *f = fopen(path, "r");
-    if(!f) return false;
-    char hex[80];
-    bool ok = false;
-    if(fgets(hex, sizeof hex, f) && strlen(hex) >= 64) {
-        ok = true;
-        for(int i = 0; i < 32; i++) {
-            unsigned b;
-            if(sscanf(hex + i * 2, "%02x", &b) != 1) { ok = false; break; }
-            prv32[i] = (uint8_t)b;
-        }
-    }
-    fclose(f);
-    return ok;
-}
+void lz_store_save_mc_key(const uint8_t *prv32) { key_save("mc_id.txt", prv32); }
+void lz_store_save_mt_key(const uint8_t *prv32) { key_save("mt_pki.txt", prv32); }
+bool lz_store_load_mc_key(uint8_t *prv32) { return line_load("mc_id.txt", key_parse, prv32) == LINE_GOOD; }
+bool lz_store_load_mt_key(uint8_t *prv32) { return line_load("mt_pki.txt", key_parse, prv32) == LINE_GOOD; }
 
 /* ---- touch calibration transform (swap/invx/invy) ---- */
 
