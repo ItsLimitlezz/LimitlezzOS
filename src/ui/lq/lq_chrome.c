@@ -98,7 +98,7 @@ lv_obj_t *lq_header(lv_obj_t *root, const char *title, const char *subtitle, boo
     /* Lead slot (hidden when empty, collapses to 0 width) */
     lv_obj_t *lead = lq_obj(hdr);
     lv_obj_set_size(lead, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_add_flag(lead, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lead, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_OVERFLOW_VISIBLE);   /* an avatar's net dot sits past its corner */
 
     /* Title + subtitle column (grows to fill available space) */
     lv_obj_t *col = lq_obj(hdr);
@@ -109,13 +109,13 @@ lv_obj_t *lq_header(lv_obj_t *root, const char *title, const char *subtitle, boo
 
     lv_obj_t *ttl = lq_label(col, title, LQ_F_HEAD, LQ_INK_PRIMARY);
     lv_obj_set_style_text_align(ttl, LV_TEXT_ALIGN_LEFT, 0);
-    lv_label_set_long_mode(ttl, LV_LABEL_LONG_DOT);
+    lq_label_dots(ttl);
     lv_obj_set_width(ttl, lv_pct(100));
 
     if (subtitle) {
         lv_obj_t *sub = lq_label(col, subtitle, LQ_F_META, LQ_INK_MESH_SOFT);
         lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_LEFT, 0);
-        lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
+        lq_label_dots(sub);
         lv_obj_set_width(sub, lv_pct(100));
     }
 
@@ -124,7 +124,7 @@ lv_obj_t *lq_header(lv_obj_t *root, const char *title, const char *subtitle, boo
     lv_obj_set_size(right, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(right, 5, 0);
     lv_obj_add_flag(right, LV_OBJ_FLAG_HIDDEN);
 
@@ -222,7 +222,7 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
 
     lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_left(pill, 7, 0);
     lv_obj_set_style_pad_right(pill, 6, 0);
     lv_obj_set_style_pad_column(pill, 5, 0);
@@ -374,7 +374,7 @@ void lq_status_row(lv_obj_t *root)
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
                               LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_column(row, 6, 0);
-        lv_obj_align(row, LV_ALIGN_TOP_RIGHT, -8, 5);
+        lv_obj_align(row, LV_ALIGN_TOP_RIGHT, -8, 6);   /* level with the time */
 
         /* "OUTDOOR" capsule: black fill, white label */
         lv_obj_t *cap = lq_obj(row);
@@ -439,7 +439,7 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
 
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_left(c, 5, 0);
     lv_obj_set_style_pad_right(c, 5, 0);
     lv_obj_set_style_pad_column(c, 6, 0);
@@ -467,7 +467,7 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
         txt = lq_label(c, placeholder ? placeholder : "", LQ_F_BODY, LQ_INK_MUTED);
     lv_obj_set_flex_grow(txt, 1);
     lv_obj_set_style_text_align(txt, LV_TEXT_ALIGN_LEFT, 0);
-    lv_label_set_long_mode(txt, LV_LABEL_LONG_DOT);
+    lq_label_dots(txt);
     lv_obj_set_width(txt, lv_pct(100));
 
     /* "<n> left" pill */
@@ -492,7 +492,7 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
     lv_obj_set_style_pad_left(left_pill, 6, 0);
     lv_obj_set_style_pad_right(left_pill, 6, 0);
 
-    lq_label(left_pill, leftbuf, LQ_F_LABEL, LQ_INK_MESH_SOFT);
+    lv_obj_center(lq_label(left_pill, leftbuf, LQ_F_LABEL, LQ_INK_MESH_SOFT));
 
     /* Send button (primary) */
     lq_circle_btn(c, LZ_I_SEND, true);
@@ -533,7 +533,7 @@ lv_obj_t *lq_hintbar(lv_obj_t *root, const lq_hint_t *hints, int n)
 
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_left(bar, 8, 0);
     lv_obj_set_style_pad_right(bar, 8, 0);
     lv_obj_set_style_pad_column(bar, 4, 0);

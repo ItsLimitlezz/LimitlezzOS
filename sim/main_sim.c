@@ -27,6 +27,8 @@
  *
  * `--shots <dir> [look]` renders every screen headless and dumps BMPs
  *                (look: 0 Glass, 1 Solid, 2 Outdoor).
+ * `--vcheck <dir> [look]` takes the same pictures and more, and fails if anything
+ * in them is off centre in its bar, button or row, or cut off (see vcheck.c).
  * `--gallery <dir>` renders the Liquid UI component gallery in all three looks.
  * `--simtest`    runs a deterministic radio scenario and asserts the resulting
  *                inbox state (threads/decode/dedup/self-echo/ACK/TDM), then
@@ -372,10 +374,16 @@ static void sc_monitor(lv_disp_drv_t *d, uint32_t ms, uint32_t px)
     lz_sc_time(LZ_SC_T_LVGL, ms * 1000);
     lz_sc_lvgl_frame();
 }
+void vcheck_init(void);
+void vcheck_scan(const char *shot);
+void vcheck_states(void (*pump)(int), void (*shot)(const char *));
+int  vcheck_report(void);
+static const char *g_vcheck;     /* --vcheck: the directory for the pictures */
 
 static void write_bmp(const char *path)
 {
     lv_refr_now(NULL);          /* force a synchronous redraw into fb */
+    if(g_vcheck) vcheck_scan(strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
     /* RGB565 -> 24-bit BMP */
     FILE *f = fopen(path, "wb");
     if(!f) {
@@ -440,6 +448,13 @@ static void tap_at(int x, int y)
     pump(90);
     m_down = false;
     pump(150);
+}
+
+static void vcheck_shot(const char *name)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.bmp", g_vcheck, name);
+    write_bmp(path);
 }
 
 static int shots(const char *dir)
@@ -858,6 +873,7 @@ static int shots(const char *dir)
  * which they are sourced to. Returns 0 on success. */
 static int g_redraws;
 static void count_redraw(void) { g_redraws++; }
+
 /* a model of the panel: does a frame written by columns from t = 0, taking W us,
  * cross the refresh (period P) that is at GSCAN line g when the write starts? */
 static bool phase_tears(double g, double P, double W)
@@ -2786,7 +2802,7 @@ int main(int argc, char **argv)
     uitest = true;                             /* the only thing this build does */
 #endif
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
-    bool headless = uitest || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery));
+    bool headless = uitest || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || strcmp(argv[1], "--vcheck") == 0 || gallery));
     g_headless = headless;
     g_device = argc >= 2 && strcmp(argv[1], "--device") == 0;
     if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
@@ -2879,6 +2895,13 @@ int main(int argc, char **argv)
     }
     if(headless) {
         if(argc >= 4) { S.settings.look = atoi(argv[3]); lq_set_look((lq_look_t)S.settings.look); }
+        if(strcmp(argv[1], "--vcheck") == 0) {
+            g_vcheck = argv[2];
+            vcheck_init();
+            int fails = shots(argv[2]);
+            vcheck_states(pump, vcheck_shot);
+            return vcheck_report() || fails;
+        }
         return shots(argv[2]);
     }
 

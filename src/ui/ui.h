@@ -106,6 +106,7 @@ unsigned lz_nav_visit(void);            /* changes on every lz_go/lz_back: key f
                                          * loads once per visit, not on every rebuild */
 void lz_glide_step(lv_indev_t *indev, bool pressed);   /* glide.c */
 void lz_rebuild(void);
+bool lz_ui_take_rebuilt(void);  /* true once after each rebuild: the next refresh shows a new screen */
 void lz_apply_networks(void);   /* push net_mt/net_mc to the radio TDM scheduler */
 void lz_settings_save(void);    /* persist user-facing settings after a change */
 
