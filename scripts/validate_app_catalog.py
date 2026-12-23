@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 
 SCHEMA = "limitlezz.app.catalog.v1"
-SUPPORTED_API_VERSIONS = {"0.1", "0.1.0"}
+SUPPORTED_API_VERSIONS = {"0.1", "0.1.0", "0.2", "0.2.0"}
 SUPPORTED_PERMISSIONS = {
     "display",
     "input",

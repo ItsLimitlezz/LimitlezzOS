@@ -1,0 +1,12 @@
+{
+  "id": "calc.pocket",
+  "name": "Pocket Calc",
+  "version": "1.0.0",
+  "author": "Limitless",
+  "summary": "A real calculator with brackets and memory of the last result",
+  "entry": "main.lua",
+  "api_version": "0.2",
+  "permissions": ["display", "input", "storage"],
+  "icon": "calculate",
+  "color": "orange"
+}

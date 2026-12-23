@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and optionally install the SDK 0.1 local app sample pack."""
+"""Validate and optionally install the local app sample pack (SDK 0.1 and 0.2)."""
 
 from __future__ import annotations
 
@@ -41,7 +41,17 @@ SUPPORTED_PERMISSIONS = {
     "network_wifi",
 }
 
-SUPPORTED_SDKS = {"0.1", "0.1.0"}
+SCRIPT_SDKS = {"0.2", "0.2.0"}          # the entry is a program (src/services/app_rt.h)
+SUPPORTED_SDKS = {"0.1", "0.1.0"} | SCRIPT_SDKS
+SCRIPT_MAX_BYTES = 96 * 1024
+SCRIPT_CALLS = {                        # call -> permission it needs
+    "storage.": "storage",
+    "sys.time": "system_time",
+    "sys.date": "system_time",
+    "sys.battery": "battery",
+    "on_key": "input",
+    "on_touch": "input",
+}
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 SAFE_COUNTER = re.compile(r"^[A-Za-z0-9_-]{1,19}$")
 
@@ -155,6 +165,21 @@ def validate_entry(entry_path: Path, permissions: set[str], package: Path) -> No
             raise ValidationError("entry body line exceeds safe sample line limit 95 bytes")
 
 
+def validate_script(entry_path: Path, permissions: set[str]) -> None:
+    size = entry_path.stat().st_size
+    if size == 0:
+        raise ValidationError("entry is empty")
+    if size > SCRIPT_MAX_BYTES:
+        raise ValidationError(f"entry exceeds firmware limit {SCRIPT_MAX_BYTES} bytes")
+    data = entry_path.read_bytes()
+    if data.startswith(b"\x1b"):
+        raise ValidationError("entry must be Lua source, not compiled code")
+    text = "\n".join(line.split("--", 1)[0] for line in data.decode("utf-8").splitlines())
+    for call, permission in SCRIPT_CALLS.items():
+        if call in text and permission not in permissions:
+            raise ValidationError(f"{call} requires {permission} permission")
+
+
 def validate_package(package: Path) -> dict[str, object]:
     manifest_path = package / "manifest.json"
     if not manifest_path.is_file():
@@ -200,12 +225,15 @@ def validate_package(package: Path) -> dict[str, object]:
             raise ValidationError(f"unsupported permission {item!r}")
         permissions.add(item)
     if "display" not in permissions:
-        raise ValidationError("display permission is required for SDK 0.1 samples")
+        raise ValidationError("display permission is required")
 
     entry_path = package / entry
     if not entry_path.is_file():
         raise ValidationError("missing entry file")
-    validate_entry(entry_path, permissions, package)
+    if api_version in SCRIPT_SDKS:
+        validate_script(entry_path, permissions)
+    else:
+        validate_entry(entry_path, permissions, package)
     return manifest
 
 
