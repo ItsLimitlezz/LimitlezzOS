@@ -65,6 +65,9 @@ jobs:
       - name: Test the App Store against a local server
         run: python tests/test_appstore.py
 
+      - name: Test the loop watchdog on a model of ESP-IDF's
+        run: python tests/test_loop_watchdog.py
+
       - name: Test debug tools (monitor, screen mirror)
         run: |
           python -m unittest tests/test_tdeck_monitor.py tests/test_tdeck_bench.py tests/test_tdeck_mirror.py tests/test_tdeck_flash.py

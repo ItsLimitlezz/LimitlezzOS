@@ -160,6 +160,7 @@ static DRESULT bus_read(unsigned char pdrv, unsigned char *buf, uint32_t sector,
         g_rd.sectors += n;
         if(r != RES_OK) { g_rd.errors++; g_errors++; g_ok_after = false; return r; }
         g_ok_after = true;
+        lz_wdt_feed();
         buf += n * LZ_SD_SECTOR; sector += n; count -= n;
     }
     return RES_OK;
@@ -179,7 +180,7 @@ static DRESULT bus_write(unsigned char pdrv, const unsigned char *buf, uint32_t 
         g_wr.sectors++;
         bool ok = lz_sd_write_sector(&g_io, sector * step, buf, &g_ws);
         if(!spoiled) g_resent += g_ws.resent - again;
-        if(ok) { g_stuck = false; g_ok_after = true; continue; }
+        if(ok) { g_stuck = false; g_ok_after = true; lz_wdt_feed(); continue; }
         g_stuck = g_ws.timeouts != late;
         g_wr.errors++;
         if(!spoiled) { g_errors++; g_ok_after = false; }
