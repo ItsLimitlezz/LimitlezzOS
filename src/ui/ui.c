@@ -15,6 +15,8 @@ extern uint32_t lz_tick_ms(void);
 /* ---- screen timeout / backlight ---- */
 static uint32_t g_last_activity;
 static bool     g_dimmed;
+static bool     g_woken;             /* the light goes on once the screen is right again */
+static uint8_t  g_stale;             /* what came while asleep: 1 = news, 2 = rebuild the screen */
 static void   (*g_backlight_cb)(int pct);
 
 /* Sleep-after options mirror Settings: 15s / 30s / 1m / 5m / Never */
@@ -37,7 +39,7 @@ static bool confirm_left_back(void)
 
 void lz_apply_brightness(void)
 {
-    if(g_backlight_cb && !g_dimmed) g_backlight_cb(S.settings.bright);
+    if(g_backlight_cb && !g_dimmed && !g_woken) g_backlight_cb(S.settings.bright);
 }
 
 bool lz_is_dimmed(void) { return g_dimmed; }
@@ -45,15 +47,28 @@ bool lz_is_dimmed(void) { return g_dimmed; }
 void lz_note_activity(void)
 {
     g_last_activity = lz_tick_ms();
-    if(g_dimmed) {                       /* woke from sleep: restore brightness */
+    if(g_dimmed) {                       /* the rest in lz_idle_tick(): this may be inside LVGL */
         lz_dbg_log(LZ_DBG_UI, NULL, "wake on %s", lz_view_name(S.view));
         g_dimmed = false;
-        if(g_backlight_cb) g_backlight_cb(S.settings.bright);
+        g_woken = true;
     }
+}
+
+static bool live(void);
+static void light_on(void)
+{
+    uint32_t t0 = lz_tick_ms();
+    g_woken = false;
+    if(g_stale == 2 || (!live() && g_stale)) lz_rebuild();
+    g_stale = 0;
+    lv_refr_now(NULL);
+    if(g_backlight_cb) g_backlight_cb(S.settings.bright);
+    lz_dbg_log(LZ_DBG_UI, NULL, "light on (%u ms)", (unsigned)(lz_tick_ms() - t0));
 }
 
 void lz_idle_tick(void)
 {
+    if(g_woken) light_on();
     if(S.view == LZ_V_ONBOARD) return;            /* don't sleep mid-setup */
     uint32_t to = TIMEOUT_MS[S.settings.timeout < 5 ? S.settings.timeout : 1];
     if(to == 0 || g_dimmed) return;               /* "Never" or already asleep */
@@ -249,11 +264,67 @@ static void radio_watch_cb(lv_timer_t *t)
     (void)t;
     static uint32_t last_tx, last_rx; static bool primed;
     lz_radio_stats_t st; lz_svc_radio_stats(&st);
-    if(primed) {
+    if(primed && !g_dimmed) {
         if(st.tx_count != last_tx) lq_status_pill_pulse(true);
         else if(st.rx_count != last_rx) lq_status_pill_pulse(false);
     }
     last_tx = st.tx_count; last_rx = st.rx_count; primed = true;
+}
+
+/* ---- news from the radio ----
+ * A rebuild takes 60-100 ms and stops everything else, and with both networks on
+ * hundreds of packets an hour come in. Most change nothing one can see here. */
+
+uint32_t lz_hash(uint32_t h, const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    if(!h) h = 2166136261u;
+    while(n--) h = (h ^ *b++) * 16777619u;
+    return h;
+}
+
+uint32_t lz_node_look(const lz_node_rt *n)
+{
+    lz_node_rt c = *n;
+    char ago[8] = { 0 };
+    lz_fmt_ago(n->last_heard, ago, sizeof ago);
+    c.last_heard = 0;                    /* this is how it is shown */
+    return lz_hash(lz_hash(0, &c, sizeof c), ago, strlen(ago));
+}
+
+/* Show in place what has changed. False: this screen needs a rebuild for it. */
+static bool live(void)
+{
+    switch(S.view) {
+        case LZ_V_LOCK:       return lz_lock_live();
+        case LZ_V_HOME:       return lz_home_live();
+        case LZ_V_MESSAGES:   return lz_messages_live();
+        case LZ_V_CONVO:      return lz_convo_live();
+        case LZ_V_MESHTASTIC:
+        case LZ_V_MESHCORE:   return lz_networks_live();
+        case LZ_V_CONTACTS:   return lz_contacts_live();
+        case LZ_V_CONTACT:    return lz_contact_live();
+        case LZ_V_SETTINGS:   return lz_settings_live();
+        /* these show nothing of it */
+        case LZ_V_APPSTORE: case LZ_V_LOCALAPP: case LZ_V_LOCALAPP_RUN:
+        case LZ_V_FILES: case LZ_V_WIFI: case LZ_V_TERMINAL:
+        case LZ_V_SETTIME: case LZ_V_TZPICK: case LZ_V_TOUCHCAL: return true;
+        default: return false;
+    }
+}
+
+void lz_ui_refresh(void)
+{
+    bool news = lz_svc_ui_news();
+    if(g_dimmed) { if(!news) g_stale = 2; else if(!g_stale) g_stale = 1; return; }     /* once, on wake-up */
+    if(!news || !live()) lz_rebuild();
+}
+
+/* the clock and the battery also change without news. Home does this itself */
+static void live_cb(lv_timer_t *t)
+{
+    (void)t;
+    if(!g_dimmed && !lz_sc_busy() && (S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS)) live();
 }
 
 /* storage is up: real settings, names and chats replace the first frame's defaults */
@@ -292,6 +363,7 @@ void lz_ui_init_early(lv_obj_t *root, int look, int bright)
     lz_apply_brightness();
     lz_rebuild();
     lv_timer_create(radio_watch_cb, 100, NULL);
+    lv_timer_create(live_cb, 1000, NULL);
 }
 
 void lz_nav_set(int cols, int count, void (*activate)(int idx))
@@ -563,6 +635,7 @@ static void build_screen(void)
     g_rebuilt = true;
     uint32_t t0 = lz_tick_ms();
     lz_svc_ui_drawn();       /* this build shows everything pending */
+    g_stale = 0;
     convo_scroll_capture();
     place_capture();
     g_again = g_built && g_built == place_now();

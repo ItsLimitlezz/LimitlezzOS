@@ -113,6 +113,7 @@ void lz_press_aim(const lv_indev_t *indev, const lv_indev_data_t *data);   /* at
 lv_obj_t *lz_press_lit(void);                      /* for the tests */
 int  lz_nav_radius(const lv_obj_t *obj);           /* corners of its focus lens, -1 = its own */
 void lz_rebuild(void);
+void lz_ui_refresh(void);       /* for lz_svc_set_dirty_cb(): rebuilds only if news changes more than a screen can show in place */
 bool lz_ui_take_rebuilt(void);  /* true once after each rebuild: the next refresh shows a new screen */
 void lz_apply_networks(void);   /* push net_mt/net_mc to the radio TDM scheduler */
 void lz_settings_save(void);    /* persist user-facing settings after a change */
@@ -144,6 +145,7 @@ typedef lv_obj_t *(*lz_lazy_cb)(lv_obj_t *parent, int idx);
 void lz_lazy_row(lv_obj_t *body, lv_obj_t *parent, int height, int idx, lz_lazy_cb cb);
 bool lz_lazy_fill(void);     /* build what is visible now, true if anything was missing;
                               * scrolling does it by itself */
+void lz_lazy_again(lv_obj_t *parent, int child, int idx, lz_lazy_cb cb);    /* this row shows something else now: then lz_lazy_fill() */
 void lz_lazy_reset(void);    /* the screen is about to be deleted */
 
 /* read-only view of the engine, for debugging tools (ui_debug, mirror) */
@@ -157,6 +159,20 @@ void lz_nav_set_fast(bool on);                /* tests: off = every focus step r
 bool lz_nav_fast(void);
 #endif
 unsigned lz_rebuild_count(void);              /* how often the screen was built since boot */
+
+/* News from the radio: each of these changes on its screen what is no longer right,
+ * or returns false if that takes a rebuild. To find out, they keep a hash of what
+ * was shown (the record itself, so that no change is missed). */
+bool lz_lock_live(void);
+bool lz_home_live(void);
+bool lz_messages_live(void);
+bool lz_convo_live(void);
+bool lz_networks_live(void);
+bool lz_contacts_live(void);
+bool lz_contact_live(void);
+bool lz_settings_live(void);
+uint32_t lz_hash(uint32_t h, const void *p, size_t n);      /* FNV-1a; h = 0 to begin */
+uint32_t lz_node_look(const lz_node_rt *n);                  /* for the rows of the node lists */
 
 /* --- shared widgets / helpers --- */
 lv_obj_t *lz_box(lv_obj_t *parent);                       /* plain styleless container */

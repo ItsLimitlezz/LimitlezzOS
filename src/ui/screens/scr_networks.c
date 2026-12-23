@@ -161,26 +161,56 @@ static void mt_companion_header(lv_obj_t *content)
     lv_obj_set_pos(sec, 0, 52);
 }
 
+/* ===== the nodes of the list that is open ===== */
+
+static bool listed(const lz_node_rt *n)
+{
+    if(S.view == LZ_V_MESHTASTIC) return n->net == LZ_NET_MT && n->num != lz_svc_identity()->num;
+    return n->net == LZ_NET_MC && (strcmp(n->role, "Room") == 0) == (S.mc_tab == 1);
+}
+
+static void find_nodes(void)
+{
+    const lz_node_rt *nodes;
+    int nn = lz_svc_nodes(&nodes);
+    vis_count = 0;
+    for(int i = 0; i < nn; i++) if(listed(&nodes[i])) vis_nodes[vis_count++] = (lz_node_rt *)&nodes[i];
+}
+
+static uint32_t node_look(int index) { return lz_node_look(vis_nodes[index]); }
+
+static int g_total;                  /* nodes of this network, a number in the header */
+
+bool lz_networks_live(void)
+{
+    bool mt = S.view == LZ_V_MESHTASTIC;
+    if(!mt && !LZ_MESHCORE_ENABLED) return true;
+    if(lz_svc_node_count(mt ? LZ_NET_MT : LZ_NET_MC) != g_total) return false;
+    if(mt && S.mt_tab == 1) return true;
+    const lz_node_rt *nodes;
+    int nn = lz_svc_nodes(&nodes), k = 0;
+    for(int i = 0; i < nn; i++)
+        if(listed(&nodes[i]) && (k >= vis_count || vis_nodes[k++] != &nodes[i])) return false;
+    if(k != vis_count) return false;
+    lz_vlist_refresh();
+    return true;
+}
+
 /* ===== Meshtastic ===== */
 
 void lz_scr_meshtastic(lv_obj_t *root)
 {
     lv_obj_t *body = lq_body(root, false);
+    g_total = lz_svc_node_count(LZ_NET_MT);
 
     if(S.mt_tab == 0) {
-        const lz_node_rt *nodes;
-        int nn = lz_svc_nodes(&nodes);
-        const lz_identity_t *me = lz_svc_identity();
-        vis_count = 0;
-        for(int i = 0; i < nn; i++)
-            if(nodes[i].net == LZ_NET_MT && nodes[i].num != me->num)
-                vis_nodes[vis_count++] = (lz_node_rt *)&nodes[i];
+        find_nodes();
 
         /* Virtualized: only the on-screen rows (+2 buffer above/below) are ever
          * built as LVGL objects, recycled in place as the list scrolls — so a
          * large mesh can't exhaust the object pool. focus 0/1 = companion rows. */
         lv_obj_t *content = lz_vlist(body, MT_HEADER_H, vis_count, MT_STRIDE,
-                                     MT_HEADER_ROWS, mt_node_row_cb, NULL);
+                                     MT_HEADER_ROWS, mt_node_row_cb, NULL, node_look);
 
         /* glass panel behind the node rows (rows are already built: send it back) */
         if(vis_count > 0) {
@@ -211,7 +241,7 @@ void lz_scr_meshtastic(lv_obj_t *root)
     }
 
     /* header last so it draws over the scrolling body */
-    int mt_n = (S.mt_tab == 0) ? vis_count : lz_svc_node_count(LZ_NET_MT);
+    int mt_n = (S.mt_tab == 0) ? vis_count : g_total;
     char sub[32];
     snprintf(sub, sizeof sub, "%s \xC2\xB7 %d nodes", S.net_mt ? "Online" : "Off", mt_n);
     lv_obj_t *hdr = lq_header(root, "Meshtastic", sub, true);
@@ -312,7 +342,8 @@ void lz_scr_meshcore(lv_obj_t *root)
     char mcaddr[24]; lz_backend_mc_addr(mcaddr, sizeof mcaddr);
     lq_label(colm, mcaddr, LQ_F_META, LQ_INK_MUTED);
 
-    char mcn[16]; snprintf(mcn, sizeof mcn, "%d contacts", lz_svc_node_count(LZ_NET_MC));
+    g_total = lz_svc_node_count(LZ_NET_MC);
+    char mcn[16]; snprintf(mcn, sizeof mcn, "%d contacts", g_total);
     lq_label(card, mcn, LQ_F_HEAD, LQ_INK_CORE);
 
     /* --- self-advertise (only when MeshCore is enabled) --- */
@@ -329,16 +360,7 @@ void lz_scr_meshcore(lv_obj_t *root)
         if(g_mc_note) lq_label(head, g_mc_note, LQ_F_META, LQ_INK_CORE);
     }
 
-    const lz_node_rt *nodes;
-    int nn = lz_svc_nodes(&nodes);
-    vis_count = 0;
-    for(int i = 0; i < nn; i++) {
-        const lz_node_rt *n = &nodes[i];
-        if(n->net != LZ_NET_MC) continue;
-        bool is_room = strcmp(n->role, "Room") == 0;
-        if((S.mc_tab == 1) != is_room) continue;
-        vis_nodes[vis_count++] = (lz_node_rt *)n;
-    }
+    find_nodes();
 
     lq_section(head, S.mc_tab == 1 ? "ROOMS" : "CONTACTS", NULL, LQ_INK_MUTED);
 
@@ -356,7 +378,7 @@ void lz_scr_meshcore(lv_obj_t *root)
         lv_obj_add_flag(head, LV_OBJ_FLAG_HIDDEN);
 
         lv_obj_t *content = lz_vlist(body, top + g_mc_inset, vis_count, stride, adv,
-                                     mc_node_row_cb, (void *)(intptr_t)adv);
+                                     mc_node_row_cb, (void *)(intptr_t)adv, node_look);
         lv_obj_set_height(content, top + panel_h);
 
         lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, LQ_R_CARD);

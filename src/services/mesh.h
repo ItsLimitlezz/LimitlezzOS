@@ -304,6 +304,8 @@ void lz_svc_set_dirty_cb(void (*cb)(void));             /* draws the screen; run
 enum { LZ_UI_IDLE, LZ_UI_INPUT, LZ_UI_MOVES };
 bool lz_svc_ui_poll(int busy);
 void lz_svc_ui_later(void);                             /* something else changed: rebuild the screen like that */
+bool lz_svc_ui_news(void);                              /* for the dirty callback: this is only news from the radio,
+                                                         * which the screen may not even show */
 void lz_svc_ui_drawn(void);                             /* the UI just rebuilt itself: nothing owed */
 void lz_svc_flush(void);                                /* write delayed saves now (before a reboot) */
 void lz_svc_set_appfs_root(const char *root);           /* optional FAT appfs mount */

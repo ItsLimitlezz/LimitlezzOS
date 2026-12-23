@@ -28,6 +28,37 @@ static void thread_lead(lv_obj_t *parent, const lz_thread_rt *t, lv_coord_t size
     }
 }
 
+static struct { lv_obj_t *clock, *date; uint32_t card; } L;
+
+static void clock_text(char *out, size_t cap)        /* real time once synced, otherwise --:-- */
+{
+    lz_fmt_now(out, cap);
+    out[strcspn(out, " ")] = 0;                      /* "10:23 AM" -> "10:23" */
+}
+static void date_text(char *out, size_t cap)
+{
+    lz_fmt_date(out, cap);
+    if(!lz_svc_time_source()) snprintf(out, cap, "Time not set. Join Wi-Fi or use Settings");
+}
+static uint32_t card_look(void)                      /* the notification and what is behind it */
+{
+    lz_thread_rt *t = lz_svc_top_unread();
+    int n = lz_svc_unread_count();
+    return lz_hash(t ? lz_hash(0, t, sizeof *t) : 0, &n, sizeof n);
+}
+
+bool lz_lock_live(void)
+{
+    if(card_look() != L.card) return false;
+    char s[48];
+    clock_text(s, sizeof s);
+    lq_label_set(L.clock, s);
+    date_text(s, sizeof s);
+    lq_label_set(L.date, s);
+    lq_status_live();
+    return true;
+}
+
 void lz_scr_lock(lv_obj_t *root)
 {
     lq_paint_root(root, LQ_WP_HOME);
@@ -43,19 +74,18 @@ void lz_scr_lock(lv_obj_t *root)
 
     lq_status_row(root);
 
-    /* big clock + date (real time once synced, otherwise --:--) */
-    char clk[12]; lz_fmt_now(clk, sizeof clk);
-    char *sp = strchr(clk, ' ');
-    if(sp) *sp = 0;                                  /* "10:23 AM" -> "10:23" */
-    lv_obj_t *clock = lq_label(root, clk, LQ_F_CLOCK, LQ_INK_PRIMARY);
-    lv_obj_align(clock, LV_ALIGN_TOP_MID, 0, 40);
-    char dbuf[48]; lz_fmt_date(dbuf, sizeof dbuf);
-    if(!lz_svc_time_source()) snprintf(dbuf, sizeof dbuf, "Time not set. Join Wi-Fi or use Settings");
-    lv_obj_t *date = lq_label(root, dbuf, LQ_F_BODY, LQ_INK_PRIMARY);
-    lv_obj_set_style_text_opa(date, 220, 0);
-    lv_obj_align(date, LV_ALIGN_TOP_MID, 0, 100);
+    /* big clock + date */
+    char buf[48];
+    clock_text(buf, sizeof buf);
+    L.clock = lq_label(root, buf, LQ_F_CLOCK, LQ_INK_PRIMARY);
+    lv_obj_align(L.clock, LV_ALIGN_TOP_MID, 0, 40);
+    date_text(buf, sizeof buf);
+    L.date = lq_label(root, buf, LQ_F_BODY, LQ_INK_PRIMARY);
+    lv_obj_set_style_text_opa(L.date, 220, 0);
+    lv_obj_align(L.date, LV_ALIGN_TOP_MID, 0, 100);
 
     /* newest unread as a glass notification; tap opens it (clears unread) */
+    L.card = card_look();
     g_notif_t = lz_svc_top_unread();
     if(g_notif_t) {
         int more = lz_svc_unread_count() - 1;

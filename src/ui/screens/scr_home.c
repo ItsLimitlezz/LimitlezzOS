@@ -37,7 +37,7 @@ typedef struct {
     lv_obj_t *box;                   /* NULL = free slot */
     int       page;
     lv_obj_t *cell[HL_CELLS];
-    uint32_t  ver[HL_CELLS];         /* lz_widget_t.version when it was drawn */
+    uint32_t  ver[HL_CELLS];         /* version() when it was drawn */
 } page_t;
 
 static struct {
@@ -55,7 +55,8 @@ static struct {
     uint32_t grab_ms;
 
     /* objects of the screen on the panel; all gone when `view` is NULL */
-    lv_obj_t *root, *view, *dots, *dock, *dock_cell[HL_DOCK], *bar, *btn[2], *clock, *ghost, *mark;
+    lv_obj_t *root, *view, *dots, *dock, *dock_cell[HL_DOCK], *bar, *btn[2], *ghost, *mark;
+    uint32_t  dock_ver[HL_DOCK];
     page_t    pg[4];                 /* this page, its neighbours, and the one under the finger */
     int       off;                   /* px the pages are shifted, 0 = at rest */
     uint32_t  built_ms;
@@ -128,6 +129,14 @@ static face_t face(const hl_item_t *it)
         if(w) f = (face_t){ w->name, w->icon, lq_tile_for_hue(w->hue), 0, false, false };
     }
     return f;
+}
+
+/* another number: this item no longer looks as it was drawn */
+static uint32_t version(const hl_item_t *it)
+{
+    const lz_widget_t *w = it->kind == HL_WIDGET ? lz_widget_find(it->id) : NULL;
+    if(w) return w->version ? w->version() : 0;
+    return it->kind == HL_APP ? (uint32_t)face(it).badge : 0;
 }
 
 static int  at_of(int focus)  { return focus < HL_CELLS ? hl_at(S.home_page, focus) : focus < F_ADD ? focus - F_DOCK : -1; }
@@ -253,24 +262,6 @@ static lv_obj_t *tile(lv_obj_t *parent, const hl_item_t *it, lv_coord_t size)
     return cell;
 }
 
-/* Parts built outside lz_rebuild() (which does this for the whole screen) are laid
- * out in one pass too, and redrawn as a whole. */
-static bool part_begin(void)
-{
-    if(lq_building()) return false;
-    lv_disp_enable_invalidation(NULL, false);
-    lq_build_begin();
-    return true;
-}
-static void part_end(bool mine, lv_obj_t *o)
-{
-    if(!mine) return;
-    lq_build_lay(o);
-    lq_build_end();
-    lv_disp_enable_invalidation(NULL, true);
-    lv_obj_invalidate(o);
-}
-
 static page_t *page_find(int page)
 {
     for(int i = 0; i < 4; i++) if(H.pg[i].box && H.pg[i].page == page) return &H.pg[i];
@@ -279,14 +270,29 @@ static page_t *page_find(int page)
 
 static void page_drop(page_t *p) { lv_obj_del(p->box); memset(p, 0, sizeof *p); }
 
-static void card(page_t *p, int s)
+/* the widget or the app in place s of a page */
+static void put(page_t *p, int s)
 {
     int at = hl_at(p->page, s);
-    const lz_widget_t *w = lz_widget_find(H.l->cell[at].id);
-    p->ver[s] = w->version ? w->version() : 0;
-    p->cell[s] = lz_widget_create(p->box, w);
-    lv_obj_set_pos(p->cell[s], 9 + 77 * (s % HL_COLS), 30 - VIEW_Y + 67 * (s / HL_COLS));
+    const hl_item_t *it = &H.l->cell[at];
+    p->ver[s] = version(it);
+    if(it->kind == HL_WIDGET) {
+        p->cell[s] = lz_widget_create(p->box, lz_widget_find(it->id));
+        lv_obj_set_pos(p->cell[s], 9 + 77 * (s % HL_COLS), 30 - VIEW_Y + 67 * (s / HL_COLS));
+    } else {
+        p->cell[s] = tile(p->box, it, LQ_TILE_GRID);
+        lv_obj_set_pos(p->cell[s], 9 + 75 * (s % HL_COLS), tile_y(s / HL_COLS, has_pill(p->page)) - VIEW_Y);
+    }
     touchable(p->cell[s], at);
+}
+
+static void dock_put(int i)
+{
+    H.dock_ver[i] = version(&H.l->cell[i]);
+    H.dock_cell[i] = tile(H.dock, &H.l->cell[i], LQ_TILE_DOCK);
+    lv_obj_align(H.dock_cell[i], LV_ALIGN_LEFT_MID,
+                 (lv_coord_t)(75 * i - lv_obj_get_style_border_width(H.dock, 0)), 0);
+    touchable(H.dock_cell[i], i);
 }
 
 static void search_pill(lv_obj_t *box)
@@ -315,7 +321,7 @@ static page_t *page_get(int page)
         if((d < -1 || d > 1) && !(T.down && H.pg[i].page == T.page)) page_drop(p = &H.pg[i]);
     }
     if(!p) return NULL;
-    bool mine = part_begin();
+    bool mine = lq_part_begin();
     p->page = page;
     p->box = lz_box(H.view);
     lv_obj_add_flag(p->box, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -326,16 +332,11 @@ static page_t *page_get(int page)
     for(int s = 0; s < HL_CELLS; s++) {
         int at = hl_at(page, s);
         const hl_item_t *it = &H.l->cell[at];
-        int x = 9 + 75 * (s % HL_COLS), y = tile_y(s / HL_COLS, pill) - VIEW_Y;
-        if(it->kind == HL_WIDGET) card(p, s);
-        else if(hl_is_app(it)) {
-            p->cell[s] = tile(p->box, it, LQ_TILE_GRID);
-            lv_obj_set_pos(p->cell[s], x, y);
-            touchable(p->cell[s], at);
-        } else if(H.edit && it->kind == HL_EMPTY) {         /* a free place to drop something */
+        if(it->kind == HL_WIDGET || hl_is_app(it)) put(p, s);
+        else if(H.edit && it->kind == HL_EMPTY) {           /* a free place to drop something */
             lv_obj_t *o = lz_box(p->box);
             lv_obj_set_size(o, LQ_TILE_GRID, LQ_TILE_GRID);
-            lv_obj_set_pos(o, x + 19, y);
+            lv_obj_set_pos(o, 28 + 75 * (s % HL_COLS), tile_y(s / HL_COLS, pill) - VIEW_Y);
             lv_obj_set_style_radius(o, LQ_R_TILE_GRID, 0);
             lv_obj_set_style_border_width(o, 1, 0);
             lv_obj_set_style_border_color(o, lq_ink(LQ_INK_PRIMARY), 0);
@@ -343,7 +344,7 @@ static page_t *page_get(int page)
         }
         if(at == H.carry && p->cell[s]) lv_obj_add_flag(p->cell[s], LV_OBJ_FLAG_HIDDEN);
     }
-    part_end(mine, p->box);
+    lq_part_end(mine, p->box);
     return p;
 }
 
@@ -385,17 +386,14 @@ static void build_dock(void)
         lv_obj_set_layout(H.dock, 0);            /* fixed slots under the columns of the grid */
     }
     lv_obj_clean(H.dock);
-    bool mine = part_begin();
+    bool mine = lq_part_begin();
     for(int i = 0; i < HL_DOCK; i++) {
         H.dock_cell[i] = NULL;
         if(!hl_is_app(&H.l->cell[i])) continue;
-        H.dock_cell[i] = tile(H.dock, &H.l->cell[i], LQ_TILE_DOCK);
-        lv_obj_align(H.dock_cell[i], LV_ALIGN_LEFT_MID,
-                     (lv_coord_t)(75 * i - lv_obj_get_style_border_width(H.dock, 0)), 0);
-        touchable(H.dock_cell[i], i);
+        dock_put(i);
         if(i == H.carry) lv_obj_add_flag(H.dock_cell[i], LV_OBJ_FLAG_HIDDEN);
     }
-    part_end(mine, H.dock);
+    lq_part_end(mine, H.dock);
 }
 
 static void open_picker(void);
@@ -410,7 +408,7 @@ static void build_bar(void)
         lv_obj_set_size(H.bar, LZ_W, BAR_H);
     }
     lv_obj_clean(H.bar);
-    bool mine = part_begin();
+    bool mine = lq_part_begin();
     H.btn[0] = H.btn[1] = NULL;
     if(H.carry >= 0) {
         const hl_item_t *it = &H.l->cell[H.carry];
@@ -430,7 +428,7 @@ static void build_bar(void)
                                LQ_F_ROW, can ? LQ_INK_DANGER : LQ_INK_MUTED);
         if(hot) lv_obj_set_style_text_color(t, lv_color_white(), 0);
         lv_obj_center(t);
-        part_end(mine, H.bar);
+        lq_part_end(mine, H.bar);
         return;
     }
     const char *title = "Edit Home", *sub = "Drag, or Enter to pick up \xC2\xB7 X removes";
@@ -452,7 +450,7 @@ static void build_bar(void)
     lv_obj_set_style_translate_y(lv_obj_get_child(H.btn[0], 0), -1, 0);     /* this + is low in its line */
     lq_build_lay(H.btn[1]);                      /* its width is needed now */
     lv_obj_align(H.btn[0], LV_ALIGN_TOP_RIGHT, (lv_coord_t)(-16 - lv_obj_get_width(H.btn[1])), 3);
-    part_end(mine, H.bar);
+    lq_part_end(mine, H.bar);
 }
 
 static lv_obj_t *focus_obj(int f)
@@ -1002,6 +1000,28 @@ static void prepare_pages(void)
     }
 }
 
+/* everything that no longer looks as it was drawn, on the prepared pages as well */
+bool lz_home_live(void)
+{
+    if(!H.view) return true;                     /* the picker shows nothing that changes */
+    lq_status_live();
+    for(int i = 0; i <= 4; i++) for(int s = 0; s < (i < 4 ? HL_CELLS : HL_DOCK); s++) {
+        page_t *p = i < 4 ? &H.pg[i] : NULL;     /* NULL: the dock */
+        if(p && !p->box) break;
+        int at = p ? hl_at(p->page, s) : s;
+        lv_obj_t **cell = p ? &p->cell[s] : &H.dock_cell[s];
+        const hl_item_t *it = &H.l->cell[at];
+        if(!*cell || !(it->kind == HL_WIDGET || hl_is_app(it)) || version(it) == (p ? p->ver[s] : H.dock_ver[s])) continue;
+        lv_obj_del(*cell);
+        bool mine = lq_part_begin();
+        if(p) put(p, s); else dock_put(s);
+        lq_part_end(mine, *cell);
+        if(at == H.carry) lv_obj_add_flag(*cell, LV_OBJ_FLAG_HIDDEN);
+        else if(H.carry < 0 && (!p || p->page == S.home_page) && S.focus == focus_of(at)) paint_focus(S.focus, true);
+    }
+    return true;
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     static uint32_t last;
@@ -1012,24 +1032,7 @@ static void tick_cb(lv_timer_t *t)
     prepare_pages();
     if(now - last < 1000) return;
     last = now;
-    if(H.clock) {
-        char clk[16];
-        lz_fmt_now(clk, sizeof clk);
-        clk[strcspn(clk, " ")] = 0;
-        if(strcmp(clk, lv_label_get_text(H.clock)) != 0) lv_label_set_text(H.clock, clk);
-    }
-    for(int i = 0; i < 4; i++) for(int s = 0; s < HL_CELLS && H.pg[i].box; s++) {
-        page_t *p = &H.pg[i];
-        const hl_item_t *it = &H.l->cell[hl_at(p->page, s)];
-        const lz_widget_t *w = it->kind == HL_WIDGET ? lz_widget_find(it->id) : NULL;
-        if(!w || !p->cell[s] || !w->version || w->version() == p->ver[s]) continue;
-        lv_obj_del(p->cell[s]);
-        bool mine = part_begin();
-        card(p, s);
-        part_end(mine, p->cell[s]);
-        if(hl_at(p->page, s) == H.carry) lv_obj_add_flag(p->cell[s], LV_OBJ_FLAG_HIDDEN);
-        else if(H.carry < 0 && p->page == S.home_page && S.focus == s) paint_focus(s, true);
-    }
+    lz_home_live();
 }
 
 /* ===== the picker: widgets, and apps that are not on Home ===== */
@@ -1124,7 +1127,7 @@ void lz_scr_home(lv_obj_t *root)
     static lv_timer_t *timer;
     if(!timer) timer = lv_timer_create(tick_cb, 50, NULL);
     load();
-    H.view = H.dots = H.dock = H.bar = H.btn[0] = H.btn[1] = H.clock = H.ghost = H.mark = NULL;
+    H.view = H.dots = H.dock = H.bar = H.btn[0] = H.btn[1] = H.ghost = H.mark = NULL;
     memset(H.dock_cell, 0, sizeof H.dock_cell);
     memset(H.pg, 0, sizeof H.pg);
     memset(&T, 0, sizeof T);
@@ -1135,11 +1138,7 @@ void lz_scr_home(lv_obj_t *root)
     if(H.picker) { build_picker(root); return; }
 
     lq_paint_root(root, LQ_WP_HOME);
-    if(!H.edit) {
-        uint32_t n = lv_obj_get_child_cnt(root);
-        lq_status_row(root);
-        H.clock = lv_obj_get_child(root, (int32_t)n);
-    }
+    if(!H.edit) lq_status_row(root);
     if(S.home_page < 0) S.home_page = 0;
     if(S.home_page >= H.l->pages) S.home_page = H.l->pages - 1;
 

@@ -875,10 +875,25 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
     return row;
 }
 
+static uint32_t contact_look(int index) { return lz_node_look(contact_list[index]); }
+static int contact_heard;            /* all nodes, a number in the header */
+
+bool lz_contacts_live(void)
+{
+    const lz_node_rt *nodes;
+    int nn = lz_svc_nodes(&nodes), k = 0;
+    if(nn != contact_heard) return false;
+    for(int i = 0; i < nn; i++)
+        if(nodes[i].contact && (k >= contact_n || contact_list[k++] != &nodes[i])) return false;
+    if(k != contact_n) return false;
+    lz_vlist_refresh();
+    return true;
+}
+
 void lz_scr_contacts(lv_obj_t *root)
 {
     const lz_node_rt *nodes;
-    int nn = lz_svc_nodes(&nodes);
+    int nn = contact_heard = lz_svc_nodes(&nodes);
     contact_n = 0;
     for(int i = 0; i < nn; i++)
         if(nodes[i].contact) contact_list[contact_n++] = (lz_node_rt *)&nodes[i];
@@ -904,7 +919,7 @@ void lz_scr_contacts(lv_obj_t *root)
         return;
     }
 
-    lv_obj_t *content = lz_vlist(body, 0, contact_n, CONTACT_STRIDE, 0, contact_row_cb, NULL);
+    lv_obj_t *content = lz_vlist(body, 0, contact_n, CONTACT_STRIDE, 0, contact_row_cb, NULL, contact_look);
 
     /* one glass panel behind the rows */
     lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, 12);
@@ -958,10 +973,14 @@ static void contact_activate(int idx)
     }
 }
 
+static uint32_t contact_shown;
+bool lz_contact_live(void) { return S.contact_sel && lz_node_look(S.contact_sel) == contact_shown; }
+
 void lz_scr_contact(lv_obj_t *root)
 {
     lz_node_rt *n = S.contact_sel;
     if(!n) { lz_back(); return; }
+    contact_shown = lz_node_look(n);
     bool messageable = lz_node_messageable(n);
     char ago[8], snrs[8];
     lz_fmt_ago(n->last_heard, ago, sizeof ago);

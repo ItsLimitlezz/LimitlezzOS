@@ -409,6 +409,15 @@ static int place_tests(void)
 }
 
 /* long lists for the tests, also those in scroll_test.c and draw_count.c */
+/* half a minute away from the next change of any age on screen */
+void focus_ages(void)
+{
+    same_time();
+    const lz_node_rt *nds; int nn = lz_svc_nodes(&nds);
+    for(int i = 0; i < nn; i++) ((lz_node_rt *)nds)[i].last_heard = mid_minute(nds[i].last_heard);
+    for(int i = 0; i < lz_svc_thread_count_all(); i++) lz_svc_thread_at(i)->last_ts = mid_minute(lz_svc_thread_at(i)->last_ts);
+}
+
 void focus_seed(void)
 {
     /* long lists (not longer: 64-bit objects fill the 96 KB LVGL heap sooner): more heard nodes, contacts and chats than fit on screen */
@@ -427,10 +436,7 @@ void focus_seed(void)
         uint8_t pub[32] = { (uint8_t)(i + 1), 0x57 };
         if(i < 6) lz_core_on_mc_node(pub, name, 1, 4.0f);
     }
-    /* half a minute away from the next change of any age on screen */
-    const lz_node_rt *nds; int nn = lz_svc_nodes(&nds);
-    for(int i = 0; i < nn; i++) ((lz_node_rt *)nds)[i].last_heard = mid_minute(nds[i].last_heard);
-    for(int i = 0; i < lz_svc_thread_count_all(); i++) lz_svc_thread_at(i)->last_ts = mid_minute(lz_svc_thread_at(i)->last_ts);
+    focus_ages();
     lz_wifi_set_enabled(true);            /* the scan finishes by itself */
     for(int i = 0; i < 100 && lz_wifi_status() == LZ_WIFI_SCANNING; i++) { lz_wifi_loop(); lv_timer_handler(); SDL_Delay(20); }
 }

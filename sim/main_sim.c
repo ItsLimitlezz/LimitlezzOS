@@ -35,7 +35,8 @@
  *                exits non-zero on any failure. CI regression value.
  * `--selftest`   runs the codec round-trip tests, then the UI in-place update tests
  *                (sim/focus_test.c); `--focustest` runs only the latter,
- *                `--scrolltest` only the scroll compositor's (sim/scroll_test.c).
+ *                `--scrolltest` only the scroll compositor's (sim/scroll_test.c),
+ *                `--newstest` only what comes in by radio (sim/news_test.c).
  * scripts/draw_count.sh builds and runs a variant that counts what is drawn.
  */
 #include "lvgl.h"
@@ -320,9 +321,9 @@ static void sim_seed_appfs(const char *datadir)
 }
 
 static bool g_headless;
-/* incoming radio data → rebuild the current screen (live and headless alike);
- * lz_rebuild pins an open conversation to the newest message */
-static void on_dirty(void) { lz_rebuild(); }
+/* incoming radio data → the current screen shows it (live and headless alike);
+ * a rebuild pins an open conversation to the newest message */
+static void on_dirty(void) { lz_ui_refresh(); }
 
 /* mouse = touchscreen */
 static int32_t m_x, m_y;
@@ -3089,7 +3090,8 @@ int main(int argc, char **argv)
 
     bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0);
     bool scrolltest = argc >= 2 && strcmp(argv[1], "--scrolltest") == 0;
-    uitest = uitest || scrolltest;
+    bool newstest = argc >= 2 && strcmp(argv[1], "--newstest") == 0;
+    uitest = uitest || scrolltest || newstest;
 #ifdef LZ_DRAW_COUNT
     uitest = true;                             /* the only thing this build does */
 #endif
@@ -3181,12 +3183,15 @@ int main(int argc, char **argv)
         extern int focus_selftest(const lv_color_t *fb, const unsigned long *flushed);
         extern int scroll_selftest(const lv_color_t *fb, bool prepared);
         extern int home_touch_test(void (*finger)(int x, int y, bool down));
+        extern int news_selftest(const lv_color_t *fb, const unsigned long *flushed, bool prepared);
         if(scrolltest) return scroll_selftest(fb, false);
+        if(newstest) return news_selftest(fb, &flushed_px, false);
         int bad = strcmp(argv[1], "--selftest") == 0 ? lz_pix_selftest(4000, pix_line) + perf_selftest() : 0;
         unsigned sc = lz_sc_frames();
         bad += home_touch_test(sim_finger);
         if(lz_sc_frames() != sc) { printf("FAIL: scroll: Home's page swipes went through the list compositor\n"); bad++; }
         bad += focus_selftest(fb, &flushed_px);
+        bad += news_selftest(fb, &flushed_px, true);
         return bad + scroll_selftest(fb, true);
     }
     if(gallery) {

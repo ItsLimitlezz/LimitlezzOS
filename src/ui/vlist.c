@@ -20,6 +20,8 @@ static struct {
     int             focus_base;
     lz_vlist_row_cb cb;
     void           *ctx;
+    uint32_t      (*look)(int index);
+    uint32_t        seen[32];       /* look() of the rows that exist, at i % 32 */
     lv_obj_t       *rows[VL_MAX];   /* rows[i] = object for item i, or NULL */
     int             win_first, win_last;  /* instantiated range, -1 = none */
 } VL;
@@ -55,6 +57,7 @@ static void build_row(int i)
     bool screen = lq_building();       /* the whole screen is being built: laid out at its end */
     if(!screen) lq_build_begin();
     VL.rows[i] = VL.cb(VL.content, i, y, focused, VL.ctx);
+    VL.seen[i % 32] = VL.look(i);
     if(!screen) { lq_build_lay(VL.rows[i]); lq_build_end(); }
 }
 
@@ -141,6 +144,22 @@ void lz_vlist_need_row(int focus)
     if(i > VL.win_last)  VL.win_last = i;
 }
 
+void lz_vlist_refresh(void)
+{
+    if(!VL.body) return;
+    bool any = false;
+    for(int i = VL.win_first; i <= VL.win_last && i < VL_MAX; i++) {
+        if(!VL.rows[i] || VL.look(i) == VL.seen[i % 32]) continue;
+        lz_nav_untrack(VL.rows[i]);
+        lv_obj_del(VL.rows[i]);
+        VL.rows[i] = NULL;
+        lz_vlist_need_row(VL.focus_base + i);
+        lz_sc_dirty(VL.rows[i]);        /* LVGL reports no change while it is off screen */
+        any = true;
+    }
+    if(any) lq_lens_flush();            /* the focused row may be among them */
+}
+
 /* no lens flush: the caller commits the lens once, at the end */
 void lz_vlist_settle(void)
 {
@@ -158,7 +177,7 @@ static void vl_scroll_cb(lv_event_t *e)
 }
 
 lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
-                   int focus_base, lz_vlist_row_cb cb, void *ctx)
+                   int focus_base, lz_vlist_row_cb cb, void *ctx, uint32_t (*look)(int index))
 {
     memset(&VL, 0, sizeof VL);
     g_pending = false;
@@ -169,6 +188,7 @@ lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
     VL.focus_base = focus_base;
     VL.cb = cb;
     VL.ctx = ctx;
+    VL.look = look;
     VL.win_first = 0;
     VL.win_last = -1;
 

@@ -164,6 +164,42 @@ static const lq_tile_color_t SROW_TILE[18] = {
 
 static void value_chevron(lv_obj_t *row, const char *value) { lq_row_value(row, value); lq_row_chevron(row); }
 
+/* what changes while one looks at it: heard MeshCore nodes, the clock, the battery */
+enum { LIVE_MC, LIVE_CLOCK, LIVE_BATTERY, LIVE_N };
+static lv_obj_t *g_live[LIVE_N];     /* labels, NULL = that row is not built yet */
+static void live_text(int what, char *out, size_t cap)
+{
+    if(what == LIVE_MC) {
+        int n = lz_svc_node_count(LZ_NET_MC);
+        if(!S.net_mc)  snprintf(out, cap, "Disabled \xC2\xB7 history kept");
+        else if(n > 0) snprintf(out, cap, "%d node%s heard", n, n == 1 ? "" : "s");
+        else           snprintf(out, cap, "Listening for nodes");
+    } else if(what == LIVE_CLOCK) {
+        char now[12];
+        lz_fmt_now(now, sizeof now);
+        if(lz_svc_time_source()) snprintf(out, cap, "%s \xC2\xB7 %s", now, lz_svc_time_source_name());
+        else                     snprintf(out, cap, "%s", now);
+    } else {
+        lz_sysinfo_t si;
+        lz_svc_sysinfo(&si);
+        if(si.battery_pct >= 0) snprintf(out, cap, "%d%% \xC2\xB7 %dC", si.battery_pct, si.temp_c);
+        else                    snprintf(out, cap, "USB \xC2\xB7 %dC", si.temp_c);
+    }
+}
+
+bool lz_settings_live(void)
+{
+    for(int i = 0; i < LIVE_N; i++) {
+        char s[48];
+        if(!g_live[i]) continue;
+        live_text(i, s, sizeof s);
+        if(!strcmp(s, lv_label_get_text(g_live[i]))) continue;
+        lv_label_set_text(g_live[i], s);
+        lz_sc_dirty(g_live[i]);               /* LVGL reports no change while it is off screen */
+    }
+    return true;
+}
+
 bool lz_settings_brightness_refresh(void)
 {
     if(S.view != LZ_V_SETTINGS || !g_bright_fill || !g_bright_knob) return false;
@@ -225,20 +261,16 @@ static lv_obj_t *settings_row(lv_obj_t *card, int f)
         case 11: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
                        TZ[S.settings.tz_idx].name, lz_svc_tz_abbrev());
                    value_chevron(row, zb); break; }
-        case 12: { char tb[12];
-                   lz_fmt_now(tb, sizeof tb);
-                   if(lz_svc_time_source()) snprintf(bval, sizeof bval, "%s \xC2\xB7 %s", tb, lz_svc_time_source_name());
-                   else                     snprintf(bval, sizeof bval, "%s", tb);
-                   value_chevron(row, bval); break; }
+        case 12: case 15: {
+            int what = f == 12 ? LIVE_CLOCK : LIVE_BATTERY;
+            live_text(what, bval, sizeof bval);
+            lq_row_value(row, bval);
+            g_live[what] = lv_obj_get_child(row, -1);
+            lq_row_chevron(row);
+            break;
+        }
         case 13: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
         case 14: lq_row_toggle(row, S.settings.save, false); break;
-        case 15: {
-            lz_sysinfo_t si; lz_svc_sysinfo(&si);
-            char sb[28];   /* worst case "2147483647% \xC2\xB7 -2147483648C" + NUL */
-            if(si.battery_pct >= 0) snprintf(sb, sizeof sb, "%d%% \xC2\xB7 %dC", si.battery_pct, si.temp_c);
-            else snprintf(sb, sizeof sb, "USB \xC2\xB7 %dC", si.temp_c);
-            value_chevron(row, sb); break;
-        }
         case 16: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
         case 17: lq_row_toggle(row, S.settings.developer, false); break;
     }
@@ -250,6 +282,7 @@ void lz_scr_settings(lv_obj_t *root)
 {
     g_bright_fill = NULL;
     g_bright_knob = NULL;
+    memset(g_live, 0, sizeof g_live);
     bool mt = S.net_mt, mc = S.net_mc && LZ_MESHCORE_ENABLED, both = mt && mc;
     lv_obj_t *body = lq_body(root, false);
 
@@ -322,13 +355,12 @@ void lz_scr_settings(lv_obj_t *root)
         bool locked = !is_mt && !LZ_MESHCORE_ENABLED;
         char mtsub[40], mcsub[48];
         snprintf(mtsub, sizeof mtsub, "Node %s \xC2\xB7 US \xC2\xB7 LongFast", lz_svc_identity()->short_name);
-        int mcn = lz_svc_node_count(LZ_NET_MC);   /* real heard-node count */
-        if(mcn > 0) snprintf(mcsub, sizeof mcsub, "%d node%s heard", mcn, mcn == 1 ? "" : "s");
-        else        snprintf(mcsub, sizeof mcsub, "Listening for nodes");
+        live_text(LIVE_MC, mcsub, sizeof mcsub);
         const char *sub = is_mt
             ? (mt ? mtsub : "Disabled \xC2\xB7 history kept")
-            : (locked ? "Coming soon" : (mc ? mcsub : "Disabled \xC2\xB7 history kept"));
+            : (locked ? "Coming soon" : mcsub);
         lv_obj_t *row = lq_row(nets, is_mt ? "Meshtastic" : "MeshCore", sub, S.focus == i, locked);
+        if(!is_mt && !locked) g_live[LIVE_MC] = lv_obj_get_child(lv_obj_get_child(row, 0), 1);
         lq_row_lead_tile(row, is_mt ? LZ_I_HUB : LZ_I_LAN, is_mt ? LQ_TILE_CYAN : LQ_TILE_AMBER);
         lq_row_toggle(row, locked ? false : on, locked);
         lz_nav_track_lens(row, i, LQ_R_ROW);   /* make the toggle respond to touch, not just the trackball */

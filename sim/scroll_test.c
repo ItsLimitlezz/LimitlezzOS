@@ -306,14 +306,16 @@ static int flicks(const char *name)
  * list moves. Once it rests the new data must show soon, with one rebuild, and what
  * is on the screen must stay in its place, also when the news sorts the list again
  * or pushes the oldest message out of a chat. */
+static lz_thread_rt *g_last;          /* one and the same until data_begin() */
 static void packets(int n)            /* for the channel, and for the last chat of the list, which moves to its top */
 {
     static int no;
-    lz_thread_rt *last = NULL;
-    for(int i = 0; i < lz_svc_thread_count_all(); i++) {
+    lz_thread_rt *last = g_last;
+    for(int i = 0; !g_last && i < lz_svc_thread_count_all(); i++) {
         lz_thread_rt *t = lz_svc_thread_at(i);
         if(!t->is_channel && t->net == LZ_NET_MT) last = t;
     }
+    g_last = last;
     while(n--) {
         char s[24];
         snprintf(s, sizeof s, "late news %d", ++no);
@@ -326,8 +328,8 @@ static void packets(int n)            /* for the channel, and for the last chat 
 typedef struct { char s[28]; int y; } text_t;
 static struct {
     uint64_t moved, up, built;        /* up: the finger */
-    unsigned early, glides, jumps, kept;
-    text_t was[80];                   /* right before the rebuild */
+    unsigned shown, early, glides, jumps, kept;     /* shown: how often, in place or by a rebuild */
+    text_t was[80];                   /* right before that */
     int was_n;
     bool follows;                     /* it shows what is new: a chat at its end, a list at its top; or a chat at the end of the list goes */
 } D;
@@ -355,12 +357,12 @@ static int list_texts(text_t *out, int max)
 static void data_turn(void)
 {
     static text_t t[80];
-    unsigned n = lz_rebuild_count(), f = lz_sc_frames();
+    unsigned f = lz_sc_frames();
     lv_obj_t *b = lz_nav_scroll();
     int y = b ? lv_obj_get_scroll_y(b) : 0, tn = b ? list_texts(t, 80) : 0;
     bool follows = b && (S.view == LZ_V_CONVO ? lv_obj_get_scroll_bottom(b) <= 4 : y < 17 || lv_obj_get_scroll_bottom(b) < 33);
-    lz_svc_ui_poll(g_finger_down || lz_sc_busy() ? LZ_UI_MOVES : LZ_UI_IDLE);     /* as redraw_poll() in main_tdeck.cpp */
-    if(lz_rebuild_count() != n) {
+    if(lz_svc_ui_poll(g_finger_down || lz_sc_busy() ? LZ_UI_MOVES : LZ_UI_IDLE)) {     /* as redraw_poll() in main_tdeck.cpp */
+        D.shown++;
         D.built = sim_clock_us;
         D.was_n = tn; D.follows = follows;
         memcpy(D.was, t, sizeof t);
@@ -378,12 +380,12 @@ static int data_after(const char *name, const char *what, unsigned before)
 {
     static text_t now[80];
     int bad = 0;
-    for(uint64_t t0 = sim_clock_us; lz_rebuild_count() == before && sim_clock_us - t0 < 9000000; ) data_turn();
+    for(uint64_t t0 = sim_clock_us; D.shown == before && sim_clock_us - t0 < 9000000; ) data_turn();
     data_turns(400);
     uint64_t still = D.up > D.moved ? D.up : D.moved;
-    unsigned n = lz_rebuild_count() - before, ms = (unsigned)((D.built - still) / 1000);
-    if(D.early) { bad++; printf("  %s, %s: the screen was rebuilt while the list moved\n", name, what); }
-    if(n != 1) { bad++; printf("  %s, %s: rebuilt %u times, not once\n", name, what, n); }
+    unsigned n = D.shown - before, ms = (unsigned)((D.built - still) / 1000);
+    if(D.early) { bad++; printf("  %s, %s: new data was shown while the list moved\n", name, what); }
+    if(n != 1) { bad++; printf("  %s, %s: new data was shown %u times, not once\n", name, what, n); }
     else if(D.built < still || ms > 200) { bad++; printf("  %s, %s: the new data shows after %d ms\n", name, what, (int)ms); }
     int now_n = list_texts(now, 80), kept = 0;
     for(int i = 0; i < D.was_n; i++) for(int j = 0; j < now_n; j++) if(D.was[i].y == now[j].y && !strcmp(D.was[i].s, now[j].s)) { kept++; break; }
@@ -408,6 +410,7 @@ static void data_begin(void)
 {
     lz_svc_ui_drawn();
     g_finger_down = false;
+    g_last = NULL;
     data_turns(400);
     D.early = 0;
 }
@@ -418,14 +421,14 @@ static int data_test(const char *name)
     finger_init();
 
     data_begin();                     /* drag, hold still, drag again and let go: it glides */
-    unsigned n = lz_rebuild_count();
+    unsigned n = D.shown;
     lv_area_t v;
     lv_obj_get_coords(lz_nav_scroll(), &v);
     g_finger_y = v.y2 - 60;           /* not on the input line of a chat */
     g_finger_down = true;
     for(int i = 0; i < 8; i++) { g_finger_y -= 8; if(i == 3) packets(1); data_turns(16); }
     data_turns(1500);
-    if(lz_rebuild_count() != n) { bad++; printf("  %s: rebuilt under a resting finger\n", name); }
+    if(D.shown != n) { bad++; printf("  %s: new data was shown under a resting finger\n", name); }
     for(int i = 0; i < 6; i++) { g_finger_y -= 14; data_turns(16); }
     packets(2);
     g_finger_down = false;
@@ -434,10 +437,11 @@ static int data_test(const char *name)
     bad += data_after(name, "a flick", n);
 
     data_begin();                     /* the trackball: the list slides after the focus */
-    n = lz_rebuild_count();
+    n = D.shown;
+    unsigned built = lz_rebuild_count();             /* a step that takes a rebuild is not this test's */
     int y = lv_obj_get_scroll_y(lz_nav_scroll());
-    for(int i = 0; i < 12 && lv_obj_get_scroll_y(lz_nav_scroll()) == y && lz_rebuild_count() == n; i++) { focus_case_key('d'); if(lv_obj_get_scroll_y(lz_nav_scroll()) == y) data_turns(150); }
-    if(lv_obj_get_scroll_y(lz_nav_scroll()) != y && lz_rebuild_count() == n) {
+    for(int i = 0; i < 12 && lv_obj_get_scroll_y(lz_nav_scroll()) == y && lz_rebuild_count() == built; i++) { focus_case_key('d'); if(lv_obj_get_scroll_y(lz_nav_scroll()) == y) data_turns(150); }
+    if(lv_obj_get_scroll_y(lz_nav_scroll()) != y && lz_rebuild_count() == built) {
         packets(1);
         D.moved = sim_clock_us;
         D.jumps++;
@@ -450,12 +454,12 @@ static int data_test(const char *name)
 static int data_scrolltest(const char *name)
 {
     data_begin();
-    unsigned n = lz_rebuild_count();
+    unsigned n = D.shown;
     lz_sc_command("scrolltest new 1");
     data_turns(300);
     packets(1);
     data_turns(300);
-    if(!lz_sc_busy() || lz_rebuild_count() != n) { printf("  %s: rebuilt during scrolltest\n", name); return 1; }
+    if(!lz_sc_busy() || D.shown != n) { printf("  %s: new data was shown during scrolltest\n", name); return 1; }
     return data_after(name, "scrolltest", n);
 }
 
