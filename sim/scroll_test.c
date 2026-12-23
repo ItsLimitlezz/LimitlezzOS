@@ -11,6 +11,7 @@
 #include "ui/ui.h"
 #include "ui/ui_debug.h"
 #include "ui/scroller.h"
+#include "ui/lq/lq.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -25,6 +26,10 @@ void focus_case_close(int c);
 void focus_case_key(char k);
 
 static const lv_color_t *g_fb;
+extern uint64_t sim_clock_us;             /* main_sim.c: only moves here, so every run is the same */
+extern bool sim_wire_free;
+void sim_clock_set(bool own);
+static void wait_ms(int ms) { sim_clock_us += (uint64_t)ms * 1000; }
 
 /* pixels to scroll by; k = the next letter of KEYS */
 enum { k = 9999 };
@@ -106,7 +111,7 @@ static void save(const char *dir, const char *name, int look, int i, const char 
 
 static void rest(void)
 {
-    for(int i = 0; i < 100 && lz_sc_moving(); i++) { SDL_Delay(5); turn(); }
+    for(int i = 0; i < 100 && lz_sc_moving(); i++) { wait_ms(5); turn(); }
     turn();
 }
 
@@ -139,16 +144,124 @@ static int changed_rows(const char *name)
     return bad;
 }
 
+/* ---- the focus moves while the list has just stopped ----
+ * Only the lens slides then, so only that part may be sent, and the whole
+ * screen must still be right at every step on the way. */
+extern unsigned long sim_flushed_px(void);
+static int lens_steps(const char *name)
+{
+    static lv_color_t px[NPX];
+    lv_obj_t *b = lz_nav_scroll();
+    int bad = 0, small = 0;
+    unsigned long most = 0;
+    lq_lens_set_animate(true);
+    focus_case_key('d'); focus_case_key('d');
+    for(int stop = 1; stop <= 9; stop++) {
+        turn(); rest();
+        lv_obj_scroll_by(b, 0, stop & 1 ? -4 : 4, LV_ANIM_OFF);
+        wait_ms(20); turn();
+        int y = lv_obj_get_scroll_y(b);
+        focus_case_key(stop & 1 ? 'd' : 'u');
+        for(int i = 0; i < stop; i++) {
+            unsigned f = lz_sc_frames();
+            unsigned long p = sim_flushed_px();
+            wait_ms(16);
+            sim_wire_free = i == stop - 1;       /* the redraw below must find the lens at the same place */
+            lv_anim_refr_now();
+            turn();
+            sim_wire_free = false;
+            p = sim_flushed_px() - p;
+            if(i && lv_obj_get_scroll_y(b) == y && lz_sc_frames() != f) { small++; if(p > most) most = p; }
+        }
+        if(lv_obj_get_scroll_y(b) != y) continue;            /* the list glides there: not this case */
+        memcpy(px, g_fb, sizeof px);
+        lv_obj_invalidate(lv_scr_act());
+        lv_refr_now(NULL);
+        diff_t d = diff(g_fb, px);
+        if(d.max > 40) { bad++; printf("  %s: lens step %d differs by %d in %ld px, %d,%d..%d,%d\n", name, stop, d.max, d.px, d.x1, d.y1, d.x2, d.y2); }
+        rest();
+    }
+    lq_lens_set_animate(false);
+    printf("info: scroll: %s, %d frames of a sliding lens sent at most %lu px each\n", name, small, most);
+    return bad + (!small || most > NPX / 2);
+}
+
+/* ---- a flick at the T-Deck's pace ----
+ * The loop of main_tdeck.cpp on the test's clock: LVGL's timers, the frame (the
+ * clock runs while it waits for the wire), `other` us for the rest, and the
+ * pause. Every frame must move the list, and at one speed. */
+static lv_indev_t *g_finger;
+static int  g_finger_y;
+static bool g_finger_down;
+static void finger_cb(lv_indev_drv_t *d, lv_indev_data_t *data)
+{
+    (void)d;
+    data->point.x = LZ_W / 2;
+    data->point.y = (lv_coord_t)g_finger_y;
+    data->state = g_finger_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    lz_glide_step(g_finger, g_finger_down);
+}
+static void loop_once(int other)
+{
+    lv_timer_handler();
+    lz_sc_run();
+    sim_clock_us += (uint64_t)other;
+    uint32_t left = 16;
+    for(lv_timer_t *t = lv_timer_get_next(NULL); t; t = lv_timer_get_next(t)) {
+        uint32_t ran = lv_tick_elaps(t->last_run), l = ran >= t->period ? 0 : t->period - ran;
+        if(!t->paused && l < left) left = l;
+    }
+    if(left) sim_clock_us = (sim_clock_us / 1000 + 1) * 1000;
+}
+static int flick(const char *name, int other)
+{
+    static lv_indev_drv_t drv;
+    if(!g_finger) {
+        lv_indev_drv_init(&drv);
+        drv.type = LV_INDEV_TYPE_POINTER;
+        drv.read_cb = finger_cb;
+        drv.scroll_throw = 1;
+        g_finger = lv_indev_drv_register(&drv);
+        lv_timer_set_period(drv.read_timer, 16);
+    }
+    lv_obj_t *b = lz_nav_scroll();
+    lv_obj_scroll_to_y(b, 0, LV_ANIM_OFF);
+    for(int i = 0; i < 60; i++) loop_once(other);
+    g_finger_y = 200;
+    g_finger_down = true;
+    for(uint64_t t0 = sim_clock_us; sim_clock_us - t0 < 120000; ) { g_finger_y = 200 - (int)((sim_clock_us - t0) / 1000); loop_once(other); }
+    g_finger_down = false;
+    loop_once(other);
+    unsigned f0 = lz_sc_frames(), stale = 0;
+    int moves = 0, y = lv_obj_get_scroll_y(b);
+    uint64_t t0 = sim_clock_us;
+    while(lv_indev_get_scroll_obj(g_finger)) {
+        unsigned f = lz_sc_frames();
+        loop_once(other);
+        int now = lv_obj_get_scroll_y(b);
+        if(now != y) moves++;
+        else if(lz_sc_frames() != f) stale++;
+        y = now;
+    }
+    double s = (double)(sim_clock_us - t0) / 1e6, frames = lz_sc_frames() - f0;
+    printf("info: scroll: flick on %s with %.1f ms beside the frame: %.1f frames/s, %.1f moves/s, %u frames without a move\n",
+           name, other / 1000.0, frames / s, moves / s, stale);
+    for(int i = 0; i < 200; i++) loop_once(other);
+    return stale > 1 || moves + 2 < frames;
+}
+
 int scroll_selftest(const lv_color_t *fb, bool prepared)
 {
     static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
     const char *dir = getenv("LZ_SCROLL_SHOTS");          /* save the worst frames here */
     lv_color_t *ref = malloc((size_t)(NSTEPS + 1) * NPX * sizeof *ref), *snap = malloc(NPX * sizeof *snap);
     int fails = 0;
+    FILE *all_px = getenv("LZ_SCROLL_DUMP") ? fopen(getenv("LZ_SCROLL_DUMP"), "wb") : NULL;      /* every picture in motion */
     g_fb = fb;
     setvbuf(stdout, NULL, _IOLBF, 0);
     if(!prepared) { lz_note_activity(); focus_seed(); }
 
+    sim_clock_set(true);
     for(int look = 0; look < 3; look++) {
         long all = 0, frames = 0;
         int worst = 0, lists = 0;
@@ -176,6 +289,7 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
             diff_t top = { 0 };
             int top_i = 0;
             long sum = 0;
+            uint32_t pic = 2166136261u;                /* of all pictures in motion: LZ_SCROLL_SUMS */
             key = 0;
             for(int i = 0; i < NSTEPS; i++) {
                 unsigned f = lz_sc_frames(), rb = lz_rebuild_count();
@@ -183,12 +297,14 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
                 bool glide = step(i, &key);
                 turn();
                 if(abs(STEPS[i]) > 100) turn();            /* a far jump: the focused row, and with it the lens, exists one frame later */
-                for(int n = 0; n < 12 && glide; n++) { SDL_Delay(10); turn(); }
+                for(int n = 0; n < 12 && glide; n++) { wait_ms(10); turn(); }
                 int y = lv_obj_get_scroll_y(lz_nav_scroll());
                 if(y != ys[i]) { if(!bad++) printf("  %s: step %d is at %d, not %d\n", name, i, y, ys[i]); break; }
                 if(y != y0 && lz_sc_frames() == f && lz_rebuild_count() == rb) { if(!bad++) printf("  %s: step %d was not composed\n", name, i); }
                 diff_t d = diff(ref + (size_t)i * NPX, g_fb);
                 sum += d.px;
+                if(all_px) fwrite(g_fb, sizeof *g_fb, NPX, all_px);
+                for(int n = 0; n < NPX; n++) pic = (pic ^ g_fb[n].full) * 16777619u;
                 int bx = 0, by = 0;
                 double j = block_jump(ref + (size_t)i * NPX, g_fb, &bx, &by);
                 if(j > jump) { jump = j; if(getenv("LZ_SCROLL_JUMPS")) printf("  jump %.2f at %d,%d: %s step %d\n", j, bx, by, name, i); }
@@ -196,6 +312,7 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
                 if(d.max > top.max || (d.max == top.max && d.px > top.px)) { top = d; top_i = i; memcpy(snap, g_fb, NPX * sizeof *snap); }
             }
             all += sum;
+            if(getenv("LZ_SCROLL_SUMS")) printf("sum: %s, %s: %08x\n", LOOKS[look], name, (unsigned)pic);
             if(top.max > worst) worst = top.max;
             int limit = look ? 24 : 40;       /* rounding: 3 and 5 steps of 5-bit colour, at soft edges */
             if(top.max > limit) {
@@ -216,6 +333,17 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
         printf("%s: scroll: %s, %d lists, %ld frames: %.2f%% of the pixels differ from LVGL, by at most %d of 255\n", fails ? "info" : "ok  ",
                LOOKS[look], lists, frames, frames ? 100.0 * (double)all / (double)frames / NPX : 0.0, worst);
     }
+    lz_sc_enable(true);
+    for(int c = 0; ; c++) {
+        const char *name = focus_case_open(c, 0);
+        if(!name) break;
+        if(!strcmp(name, "Meshtastic nodes")) for(int o = 500; o <= 9500; o += 1500) if(flick(name, o)) { fails++; printf("FAIL: scroll: the glide after a flick stands still in some frames\n"); }
+        if(!strcmp(name, "Settings") || !strcmp(name, "Messages, direct") || !strcmp(name, "App Store"))
+            if(lens_steps(name)) { fails++; printf("FAIL: scroll: lens on %s\n", name); }
+        focus_case_close(c);
+    }
+    if(all_px) fclose(all_px);
+    sim_clock_set(false);
     free(ref); free(snap);
     printf(fails ? "\nSCROLL SELFTEST: %d FAILURE(S)\n" : "\nSCROLL SELFTEST: all passed\n", fails);
     return fails;
