@@ -331,13 +331,9 @@ void lz_scr_convo(lv_obj_t *root)
                 break;
             case LZ_MSG_DELIVERED: st = "delivered"; break;
             case LZ_MSG_FAILED:
-                st = msgs[i].retries >= LZ_MSG_RETRY_MAX
-                   ? "failed - retry limit"
-                   : msgs[i].fail_reason == LZ_FAIL_RADIO_SEND
-                   ? "failed - radio send"
-                   : msgs[i].fail_reason == LZ_FAIL_ACK_TIMEOUT
-                   ? "failed - ack timeout"
-                   : "failed - hold to resend";
+                st = msgs[i].fail_reason == LZ_FAIL_RADIO_SEND ? "not sent - hold to resend"
+                   : msgs[i].fail_reason == LZ_FAIL_REFUSED ? "they can't decrypt it - hold to resend"
+                   : "no answer - hold to resend";
                 break;
             default: break;
         }
@@ -374,8 +370,7 @@ void lz_scr_convo(lv_obj_t *root)
             lv_obj_add_event_cb(bub, channel_longpress_cb, LV_EVENT_LONG_PRESSED, NULL);
         }
         /* long-press a failed (red) sent bubble to resend it */
-        if(self && msgs[i].status == LZ_MSG_FAILED &&
-           msgs[i].retries < LZ_MSG_RETRY_MAX) {
+        if(self && msgs[i].status == LZ_MSG_FAILED) {
             lv_obj_add_flag(bub, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(bub, resend_cb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
         }

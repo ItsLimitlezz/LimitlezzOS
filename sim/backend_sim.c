@@ -20,7 +20,17 @@ void lz_backend_init(void) { sim_radio_init(); }
 
 void lz_backend_loop(void) { sim_radio_loop(); }
 
-bool lz_backend_send(lz_mt_packet_t *p) { return sim_radio_send(p); }
+static bool g_sim_mute;                          /* tests: sent, but nobody answers */
+static int  g_sim_sends;
+static uint32_t g_sim_last_id;
+void sim_backend_mute(bool on) { g_sim_mute = on; g_sim_sends = 0; }
+int  sim_backend_sends(uint32_t *last_id) { if(last_id) *last_id = g_sim_last_id; return g_sim_sends; }
+bool lz_backend_send(lz_mt_packet_t *p)
+{
+    g_sim_sends++; g_sim_last_id = p->id;
+    lz_core_on_tx_sent(p->id);
+    return g_sim_mute ? true : sim_radio_send(p);
+}
 
 void lz_backend_stats(lz_radio_stats_t *out) { sim_radio_stats(out); }
 

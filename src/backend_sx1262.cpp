@@ -465,6 +465,13 @@ static void relay_cancel(uint32_t from, uint32_t id, const char *why)
     if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "relay 0x%08x cancelled: %s", (unsigned)id, why);
 }
 
+/* our own message was answered: a repeat of it need not go out */
+static void msg_cancel(uint32_t id)
+{
+    if(g_txq) for(int i = 0; i < TXQ_N; i++)
+        if(g_txq[i].used && g_txq[i].kind == TXK_MT_MSG && g_txq[i].pkt_id == id) tx_withdraw(i, millis());
+}
+
 /* drop relays nobody needs any more */
 static void relay_expire(uint32_t now)
 {
@@ -873,8 +880,12 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
                     lz_dbg_log(LZ_DBG_RADIO, NULL, "ack for 0x%08x from !%08x error %d",
                                (unsigned)d.request_id, (unsigned)f.from, err);
                 if(err == MT_ROUTE_NONE) lz_core_on_ack(d.request_id);   /* delivered */
-                else if(err == MT_ROUTE_PKI_UNKNOWN_PUBKEY && f.to == me)
-                    send_nodeinfo(f.from, false);   /* they lack our key: a resend will work */
+                if(f.to == me && (err == MT_ROUTE_NONE || err == MT_ROUTE_NO_CHANNEL ||
+                                  err == MT_ROUTE_PKI_FAILED || err == MT_ROUTE_PKI_UNKNOWN_PUBKEY)) {
+                    msg_cancel(d.request_id);       /* a repeat may be waiting to go out */
+                    if(err == MT_ROUTE_PKI_UNKNOWN_PUBKEY) send_nodeinfo(f.from, false);   /* they lack our key */
+                    if(err != MT_ROUTE_NONE) lz_core_on_nak(d.request_id, err == MT_ROUTE_PKI_UNKNOWN_PUBKEY);
+                }
             }
         }
     }
@@ -1677,7 +1688,7 @@ extern "C" bool lz_backend_mc_dm(const char *name, const char *text)
 /* a frame has left the antenna */
 static void tx_sent(const txq_t *e, uint32_t now)
 {
-    if(e->kind == TXK_MT_MSG) lz_mtc_note_tx(e->pkt_id, true);
+    if(e->kind == TXK_MT_MSG) { lz_mtc_note_tx(e->pkt_id, true); lz_core_on_tx_sent(e->pkt_id); }
     if(e->kind == TXK_MC_ADVERT) mc_adv_sent(e);
     if(e->kind == TXK_MT_ACK)
         for(int i = 0; i < 8; i++) if(g_acked[i].id == e->pkt_id) g_acked[i].ms = now;

@@ -40,6 +40,7 @@ enum {
     MT_ROUTE_NO_RESPONSE      = 8,
     MT_ROUTE_BAD_REQUEST      = 32,
     MT_ROUTE_NOT_AUTHORIZED   = 33,
+    MT_ROUTE_PKI_FAILED       = 34,
     MT_ROUTE_PKI_UNKNOWN_PUBKEY = 35,   /* receiver lacks the sender's key */
     MT_ROUTE_PKI_SEND_NO_KEY  = 39,   /* PKI_SEND_FAIL_PUBLIC_KEY: we lack theirs */
 };
