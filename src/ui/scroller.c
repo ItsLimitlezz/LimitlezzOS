@@ -998,29 +998,34 @@ static uint32_t note_frame(void)
     return now;
 }
 
-static void next_frame(uint32_t began_ms)
+static void next_frame(uint32_t began_ms, bool still)
 {
     lv_timer_t *pic = g_disp->refr_timer;
-    if(lv_tick_elaps(began_ms) >= FRAME_MS) lv_timer_ready(pic);       /* not a small one, such as only the lens */
+    /* at once, if this one took long: not a small one, such as only the lens. Queued: always
+     * when the list moves, because the display keeps the pace, not the time it takes here */
+    if(lv_tick_elaps(began_ms) >= FRAME_MS || (O->queued() && !still)) lv_timer_ready(pic);
     for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
         if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) i->driver->read_timer->last_run = pic->last_run;
 }
 
-/* the wire is busy: use the time. wait = false: return when there is nothing (more) to do */
-static void pump(int buf, bool wait)
+/* the wire is busy: use the time. wait = false: return when there is nothing (more) to do.
+ * Queued: the panel does not wait for a frame that has begun. So nothing that takes longer
+ * than there is time for, and whole rows, which may take many ms, only between two frames */
+static void pump(int part, bool wait)
 {
+    const bool queued = O->queued();
     uint32_t t0 = O->us(), spent = T.rows, t1;
     bool tried = false;
     LZ_STAGE(WIRE);
-    while(O->busy(buf)) {
-        if(tried || O->left_us(buf) < (int)g_slice_us / 2) {
+    while(O->busy(part)) {
+        if(tried || O->left_us() < (int)(queued ? g_slice_us : g_slice_us / 2)) {
             if(!wait) break;
-            if(O->nap) O->nap(buf);
+            if(O->nap) O->nap(part);
             continue;
         }
         t1 = O->us();
         LZ_STAGE(WALK);
-        if(lz_vlist_pump() || lz_lazy_pump()) T.rows += O->us() - t1;
+        if(!(queued && wait) && (lz_vlist_pump() || lz_lazy_pump())) T.rows += O->us() - t1;
         else tried = !ahead(F.view, F.v1 - F.v0, AHEAD);
         LZ_STAGE_END(WALK);
     }
@@ -1126,23 +1131,29 @@ static void frame(void)
 
     O->begin();
     uint32_t px_all = 0;
-    static int bi;                    /* goes on from the frame before: that buffer is free sooner */
+    static int part;                  /* goes on from the frame before: that one is free sooner */
     const bool queued = O->queued();
     bool sent = false;
-    int room = LZ_SC_TILE_PX / 5;     /* the first piece is small: the wire starts at once, and each
-                                       * piece goes out while the next, larger one is composed */
-    for(int x = x0; x < x1; bi ^= 1, room = LV_MIN(room * 2, LZ_SC_TILE_PX)) {
+    /* Queued: pieces of one size, because the panel moves on at its own speed: one that takes
+     * longer to compose than those before it take to send comes too late and tears the picture.
+     * Else the first one is small: the wire starts at once, and each piece goes out while the
+     * next, larger one is composed */
+    const int step = queued ? 1 : 2, most = step * LZ_SC_PART_PX;
+    int room = queued ? most : LZ_SC_TILE_PX / 5;
+    if(!queued) part &= ~1;
+    for(int x = x0; x < x1; part = (part + step) % LZ_SC_PARTS, room = LV_MIN(room * 2, most)) {
         lz_sc_rect_t r[LZ_SC_RECTS];
+        const int xe = queued ? LV_MIN(x + LZ_SC_COLS, x1) : x1;
         int n = 0, used = 0;
-        if(queued) pump(bi, true);    /* this buffer may still wait to be sent */
+        if(queued) pump(part, true);  /* this one may still wait to be sent */
         uint32_t t0 = O->us(), m0 = lz_perf_psram_lines();
         LZ_STAGE_ALWAYS(BLEND);
-        while(x < x1 && n + 3 <= LZ_SC_RECTS) {               /* strips with the same gaps */
+        while(x < xe && n + 3 <= LZ_SC_RECTS) {               /* strips with the same gaps */
             uint8_t h[4], q[4];
             holes_at(x, true, h);
-            int rows = 1 + rows_all - (h[1] - h[0]) - (h[3] - h[2]), wmax = (room - used) / rows & ~1, w = 2;      /* +1: never 0 */
-            if(wmax < 8 && wmax < x1 - x) break;
-            while(w < wmax && x + w < x1) {
+            int rows = LV_MAX(1, rows_all - (h[1] - h[0]) - (h[3] - h[2])), wmax = (room - used) / rows & ~1, w = 2;
+            if(wmax < 8 && wmax < xe - x) break;
+            while(w < wmax && x + w < xe) {
                 holes_at(x + w, true, q);
                 if(abs(q[0] - h[0]) + abs(q[1] - h[1]) + abs(q[2] - h[2]) + abs(q[3] - h[3]) > (w < 4 ? 0 : 8)) break;
                 /* keep to what both leave out */
@@ -1164,7 +1175,7 @@ static void frame(void)
                 int a = span[k][0], e = span[k][1];
                 if(e <= a) continue;
                 r[n].x = (int16_t)x; r[n].y = (int16_t)a; r[n].w = (int16_t)w; r[n].h = (int16_t)(e - a);
-                r[n].px = O->buf[bi] + used;
+                r[n].px = O->buf[part / 2] + part % 2 * LZ_SC_PART_PX + used;
                 compose(r[n].px, x, x + w, a, e);
                 used += w * (e - a);
                 n++;
@@ -1174,14 +1185,14 @@ static void frame(void)
         T.compose += O->us() - t0;
         T.lines += lz_perf_psram_lines() - m0;
         LZ_STAGE_END(BLEND);
-        if(!queued && sent) pump(bi, true);
+        if(!queued && sent) pump(part, true);
         LZ_STAGE(SEND);
         O->send(r, n);
         LZ_STAGE_END(SEND);
         sent = true;
         px_all += (uint32_t)used;
     }
-    pump(bi, false);                  /* the last pieces are still on their way */
+    pump(part, false);                /* the last pieces are still on their way */
     g_lens_was = F.lens_at;
     if(!F.lens) g_lens_was.x2 = (lv_coord_t)(g_lens_was.x1 - 1);
     g_view = F.view;
@@ -1202,7 +1213,7 @@ static void frame(void)
     }
     if(g_glide_from) lv_timer_resume(g_disp->refr_timer);     /* the next step */
     note_glide();
-    next_frame(now);
+    next_frame(now, still);
 }
 
 /* ================= what changed? ================= */

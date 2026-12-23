@@ -484,16 +484,16 @@ static void snd_rows(int buf, int x, int y, int w, int h)
 {
     snd_job_t j = {};
     j.x = x; j.y[0] = y; j.w = w; j.h[0] = h;
-    j.n = 1; j.buf = buf; j.fl = SND_BY_ROWS | SND_LAST | (cpu_swaps() ? 0 : SND_LE);
-    g_snd_due[buf] = micros() + (uint32_t)(w * h) / 5;
+    j.n = 1; j.at = buf * LZ_W * LZ_BAND_ROWS; j.frees = SND_BAND(buf);
+    j.fl = SND_BY_ROWS | (cpu_swaps() ? 0 : SND_LE);
     snd_put(&j);
 }
 static void snd_strip(int buf, int x, int w, uint32_t slot, bool first)     /* full height; slot: column 0 */
 {
     snd_job_t j = {};
     j.x = x; j.w = w; j.h[0] = LZ_H;
-    j.n = 1; j.buf = buf;
-    j.fl = SND_LAST | (cpu_swaps() ? 0 : SND_LE) | (g_send == DS_PACED ? SND_PACED : 0) | (first ? SND_WAIT : 0);
+    j.n = 1; j.at = buf * LZ_W * LZ_BAND_ROWS; j.frees = SND_BAND(buf);
+    j.fl = (cpu_swaps() ? 0 : SND_LE) | (g_send == DS_PACED ? SND_PACED : 0) | (first ? SND_WAIT : 0);
     j.slot = slot + (uint32_t)x * g_line_ns / 1000;
     snd_put(&j);
 }
@@ -504,7 +504,7 @@ static void send_frame(void)
 {
     const uint32_t piece = LZ_W * LZ_BAND_ROWS;
     const int w = g_by_columns ? LZ_H : LZ_W, rows = (int)piece / w;
-    if(g_send != DS_OLD) snd_wait(0);
+    if(g_send != DS_OLD) snd_wait(SND_BAND(0));
     memcpy(band_mem[0], g_frame, sizeof band_mem[0]);
     to_panel(band_mem[0], piece);
     g_wait_us = 0;
@@ -522,7 +522,7 @@ static void send_frame(void)
         for(uint32_t i = 0; i < LZ_W * LZ_H / piece; i++) {
             int b = i & 1;
             if(i) {
-                snd_wait(b);
+                snd_wait(SND_BAND(b));
                 memcpy(band_mem[b], g_frame + i * piece, sizeof band_mem[0]);
                 to_panel(band_mem[b], piece);
             }
@@ -555,11 +555,14 @@ static void send_frame(void)
 #if LZ_DISP_FAST
 /* ---- the scroll compositor's output (ui/scroller.c) ----
  * Rectangles stored by landscape columns, sent in the direction the panel
- * refreshes in, like send_frame(). It fills one render band while the other is
- * on the wire; LVGL never draws at the same time. The bus is offered between
- * two buffers, so a hold is one buffer: about 3.1 ms. */
+ * refreshes in, like send_frame(). LVGL never draws at the same time. With the
+ * sender task it fills the render bands by halves: up to three wait their turn
+ * while it composes the next. Without, it fills one band while the other is on the
+ * wire, and the bus is offered between two bands, so a hold is about 3.1 ms. */
 static bool g_sc_cols;                      /* the panel is in column order (send old) */
 static bool     g_sc_first;                 /* the next tile starts a frame */
+static uint32_t g_sc_due;                   /* when the panel is past the last columns that are queued */
+#define SC_PART_US 1500                     /* composing half a band takes up to 1.3 ms */
 
 static void sc_begin(void) { g_sc_first = true; }
 
@@ -568,30 +571,27 @@ static void sc_queue(const lz_sc_rect_t *r, int n, uint8_t fmt)
 {
     static uint32_t slot0;
     static int x0;
-    const int buf = r[0].px == band_mem[1];
     if(g_sc_first) { slot0 = snd_frame_start(); x0 = r[0].x; }
     for(int i = 0; i < n; ) {
         snd_job_t j = {};
-        j.x = r[i].x; j.w = r[i].w; j.buf = buf;
-        j.at = (uint16_t)(r[i].px - band_mem[buf]);
+        j.x = r[i].x; j.w = r[i].w;
+        j.at = (uint16_t)(r[i].px - (lv_color_t *)band_mem);
         j.slot = slot0 + (uint32_t)(j.x - x0) * g_line_ns / 1000;
-        int rows = 0;
         while(i < n && j.n < 3 && r[i].x == j.x && r[i].w == j.w) {
             j.y[j.n] = r[i].y;
-            j.h[j.n++] = r[i].h;
-            rows += r[i++].h;
+            j.h[j.n++] = r[i++].h;
         }
-        j.fl = fmt | (g_send == DS_PACED ? SND_PACED : 0) | (g_sc_first ? SND_WAIT : 0) | (i == n ? SND_LAST : 0);
+        j.fl = fmt | (g_send == DS_PACED ? SND_PACED : 0) | (g_sc_first ? SND_WAIT : 0);
+        if(i == n) j.frees = 1 << j.at / LZ_SC_PART_PX;
         g_sc_first = false;
-        /* free when the last block that starts in here is through */
-        g_snd_due[buf] = j.slot + (uint32_t)((j.w - 1) & ~(SND_COLS - 1)) * g_line_ns / 1000
-                       + (uint32_t)(((j.w - 1) % SND_COLS + 1) * rows) / 5;
+        g_sc_due = j.slot + (uint32_t)j.w * g_line_ns / 1000;
         snd_put(&j);
     }
 }
 
 static void sc_send(const lz_sc_rect_t *r, int n)
 {
+    if(!n) return;                          /* all hidden */
     int px = 0;
     for(int i = 0; i < n; i++) {
         const uint16_t *p = (const uint16_t *)r[i].px;
@@ -614,10 +614,11 @@ static void sc_send(const lz_sc_rect_t *r, int n)
     }
 }
 static bool sc_queued(void) { return g_send != DS_OLD; }
-static bool sc_busy(int buf) { return g_send != DS_OLD ? snd_busy(buf) : lcd.dmaBusy(); }
-static int  sc_left(int buf) { return g_send != DS_OLD ? snd_left_us(buf) : (int)(g_sent_at + g_sent_us - micros()); }
-/* sleep until the buffer is free, or nearly so */
-static void sc_nap(int buf)  { if(g_send != DS_OLD) snd_wait(buf); else disp_nap(); }
+static bool sc_busy(int part) { return g_send != DS_OLD ? snd_busy(1 << part) : lcd.dmaBusy(); }
+/* queued: until the next part has to be begun. It is in time then, however long the others still take */
+static int  sc_left(void)     { return g_send != DS_OLD ? (int)(g_sc_due - micros()) - SC_PART_US : (int)(g_sent_at + g_sent_us - micros()); }
+/* sleep until it is free, or nearly so */
+static void sc_nap(int part)  { if(g_send != DS_OLD) snd_wait(1 << part); else disp_nap(); }
 static void sc_finish(void)
 {
     if(!g_sc_cols) return;
@@ -633,7 +634,9 @@ static void *sc_big(size_t n)  { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); 
 static void *sc_fast(size_t n) { return heap_caps_malloc_prefer(n, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, MALLOC_CAP_SPIRAM); }
 static const lz_sc_ops_t SC_OPS = { { band_mem[0], band_mem[1] }, sc_begin, sc_send, sc_queued, sc_busy, sc_left,
                                     sc_finish, sc_frame, sc_us, sc_big, sc_fast, sc_nap };
-static_assert(LZ_SC_TILE_PX == LZ_W * LZ_BAND_ROWS, "the compositor fills render bands");
+static_assert(LZ_SC_TILE_PX == LZ_W * LZ_BAND_ROWS && LZ_SC_PARTS == 4, "the compositor fills render bands");
+static_assert(LZ_SC_COLS * LZ_H <= LZ_SC_PART_PX && LZ_SC_COLS % SND_COLS == 0, "a part is whole blocks");
+static_assert(SND_QUEUE >= LZ_SC_PARTS * LZ_SC_RECTS, "the queue is never full");
 
 /* ---- the `disp` command ---- */
 
@@ -660,14 +663,15 @@ static void test_colour(int b, uint16_t c)
 }
 static void test_frame(int b)
 {
-    snd_wait(b);
+    snd_wait(SND_BAND(b));
     const uint32_t slot = snd_frame_start();
     for(int x = 0; x < LZ_W; x += TEST_W) {
         snd_job_t j = {};
         j.x = x; j.w = TEST_W; j.y[0] = TEST_TOP; j.h[0] = TEST_ROWS;
-        j.n = 1; j.buf = b;
+        j.n = 1; j.at = b * LZ_W * LZ_BAND_ROWS;
+        if(x + TEST_W == LZ_W) j.frees = SND_BAND(b);
         j.slot = slot + (uint32_t)x * g_line_ns / 1000;
-        j.fl = (cpu_swaps() ? 0 : SND_LE) | (g_send == DS_PACED ? SND_PACED : 0) | (x ? 0 : SND_WAIT) | (x + TEST_W == LZ_W ? SND_LAST : 0);
+        j.fl = (cpu_swaps() ? 0 : SND_LE) | (g_send == DS_PACED ? SND_PACED : 0) | (x ? 0 : SND_WAIT);
         snd_put(&j);
     }
 }
@@ -709,7 +713,7 @@ static int guard_test(int secs, char *buf, int n)
     uint32_t t0 = millis(), tries = 0, hits = 0;
     bool well = true;
     for(; !hits && well && millis() - t0 < (uint32_t)secs * 1000 && !Serial.available(); tries++) {
-        for(int b = 0; b < 2; b++) if(!snd_busy(b)) test_frame(b);
+        for(int b = 0; b < 2; b++) if(!snd_busy(SND_BAND(b))) test_frame(b);
         const int pin = tries % 4 == 3 ? SDCARD_CS : RADIO_CS;
         const uint32_t hold = tries % 64 == 63 ? 8000 : tries % 8 == 6 ? 1500 : 50;
         delayMicroseconds(tries * 37 % 900);     /* every place in a block has its turn */
@@ -840,7 +844,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
          * After the last one nobody waits; render_start_cb() looks again. */
         const int b = px == band_mem[1];
         snd_rows(b, area->x1, area->y1, w, h);
-        if(!lv_disp_flush_is_last(drv)) snd_wait(!b);
+        if(!lv_disp_flush_is_last(drv)) snd_wait(SND_BAND(!b));
         lz_sc_time(LZ_SC_T_LVWAIT, micros() - w0);
         LZ_STAGE_END(WIRE);
         lv_disp_flush_ready(drv);

@@ -13,26 +13,29 @@ extern "C" {
 
 /* ---- display side ---- */
 #define LZ_SC_TILE_PX (320 * 48)      /* each buffer holds this many pixels */
+#define LZ_SC_PARTS   4               /* queued: the two buffers are used by halves, */
+#define LZ_SC_PART_PX (2 * LZ_SC_TILE_PX / LZ_SC_PARTS)
+#define LZ_SC_COLS    32              /* each with so many columns: two blocks of the sender */
 #define LZ_SC_RECTS   12
 typedef struct { int16_t x, y, w, h; lv_color_t *px; } lz_sc_rect_t;   /* px by columns: px[(x) * h + y] */
 
 typedef struct {
     lv_color_t *buf[2];               /* one is filled while the other is on the wire */
     void     (*begin)(void);
-    /* send n rectangles that lie in one buffer; those in the same columns follow
-     * each other. Queued: returns at once, and a buffer may be filled again when
-     * it is no longer busy. Not queued: waits for the transfer before it and may
-     * return while the last rectangle is still on the wire */
+    /* send n rectangles that lie in one buffer or part; those in the same columns
+     * follow each other. Queued: returns at once, and a part may be filled again
+     * when it is no longer busy. Not queued: waits for the transfer before it and
+     * may return while the last rectangle is still on the wire */
     void     (*send)(const lz_sc_rect_t *r, int n);
     bool     (*queued)(void);
-    bool     (*busy)(int buf);        /* not queued: a transfer is running, whichever */
-    int      (*left_us)(int buf);     /* about how long it will be */
+    bool     (*busy)(int part);       /* not queued: a transfer is running, whichever */
+    int      (*left_us)(void);        /* while one is busy: about how long there is for other work */
     void     (*finish)(void);         /* wait, hand the panel back to the normal path */
     void     (*frame)(uint32_t us, uint32_t px);   /* a frame went out (statistics) */
     uint32_t (*us)(void);
     void    *(*alloc_big)(size_t n);  /* PSRAM */
     void    *(*alloc_fast)(size_t n); /* internal RAM */
-    void     (*nap)(int buf);         /* sleep until it is no longer busy, or nearly so; may be NULL */
+    void     (*nap)(int part);        /* sleep until it is no longer busy, or nearly so; may be NULL */
 } lz_sc_ops_t;
 
 void lz_sc_init(lv_disp_t *disp, const lz_sc_ops_t *ops);   /* after lv_disp_drv_register */

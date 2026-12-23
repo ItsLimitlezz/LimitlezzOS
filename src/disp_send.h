@@ -22,6 +22,7 @@
  *
  * And no block can reach the radio or the SD card, whatever other code does with
  * their selects: see snd_cut(). */
+#include <atomic>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -33,7 +34,7 @@
 
 #define SND_PRIO      9                  /* loopTask 1, radio task 10; all on core 1 */
 #define SND_STACK     2048               /* deepest call path 720 bytes, one interrupt frame and the vector registers 540 */
-#define SND_QUEUE     28                 /* two buffers of the compositor's rectangles */
+#define SND_QUEUE     48                 /* never full: four parts of the compositor's rectangles */
 #define SND_COLS      16                 /* columns per bus hold */
 #define SND_ROWS_PX   3840               /* pixels per bus hold when sending rows: 0.77 ms */
 #define SND_LATE_US   200
@@ -45,26 +46,25 @@ enum {
     SND_PANEL_BITS = SND_BY_ROWS | SND_LE,
     SND_WAIT = 0x10,                     /* do not start before `slot` */
     SND_PACED = 0x20,                    /* and keep every block in step from there */
-    SND_LAST = 0x40,                     /* the buffer is free after this one */
 };
 
 typedef struct {
     uint32_t slot;                       /* when column x is due, micros() */
     int16_t  x, w;
-    uint16_t at;                         /* its first pixel in band_mem[buf] */
+    uint16_t at;                         /* its first pixel in band_mem */
     uint8_t  y[3], h[3];                 /* up to three pieces above each other in the same columns; their pixels follow each other */
-    uint8_t  n : 2, buf : 1;
+    uint8_t  n : 2, frees : 4;           /* the halves of bands that are free after this one, a bit each */
     uint8_t  fl;
 } snd_job_t;
-static_assert(sizeof(snd_job_t) == 20 && LZ_H < 256 && LZ_W * LZ_BAND_ROWS < 65536, "20 bytes, and all fits");
+#define SND_BAND(b)   (3 << 2 * (b))     /* both halves */
+static_assert(sizeof(snd_job_t) == 20 && LZ_H < 256 && 2 * LZ_W * LZ_BAND_ROWS < 65536, "20 bytes, and all fits");
 
 static QueueHandle_t      g_snd_q;
 static StaticQueue_t      g_snd_qs;
 static SemaphoreHandle_t  g_snd_done;
 static TaskHandle_t       g_snd_task;
 static esp_timer_handle_t g_snd_timer;
-static volatile bool      g_snd_pending[2];
-static uint32_t           g_snd_due[2];  /* UI task: about when each buffer is free */
+static std::atomic<uint32_t> g_snd_pending;      /* the halves of bands that are not free */
 static uint32_t           g_line_ns = LZ_PHASE_LINE_NS;
 static uint8_t            g_snd_panel = 0xFF;    /* the panel's present state; 0xFF = unknown */
 static struct { volatile uint32_t hold_max, wait_max, late, late_max, blocks, gap_min; } g_snd_st;
@@ -203,7 +203,7 @@ static void IRAM_ATTR snd_run(const snd_job_t *j)
     if(j->fl & SND_BY_ROWS || was != (j->fl & SND_PANEL_BITS)) snd_give();
     if(!g_snd_held) cols = 0;
     was = j->fl & SND_PANEL_BITS;
-    const lv_color_t *px = band_mem[j->buf] + j->at;
+    const lv_color_t *px = (const lv_color_t *)band_mem + j->at;
 
     if(j->fl & SND_BY_ROWS) {
         int w = j->w, step = SND_ROWS_PX / w;
@@ -240,9 +240,9 @@ static void IRAM_ATTR snd_run(const snd_job_t *j)
         cols += n;
         if(cols >= SND_COLS) { snd_give(); cols = 0; }
     }
-    if(j->fl & SND_LAST) {
+    if(j->frees) {
         snd_give();
-        g_snd_pending[j->buf] = false;
+        g_snd_pending &= ~(uint32_t)j->frees;
         xSemaphoreGive(g_snd_done);
     }
 }
@@ -306,24 +306,21 @@ static bool snd_start(void)
            xTaskCreatePinnedToCore(snd_task, "lz_disp", SND_STACK, NULL, SND_PRIO, &g_snd_task, 1) == pdPASS;
 }
 
-static inline bool snd_busy(int buf) { return g_snd_pending[buf]; }
-static void snd_wait(int buf)            /* asleep all the while */
+static inline bool snd_busy(uint32_t halves) { return g_snd_pending & halves; }
+static void snd_wait(uint32_t halves)    /* asleep all the while */
 {
-    if(!g_snd_pending[buf]) return;
+    static uint32_t slept;
+    if(!snd_busy(halves)) return;
     uint32_t t0 = micros();
-    while(g_snd_pending[buf]) xSemaphoreTake(g_snd_done, pdMS_TO_TICKS(5));
-    if(micros() - t0 >= 2000) g_paused_ms = millis();     /* the sender only wakes between blocks, so the idle task ran */
+    while(snd_busy(halves)) xSemaphoreTake(g_snd_done, pdMS_TO_TICKS(5));
+    slept += micros() - t0;
+    if(slept >= 2000) { slept = 0; g_paused_ms = millis(); }      /* the sender only wakes between blocks, so the idle task ran */
 }
-static void snd_idle(void)     { snd_wait(0); snd_wait(1); }     /* the bus is free of us, too */
-static int  snd_left_us(int buf)
-{
-    int32_t left = (int32_t)(g_snd_due[buf] - micros());
-    return !g_snd_pending[buf] ? 0 : left > 0 ? left : 0;
-}
+static void snd_idle(void) { snd_wait(SND_BAND(0) | SND_BAND(1)); }      /* the bus is free of us, too */
 
 static void snd_put(const snd_job_t *j)
 {
-    if(j->fl & SND_LAST) g_snd_pending[j->buf] = true;
+    g_snd_pending |= j->frees;
     xQueueSend(g_snd_q, j, portMAX_DELAY);
 }
 
@@ -334,9 +331,9 @@ static uint32_t snd_frame_start(void)
     static uint32_t last;
     const uint32_t period = (uint32_t)((uint64_t)g_line_ns * LZ_PHASE_LINES / 1000);
     uint32_t now = micros(), t = last + period;
-    /* the last one may itself still be waiting its turn: two buffers, so up to two
-     * refreshes ahead. More than that is a clock that has gone round. */
-    if((int32_t)(t - now) < 0 || t - now > 3 * period) t = now;
+    /* the last one may itself still be waiting its turn: four halves of bands, so up to
+     * four refreshes ahead. More than that is a clock that has gone round. */
+    if((int32_t)(t - now) < 0 || t - now > 5 * period) t = now;
     return last = t;
 }
 

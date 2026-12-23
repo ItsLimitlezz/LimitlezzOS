@@ -374,7 +374,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
  * scroll_test.c's clock as long as the T-Deck's wire, 0.2 us per pixel */
 static lv_color_t sc_buf[2][LZ_SC_TILE_PX];
 static int sc_left;
-static uint64_t sc_end, sc_free[2];   /* the wire is through; each buffer can be filled again */
+static uint64_t sc_end, sc_free[LZ_SC_PARTS];   /* the wire is through; each part can be filled again */
 static bool sc_first;
 static void sc_begin(void) { sc_first = true; }
 static bool sc_queued(void);
@@ -419,7 +419,7 @@ static void sc_send(const lz_sc_rect_t *r, int n)
     }
     sc_left = 3;
     sc_end = end;
-    sc_free[r[0].px >= sc_buf[1]] = end;
+    sc_free[(r[0].px - (lv_color_t *)sc_buf) / LZ_SC_PART_PX] = end;
 }
 unsigned long sim_flushed_px(void) { return flushed_px; }
 static bool sc_queued(void)
@@ -428,14 +428,14 @@ static bool sc_queued(void)
     if(old < 0) old = getenv("LZ_SC_OLD") != NULL;
     return sim_sender && !old;
 }
-static bool sc_busy(int buf)
+static bool sc_busy(int part)
 {
     if(!sim_clock_us) return sc_left > 0 && sc_left--;
-    if(sim_clock_us >= (sc_queued() ? sc_free[buf] : sc_end)) return false;
+    if(sim_clock_us >= (sc_queued() ? sc_free[part] : sc_end)) return false;
     sim_clock_us += 50;
     return true;
 }
-static int  sc_left_us(int buf) { return sim_clock_us ? (int)((int64_t)(sc_queued() ? sc_free[buf] : sc_end) - (int64_t)sim_clock_us) : 2000; }
+static int  sc_left_us(void) { return sim_clock_us ? (int)((int64_t)sc_end - (int64_t)sim_clock_us) - (sc_queued() ? 1500 : 0) : 2000; }
 static void sc_finish(void) { if(sim_clock_us && sim_clock_us < sc_end) sim_clock_us = sc_end; }
 static void sc_frame(uint32_t us, uint32_t px)
 {
