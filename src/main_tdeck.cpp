@@ -43,6 +43,7 @@
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
 #include "services/disp_phase.h"
+#include "input_tdeck.h"
 
 /* device debug hooks (debug_device_tdeck.cpp) */
 extern "C" void lz_dbg_device_begin(void);
@@ -57,7 +58,6 @@ extern "C" void lz_dbg_describe_point(int x, int y, char *out, size_t cap) __att
 #define BOARD_POWERON      10    /* master peripheral power rail — HIGH first  */
 #define BOARD_I2C_SDA      18
 #define BOARD_I2C_SCL      8
-#define KEYBOARD_I2C_ADDR  0x55
 
 /* one SPI bus shared by TFT + SD + LoRa */
 #define BOARD_SPI_SCK      40
@@ -501,60 +501,25 @@ static void IRAM_ATTR isr_click(void)
     else { if(low && now - fell >= 8) tb_clicked = true; low = false; }
 }
 
-/* ---- GT911 touch (minimal poll-mode driver) ---- */
-static uint8_t gt911_addr;   /* 0 = not found */
-
-/* the GT911 runs at 400 kHz; the keyboard's ESP32-C3 stays at the default 100 */
-static bool gt911_read(uint16_t reg, uint8_t *buf, int len)
-{
-    Wire.setClock(400000);
-    Wire.beginTransmission(gt911_addr);
-    Wire.write(reg >> 8);
-    Wire.write(reg & 0xFF);
-    if(Wire.endTransmission(false) != 0) return false;
-    Wire.requestFrom((int)gt911_addr, len);
-    for(int i = 0; i < len; i++) {
-        if(!Wire.available()) return false;
-        buf[i] = Wire.read();
-    }
-    return true;
-}
-
-static void gt911_write8(uint16_t reg, uint8_t v)
-{
-    Wire.setClock(400000);
-    Wire.beginTransmission(gt911_addr);
-    Wire.write(reg >> 8);
-    Wire.write(reg & 0xFF);
-    Wire.write(v);
-    Wire.endTransmission();
-}
-
-static void gt911_init(void)
-{
-    static const uint8_t addrs[2] = { 0x5D, 0x14 };
-    for(int i = 0; i < 2; i++) {
-        Wire.beginTransmission(addrs[i]);
-        if(Wire.endTransmission() == 0) {
-            gt911_addr = addrs[i];
-            break;
-        }
-    }
-}
-
+/* ---- touch: the reports come from input_tdeck.cpp ---- */
 static lv_indev_t *g_touch_indev;
+
+static uint32_t g_touch_ms;            /* when the position handed to LVGL was measured */
 
 static void touch_poll(lv_indev_data_t *data);
 static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
     (void)drv;
+    g_touch_ms = millis();
     touch_poll(data);
-    lz_glide_step(g_touch_indev, data->state == LV_INDEV_STATE_PRESSED);
+    lz_glide_step(g_touch_indev, data->state == LV_INDEV_STATE_PRESSED, g_touch_ms);
 }
 
 static void touch_poll(lv_indev_data_t *data)
 {
     static int16_t last_x, last_y;
+    static uint32_t held_ms, last_ms, press_ms;  /* last report: read at, measured at; touch-down */
+    static bool held;                            /* it had a finger the UI may see */
     data->point.x = last_x;
     data->point.y = last_y;
     data->state = LV_INDEV_STATE_RELEASED;
@@ -571,6 +536,8 @@ static void touch_poll(lv_indev_data_t *data)
                 mir_down = down;
             }
             lz_note_activity();
+            lz_input_touch_clear();              /* a real finger does not count meanwhile */
+            g_touch_down = held = false;
             last_x = mx; last_y = my;
             data->point.x = mx; data->point.y = my;
             if(down && !mir_wake && S.view != LZ_V_TOUCHCAL) data->state = LV_INDEV_STATE_PRESSED;
@@ -578,87 +545,91 @@ static void touch_poll(lv_indev_data_t *data)
         }
         mir_down = false;
     }
-    if(!gt911_addr) return;
 
-    uint8_t status;
-    static uint32_t held_ms;                     /* last report with a finger the UI may see */
-    static bool held;
-    if(!gt911_read(0x814E, &status, 1) || !(status & 0x80)) {
-        /* no fresh report: the finger is where it was, not lifted. The timeout
-         * covers a controller that stops reporting */
-        if(held && millis() - held_ms < 100 && !g_ignore_touch && S.view != LZ_V_TOUCHCAL)
+    lz_touch_t t;
+    if(!lz_input_touch(&t)) {
+        /* no fresh report: the finger is where it was, not lifted. The timeouts
+         * cover a controller that stops reporting */
+        uint32_t quiet = millis() - held_ms;
+        if(held && quiet < 100 && !g_ignore_touch && S.view != LZ_V_TOUCHCAL) {
             data->state = LV_INDEV_STATE_PRESSED;
+            if(!lz_input_polled()) g_touch_ms = last_ms;
+        }
+        if(g_touch_down && quiet > 1000) g_touch_down = g_ignore_touch = false;
         return;
     }
     held = false;
+    held_ms = millis();
+    g_touch_ms = last_ms = t.ms;
 
-    int points = status & 0x0F;
-    if(points > 0) {
-        uint8_t p[4];
-        if(gt911_read(0x8150, p, 4)) {           /* first point: x lo/hi, y lo/hi */
-            int tx = p[0] | (p[1] << 8);
-            int ty = p[2] | (p[3] << 8);
-            int sx = g_touch_swap ? ty : tx;
-            int sy = g_touch_swap ? tx : ty;
-            if(g_touch_invx) sx = LZ_W - 1 - sx;
-            if(g_touch_invy) sy = LZ_H - 1 - sy;
-            if(sx < 0) sx = 0; if(sx >= LZ_W) sx = LZ_W - 1;
-            if(sy < 0) sy = 0; if(sy >= LZ_H) sy = LZ_H - 1;
-            g_touch_raw_x = tx; g_touch_raw_y = ty;
-            g_touch_map_x = sx; g_touch_map_y = sy;
-            if(g_touch_debug) {
-                static uint32_t last_log;
-                if(millis() - last_log > 150) { last_log = millis();
-                    Serial.printf("[touch] raw=(%d,%d) -> screen=(%d,%d)\n", tx, ty, sx, sy); }
-            }
-            /* calibration: capture the raw coord once per touch-down */
-            bool cal = (S.view == LZ_V_TOUCHCAL);
-            if(cal && !g_touch_down && !g_cal_pending) {
-                g_cal_px = tx; g_cal_py = ty; g_cal_pending = true;
-            }
-            if(!g_touch_down) {                  /* press edge */
-                lz_mirror_note_touch(true, sx, sy);
-                lz_dbg_set_input_src("touch");
-                if(lz_is_dimmed()) {
-                    lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d (wake)", sx, sy);
-                } else {
-                    char desc[40] = "?";
-                    if(lz_dbg_describe_point) lz_dbg_describe_point(sx, sy, desc, sizeof desc);
-                    lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d -> %s", sx, sy, desc);
-                }
-            } else {
-                lz_mirror_note_move(sx, sy);
-            }
-            g_touch_down = true;
-            /* tap-to-wake: if the screen is asleep, swallow this ENTIRE gesture
-             * (until the finger lifts), not just the first frame — otherwise the
-             * next poll, now awake, delivers a real press/click that would open
-             * the notification card or a chat row. Lift + tap again to act. */
-            if(lz_is_dimmed()) g_ignore_touch = true;
-            lz_note_activity();                  /* wake the screen + keep it awake */
-            /* don't deliver calibration taps (or the lingering post-cal / wake
-             * press) to the UI — they would otherwise click whatever's underneath */
-            if(!cal && !g_ignore_touch) {
-                last_x = sx;
-                last_y = sy;
-                data->point.x = sx;
-                data->point.y = sy;
-                data->state = LV_INDEV_STATE_PRESSED;
-                held = true;
-                held_ms = millis();
-            }
+    if(t.kind != LZ_TOUCH_RELEASE) {
+        int tx = t.x, ty = t.y;
+        int sx = g_touch_swap ? ty : tx;
+        int sy = g_touch_swap ? tx : ty;
+        if(g_touch_invx) sx = LZ_W - 1 - sx;
+        if(g_touch_invy) sy = LZ_H - 1 - sy;
+        if(sx < 0) sx = 0; if(sx >= LZ_W) sx = LZ_W - 1;
+        if(sy < 0) sy = 0; if(sy >= LZ_H) sy = LZ_H - 1;
+        g_touch_raw_x = tx; g_touch_raw_y = ty;
+        g_touch_map_x = sx; g_touch_map_y = sy;
+        if(g_touch_debug) {
+            static uint32_t last_log;
+            if(millis() - last_log > 150) { last_log = millis();
+                Serial.printf("[touch] raw=(%d,%d) -> screen=(%d,%d)\n", tx, ty, sx, sy); }
         }
+        /* calibration: capture the raw coord once per touch-down */
+        bool cal = (S.view == LZ_V_TOUCHCAL);
+        if(cal && !g_touch_down && !g_cal_pending) {
+            g_cal_px = tx; g_cal_py = ty; g_cal_pending = true;
+        }
+        if(!g_touch_down) {                  /* press edge */
+            press_ms = t.ms;
+            lz_mirror_note_touch(true, sx, sy);
+            lz_dbg_set_input_src("touch");
+            if(lz_is_dimmed()) {
+                lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d (wake)", sx, sy);
+            } else {
+                char desc[40] = "?";
+                if(lz_dbg_describe_point) lz_dbg_describe_point(sx, sy, desc, sizeof desc);
+                lz_dbg_log(LZ_DBG_INPUT, "TCH ", "press %d,%d -> %s", sx, sy, desc);
+            }
+        } else {
+            lz_mirror_note_move(sx, sy);
+        }
+        g_touch_down = true;
+        /* tap-to-wake: if the screen is asleep, swallow this ENTIRE gesture
+         * (until the finger lifts), not just the first frame — otherwise the
+         * next poll, now awake, delivers a real press/click that would open
+         * the notification card or a chat row. Lift + tap again to act. */
+        if(lz_is_dimmed()) g_ignore_touch = true;
+        lz_note_activity();                  /* wake the screen + keep it awake */
+        /* don't deliver calibration taps (or the lingering post-cal / wake
+         * press) to the UI — they would otherwise click whatever's underneath */
+        if(!cal && !g_ignore_touch) {
+            last_x = sx;
+            last_y = sy;
+            data->point.x = sx;
+            data->point.y = sy;
+            data->state = LV_INDEV_STATE_PRESSED;
+            held = true;
+            /* a long press is as long as the finger was down, not as long as
+             * the UI took to look */
+            if(g_touch_indev->proc.state == LV_INDEV_STATE_PRESSED)
+                g_touch_indev->proc.pr_timestamp = lv_tick_get() - (t.ms - press_ms);
+        }
+        data->continue_reading = lz_input_touch_more();
     } else {
         if(g_touch_down) {                          /* release edge */
             char desc[40] = "?";
             if(lz_dbg_describe_point) lz_dbg_describe_point(g_touch_map_x, g_touch_map_y, desc, sizeof desc);
             lz_dbg_log(LZ_DBG_INPUT, "TCH ", "release %d,%d -> %s", g_touch_map_x, g_touch_map_y, desc);
+            lz_mirror_note_touch(false, g_touch_map_x, g_touch_map_y);
         }
-        if(g_touch_down) lz_mirror_note_touch(false, g_touch_map_x, g_touch_map_y);
         g_touch_down = false;                    /* finger lifted */
         g_ignore_touch = false;                  /* clear the post-cal swallow */
+        /* what this tap does happens after this read: the next one waits for it */
+        if(lz_input_touch_more()) lv_timer_ready(g_touch_indev->driver->read_timer);
     }
-    gt911_write8(0x814E, 0);                     /* ack: clear buffer status */
 }
 
 /* display backlight via LEDC PWM (Arduino-ESP32 core 2.x API) */
@@ -667,9 +638,6 @@ static void backlight_set(int pct)
     if(pct < 0) pct = 0; if(pct > 100) pct = 100;
     ledcWrite(BL_LEDC_CH, (pct * 255) / 100);
 }
-
-static bool kb_present;
-static void kb_set_brightness(uint8_t duty);   /* defined below */
 
 /* real system info for the System screen + status bar (no fake 87%) */
 #define BATTERY_PIN     4        /* ADC1 GPIO4, 2:1 divider (Meshtastic T-Deck) */
@@ -839,7 +807,7 @@ void setup()
 
     /* 5) I2C peripherals: keyboard (0x55) + GT911 touch */
     Wire.begin(BOARD_I2C_SDA, BOARD_I2C_SCL);
-    pinMode(TOUCH_INT, INPUT);           /* touch + keyboard are probed in boot_step() */
+    pinMode(TOUCH_INT, INPUT);           /* touch + keyboard: input_tdeck.cpp, from boot_core() */
     static lv_indev_drv_t touch_drv;
     lv_indev_drv_init(&touch_drv);
     touch_drv.type = LV_INDEV_TYPE_POINTER;
@@ -886,19 +854,6 @@ enum { BOOT_CORE, BOOT_HISTORY, BOOT_RADIO, BOOT_WIFI, BOOT_APPFS, BOOT_PROBES, 
 static int g_boot_stage = BOOT_CORE;
 static const char *g_datadir;            /* message store root, NULL = no card */
 
-static int g_kb_duty = -1;               /* last brightness sent to the keyboard, -1 = unknown */
-
-static void kb_probe(void)
-{
-    Wire.setClock(100000);
-    Wire.requestFrom(KEYBOARD_I2C_ADDR, 1);
-    kb_present = Wire.available() > 0;
-    Wire.read();
-    Serial.printf("[%s] keyboard @0x55\n", kb_present ? "ok" : "--");
-    if(!kb_present) lz_dbg_log(LZ_DBG_ERR, NULL, "keyboard not found");
-    g_kb_duty = -1;                      /* it may have missed the first one: send it again */
-}
-
 /* card, settings, names and chat list: all the UI needs to be usable */
 static void boot_core(void)
 {
@@ -930,7 +885,7 @@ static void boot_core(void)
         lz_touch_set_transform(sw, ix, iy);
         Serial.printf("[ok] touch calibration loaded: swap=%d invx=%d invy=%d\n", sw, ix, iy);
     }
-    gt911_init();                        /* after the calibration: no touch lands wrong */
+    lz_input_begin();                    /* after the calibration: no touch lands wrong */
     lz_ui_ready();
     lz_cli_begin();                      /* serial command console */
     lz_dbg_log(LZ_DBG_SYS, NULL, "boot: usable");
@@ -985,11 +940,11 @@ static void boot_step(void)
         g_boot_stage++;
         break; }
     case BOOT_PROBES:
-        if(!gt911_addr) gt911_init();    /* it may have been too early the first time */
-        Serial.printf("[%s] GT911 touch%s\n", gt911_addr ? "ok" : "--",
-                      gt911_addr ? (gt911_addr == 0x5D ? " @0x5D" : " @0x14") : " (not found)");
-        if(!gt911_addr) lz_dbg_log(LZ_DBG_ERR, NULL, "touch controller not found");
-        kb_probe();
+        Serial.printf("[%s] GT911 touch%s\n", lz_input_touch_addr() ? "ok" : "--",
+                      lz_input_touch_addr() ? (lz_input_touch_addr() == 0x5D ? " @0x5D" : " @0x14") : " (not found)");
+        if(!lz_input_touch_addr()) lz_dbg_log(LZ_DBG_ERR, NULL, "touch controller not found");
+        Serial.printf("[%s] keyboard @0x55\n", lz_input_kb_present() ? "ok" : "--");
+        if(!lz_input_kb_present()) lz_dbg_log(LZ_DBG_ERR, NULL, "keyboard not found");
         sd_probe();
         boot_look_save();
         g_boot_stage++;
@@ -1007,17 +962,6 @@ static void boot_step(void)
 
 static uint32_t g_last_input_ms;     /* for the keyboard-light Auto timeout */
 
-/* The keyboard backlight LED is on the keyboard's ESP32-C3 (its GPIO9), NOT a
- * main-MCU pin. Control it over I2C: command 0x01 then a 0..255 PWM duty. */
-static void kb_set_brightness(uint8_t duty)
-{
-    Wire.setClock(100000);
-    Wire.beginTransmission(KEYBOARD_I2C_ADDR);
-    Wire.write(0x01);
-    Wire.write(duty);
-    Wire.endTransmission();
-}
-
 static void kb_backlight_update(void)
 {
     int want;
@@ -1026,18 +970,7 @@ static void kb_backlight_update(void)
         case 2: want = 0; break;                                     /* Off     */
         default: want = (millis() - g_last_input_ms) < KB_BL_TIMEOUT_MS ? 200 : 0; break; /* Auto */
     }
-    if(want != g_kb_duty) { g_kb_duty = want; kb_set_brightness((uint8_t)want); }  /* only on change */
-}
-
-static char read_kb(void)
-{
-    Wire.setClock(100000);
-    Wire.requestFrom(KEYBOARD_I2C_ADDR, 1);
-    if(Wire.available()) {
-        char c = Wire.read();
-        if(c != 0) return c;
-    }
-    return 0;
+    lz_input_kb_light(want);
 }
 
 /* finger down, or a list still gliding after a flick */
@@ -1045,7 +978,7 @@ static bool ui_touch_busy(void)
 {
     for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
         if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) return true;
-    return g_touch_down;
+    return g_touch_down || lz_input_touch_more();
 }
 
 /* SNTP answers in the background; pick the time up once it is there */
@@ -1097,17 +1030,16 @@ void loop()
     if(!click_was && (click || missed)) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_ENTER, 0); input = true; }
     click_was = click;
 
-    static uint32_t last_kb = 0;
-    if(millis() - last_kb >= 15) {       /* ~0.3 ms of I2C; the keyboard holds one key at a time */
-        last_kb = millis();
-        char c = read_kb();
-        if(c) { input = true; lz_dbg_set_input_src("keyboard"); }
+    if(char c = lz_input_key()) {
+        input = true;
+        lz_dbg_set_input_src("keyboard");
         if(c == '\r' || c == '\n') lz_ui_key(LZ_K_ENTER, 0);
         else if(c == 8 || c == 127) lz_ui_key(LZ_K_DEL, 0);   /* backspace = delete char / back */
-        else if(c) lz_ui_key(LZ_K_CHAR, c);
+        else lz_ui_key(LZ_K_CHAR, c);
     }
     if(input) g_last_input_ms = millis();
     kb_backlight_update();
+    lz_input_loop();
 
     lz_mtc_ble_poll();                   /* BLE advert/connection maintenance */
     if(lz_mcc_usb_active()) lz_mcc_usb_poll(); /* MeshCore companion mode: USB speaks MC0 text */

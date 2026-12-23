@@ -41,6 +41,7 @@ extern "C" int  lz_mtc_ble_selftest(char *buf, int n)     __attribute__((weak));
 extern "C" void lz_touch_set_transform(int swap, int invx, int invy) __attribute__((weak));
 extern "C" void lz_touch_set_debug(bool on)               __attribute__((weak));
 extern "C" int  lz_touch_info(char *buf, int n)           __attribute__((weak));
+extern "C" int  lz_input_cmd(const char *args, char *buf, int n) __attribute__((weak));
 extern "C" int  lz_mtpki_selftest(char *buf, int n)       __attribute__((weak));
 extern "C" void lz_backend_set_rxlog(bool on)             __attribute__((weak));
 extern "C" bool lz_backend_rxlog_enabled(void)            __attribute__((weak));
@@ -91,6 +92,7 @@ static void cmd_help(void)
         "  app notify test      request a test app notification\n"
         "  app catalog status|test|fetch <url>|refresh <url>|clear\n"
         "  touch [cal|debug|S X Y]  touch: 'cal' runs on-screen calibration, 'debug' logs taps, 'S X Y' sets transform\n"
+        "  touch chip|age|poll|queue  touch controller: settings / how old its reports are / read once per frame / collect all\n"
         "  feedback             show DND/priority feedback policy\n"
         "  emergency [arm|confirm|cancel]  diagnostic emergency trigger guard\n"
         "  dm status            show pending sent-DM delivery state\n"
@@ -343,6 +345,10 @@ static void cmd_touch(char *args)
         if(lz_touch_set_debug) lz_touch_set_debug(on);
         Serial.printf("[ok] touch debug %s (tap the screen to see coords)\n", on ? "on" : "off");
         return;
+    }
+    if(args && lz_input_cmd) {
+        char b[480];
+        if(lz_input_cmd(args, b, sizeof b) > 0) { Serial.print(b); return; }
     }
     int sw, ix, iy;
     if(args && sscanf(args, "%d %d %d", &sw, &ix, &iy) == 3) {

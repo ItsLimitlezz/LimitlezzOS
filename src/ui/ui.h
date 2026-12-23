@@ -104,7 +104,7 @@ void lz_go_focus(lz_view_t v, int focus);   /* same, opening with this item focu
 void lz_back(void);
 unsigned lz_nav_visit(void);            /* changes on every lz_go/lz_back: key for what a screen
                                          * loads once per visit, not on every rebuild */
-void lz_glide_step(lv_indev_t *indev, bool pressed);   /* glide.c */
+void lz_glide_step(lv_indev_t *indev, bool pressed, uint32_t now_ms);   /* glide.c */
 void lz_rebuild(void);
 bool lz_ui_take_rebuilt(void);  /* true once after each rebuild: the next refresh shows a new screen */
 void lz_apply_networks(void);   /* push net_mt/net_mc to the radio TDM scheduler */

@@ -122,14 +122,24 @@ stay open: it lets go of the T-Deck during the test.
   is switched on between measurements, and `@off` is sent together with each key:
   the key is handled and drawn with the mirror off. A flick needs the mirror while
   the finger is down, so only the glide after it is counted.
-- **The glide moves once per touch read**, every 30 ms (`LV_INDEV_DEF_READ_PERIOD`
-  in `include/lv_conf.h`), so `scroll/s` cannot pass about 33 until that changes.
+- **The glide moves once per touch read**, every 16 ms.
 - `-` means not measured: the screen does not scroll far enough, is not in this
   firmware, or it is the simulator, which has no `perf` command.
 - The idle test asks the console a question over and over. A late answer is a busy
   loop, so it also finds stalls shorter than 200 ms. The questions keep the screen awake.
 - `--rounds N` repeats the tour (default 2) and reports the median, but the worst
   value for `max ms` and `stall ms`.
+
+## Measure The Touch Screen
+
+Type these on the serial console:
+
+| Command       | What it does                                                         |
+|---------------|----------------------------------------------------------------------|
+| `touch age`   | Keep one finger moving in circles for 10 s. It first measures whether the touch chip holds old reports, then how old the positions are that the screens get. |
+| `touch chip`  | Shows the settings of the touch chip, and how much stack the input task has left. |
+| `touch poll`  | Reads the touch chip once per frame, as before, to feel the difference. Until the next restart. |
+| `touch queue` | Collects every report again (normal).                                 |
 
 ## What The Trace Is
 
