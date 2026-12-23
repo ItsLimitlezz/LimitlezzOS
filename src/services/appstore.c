@@ -8,6 +8,9 @@
  *   4. swap it in and move the app's data over (store.c)
  * Until 4 the installed version is untouched; 4 can be interrupted anywhere and
  * is finished or undone by the next look at the apps folder.
+ *
+ * From start() to lz_as_poll() the job holds the card (lz_card_use()): it is not started
+ * again meanwhile, which would leave open files in freed memory.
  */
 #include "appstore.h"
 #include "appstore_key.h"
@@ -79,6 +82,7 @@ static struct { char id[24]; lz_as_err_t err; } g_app_err;
 static uint32_t         g_fresh_ms;
 static bool             g_fresh;
 static bool             g_open;         /* an app runs */
+static bool             g_card_stop;    /* the job was cancelled for the card's sake */
 
 /* ===== on the background task (no lz_dbg_log, no UI) ===== */
 
@@ -123,14 +127,18 @@ static lz_as_err_t find_source(job_t *j)
         /* the owner's own choice, on their card: address, then public key */
         url = keys = "";
         http_ok = true;
-        FILE *f = lz_store_data_file("appstore.txt", j->path, sizeof j->path) ? fopen(j->path, "r") : NULL;
+        bool card = lz_store_data_file("appstore.txt", j->path, sizeof j->path);
+        FILE *f = card ? fopen(j->path, "r") : NULL;
+        bool failed = card && !f && lz_store_look(j->path, NULL) != LZ_AT_NOTHING;
         if(f) {
             read_line(f, j->base, sizeof j->base);
             read_line(f, j->keys, sizeof j->keys);
+            failed = ferror(f) != 0;
             fclose(f);
             url = j->base; keys = j->keys;
         }
         lz_port_breathe();
+        if(failed) return fail(j, LZ_AS_E_CARD, "appstore.txt cannot be read");
     }
     if(!url[0]) return LZ_AS_E_NO_SOURCE;
     if(strncmp(url, "https://", 8) != 0 && !http_ok) return fail(j, LZ_AS_E_NO_SOURCE, "address is not https");
@@ -160,22 +168,33 @@ static bool write_all(job_t *j, int fd, const uint8_t *p, int n)
     return true;
 }
 
-/* The saved list is checked like a fresh one: a card can be changed in a PC. */
-static void load_saved_list(job_t *j, char *buf)
+/* The saved list is checked like a fresh one: a card can be changed in a PC. One that
+ * cannot be read is an error: without its number an older list would be taken for new. */
+static lz_as_err_t load_saved_list(job_t *j, char *buf)
 {
     for(int i = 0; i < 2 && !j->list; i++) {
-        if(!list_file(j, i ? ".tmp" : "")) return;
-        int fd = open(j->path, O_RDONLY | O_BINARY), n = 0, k;
-        if(fd < 0) continue;
-        while(n + SECTOR <= LZ_AS_MAX_CATALOG && (k = (int)read(fd, j->sec, SECTOR)) > 0) {
+        if(!list_file(j, i ? ".tmp" : "")) return LZ_AS_OK;
+        int fd = open(j->path, O_RDONLY | O_BINARY), n = 0, k = fd < 0 ? -1 : 0;
+        if(fd < 0 && lz_store_look(j->path, NULL) == LZ_AT_NOTHING) continue;
+        while(fd >= 0 && n + SECTOR <= LZ_AS_MAX_CATALOG && (k = (int)read(fd, j->sec, SECTOR)) > 0) {
             memcpy(buf + n, j->sec, (size_t)k);
             n += k;
             lz_port_breathe();
         }
-        close(fd);
+        if(fd >= 0) close(fd);
+        if(k < 0) return fail(j, LZ_AS_E_CARD, "the saved list cannot be read");
         lz_as_err_t e;
         j->list = lz_as_list_open(buf, n, j->keys, j->source, &e);
+        if(j->list && i) {              /* cut in save_list(): finish it, the next one writes over .tmp */
+            char tmp[sizeof j->path];
+            snprintf(tmp, sizeof tmp, "%s", j->path);
+            list_file(j, "");
+            remove(j->path);
+            rename(tmp, j->path);
+            lz_port_breathe();
+        }
     }
+    return LZ_AS_OK;
 }
 
 static void save_list(job_t *j, const char *buf, int n)
@@ -230,8 +249,8 @@ static lz_as_err_t run_list(job_t *j)
     if(e) return e;
     char *buf = malloc(LZ_AS_MAX_CATALOG + 1);      /* PSRAM on the T-Deck */
     if(!buf) return LZ_AS_E_MEMORY;
-    if(!j->known_serial) load_saved_list(j, buf);
-    if(j->online) e = fetch_list(j, buf);
+    if(!j->known_serial) e = load_saved_list(j, buf);
+    if(!e && j->online) e = fetch_list(j, buf);
     free(buf);
     return e;
 }
@@ -271,7 +290,7 @@ static lz_as_err_t card_err(job_t *j, const char *why)
     bool full = lz_card_full();         /* before errno changes */
     uint64_t room;
     int known = lz_port_room(&room);
-    if(known == LZ_ROOM_NO_CARD) return fail(j, LZ_AS_E_NO_CARD, why);
+    if(known == LZ_ROOM_NO_CARD) full = false;          /* there was one: pulled out, or it fails */
     if(known == LZ_ROOM_KNOWN && room < SPARE_BYTES / 2) full = true;
     return fail(j, full ? LZ_AS_E_NO_SPACE : LZ_AS_E_CARD, why);
 }
@@ -310,12 +329,9 @@ static int download_run(job_t *j, int fd, uint32_t *have, lz_as_err_t *err)
 
 static lz_as_err_t download(job_t *j, bool *resumed)
 {
-    struct stat st;
-    uint32_t have = 0;
-    if(stat(j->part, &st) == 0) {
-        if(st.st_size > (off_t)j->app.bytes) remove(j->part);
-        else have = (uint32_t)st.st_size / SECTOR * SECTOR;
-    }
+    uint32_t have;
+    if(lz_store_look(j->part, &have) == LZ_AT_ERROR) return card_err(j, "cannot read the download");
+    have = have > j->app.bytes ? 0 : have / SECTOR * SECTOR;
     lz_port_breathe();
     *resumed = have > 0;
     j->total = j->app.bytes;
@@ -323,7 +339,7 @@ static lz_as_err_t download(job_t *j, bool *resumed)
     j->phase = LZ_AS_DOWNLOAD;
     if(have == j->app.bytes) return LZ_AS_OK;
 
-    int fd = open(j->part, O_WRONLY | O_CREAT | O_BINARY, 0644);
+    int fd = open(j->part, O_WRONLY | O_CREAT | O_BINARY | (have ? 0 : O_TRUNC), 0644);
     lz_port_breathe();
     if(fd < 0) return card_err(j, "cannot create the download");
     lz_as_err_t err = LZ_AS_OK;
@@ -349,7 +365,7 @@ static lz_as_err_t verify(job_t *j)
 {
     j->done = 0;
     j->phase = LZ_AS_VERIFY;
-    int fd = open(j->part, O_RDONLY | O_BINARY), n;
+    int fd = open(j->part, O_RDONLY | O_BINARY), n = 0;
     if(fd < 0) return card_err(j, "cannot read the download");
     lz_sha256_ctx c;
     lz_sha256_init(&c);
@@ -360,6 +376,7 @@ static lz_as_err_t verify(job_t *j)
     }
     close(fd);
     if(j->cancel) return LZ_AS_E_CANCELLED;
+    if(n < 0) return fail(j, LZ_AS_E_CARD, "cannot read the download");
     uint8_t sum[32];
     lz_sha256_final(&c, sum);
     if(j->done != j->app.bytes || memcmp(sum, j->app.sha256, 32) != 0)
@@ -381,7 +398,8 @@ static lz_as_err_t unpack(job_t *j)
     if(e == LZPKG_CANCELLED) return LZ_AS_E_CANCELLED;
     if(e) return card_err(j, e == LZPKG_READ ? "read failed" : "write failed");
     lz_local_app_t m;
-    if(!lz_store_staged_app(a->id, &m, err, sizeof err)) return fail(j, LZ_AS_E_PACKAGE, err);
+    int usable = lz_store_staged_app(a->id, &m, err, sizeof err);
+    if(usable <= 0) return fail(j, usable ? LZ_AS_E_CARD : LZ_AS_E_PACKAGE, err);
     /* what runs is what the store showed */
     if(strcmp(m.id, a->id) != 0 || strcmp(m.version, a->version) != 0 || m.permissions != a->permissions ||
        strcmp(m.name, a->name) != 0 || strcmp(m.author, a->author) != 0 || strcmp(m.entry, a->entry) != 0 ||
@@ -405,18 +423,19 @@ static lz_as_err_t run_install(job_t *j)
     const lz_as_app_t *a = &j->app;
     lz_as_err_t e = find_source(j);
     if(e) return e;
-    if(!lz_store_apps_dir(j->apps, sizeof j->apps)) return LZ_AS_E_NO_CARD;
+    int card = lz_store_apps_dir(j->apps, sizeof j->apps);
+    if(card <= 0) return card ? card_err(j, "cannot open the apps folder") : LZ_AS_E_NO_CARD;
     if(!lz_url_resolve(j->base, a->url, j->url, sizeof j->url)) return fail(j, LZ_AS_E_LIST, "bad package address");
     snprintf(j->part, sizeof j->part, "%s/.dl-%s-%02x%02x%02x%02x.part", j->apps, a->id,
              a->sha256[0], a->sha256[1], a->sha256[2], a->sha256[3]);
     clean_up(j);
 
     uint64_t room;
-    struct stat st;
-    uint32_t have = stat(j->part, &st) == 0 ? (uint32_t)st.st_size : 0;
+    uint32_t have;
+    if(lz_store_look(j->part, &have) == LZ_AT_ERROR) return card_err(j, "cannot read the download");
     if(have > a->bytes) have = 0;
     int known = lz_port_room(&room);    /* not known: a full card shows when writing, and is cleaned up */
-    if(known == LZ_ROOM_NO_CARD) return LZ_AS_E_NO_CARD;
+    if(known == LZ_ROOM_NO_CARD) return card_err(j, "cannot open the card");
     if(known == LZ_ROOM_KNOWN && room < (uint64_t)(a->bytes - have) + a->unpacked + (uint64_t)(a->files + 4) * CLUSTER + SPARE_BYTES)
         return LZ_AS_E_NO_SPACE;
 
@@ -456,8 +475,12 @@ static lz_as_err_t start(job_t *j)
 {
     lz_as_err_t e = LZ_AS_OK;
     if((j->online || j->install) && !lz_port_memory_ok()) e = LZ_AS_E_MEMORY;
+    bool card = !e && lz_card_use();                /* before there is a task: see the top of this file */
+    if(!e && !card) e = LZ_AS_E_CARD;
     if(!e && !lz_port_run(job_main, j)) e = LZ_AS_E_MEMORY;
+    if(e && card) lz_card_done();
     if(e) { free(j); return e; }
+    g_card_stop = false;
     g_job = j;
     return LZ_AS_OK;
 }
@@ -529,7 +552,9 @@ static bool too_many(const char *id)
 static lz_as_err_t taken(const char *id)
 {
     lz_app_origin_t from;
-    if(!lz_store_app_owner(id, &from) || lz_as_list_may_replace(g_list, &from)) return LZ_AS_OK;
+    int owned = lz_store_app_owner(id, &from);
+    if(owned < 0) return LZ_AS_E_CARD;
+    if(!owned || lz_as_list_may_replace(g_list, &from)) return LZ_AS_OK;
     lz_kept_data_t *k = malloc(LZ_MAX_LOCAL_APPS * sizeof *k);
     bool kept = false;
     for(int i = 0, n = k ? lz_store_kept_data(k, LZ_MAX_LOCAL_APPS) : 0; i < n; i++)
@@ -550,8 +575,9 @@ bool lz_as_install(int source, const lz_as_app_t *app)
     snprintf(g_app_err.id, sizeof g_app_err.id, "%s", app->id);
     char dir[128];
     lz_as_err_t e = LZ_AS_OK;
+    int card = lz_store_apps_dir(dir, sizeof dir);
     if(app->too_new) e = LZ_AS_E_TOO_NEW;
-    else if(!lz_store_apps_dir(dir, sizeof dir)) e = LZ_AS_E_NO_CARD;
+    else if(card <= 0) e = card ? LZ_AS_E_CARD : LZ_AS_E_NO_CARD;
     else if(lz_wifi_status() != LZ_WIFI_CONNECTED) e = LZ_AS_E_NO_WIFI;
     else if(g_open) e = LZ_AS_E_OPEN;
     else if(too_many(app->id)) e = LZ_AS_E_TOO_MANY;
@@ -575,6 +601,14 @@ bool lz_as_install(int source, const lz_as_app_t *app)
 
 void lz_as_cancel(void) { if(g_job) g_job->cancel = true; }
 
+bool lz_as_busy(void) { return g_job || g_open; }
+
+void lz_as_card_stop(void)
+{
+    if(g_job && !g_job->cancel) g_card_stop = true;
+    lz_as_cancel();
+}
+
 bool lz_as_poll(void)
 {
     static int last = LZ_AS_IDLE;
@@ -587,7 +621,9 @@ bool lz_as_poll(void)
         return changed;
     }
     g_job = NULL;
+    lz_card_done();
     last = LZ_AS_IDLE;
+    if(g_card_stop && j->err == LZ_AS_E_CANCELLED) j->err = fail(j, LZ_AS_E_CARD, "stopped, the card must be started again");
     if(j->install) {
         lz_store_apps_changed();
         g_app_err.err = j->err == LZ_AS_E_CANCELLED ? LZ_AS_OK : j->err;

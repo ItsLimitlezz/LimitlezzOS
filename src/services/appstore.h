@@ -77,6 +77,8 @@ void lz_as_enter(int source);
 bool lz_as_refresh(int source);                     /* "Check for new apps" */
 bool lz_as_install(int source, const lz_as_app_t *app);     /* Get, Update or Try again */
 void lz_as_cancel(void);
+bool lz_as_busy(void);                              /* a job runs, or an app: both may be at a file */
+void lz_as_card_stop(void);                         /* cancels as well, but it shows as a card problem */
 
 /* Call while lz_as_phase() is not idle. True = something other than the
  * percentage changed: rebuild the screen. */

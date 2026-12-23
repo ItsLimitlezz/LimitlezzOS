@@ -404,6 +404,11 @@ static const struct { unsigned file; const char *title, *lost; } LOST[] = {
 #define LOST_N ((int)(sizeof LOST / sizeof LOST[0]))
 
 static struct { unsigned visit, ask, row[LOST_N]; int n; const char *result; } G;
+static const char *const RETRIED[] = {
+    [LZ_RETRY_FAILED]     = "It still cannot be read.",
+    [LZ_RETRY_SOON]       = "The card is in use. It is tried again in a moment.",
+    [LZ_RETRY_INSTALLING] = "An app is being installed. Try again when it is done, or cancel it in the App Store.",
+};
 
 static void storage_activate(int idx)
 {
@@ -414,7 +419,7 @@ static void storage_activate(int idx)
         if(idx == 1) G.result = lz_storage_give_up(files) ? "Done. It starts afresh." : "That did not work. Nothing was changed.";
     } else if(idx == 0) {
         if(lz_svc_card_missing()) { lz_back(); return; }
-        G.result = lz_svc_storage_retry() ? NULL : "It still cannot be read.";
+        G.result = RETRIED[lz_svc_storage_retry()];
     } else if(idx <= G.n) {
         G.ask = G.row[idx - 1];
         G.result = NULL;
@@ -442,6 +447,7 @@ void lz_scr_storage(lv_obj_t *root)
     if(G.visit != lz_nav_visit()) { G.visit = lz_nav_visit(); G.ask = 0; G.result = NULL; }
     unsigned held = lz_store_held();
     if(G.ask & ~held) G.ask = 0;         /* it could be read after all */
+    if(G.result == RETRIED[LZ_RETRY_SOON] && !lz_svc_storage_asked()) G.result = held ? RETRIED[LZ_RETRY_FAILED] : NULL;
     bool missing = lz_svc_card_missing();
     lv_obj_t *body = lq_body(root, false);
     char t[420];

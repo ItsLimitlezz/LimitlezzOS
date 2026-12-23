@@ -1,5 +1,6 @@
 #include "lzpkg.h"
 #include "appstore_port.h"
+#include "mesh.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -77,18 +78,25 @@ bool lzpkg_path_ok(const char *path)
 static int make_parents(char *full, size_t root, int *dirs, char *why, int cap)
 {
     for(char *p = full + root + 1; (p = strchr(p, '/')) != NULL; p++) {
-        struct stat st;
         *p = 0;
-        bool have = stat(full, &st) == 0;
+        int at = lz_store_look(full, NULL), e = LZPKG_OK;
         lz_port_breathe();
-        int e = LZPKG_OK;
-        if(have && !S_ISDIR(st.st_mode)) e = refuse(why, cap, "a file and a folder share a name");
-        else if(!have && ++*dirs > LZPKG_MAX_DIRS) e = refuse(why, cap, "too many folders");
-        else if(!have) { if(make_dir(full) != 0) e = LZPKG_WRITE; lz_port_breathe(); }
+        if(at == LZ_AT_ERROR) e = LZPKG_READ;
+        else if(at == LZ_AT_FILE) e = refuse(why, cap, "a file and a folder share a name");
+        else if(at == LZ_AT_NOTHING && ++*dirs > LZPKG_MAX_DIRS) e = refuse(why, cap, "too many folders");
+        else if(at == LZ_AT_NOTHING) { if(make_dir(full) != 0) e = LZPKG_WRITE; lz_port_breathe(); }
         *p = '/';
         if(e) return e;
     }
     return LZPKG_OK;
+}
+
+/* The next block of the package. It is whole blocks: a part of one is a card that failed */
+static int next_block(int in, uint8_t *b, char *why, int cap)
+{
+    int n = (int)read(in, b, BLOCK);
+    lz_port_breathe();
+    return n == BLOCK ? LZPKG_OK : n ? LZPKG_READ : refuse(why, cap, "ends too early");
 }
 
 static int unpack(int in, const char *dest, uint32_t max_bytes, uint8_t *b, const volatile bool *cancel,
@@ -101,8 +109,8 @@ static int unpack(int in, const char *dest, uint32_t max_bytes, uint8_t *b, cons
     int files = 0, dirs = 0;
 
     for(;;) {
-        if(read(in, b, BLOCK) != BLOCK) return refuse(why, cap, "ends too early");
-        lz_port_breathe();
+        int e = next_block(in, b, why, cap);
+        if(e) return e;
         if(is_zero(b)) return files ? LZPKG_OK : refuse(why, cap, "is empty");
         if(memcmp(b + H_MAGIC, "ustar", 5) != 0 || !checksum_ok(b)) return refuse(why, cap, "not a package");
         if(b[H_TYPE] != '0' && b[H_TYPE] != 0) return refuse(why, cap, "holds something other than files");
@@ -113,19 +121,17 @@ static int unpack(int in, const char *dest, uint32_t max_bytes, uint8_t *b, cons
         written += (uint32_t)size;
 
         snprintf(full, sizeof full, "%s/%s", dest, (char *)b);
-        int e = make_parents(full, root, &dirs, why, cap);
+        e = make_parents(full, root, &dirs, why, cap);
         if(e) return e;
-        struct stat st;
-        if(stat(full, &st) == 0) return refuse(why, cap, "the same name twice");
+        int at = lz_store_look(full, NULL);
+        if(at != LZ_AT_NOTHING) return at == LZ_AT_ERROR ? LZPKG_READ : refuse(why, cap, "the same name twice");
         int out = open(full, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, 0644);
         lz_port_breathe();
         if(out < 0) return LZPKG_WRITE;
         for(long left = size; left > 0 && !e; left -= BLOCK) {
             int n = left < BLOCK ? (int)left : BLOCK;
             if(*cancel) e = LZPKG_CANCELLED;
-            else if(read(in, b, BLOCK) != BLOCK) e = refuse(why, cap, "ends too early");
-            else {
-                lz_port_breathe();
+            else if((e = next_block(in, b, why, cap)) == LZPKG_OK) {
                 if(!lz_port_write(out, b, n)) e = LZPKG_WRITE;
                 *progress += (uint32_t)n;
                 lz_port_breathe();

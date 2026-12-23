@@ -11,6 +11,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef LZ_TARGET_SIM
+#define CF_REPLACE
+#include "../../sim/card_fault.h"      /* a card that fails on demand, for the tests */
+#endif
 
 #define EVENTS_MAX    32
 #define STACK_MARGIN  6144          /* kept free for C functions and error messages: the worst case takes 4.3 KB */

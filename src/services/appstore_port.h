@@ -14,6 +14,10 @@
 #else
 #include <unistd.h>
 #endif
+#ifdef LZ_TARGET_SIM
+#define CF_REPLACE
+#include "../../sim/card_fault.h"      /* a card that fails on demand, for the tests */
+#endif
 
 #ifdef __cplusplus
 extern "C" {

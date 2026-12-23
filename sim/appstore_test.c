@@ -12,6 +12,7 @@
 #include "services/wifi.h"
 #include <SDL.h>
 #include "services/ed25519.h"
+#include "card_fault.h"
 #include "sim_fs.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,7 +60,8 @@ static void app(const char *folder, const char *version)
 {
     char path[128], text[200];
     snprintf(path, sizeof path, "%s/manifest.json", folder);
-    snprintf(text, sizeof text, "{\"id\":\"a.b\",\"name\":\"A\",\"entry\":\"m\",\"version\":\"%s\"}", version);
+    snprintf(text, sizeof text, "{\"id\":\"a.b\",\"name\":\"A\",\"entry\":\"m\",\"version\":\"%s\","
+             "\"permissions\":[\"display\",\"storage\"]}", version);
     put(path, text);
     snprintf(path, sizeof path, "%s/m", folder);
     put(path, version);
@@ -122,6 +124,195 @@ static void update_tests(void)
           has("a.b/data/save", "mine") && has("byhand/m", NULL), "an app copied by hand is updated in place");
     sim_reset_dir(DIR_); rmdir(DIR_);
 }
+
+/* ---- the card fails, is pulled out or is started again, at every single step ----
+ * Whatever happens in the middle: what the user saved is still there, the app is the old
+ * or the new version, and the same thing works afterwards. */
+
+#ifndef _WIN32
+extern bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data, char *err, int err_cap);
+extern bool lz_store_prepare_app_data(const lz_local_app_t *app, char *path_out, int path_cap, char *err, int err_cap);
+extern bool lz_store_clear_app_data(const lz_local_app_t *app, char *err, int err_cap);
+extern bool lz_store_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out);
+
+#define E_ char *err, int cap
+static const lz_app_origin_t FROM = { .source = LZ_APP_SOURCE_OFFICIAL, .key = { 1, 2, 3 } };
+static lz_local_app_t g_app;                    /* as the screen has it */
+
+static bool find_app(void)
+{
+    static lz_local_app_t a[LZ_MAX_LOCAL_APPS];
+    lz_store_apps_changed();
+    for(int i = 0, n = lz_store_scan_apps(a, LZ_MAX_LOCAL_APPS); i < n; i++)
+        if(!strcmp(a[i].id, "a.b")) { g_app = a[i]; return true; }
+    return false;
+}
+
+static void data(const char *folder)
+{
+    char p[96];
+    snprintf(p, sizeof p, "%s/save", folder);
+    put(p, "mine");
+    snprintf(p, sizeof p, "%s/more/level", folder);
+    put(p, "7");
+}
+static void b_old(void)     { app("a.b", "1"); data("a.b/data"); put(".from-a.b", "0 01020300000000000000000000000000\n"); }
+static void b_update(void)  { b_old(); app(".install-a.b", "2"); }
+static void b_first(void)   { app(".install-a.b", "2"); }
+static void b_byhand(void)  { app("byhand", "1"); data("byhand/data"); app(".install-a.b", "2"); }
+static void b_cut1(void)    { app(".previous-a.b", "1"); data(".previous-a.b/data"); app(".install-a.b", "2"); }
+static void b_cut2(void)    { app("a.b", "2"); app(".previous-a.b", "1"); data(".previous-a.b/data"); }
+static void b_kept2(void)   { b_old(); put(".retained-a.b/data/save", "older"); put(".retained-a.b/name", "A"); }
+static void b_kept(void)    { data(".retained-a.b/data"); put(".retained-a.b/name", "A"); put(".from-a.b", "0 01020300000000000000000000000000\n"); }
+static void b_return(void)  { app("a.b", "1"); b_kept(); }
+
+static bool r_promote(E_)   { return lz_store_promote_app_install("a.b", &FROM, err, cap); }
+static bool r_scan(E_)      { (void)err; (void)cap; scan(); return true; }
+static bool r_remove(E_)    { return lz_store_uninstall_local_app(&g_app, false, err, cap); }
+static bool r_keep(E_)      { return lz_store_uninstall_local_app(&g_app, true, err, cap); }
+static bool r_drop(E_)      { return lz_store_delete_kept_data("a.b", err, cap); }
+static bool r_discard(E_)   { return lz_store_discard_app_install("a.b", err, cap); }
+static bool r_clear(E_)     { return lz_store_clear_app_data(&g_app, err, cap); }
+static bool r_open(E_)      { char p[128]; return lz_store_prepare_app_data(&g_app, p, sizeof p, err, cap); }
+static bool r_start(E_)
+{
+    static lz_local_app_session_t s;
+    bool ok = lz_store_start_local_app(&g_app, &s);
+    snprintf(err, (size_t)cap, "%s", s.error);
+    return ok;
+}
+
+static bool g_dup_ok;                           /* a second name of a folder may be parked */
+static int count_names(bool hidden)
+{
+    int n = 0;
+    DIR *d = opendir(DIR_ "/apps");
+    for(struct dirent *e; d && (e = readdir(d)) != NULL; ) {
+        const char *s = e->d_name;
+        if(!strcmp(s, ".") || !strcmp(s, "..") || (g_dup_ok && !strncmp(s, ".dup-", 5))) continue;
+        if(hidden && (s[0] != '.' || !strncmp(s, ".from-", 6))) continue;
+        n++;
+    }
+    if(d) closedir(d);
+    return n;
+}
+static bool ok_new(void)    { return !strcmp(scan(), "2") && !count_names(true); }
+static bool ok_update(void) { return ok_new() && has("a.b/data/save", "mine") && has("a.b/data/more/level", "7"); }
+static bool ok_old(void)    { return !strcmp(scan(), "1") && has("a.b/data/save", "mine") && has("a.b/data/more/level", "7"); }
+static bool ok_gone(void)   { return count_names(false) == 0; }
+static bool ok_keep(void)   { return has("a.b/m", NULL) && has(".retained-a.b/data/save", "mine") && has(".from-a.b", "0 01020300000000000000000000000000\n"); }
+static bool ok_clear(void)  { return !strcmp(scan(), "1") && has("a.b/data/save", NULL) && has("a.b/data/more/level", NULL) && !count_names(true); }
+static bool ok_drop(void)   { return ok_gone(); }
+static bool data_is_there(void)
+{
+    static const char *const AT[] = { "a.b", "byhand", ".retained-a.b" };
+    for(int i = 0; i < 3; i++) {
+        char a[64], b[64];
+        snprintf(a, sizeof a, "%s/data/save", AT[i]);
+        snprintf(b, sizeof b, "%s/data/more/level", AT[i]);
+        if(has(a, "mine") && has(b, "7")) return true;
+    }
+    return false;
+}
+
+static const struct {
+    const char *what, *versions;                /* what may be found after a fault; - = no app */
+    void (*build)(void);
+    bool (*run)(E_);
+    bool (*right)(void);
+    bool data, alone;                           /* the user's data must survive; the card must not be started again meanwhile */
+} OPS[] = {
+    { "an update",                         "12", b_update, r_promote, ok_update, true,  true },
+    { "a first install",                   "-2", b_first,  r_promote, ok_new,    false, true },
+    { "an update of an app copied by hand", "12", b_byhand, r_promote, ok_update, true,  true },
+    { "looking after a cut before the new version", "1", b_cut1, r_scan, ok_old,  true,  false },
+    { "looking after a cut before the data", "2", b_cut2,  r_scan,    ok_update, true,  false },
+    { "a removal",                         "1-", b_old,    r_remove,  ok_gone,   false, true },
+    { "a removal that keeps the data",     "1-", b_old,    r_keep,    ok_keep,   true,  true },
+    { "the same with older kept data",     "1-", b_kept2,  r_keep,    ok_keep,   true,  true },
+    { "deleting kept data",                "-",  b_kept,   r_drop,    ok_drop,   false, true },
+    { "cleaning up after a cancelled update", "1", b_update, r_discard, ok_old,  true,  false },
+    { "opening an app",                    "1",  b_old,    r_start,   ok_old,    true,  true },
+    { "opening an app whose data was kept", "1", b_return, r_start,   ok_old,    true,  true },
+    { "preparing kept data",               "1",  b_return, r_open,    ok_old,    true,  false },
+    { "clearing an app's data",            "1",  b_old,    r_clear,   ok_clear,  false, true },
+};
+
+static void start_again(void) { (void)lz_store_card_again(); }
+
+static const struct { int plan; bool restart; const char *what; } FAULTS[] = {
+    { CF_READ,  false, "one read fails" },
+    { CF_READS, false, "nothing can be read any more" },
+    { CF_WRITE, false, "one write fails" },
+    { CF_LATE,  false, "one write is done, but reports an error" },
+    { CF_PULL,  false, "the card is pulled out" },
+    { CF_PULL,  true,  "the card is pulled out, and started again without it" },
+    { CF_HALF,  false, "a rename stops half way" },
+    { CF_CALL,  true,  "the card is wanted again" },
+};
+
+static void card_tests(void)
+{
+    extern bool lz_store_apps_known(bool appfs);
+    for(size_t f = 0; f < sizeof FAULTS / sizeof *FAULTS; f++) for(size_t o = 0; o < sizeof OPS / sizeof *OPS; o++) {
+        int plan = FAULTS[f].plan, n = 1, bad = 0;
+        if(plan == CF_CALL && !OPS[o].alone) continue;
+        g_dup_ok = plan == CF_HALF;
+        for(bool hit = true; hit && n < 2000; n++) {
+            char err[64] = "", err2[64] = "", v[8];
+            bool lost, open = false, known = false;
+            fresh();
+            cf_clear();
+            cf_broken = 0;
+            OPS[o].build();
+            if(OPS[o].run != r_scan) find_app();
+            cf_hook = start_again;
+            lz_store_apps_changed();
+            cf_plan(plan, n);
+            bool ok = OPS[o].run(err, sizeof err);
+            hit = cf_plan_hit();
+            open = cf_open_files() != 0;
+            if(plan == CF_PULL && FAULTS[f].restart && hit) {
+                lz_store_card_again();                          /* fails: now nothing is mounted at all */
+                OPS[o].run(err2, sizeof err2);
+                scan();
+                known = lz_store_apps_known(false);
+            }
+            cf_clear();
+            if(plan == CF_PULL && FAULTS[f].restart) lz_store_card_again();
+            cf_broken = plan == CF_CALL ? cf_broken : 0;
+            snprintf(v, sizeof v, "%s", scan());
+            lost = OPS[o].data && !data_is_there();
+            const char *why = !strchr(OPS[o].versions, v[0] ? v[0] : '-') ? "the app is lost" : cf_broken ? cf_broken_why :
+                              open ? "a file stays open" : known ? "a card that is out counts as one without apps" :
+                              ok && !OPS[o].right() ? "it said ok, but is not done" : NULL;
+            if(!OPS[o].right()) {                               /* and once more, now that the card works */
+                bool again = true;
+                if(OPS[o].run == r_promote) {
+                    again = lz_store_discard_app_install("a.b", err2, sizeof err2);
+                    app(".install-a.b", "2");
+                }
+                if(OPS[o].run != r_scan) find_app();
+                if(!again || !OPS[o].run(err2, sizeof err2) || !OPS[o].right()) why = why ? why : "the second try fails";
+            }
+            if(lost) why = "THE DATA IS LOST";
+            else if(OPS[o].data && !data_is_there()) why = "THE DATA IS LOST in the second try";
+            if(why && bad++ < 2) printf("  step %d: %s (\"%s\", then \"%s\")\n", n, why, err, err2);
+            if(getenv("LZ_STOP") && why) { cf_clear(); return; }
+        }
+        cf_clear();
+        char t[200];
+        snprintf(t, sizeof t, "%s, during %s: nothing is lost (%d steps)", FAULTS[f].what, OPS[o].what, n - 2);
+        check(!bad, t);
+    }
+    g_dup_ok = false;
+    cf_hook = NULL;
+    cf_broken = 0;
+    sim_reset_dir(DIR_); rmdir(DIR_);
+}
+#else
+static void card_tests(void) {}
+#endif
 
 static int unhex(const char *s, uint8_t *out)
 {
@@ -237,6 +428,7 @@ int appstore_selftest(void)
     rules_tests();
     signature_tests();
     update_tests();
+    card_tests();
     lz_store_init(NULL);
     return g_fails;
 }
@@ -251,6 +443,7 @@ int appstore_selftest(void)
  *   drop <id>       delete it
  *   race            the user's own list is still loading when Official is chosen; then
  *                   "get" of the first app shown
+ *   tests           the ones of --selftest that are in this file
  * Prints "error <n> <title>" and exits 1 when something went wrong. */
 extern uint32_t lz_tick_ms(void);
 
@@ -274,8 +467,9 @@ static int outcome(lz_as_err_t e)
 
 int appstore_cli(int argc, char **argv)
 {
-    if(argc < 2) { fprintf(stderr, "--store <folder> list|get <id>|offline|apps|remove <id> [keep]|kept|drop <id>|race\n"); return 2; }
+    if(argc < 2) { fprintf(stderr, "--store <folder> list|get <id>|offline|apps|remove <id> [keep]|kept|drop <id>|race|tests\n"); return 2; }
     const char *cmd = argv[1], *id = argc > 2 ? argv[2] : "";
+    if(strcmp(cmd, "tests") == 0) return appstore_selftest() != 0;
     int source = getenv("LZ_STORE_SOURCE") ? atoi(getenv("LZ_STORE_SOURCE")) : LZ_APP_SOURCE_OFFICIAL;
     lz_store_init(argv[0]);
 #ifndef _WIN32

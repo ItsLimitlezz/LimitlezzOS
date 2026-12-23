@@ -54,6 +54,7 @@ bool lz_as_keys_ok(const char *keys)
  * and may take over an app that was copied by hand. */
 bool lz_as_list_may_replace(const lz_as_catalog_t *c, const lz_app_origin_t *have)
 {
+    if(have->source == LZ_APP_SOURCE_UNKNOWN) return false;
     if(c->from.source == LZ_APP_SOURCE_OFFICIAL) return have->source != LZ_APP_SOURCE_COMMUNITY;
     if(have->source != c->from.source) return false;
     for(int i = 0; i < c->key_n; i++)

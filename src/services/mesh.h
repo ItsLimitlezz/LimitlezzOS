@@ -60,6 +60,7 @@ enum {
     LZ_APP_SOURCE_COMMUNITY = 1,
     LZ_APP_SOURCE_LOCAL_ONLY = 2,
     LZ_APP_SOURCE_COUNT = 3,
+    LZ_APP_SOURCE_UNKNOWN = 255,     /* of an installed app only: the note about it cannot be read */
 };
 
 static inline int lz_app_source_clamp(int source)
@@ -69,6 +70,7 @@ static inline int lz_app_source_clamp(int source)
 
 static inline const char *lz_app_source_label(int source)
 {
+    if(source == LZ_APP_SOURCE_UNKNOWN) return "Unknown";
     switch(lz_app_source_clamp(source)) {
         case LZ_APP_SOURCE_COMMUNITY: return "Community";
         case LZ_APP_SOURCE_LOCAL_ONLY: return "Local only";
@@ -439,16 +441,30 @@ const char *lz_store_file_name(unsigned file);
 /* The user gives up on held files: renamed to <name>.bad, never deleted. Without a
  * card at the start: new name and keys may be made. false = could not be renamed */
 bool lz_store_give_up(unsigned files);
-bool lz_store_card_again(void);                            /* start the card again; false = it does not answer */
+/* Start the card again. 1 = it works, 0 = it does not answer, -1 = files are open: nothing was done */
+int  lz_store_card_again(void);
 bool lz_store_card_works(void);
+/* Whoever keeps a file open longer than one call on the loop task: no restart of the
+ * card between these two. False = it is being started right now, open nothing. Any task. */
+bool lz_card_use(void);
+void lz_card_done(void);
+bool lz_card_in_use(void);                                 /* right now: it may be otherwise a moment later */
+/* What is at `path`? A card that fails is not "nothing": who deletes, replaces or starts
+ * afresh asks here. `size` of a file, may be NULL */
+enum { LZ_AT_ERROR = -1, LZ_AT_NOTHING, LZ_AT_FILE, LZ_AT_DIR };
+int  lz_store_look(const char *path, uint32_t *size);
 /* from the platform (sd_bus.cpp, or sim/card_fault.c) */
 enum { LZ_CARD_OK, LZ_CARD_GONE, LZ_CARD_OTHER /* not the one from the start: left alone */ };
 int  lz_store_card_state(void);
 bool lz_store_card_restart(void);
 unsigned lz_on_card_flash_load(void);                      /* which of name and keys are on a card, in flash */
 void lz_on_card_flash_save(unsigned files);
-/* start the card again, read held files again, and bring in what changed meanwhile */
-bool lz_svc_storage_retry(void);
+/* "Try again": start the card again, read held files again, and bring in what changed
+ * meanwhile. SOON: an app or the store is at the card, it is done when that has ended.
+ * INSTALLING: an app is being installed, so the card was not started again. */
+typedef enum { LZ_RETRY_FAILED, LZ_RETRY_OK, LZ_RETRY_SOON, LZ_RETRY_INSTALLING } lz_retry_t;
+lz_retry_t lz_svc_storage_retry(void);
+bool lz_svc_storage_asked(void);                           /* that "soon" is still to come */
 bool lz_svc_storage_give_up(unsigned files);               /* lz_store_give_up(), then start these afresh */
 bool lz_svc_card_missing(void);                            /* name and keys are on a card, and there is none */
 void lz_svc_chat_closed(void);                             /* no screen shows a chat, or leads back to one */
