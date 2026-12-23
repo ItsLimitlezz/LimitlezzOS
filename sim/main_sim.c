@@ -1153,6 +1153,28 @@ static int codec_selftest(void)
               "store: 2nd DM persisted as DELIVERED");
         CHECK(rn == 3 && ring[0].status == LZ_MSG_SENDING,
               "store: 1st DM left untouched");
+        /* a log longer than the tail: the second load starts from a remembered
+         * place, and must see the same as reading everything */
+        bool tail_ok = true;
+        for(int i = 3; i < 120; i++) {
+            lz_msg_rt m; memset(&m, 0, sizeof m);
+            m.self = i & 1; m.ts = 1000 + i;
+            if(m.self) { m.status = LZ_MSG_SENDING; m.pkt_id = 0x1000 + i; }
+            snprintf(m.text, sizeof m.text, "%.*s%d", i % 40, "........................................", i);
+            lz_store_append(addr, &m);
+            if(i < 60 || i % 7) continue;
+            for(int rep = 0; rep < 2; rep++) {
+                rn = lz_store_load_tail(addr, ring, LZ_TAIL_MAX);
+                tail_ok = tail_ok && rn == LZ_TAIL_MAX;
+                for(int k = 0; k < rn; k++) tail_ok = tail_ok && (int)ring[k].ts == 1000 + i - (rn - 1 - k);
+            }
+        }
+        CHECK(tail_ok, "store: reopening a long chat loads its newest messages");
+        remove("./m_selftestdm.log");
+        { lz_msg_rt m; memset(&m, 0, sizeof m); m.ts = 5; snprintf(m.text, sizeof m.text, "new log");
+          lz_store_append(addr, &m); }
+        rn = lz_store_load_tail(addr, ring, LZ_TAIL_MAX);
+        CHECK(rn == 1 && ring[0].ts == 5, "store: a replaced log is read from its start");
         remove("./m_selftestdm.log");
         lz_store_init(NULL);              /* back to RAM-only */
     }

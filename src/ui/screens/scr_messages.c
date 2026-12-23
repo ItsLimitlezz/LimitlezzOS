@@ -29,10 +29,9 @@ static void draft_label_text(const lz_thread_rt *t, char *out, size_t cap, bool 
     lv_txt_get_size(&sz, S.draft, LQ_F_BODY, 0, 0, LV_COORD_MAX, 0);
     if(sz.x <= maxw) return;
 
-    int start = 0;
-    while(S.draft[start]) {
-        lv_txt_get_size(&sz, S.draft + start, LQ_F_BODY, 0, 0, LV_COORD_MAX, 0);
-        if(sz.x <= maxw - 12) break;          /* leave room for the ellipsis */
+    int start = 0, w = sz.x;                  /* keys only type ASCII: one byte, one glyph */
+    while(S.draft[start] && w > maxw - 12) {  /* leave room for the ellipsis */
+        w -= lv_font_get_glyph_width(LQ_F_BODY, (uint8_t)S.draft[start], (uint8_t)S.draft[start + 1]);
         start++;
     }
     snprintf(out, cap, "...%s", S.draft + start);
@@ -76,16 +75,20 @@ void lz_open_convo(lz_thread_rt *t)
     lz_go(LZ_V_CONVO);
 }
 
+static lz_thread_rt *g_opened;   /* chat opened from the list: focused again when coming back */
+
 static void messages_activate(int idx)
 {
-    if(idx >= 0 && idx < vis_thread_count) lz_open_convo(vis_threads[idx]);
+    if(idx < 0 || idx >= vis_thread_count) return;
+    g_opened = vis_threads[idx];
+    lz_open_convo(g_opened);
 }
 
-static void tap_tab_dms(void)      { if(S.msg_tab != LZ_TAB_DMS)      { S.msg_tab = LZ_TAB_DMS;      S.focus = 0; lz_rebuild(); } }
-static void tap_tab_channels(void) { if(S.msg_tab != LZ_TAB_CHANNELS) { S.msg_tab = LZ_TAB_CHANNELS; S.focus = 0; lz_rebuild(); } }
-static void tap_filter_all(void)   { S.msg_filter = LZ_FILT_ALL; S.focus = 0; lz_rebuild(); }
-static void tap_filter_mt(void)    { S.msg_filter = LZ_FILT_MT;  S.focus = 0; lz_rebuild(); }
-static void tap_filter_mc(void)    { S.msg_filter = LZ_FILT_MC;  S.focus = 0; lz_rebuild(); }
+static void tap_tab_dms(void)      { if(S.msg_tab != LZ_TAB_DMS)      { S.msg_tab = LZ_TAB_DMS;      lz_nav_tab_changed(); } }
+static void tap_tab_channels(void) { if(S.msg_tab != LZ_TAB_CHANNELS) { S.msg_tab = LZ_TAB_CHANNELS; lz_nav_tab_changed(); } }
+static void tap_filter_all(void)   { S.msg_filter = LZ_FILT_ALL; S.focus = 0; lz_nav_forget_place(); lz_rebuild(); }
+static void tap_filter_mt(void)    { S.msg_filter = LZ_FILT_MT;  S.focus = 0; lz_nav_forget_place(); lz_rebuild(); }
+static void tap_filter_mc(void)    { S.msg_filter = LZ_FILT_MC;  S.focus = 0; lz_nav_forget_place(); lz_rebuild(); }
 static void tap_compose(void)      { lz_go(LZ_V_CONTACTS); }
 static void tap_send(void)         { lz_ui_key(LZ_K_ENTER, 0); }
 
@@ -195,6 +198,27 @@ static void net_note(lv_obj_t *body)
     lv_obj_set_width(nl, lv_pct(100));
 }
 
+static lv_obj_t *thread_row(lv_obj_t *grp, int i)
+{
+    lz_thread_rt *t = vis_threads[i];
+    char ago[8]; lz_fmt_ago(t->last_ts, ago, sizeof ago);
+    lv_obj_t *row;
+    if(!t->is_channel) {
+        row = lq_row(grp, t->name, t->last_text, i == S.focus, !net_on(t->net));
+        char tag[2] = { t->name[0] ? t->name[0] : '?', 0 };
+        lq_row_lead_avatar(row, tag, t->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
+    } else {
+        row = lq_row(grp, t->name, t->last_text[0] ? t->last_text : "Tap to open the channel",
+                     i == S.focus, !net_on(t->net));
+        lq_row_lead_tile(row, LZ_I_TAG, t->net == LZ_NET_MC ? LQ_TILE_AMBER : LQ_TILE_TEAL);
+    }
+    if(t->muted) mute_moon(row);   /* silenced: a crescent instead of the unread badge */
+    lq_row_time_badge(row, t->last_ts ? ago : "", t->muted ? 0 : t->unread);
+    lv_obj_add_event_cb(row, mute_longpress_cb, LV_EVENT_LONG_PRESSED, t); /* hold = silence */
+    lz_nav_track_lens(row, i, LQ_R_ROW);
+    return row;
+}
+
 void lz_scr_messages(lv_obj_t *root)
 {
     lv_obj_t *body = lq_body(root, false);
@@ -231,26 +255,16 @@ void lz_scr_messages(lv_obj_t *root)
         if(filter_match(th->net)) vis_threads[vis_thread_count++] = th;
     }
 
+    /* a reply moves the chat to the top: follow it instead of its old place */
+    if(lz_nav_returning())
+        for(int i = 0; i < vis_thread_count; i++) if(vis_threads[i] == g_opened) S.focus = i;
+    g_opened = NULL;
+
     lv_obj_t *grp = vis_thread_count > 0 ? lq_group(body) : NULL;
     lv_obj_t *rows[LZ_MAX_THREADS] = { NULL };
     for(int i = 0; i < vis_thread_count; i++) {
-        lz_thread_rt *t = vis_threads[i];
-        char ago[8]; lz_fmt_ago(t->last_ts, ago, sizeof ago);
-        lv_obj_t *row;
-        if(dms) {
-            row = lq_row(grp, t->name, t->last_text, i == S.focus, !net_on(t->net));
-            char tag[2] = { t->name[0] ? t->name[0] : '?', 0 };
-            lq_row_lead_avatar(row, tag, t->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
-        } else {
-            row = lq_row(grp, t->name, t->last_text[0] ? t->last_text : "Tap to open the channel",
-                         i == S.focus, !net_on(t->net));
-            lq_row_lead_tile(row, LZ_I_TAG, t->net == LZ_NET_MC ? LQ_TILE_AMBER : LQ_TILE_TEAL);
-        }
-        if(t->muted) mute_moon(row);   /* silenced: a crescent instead of the unread badge */
-        lq_row_time_badge(row, t->last_ts ? ago : "", t->muted ? 0 : t->unread);
-        lv_obj_add_event_cb(row, mute_longpress_cb, LV_EVENT_LONG_PRESSED, t); /* hold = silence */
-        lz_nav_track_lens(row, i, LQ_R_ROW);
-        rows[i] = row;
+        if(S.hints) rows[i] = thread_row(grp, i);      /* the badges need the real rows */
+        else lz_lazy_row(body, grp, LQ_ROW_H2, i, thread_row);
     }
     if(dms) net_note(body);
     lz_nav_set(1, vis_thread_count, messages_activate);
