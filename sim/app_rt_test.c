@@ -1,0 +1,443 @@
+/* Tests of the app runtime (API 0.2): what a script can do, what it cannot, and
+ * that nothing of it stays behind. `--selftest` runs them, `--apptest` only these. */
+#include "ui/ui.h"
+#include "services/app_rt.h"
+#include "sim_fs.h"
+#include "sim_radio.h"
+#include <SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(p, m) _mkdir(p)
+#endif
+
+extern int lz_rt_sim_blocks;
+
+#define DIR_ROOT "lzdata_apprt"
+#define DIR_PKG  DIR_ROOT "/pkg"
+#define ALL (LZ_APP_PERM_DISPLAY | LZ_APP_PERM_INPUT | LZ_APP_PERM_STORAGE | LZ_APP_PERM_SYSTEM_TIME | LZ_APP_PERM_BATTERY)
+
+static int fails, checks;
+static void check(bool ok, const char *what)
+{
+    checks++;
+    if(!ok) { fails++; printf("FAIL: app: %s (%s)\n", what, lz_rt_error()); }
+}
+
+static void put_file(const char *path, const void *data, size_t n)
+{
+    FILE *f = fopen(path, "wb");
+    if(f) { fwrite(data, 1, n, f); fclose(f); }
+}
+
+static bool start(const char *src, uint16_t perms)
+{
+    lz_local_app_t a;
+    memset(&a, 0, sizeof a);
+    snprintf(a.id, sizeof a.id, "t");
+    snprintf(a.entry, sizeof a.entry, "main.lua");
+    snprintf(a.path, sizeof a.path, DIR_PKG);
+    a.permissions = perms;
+    put_file(DIR_PKG "/main.lua", src, strlen(src));
+    return lz_rt_start(&a, DIR_PKG "/data", 0);
+}
+
+static void tick(void)
+{
+    lv_area_t d[LZ_APP_DIRTY_MAX];
+    lz_rt_poll();
+    lz_rt_take_dirty(d, LZ_APP_DIRTY_MAX);
+    lz_rt_frame_shown();
+    SDL_Delay(1);
+}
+
+/* until it ends or `ms` have passed; true = it ended by itself */
+static bool run_for(unsigned ms)
+{
+    for(uint32_t t = SDL_GetTicks(); SDL_GetTicks() - t < ms; ) {
+        tick();
+        if(lz_rt_state() == LZ_RT_ENDED) return true;
+    }
+    return false;
+}
+
+static unsigned stop_ms(void)              /* how long until everything is back */
+{
+    uint32_t t = SDL_GetTicks();
+    lz_rt_stop();
+    while(lz_rt_state() != LZ_RT_OFF && SDL_GetTicks() - t < 10000) tick();
+    return SDL_GetTicks() - t;
+}
+
+/* the script must finish with app.exit() */
+static void good(const char *what, uint16_t perms, const char *src)
+{
+    check(start(src, perms) && run_for(9000) && !lz_rt_error()[0], what);
+    stop_ms();
+    if(lz_rt_sim_blocks) { check(false, "memory given back"); lz_rt_sim_blocks = 0; }
+}
+
+/* the script must be stopped, with this text in the message */
+static void bad(const char *what, uint16_t perms, const char *want, const char *src)
+{
+    bool ended = (start(src, perms) || lz_rt_state() == LZ_RT_ENDED) && run_for(9000);
+    if(!ended || !strstr(lz_rt_error(), want)) printf("  wanted \"%s\"\n", want);
+    check(ended && strstr(lz_rt_error(), want), what);
+    stop_ms();
+    if(lz_rt_sim_blocks) { check(false, "memory given back"); lz_rt_sim_blocks = 0; }
+}
+
+static void test_sandbox(void)
+{
+    good("no files, OS, modules, bytecode or debug library", ALL,
+         "for _, n in ipairs{'io','os','debug','package','require','load','loadstring','loadfile','dofile','collectgarbage'} do\n"
+         "  assert(_G[n] == nil, n) end\n"
+         "assert(string.dump == nil and ('x').dump == nil)\n"
+         "for k in pairs(_G) do assert(k ~= 'lz' and k ~= '_LOADED', k) end\n"
+         "app.exit()");
+    good("setmetatable refuses __gc, and works otherwise", ALL,
+         "assert(not pcall(setmetatable, {}, {__gc=function() while true do end end}))\n"
+         "for i=1,20000 do local m = {} setmetatable({}, m) m.__gc = function() while true do end end end\n"   /* added later: Lua ignores it */
+         "assert(setmetatable({}, {__index=function() return 7 end}).x == 7) app.exit()");
+    good("no file outside the package", ALL,
+         "for _, p in ipairs{'../secret.txt','/etc/passwd','a/../../secret.txt','..','','C:/x','a\\\\b','main.lua\\0x'} do\n"
+         "  assert(not pcall(app.read, p), p) assert(not pcall(gfx.image, p), p) end\n"
+         "assert(app.read('main.lua'):find('secret', 1, true)) app.exit()");
+    good("no storage key that is a path", ALL,
+         "for _, k in ipairs{'../x','a/b','','.','a.b','a\\0b',('k'):rep(25)} do assert(not pcall(storage.set, k, 1), k) end app.exit()");
+    bad("bytecode is refused", ALL, "attempt to load a binary chunk", "\x1bLua junk");
+}
+
+static void test_permissions(void)
+{
+    uint16_t p = LZ_APP_PERM_DISPLAY;
+    bad("storage without permission", p, "storage.set needs the \"storage\" permission", "storage.set('a', 1)");
+    bad("time without permission", p, "sys.time needs the \"system_time\" permission", "sys.time()");
+    bad("battery without permission", p, "sys.battery needs the \"battery\" permission", "sys.battery()");
+    bad("input without permission", p, "need the \"input\" permission", "function on_key() end");
+    good("time and battery with permission", ALL,
+         "local d = sys.date() assert(sys.time() > 1700000000 and d.year >= 2024 and d.wday >= 1 and d.wday <= 7)\n"
+         "assert(sys.battery() <= 100) assert(math.type(sys.ms()) == 'integer') app.exit()");
+}
+
+static void test_limits(void)
+{
+    const char *mem = "It used all of its 1024 KB of memory";
+    bad("memory limit, table", ALL, mem, "local t = {} while true do t[#t+1] = {} end");
+    bad("memory limit, string", ALL, mem, "local s = 'x' while true do s = s .. s end");
+    good("a caught memory error leaves the app usable", ALL,
+         "assert(not pcall(string.rep, 'x', 5000000)) local t = {} for i=1,1000 do t[i]=i end app.exit()");
+    const char *late = "without finishing";
+    bad("endless loop while loading", ALL, late, "while true do end");
+    bad("endless loop in a frame", ALL, "more than 2 seconds", "function on_frame() while true do end end");
+    bad("endless loop inside pcall", ALL, late, "function on_frame() while true do pcall(function() while true do end end) end end");
+    bad("endless loop in a coroutine", ALL, late,
+        "function on_frame() while true do coroutine.wrap(function() while true do pcall(error) end end)() end end");
+    bad("endless loop in __close and xpcall handler", ALL, late,
+        "local function f() while true do end end\n"
+        "function on_frame() local x <close> = setmetatable({}, {__close=f}) xpcall(f, f) f() end");
+    /* loops that stay inside one C function */
+    bad("slow pattern", ALL, late, "function on_frame() (('a'):rep(3000)):find(('a-'):rep(12)..'b') end");
+    bad("table.move without end", ALL, late, "function on_frame() table.move({}, 1, 2^31-2, 1, {}) end");
+    bad("table.insert with a false length", ALL, late,
+        "function on_frame() table.insert(setmetatable({}, {__len=function() return 2147483000 end}), 1, 0) end");
+    bad("string.rep of nothing", ALL, late, "function on_frame() while true do (''):rep(2^31-1) end end");
+    bad("only drawing", ALL, late, "function on_frame() while true do gfx.clear(1) end end");
+    bad("only big strings", ALL, late, "function on_frame() local a = ('x'):rep(200000) while true do pcall(function() return a..a end) end end");
+    bad("only storage", ALL, late, "function on_frame() while true do storage.set('a', 1) end end");
+    /* the C stack */
+    bad("recursion", ALL, "stack overflow", "local function f() return 1 + f() end f()");
+    bad("nested brackets", ALL, "overflow", "local s = 'x' local t = " 
+        "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1");
+    good("recursion through C functions is an error, not a crash", ALL,
+         "local n = 0 local function f(s) n = n + 1 return (s:gsub('.', f)) end\n"
+         "local ok, e = pcall(f, 'x') assert(not ok and (e:find('overflow') or e:find('too complex')), e) assert(n > 2, 'depth ' .. n)\n"
+         "local m = setmetatable({}, {}) getmetatable(m).__index = function(t, k) return t[k .. 'x'] end\n"
+         "assert(not pcall(function() return m.a end))\n"
+         "local function g() return pcall(g) end g()\n"
+         "local function s() table.sort({3,2,1}, function() s() return true end) end assert(not pcall(s))\n"
+         "local function c() coroutine.wrap(c)() end assert(not pcall(c))\n"
+         "assert(not pcall(string.find, ('a'):rep(500), ('(a'):rep(31)..('a?'):rep(500)))\n"
+         "app.exit()");
+}
+
+static void test_errors(void)
+{
+    bad("syntax error with its line", ALL, "main.lua:2:", "local a = 1\nlocal = 2\n");
+    bad("runtime error with its line", ALL, "main.lua:2: attempt to call a nil value (global 'nothing')", "function on_frame()\n nothing() end");
+    bad("error value that is not text", ALL, "error value is a table", "error({})");
+    bad("error in a key handler", ALL, "main.lua:1: ouch", "function on_start() app.fps(60) end function on_frame() error('ouch') end");
+    bad("callback that is not a function", ALL, "on_frame must be a function", "on_frame = 5");
+    bad("bad drawing arguments", ALL, "bad argument #1 to 'rect'", "gfx.rect('left', 1, 1, 1, 1)");
+    bad("damaged picture", ALL, "is not a BMP image", "gfx.image('main.lua')");
+    bad("missing picture", ALL, "cannot read none.bmp", "gfx.image('none.bmp')");
+    /* pictures with lengths and sizes that lie */
+    uint8_t bmp[54 + 16];
+    memset(bmp, 0, sizeof bmp);
+    bmp[0] = 'B'; bmp[1] = 'M'; bmp[10] = 54; bmp[18] = 2; bmp[22] = 2; bmp[28] = 24;
+    bmp[54] = 255; bmp[56] = 255;                         /* bottom left: magenta */
+    put_file(DIR_PKG "/ok.bmp", bmp, sizeof bmp);
+    put_file(DIR_PKG "/cut.bmp", bmp, sizeof bmp - 1);
+    bmp[10] = 0xF0; bmp[13] = 0xFF; put_file(DIR_PKG "/off.bmp", bmp, sizeof bmp); bmp[10] = 54; bmp[13] = 0;
+    bmp[25] = 0x80; put_file(DIR_PKG "/neg.bmp", bmp, sizeof bmp); bmp[25] = 0;
+    bmp[18] = 0; bmp[19] = 9; put_file(DIR_PKG "/wide.bmp", bmp, sizeof bmp);
+    good("pictures", ALL,
+         "local w, h = gfx.image('ok.bmp'):size() assert(w == 2 and h == 2)\n"
+         "for _, n in ipairs{'cut','off','neg','wide'} do assert(not pcall(gfx.image, n..'.bmp'), n) end app.exit()");
+}
+
+static void test_room(void)
+{
+    lz_rt_sim_installing = true;
+    bad("no start while the App Store works", ALL, "App Store is busy", "app.exit()");
+    lz_rt_sim_installing = false;
+    uint32_t was = lz_rt_sim_internal;
+    lz_rt_sim_internal = LZ_RT_STACK_BYTES + LZ_RT_INTERNAL_SPARE - 1;
+    bad("no start with little internal memory", ALL, "Not enough free memory", "app.exit()");
+    lz_rt_sim_internal = was;
+    good("starts again afterwards", ALL, "app.exit()");
+}
+
+static void test_storage(void)
+{
+    char data[80];
+    sim_reset_dir(DIR_PKG "/data");
+    good("storage keeps values", ALL,
+         "storage.set('n', 41) storage.set('f', 0.1) storage.set('b', false) storage.set('s', 'a\\0b\\n')\n"
+         "storage.set('gone', 1) storage.set('gone', nil) app.exit()");
+    good("storage after a restart", ALL,
+         "assert(storage.get('n') == 41 and math.type(storage.get('n')) == 'integer' and storage.get('f') == 0.1)\n"
+         "assert(storage.get('b', true) == false and storage.get('s') == 'a\\0b\\n')\n"
+         "assert(storage.get('gone') == nil and storage.get('gone', 5) == 5) app.exit()");
+    good("storage limits", ALL,
+         "assert(not pcall(storage.set, 'x', ('x'):rep(4096))) assert(not pcall(storage.set, 'x', {}))\n"
+         "function on_start() i = 0 end\n"
+         "function on_frame() i = i + 1 local ok, e = pcall(storage.set, 'big'..i, ('x'):rep(4095))\n"
+         "  if not ok then assert(i == 17 and e:find('64 KB'), i..' '..e) app.exit() end end");
+    /* power lost after the old value was removed: the new one is still found */
+    snprintf(data, sizeof data, DIR_PKG "/data/n");
+    char a[96], b[96];
+    snprintf(a, sizeof a, "%s.kv", data);
+    snprintf(b, sizeof b, "%s.new", data);
+    rename(a, b);
+    good("storage after power loss while saving", ALL, "assert(storage.get('n') == 41) app.exit()");
+}
+
+static void test_drawing(void)
+{
+    /* every call with positions far outside, then exact pixels of a few shapes */
+    check(start("function on_start()\n"
+                "  local far = {-1e9, -4000, -7, 0, 5, 319, 320, 1e9, 0/0, 1/0}\n"
+                "  local s = gfx.sprite({'ab','b.'}, {a=0xFFFFFF, b=0xFF00FF})\n"
+                "  for _, x in ipairs(far) do for _, y in ipairs(far) do for _, w in ipairs(far) do\n"
+                "    gfx.rect(x, y, w, w, 1) gfx.frame(x, y, w, w, 1) gfx.round(x, y, w, w, w, 1) gfx.circle(x, y, w, 1)\n"
+                "    end gfx.line(x, y, y, x, 1) gfx.text(x, y, 'Ag\\xC3\\n\\xFF', 1, 40) gfx.draw(s, x, y, 16) end end\n"
+                "  gfx.clear(0) gfx.rect(10, 20, 3, 2, 0xFF0000) gfx.draw(s, 100, 100) gfx.clip(200, 0, 5, 5) gfx.clear(0x00FF00) gfx.clip()\n"
+                "  gfx.text(20, 60, 'Hello', 0xFFFFFF, 20)\n"
+                "end", ALL), "drawing starts");
+    check(!run_for(1500), "drawing far outside the canvas");
+    const lv_color_t *c = lz_rt_canvas();
+    #define PX(x, y) (c ? c[(y) * LZ_APP_W + (x)].full : 1)
+    check(PX(10, 20) == 0xF800 && PX(12, 21) == 0xF800 && !PX(13, 20) && !PX(10, 22) && !PX(9, 20), "rectangle pixels");
+    check(PX(100, 100) == 0xFFFF && PX(101, 100) == 0xF81E && !PX(101, 101), "sprite pixels, one see-through");
+    check(PX(200, 0) == 0x07E0 && PX(204, 4) == 0x07E0 && !PX(205, 0) && !PX(199, 0), "clip area");
+    int ink = 0;
+    for(int y = 60; y < 85; y++) for(int x = 20; x < 80; x++) ink += PX(x, y) != 0;
+    check(ink > 150 && ink < 800, "text");
+    stop_ms();
+}
+
+static void test_input(void)
+{
+    good("no input before it is asked for", ALL, "app.exit()");
+    check(start("log = '' function on_key(k) log = log..k..' ' return k == 'back' and #log < 30 end\n"
+                "function on_touch(k,x,y) log = log..k..x..','..y..' '\n"
+                "  if k == 'up' then assert(log == 'a back down5,6 move9,9 up9,9 ', log) app.exit() end end", ALL), "input starts");
+    run_for(200);
+    lz_rt_key("a"); lz_rt_key("back"); lz_rt_touch("down", 5, 6); lz_rt_touch("move", 7, 7); lz_rt_touch("move", 9, 9); lz_rt_touch("up", 9, 9);
+    check(run_for(1000) && !lz_rt_error()[0] && !lz_rt_wants_back(), "keys and touches in order, moves joined");
+    stop_ms();
+    start("function on_key() end", ALL);
+    run_for(200);
+    lz_rt_key("back"); run_for(150);
+    check(lz_rt_wants_back() && !lz_rt_wants_back(), "back that the script does not take goes to the OS");
+    stop_ms();
+    start("function on_key() return true end function on_frame() if sys.ms() then while true do end end end", ALL);
+    run_for(900);
+    check(!lz_rt_key("back"), "back leaves a script that hangs");
+    check(stop_ms() < 500, "a hanging script is gone at once when left");
+    check(lz_rt_sim_blocks == 0, "and its memory too");
+}
+
+static void test_repeat(void)
+{
+    unsigned worst = 0;
+    lz_rt_stats_t first = { 0 }, s = { 0 };
+    for(int i = 0; i < 100; i++) {
+        start("local t = {} for i=1,3000 do t[i] = {i} end function on_frame() gfx.clear(sys.ms()) end", ALL);
+        run_for(i % 10 == 0 ? 60 : 10);                    /* also stopped while loading and starting */
+        unsigned ms = stop_ms();
+        if(ms > worst) worst = ms;
+        lz_rt_stats(&s);
+        if(i == 0) first = s;
+    }
+    check(lz_rt_sim_blocks == 0 && worst < 500, "100 starts: everything given back, quickly");
+    printf("  app: 100 starts, slowest stop %u ms, peak %u KB (first %u KB)\n", worst,
+           (unsigned)(s.mem_peak / 1024), (unsigned)(first.mem_peak / 1024));
+}
+
+/* ---- the samples, through the real UI ---- */
+
+static void copy_file(const char *from, const char *to)
+{
+    FILE *a = fopen(from, "rb"), *b = a ? fopen(to, "wb") : NULL;
+    int c;
+    while(b && (c = fgetc(a)) != EOF) fputc(c, b);
+    if(b) fclose(b);
+    if(a) fclose(a);
+}
+
+static void ui_tick(void)
+{
+    lz_svc_loop();
+    lz_svc_ui_poll(false);
+    lv_timer_handler();
+    SDL_Delay(2);
+}
+static void ui_run(unsigned ms) { for(uint32_t t = SDL_GetTicks(); SDL_GetTicks() - t < ms; ) ui_tick(); }
+
+static bool open_sample(const char *datadir, const char *folder, const char *id)
+{
+    char dir[160], from[200], to[200];
+    snprintf(dir, sizeof dir, "%s/apps/%s", datadir, folder);
+    mkdir(dir, 0755);
+    static const char *const files[] = { "main.lua", "manifest.json" };
+    for(int i = 0; i < 2; i++) {
+        snprintf(from, sizeof from, "examples/local-apps/%s/%s", folder, files[i]);
+        snprintf(to, sizeof to, "%s/%s", dir, files[i]);
+        copy_file(from, to);
+    }
+    lz_svc_apps_rescan();
+    lz_local_app_t *l = lz_app_lists()->apps;
+    int n = lz_svc_scan_apps(l, LZ_MAX_LOCAL_APPS);
+    for(int i = 0; i < n; i++) if(!strcmp(l[i].id, id)) {
+        S.view = LZ_V_HOME; S.nav_depth = 0; S.focus = 0;
+        lz_rebuild();
+        lz_open_local_app(&l[i]);
+        for(int k = 0; k < 500 && !lz_rt_canvas(); k++) ui_tick();
+        ui_run(200);
+        return true;
+    }
+    return false;
+}
+
+static void typed(const char *s) { for(; *s; s++) lz_ui_key(LZ_K_CHAR, *s); ui_run(120); }
+
+static void shot(void (*bmp)(const char *), const char *dir, const char *name)
+{
+    char p[512];
+    if(!bmp) return;
+    snprintf(p, sizeof p, "%s/%s.bmp", dir, name);
+    bmp(p);
+    printf("wrote %s\n", p);
+}
+
+static void test_samples(const char *datadir, void (*bmp)(const char *), const char *dir)
+{
+    char path[200], v[64] = "";
+    check(open_sample(datadir, "pocket-calc", "calc.pocket") && S.view == LZ_V_LOCALAPP_RUN && lz_rt_canvas(), "Pocket Calc opens");
+    typed("(1.5+2)*-4/0.7");
+    shot(bmp, dir, "app-calc-typing");
+    lz_ui_key(LZ_K_ENTER, 0);
+    ui_run(600);
+    shot(bmp, dir, "app-calc-result");
+    snprintf(path, sizeof path, "%s/apps/pocket-calc/data/last.kv", datadir);
+    FILE *f = fopen(path, "rb");
+    if(f) { v[fread(v, 1, sizeof v - 1, f)] = 0; fclose(f); }
+    check(strcmp(v, "s-20") == 0, "Pocket Calc: (1.5+2)*-4/0.7 = -20, saved");
+    lz_ui_key(LZ_K_UP, 0); lz_ui_key(LZ_K_LEFT, 0); ui_run(100);
+    typed("");
+    shot(bmp, dir, "app-calc-focus");
+    typed("C1/0"); lz_ui_key(LZ_K_ENTER, 0); ui_run(200);
+    shot(bmp, dir, "app-calc-error");
+    typed("C5"); lz_ui_key(LZ_K_DEL, 0); ui_run(150);
+    check(S.view == LZ_V_LOCALAPP_RUN, "backspace deletes a digit");
+    lz_ui_key(LZ_K_DEL, 0); ui_run(150);
+    check(S.view == LZ_V_HOME && lz_rt_state() == LZ_RT_OFF && lz_rt_sim_blocks == 0, "and leaves when there is none");
+
+    check(open_sample(datadir, "brick-out", "bricks.game") && lz_rt_canvas(), "Brick Out opens");
+    shot(bmp, dir, "app-bricks-serve");
+    lz_ui_key(LZ_K_ENTER, 0);
+    unsigned built = lz_rebuild_count();
+    lz_rt_stats_t a, b;
+    lz_rt_stats(&a);
+    uint32_t t0 = SDL_GetTicks();
+    ui_run(900);
+    shot(bmp, dir, "app-bricks-play");
+    int threads = lz_svc_thread_count_all();
+    sim_inject_mt_channel_text("hello from the ridge");
+    sim_inject_mt_dm_to_us("Ridge Hiker", "still there?");
+    ui_run(1000);
+    lz_rt_stats(&b);
+    unsigned fps = (b.frames - a.frames) * 1000u / (SDL_GetTicks() - t0);
+    printf("  app: Brick Out %u fps in the simulator, %u KB used, peak %u KB\n", fps, (unsigned)(b.mem_used / 1024), (unsigned)(b.mem_peak / 1024));
+    check(fps >= 40, "Brick Out runs smoothly");
+    check(lz_svc_thread_count_all() >= threads && lz_rebuild_count() == built && lz_rt_state() == LZ_RT_RUNNING,
+          "messages arrive while the app runs, and do not disturb it");
+    lz_lock();
+    ui_run(200);
+    check(S.view == LZ_V_LOCK && lz_rt_state() == LZ_RT_OFF && lz_rt_sim_blocks == 0, "locking ends the app");
+
+    /* an app that fails shows why, and one key goes home */
+    snprintf(path, sizeof path, "%s/apps/brick-out", datadir);
+    open_sample(datadir, "brick-out", "bricks.game");
+    lz_ui_key(LZ_K_BACK, 0);
+    ui_run(100);
+    snprintf(path, sizeof path, "%s/apps/brick-out/main.lua", datadir);
+    put_file(path, "function on_frame()\n  score = score + 1\nend", 43);
+    lz_open_local_app(&S.local_app_sel);
+    ui_run(400);
+    check(S.view == LZ_V_LOCALAPP_RUN && lz_rt_state() == LZ_RT_ENDED && strstr(lz_rt_error(), "main.lua:2"), "a failed app says where");
+    shot(bmp, dir, "app-error");
+    lz_ui_key(LZ_K_ENTER, 0);
+    ui_run(50);
+    check(S.view == LZ_V_HOME && lz_rt_state() == LZ_RT_OFF, "and closes to Home");
+    put_file(path, "function on_key() return true end\nfunction on_frame() while true do end end", 75);
+    lz_open_local_app(&S.local_app_sel);
+    ui_run(300);
+    lz_ui_key(LZ_K_BACK, 0);
+    check(S.view == LZ_V_HOME, "an endless loop can be left at once");
+    lz_open_local_app(&S.local_app_sel);                /* the old one is still closing */
+    ui_run(4000);
+    check(lz_rt_state() == LZ_RT_ENDED && strstr(lz_rt_error(), "2 seconds"), "and opened again, it is stopped by the limit");
+    shot(bmp, dir, "app-endless");
+    lz_ui_key(LZ_K_DEL, 0);
+    ui_run(50);
+    check(S.view == LZ_V_HOME && lz_rt_sim_blocks == 0, "nothing left behind");
+}
+
+int app_rt_selftest(const char *datadir, void (*bmp)(const char *), const char *shot_dir)
+{
+    if(!bmp) {
+        sim_reset_dir(DIR_ROOT);
+        mkdir(DIR_PKG, 0755);
+        mkdir(DIR_PKG "/data", 0755);
+        put_file(DIR_ROOT "/secret.txt", "secret", 6);
+        test_sandbox();
+        test_permissions();
+        test_limits();
+        test_errors();
+    test_room();
+        test_storage();
+        test_drawing();
+        test_input();
+        test_repeat();
+        sim_reset_dir(DIR_ROOT);
+    }
+    test_samples(datadir, bmp, shot_dir);
+    printf(fails ? "\nAPP RUNTIME: %d of %d FAILED\n" : "\nAPP RUNTIME: all passed (%2$d checks)\n", fails, checks);
+    return fails;
+}

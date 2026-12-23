@@ -31,7 +31,9 @@
  *                inbox state (threads/decode/dedup/self-echo/ACK/TDM), then
  *                exits non-zero on any failure. CI regression value.
  * `--selftest`   runs the codec round-trip tests, then the UI in-place update tests
- *                (sim/focus_test.c); `--focustest` runs only the latter.
+ *                (sim/focus_test.c); `--focustest` runs only the latter,
+ *                `--apptest` only the app runtime (sim/app_rt_test.c).
+ * `--appshots <dir>` screenshots of the scripted sample apps.
  */
 #include "lvgl.h"
 #include "ui/ui.h"
@@ -2721,11 +2723,17 @@ int main(int argc, char **argv)
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
 
-    bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0);
+    bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0 ||
+                                strcmp(argv[1], "--apptest") == 0);
+    bool appshots = argc >= 3 && strcmp(argv[1], "--appshots") == 0;
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
-    bool headless = uitest || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery));
+    bool headless = uitest || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery || appshots));
     g_headless = headless;
     g_device = argc >= 2 && strcmp(argv[1], "--device") == 0;
+    if(!headless && !g_device && argc >= 2) {      /* a mistyped test option must not open a window */
+        fprintf(stderr, "unknown option or missing folder: %s\n", argv[1]);
+        return 2;
+    }
     if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
 
     SDL_Init(headless || g_device ? 0 : SDL_INIT_VIDEO);
@@ -2791,7 +2799,15 @@ int main(int argc, char **argv)
 
     if(uitest) {
         extern int focus_selftest(const lv_color_t *fb, const unsigned long *flushed);
-        return focus_selftest(fb, &flushed_px);
+        extern int app_rt_selftest(const char *datadir, void (*bmp)(const char *), const char *shot_dir);
+        int bad = strcmp(argv[1], "--apptest") ? focus_selftest(fb, &flushed_px) : 0;
+        if(strcmp(argv[1], "--focustest")) bad += app_rt_selftest(datadir, NULL, NULL);
+        return bad ? 1 : 0;
+    }
+    if(appshots) {
+        extern int app_rt_selftest(const char *datadir, void (*bmp)(const char *), const char *shot_dir);
+        sim_mkdirs(argv[2]);
+        return app_rt_selftest(datadir, write_bmp, argv[2]) ? 1 : 0;
     }
     if(gallery) {
         extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));
