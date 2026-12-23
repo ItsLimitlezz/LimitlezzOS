@@ -261,6 +261,7 @@ typedef struct {
     uint32_t runtime_budget_bytes;
     uint16_t permissions;         /* manifest permissions captured at launch */
     bool entry_loaded;
+    bool scripted;                /* API 0.2: the entry is a program, run by app_rt */
     bool storage_ready;
     uint8_t action_count;
     uint8_t action_last;         /* 1-based selected action, 0 = none */

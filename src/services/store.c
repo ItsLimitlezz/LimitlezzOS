@@ -777,9 +777,15 @@ static bool json_parse_permissions_value(const char *p, uint16_t *out)
     }
 }
 
+/* 0.1 shows a few lines of text, 0.2 runs its entry file as a program */
+static bool api_version_scripted(const char *v)
+{
+    return strcmp(v, "0.2") == 0 || strcmp(v, "0.2.0") == 0;
+}
+
 static bool api_version_supported(const char *v)
 {
-    return strcmp(v, "0.1") == 0 || strcmp(v, "0.1.0") == 0;
+    return strcmp(v, "0.1") == 0 || strcmp(v, "0.1.0") == 0 || api_version_scripted(v);
 }
 
 static bool safe_id(const char *s)
@@ -2245,6 +2251,11 @@ bool lz_store_start_local_app(const lz_local_app_t *app, lz_local_app_session_t 
     struct stat st;
     if(stat(entry_path, &st) != 0 || S_ISDIR(st.st_mode))
         return app_session_fail(out, app, "missing entry file");
+    if(api_version_scripted(app->api_version)) {         /* app_rt.c takes it from here */
+        out->scripted = true;
+        out->entry_source_bytes = (uint32_t)st.st_size;
+        return true;
+    }
     if(st.st_size < 0 || (unsigned long long)st.st_size > LZ_LOCAL_APP_ENTRY_MAX)
         return app_session_fail(out, app, "entry too large");
 
