@@ -18,7 +18,7 @@
 
 #define NPX (LZ_W * LZ_H)
 
-void focus_test_data(void);
+void focus_seed(void);
 const char *focus_case_open(int c, int look);
 void focus_case_close(int c);
 void focus_case_key(char k);
@@ -128,7 +128,7 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
     int fails = 0;
     g_fb = fb;
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if(!prepared) focus_test_data();
+    if(!prepared) { lz_note_activity(); focus_seed(); }
 
     for(int look = 0; look < 3; look++) {
         long all = 0, frames = 0;

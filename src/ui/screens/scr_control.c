@@ -82,9 +82,7 @@ void lz_scr_control(lv_obj_t *root)
 
         lv_obj_t *tile;
         if(on && !locked) {
-            tile = lv_obj_create(card);
-            lv_obj_remove_style_all(tile);
-            lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+            tile = lq_obj(card);
             lv_obj_set_style_bg_color(tile, LQ_C_MESH, 0);
             lv_obj_set_style_bg_grad_color(tile, LQ_C_ACTION_A, 0);
             lv_obj_set_style_bg_grad_dir(tile, LV_GRAD_DIR_VER, 0);

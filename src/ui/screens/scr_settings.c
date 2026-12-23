@@ -389,9 +389,7 @@ void lz_scr_system(lv_obj_t *root)
     lv_obj_set_style_pad_column(body, 8, 0);
 
     /* ---- LEFT: battery ring + power summary ---- */
-    lv_obj_t *left = lv_obj_create(body);
-    lv_obj_remove_style_all(left);
-    lv_obj_clear_flag(left, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *left = lq_obj(body);
     lv_obj_set_size(left, 120, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(left, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -446,9 +444,7 @@ void lz_scr_system(lv_obj_t *root)
         { "Air utilization", utilv, (int)rs.util_pct, true },
     };
     for(int i = 0; i < 6; i++) {
-        lv_obj_t *st = lv_obj_create(card);
-        lv_obj_remove_style_all(st);
-        lv_obj_clear_flag(st, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *st = lq_obj(card);
         lv_obj_set_width(st, lv_pct(100));
         lv_obj_set_height(st, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(st, LV_FLEX_FLOW_ROW);
@@ -556,9 +552,7 @@ void lz_scr_settime(lv_obj_t *root)
     lv_obj_set_style_pad_top(body, 60, 0);
 
     /* HH : MM */
-    lv_obj_t *time_row = lv_obj_create(body);
-    lv_obj_remove_style_all(time_row);
-    lv_obj_clear_flag(time_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *time_row = lq_obj(body);
     lv_obj_set_size(time_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(time_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(time_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -578,9 +572,7 @@ void lz_scr_settime(lv_obj_t *root)
 
     /* date Mo - D - Y */
     static const char *MON[12] = { "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec" };
-    lv_obj_t *date_row = lv_obj_create(body);
-    lv_obj_remove_style_all(date_row);
-    lv_obj_clear_flag(date_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *date_row = lq_obj(body);
     lv_obj_set_size(date_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(date_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(date_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);

@@ -419,9 +419,7 @@ void lz_scr_convo(lv_obj_t *root)
     }
 
     /* quick replies: three chips above the composer, keys 1/2/3 */
-    lv_obj_t *qr = lv_obj_create(root);
-    lv_obj_remove_style_all(qr);
-    lv_obj_clear_flag(qr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *qr = lq_obj(root);
     lv_obj_set_size(qr, 308, LQ_CHIP_H);
     lv_obj_set_pos(qr, 6, 240 - 7 - 33 - 5 - LQ_CHIP_H);
     lv_obj_set_flex_flow(qr, LV_FLEX_FLOW_ROW);

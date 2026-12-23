@@ -336,11 +336,9 @@ static int place_tests(void)
     return g_place_fails;
 }
 
-/* long lists for the tests, also those in scroll_test.c */
-void focus_test_data(void)
+/* long lists for the tests, also those in scroll_test.c and draw_count.c */
+void focus_seed(void)
 {
-    lz_note_activity();
-
     /* long lists (not longer: 64-bit objects fill the 96 KB LVGL heap sooner): more heard nodes, contacts and chats than fit on screen */
     same_time();
     S.net_mc = true;
@@ -381,7 +379,8 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
     int fails = 0;
     g_fb = fb; g_flushed = flushed;
     setvbuf(stdout, NULL, _IOLBF, 0);
-    focus_test_data();
+    lz_note_activity();
+    focus_seed();
     lz_sc_enable(false);          /* LVGL's own drawing; scroll_test.c compares the compositor with it */
 
     for(int c = 0; c < NCASES; c++) {

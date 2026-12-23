@@ -25,9 +25,9 @@ bool lz_lazy_fill(void)
     lv_area_t v, a;
     lv_obj_update_layout(g_body);
     lv_obj_get_coords(g_body, &v);
-    int keep = 0, built_n = 0;
-    lz_sc_building(true);
+    int keep = 0, made = 0;
     static lv_obj_t *rows[LAZY_MAX];
+    lv_disp_enable_invalidation(NULL, false);      /* see reconcile() in vlist.c */
     for(int i = 0; i < g_wait_n; i++) {
         lv_obj_t *ph = g_wait[i].ph;
         lv_obj_get_coords(ph, &a);
@@ -36,13 +36,16 @@ bool lz_lazy_fill(void)
         lv_obj_t *row = g_wait[i].cb(lv_obj_get_parent(ph), g_wait[i].idx);
         lv_obj_move_to_index(row, (int32_t)lv_obj_get_index(ph));
         lv_obj_del(ph);
-        rows[built_n++] = row;
+        rows[made++] = row;
     }
     bool built = keep != g_wait_n;
     g_wait_n = keep;
     if(built) lv_obj_update_layout(g_body);
+    lv_disp_enable_invalidation(NULL, true);
+    lz_sc_building(true);
+    for(int i = 0; i < made; i++) lv_obj_invalidate(rows[i]);
     lz_sc_building(false);
-    for(int i = 0; i < built_n; i++) lz_sc_dirty(rows[i]);
+    for(int i = 0; i < made; i++) lz_sc_dirty(rows[i]);       /* those off screen as well */
     return built;
 }
 
