@@ -49,4 +49,23 @@ extern "C" bool lz_store_secret_load_wifi(char *ssid, int sn, char *pass, int pn
     return true;
 }
 
+/* the last known time (services/timekeep.c): one 32-byte entry per save. At four
+ * saves an hour a flash page fills up in more than a day, so this outlives the device. */
+extern "C" bool lz_clock_flash_load(uint64_t *v)
+{
+    Preferences p;
+    if(!p.begin("lz_clock", true)) return false;
+    *v = p.getULong64("t", 0);
+    p.end();
+    return *v != 0;
+}
+
+extern "C" void lz_clock_flash_save(uint64_t v)
+{
+    Preferences p;
+    if(!p.begin("lz_clock", false)) return;
+    p.putULong64("t", v);
+    p.end();
+}
+
 #endif /* LZ_TARGET_TDECK */

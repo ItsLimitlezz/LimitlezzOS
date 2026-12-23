@@ -199,6 +199,11 @@ Settings includes common device preferences:
 - network toggles
 - power saving
 
+The T-Deck has no clock that runs while it is off. After a start it shows
+"--:--" and "Time not set" until Wi-Fi brings the time or you set it in
+Settings > Set time. Until then it counts on from the last time it knew, only to
+keep new messages above older chats in the list.
+
 Sleep is two-step: the first input wakes the screen while staying locked, and a
 second input unlocks. This helps prevent accidental pocket interaction.
 
