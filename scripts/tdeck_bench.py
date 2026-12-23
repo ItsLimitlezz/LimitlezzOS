@@ -157,13 +157,13 @@ def scroll_result(windows):
 
 
 def home_cell(texts, name, dock_at):
-    """Focus index of an app in the grid on Home's first page, found by its label.
+    """Focus index of an app in the lower row on Home's first page, found by its label.
     The mirror's "focus_text" is not used: it is stale after a focus move that does
     not rebuild the screen."""
     for x, y, w, _h, text in texts:
         if text == name and 95 <= y < 170:       # below the widgets, above the dock
             cell = (x + w // 2 - HOME_X) // HOME_PITCH
-            return cell if 0 <= cell < dock_at else None
+            return dock_at - 4 + cell if 0 <= cell < 4 else None
     return None
 
 
