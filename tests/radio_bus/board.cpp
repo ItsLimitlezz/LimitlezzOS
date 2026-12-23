@@ -171,6 +171,8 @@ SerialPort Serial;
 
 static uint8_t level[64], is_output[64];        /* as after a reset: inputs, output latch low */
 static Task   *bus_owner;
+static ns_t    bus_since;
+ns_t           board_kept;
 static uint32_t radio_hz;                       /* clock of the radio's own transfers */
 
 static bool     no_radio;                       /* nothing is where the radio should be */
@@ -242,12 +244,14 @@ void board_bus_take(void)
     }
     low_check(board_now());
     bus_owner = me;
+    bus_since = board_now();
     low_check(board_now());
 }
 void board_bus_give(void)
 {
     tick(500);
     if(bus_owner != me) { fprintf(stderr, "board: a task gives back a bus it does not hold\n"); abort(); }
+    if(me == tasks[0]) board_kept = std::max(board_kept, board_now() - bus_since);
     bus_owner = NULL;
     low_check(board_now());
     Task *next = NULL;                          /* one is woken: the most important, then who waits longest */
@@ -325,8 +329,10 @@ static struct {
     int      step;                              /* what comes next: preamble, header, end */
     size_t   gone;                              /* packets before this one are over */
     bool     fresh;                             /* its buffer was written since the last transmit */
+    bool     nonsense;                          /* it takes no command, and says so */
 } R;
 static uint8_t hang_op, restart_op;             /* 0 = none */
+static int nonsense_after, nonsense_n;
 static void (*dio1_isr)(void);
 void attachInterrupt(uint8_t, void (*fn)(void), int) { dio1_isr = fn; }
 
@@ -363,6 +369,7 @@ static void hang(ns_t t) { go(R_HUNG, t); board_radio.hangs++; dio_update(t); }
 void board_radio_hang(void)    { hang(board_now()); }
 void board_radio_hang_at(uint8_t op) { hang_op = op; }
 void board_radio_restart_at(uint8_t op) { restart_op = op; }
+void board_radio_nonsense(int after, int n) { nonsense_after = after; nonsense_n = n; }
 bool board_radio_sleeps(void)  { return R.mode == R_SLEEP; }
 bool board_radio_hung(void)    { return R.mode == R_HUNG; }
 bool board_radio_listens(void) { return R.mode == R_RX && R.type == 1; }
@@ -446,7 +453,8 @@ static void radio_reset(bool low, ns_t t)
         return;
     }
     defaults(t);
-    R.busy_to = t + MS(3.5);
+    R.nonsense = nonsense_after ? nonsense_after--, false : nonsense_n ? nonsense_n--, true : false;
+    R.busy_to = R.nonsense ? t : t + MS(3.5);
 }
 
 int digitalRead(uint8_t pin)
@@ -470,6 +478,7 @@ static void radio_select(ns_t t)
 static uint8_t radio_clock(uint8_t mosi, ns_t t)
 {
     if(R.mode == R_OFF || R.mode == R_HUNG || t < R.busy_to) { R.in.clear(); return 0xFF; }
+    if(R.nonsense) return 0x2A;
     size_t k = R.in.size();
     R.in.push_back(mosi);
     if(restart_op && k == 0 && mosi == restart_op) { restart_op = 0; board_radio.restarts++; defaults(t); }

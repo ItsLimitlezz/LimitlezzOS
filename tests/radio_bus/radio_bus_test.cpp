@@ -112,7 +112,7 @@ int  lz_mtpki_decrypt(const uint8_t *, uint32_t, uint32_t, const uint8_t *, int,
 
 /* ---- scenarios ---- */
 enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
-       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048 };
+       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096 };
 static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
@@ -209,6 +209,7 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "the same, both networks",            BOTH | ALL,           30, { 0x83 } },
     { "it hangs as it starts to listen",    MESHTASTIC | ALL,     20, { 0x82 } },
     { "it hangs again in the setup",        MESHTASTIC | ALL,     20, { 1, 0x89 } },
+    { "it answers nonsense in the setup",   MESHTASTIC | ALL | NONSENSE, 25, { 1 } },
     /* it loses its settings at this command instead, while a frame of ours waits, for MeshCore if that is on */
     { "restart before a MeshCore frame",    MESHCORE | ALL | RESTART, 20, { 0xC5 } },     /* in the channel check */
     { "restart, both networks",             BOTH | HOP | ALL | RESTART, 20, { 0xC5 } },
@@ -324,6 +325,7 @@ static void loop_task(void *)
             else if(what & RESTART) { send_one(); board_radio_restart_at(hang[0]); }
             else { board_radio_hang_at(hang[0]); send_one(); }
             if(hang[1]) board_radio_hang_at(hang[1]);
+            if(what & NONSENSE) board_radio_nonsense(1, 10);      /* after ours, all ten of begin() */
             static const uint8_t none[2] = {};
             hang = none;
         }
@@ -383,9 +385,9 @@ static void finish(void)
     }
 
     if(hung_at) {
-        printf("%-34s %s, back after %.0f ms, slowest loop meanwhile %.1f ms\n", "", what & RESTART ? "restarted" : "hung",
-               back_at ? (back_at - hung_at) / 1e6 : -1.0, hung_loop / 1e6);
-        ok &= back_at && hung_loop < MS(100);
+        printf("%-34s %s, back after %.0f ms, slowest loop meanwhile %.1f ms, bus kept for %.1f ms\n", "", what & RESTART ? "restarted" : "hung",
+               back_at ? (back_at - hung_at) / 1e6 : -1.0, hung_loop / 1e6, board_kept / 1e6);
+        ok &= back_at && hung_loop < MS(what & NONSENSE ? 600 : 100);
         if(own.at) {
             printf("%-34s our frame: sent %d times, failed attempts %u, given up %u\n", "", own_sent(), own.counted, own.failed);
             ok &= own_sent() == 1 && !own.failed && !(what & RESTART && own.counted);

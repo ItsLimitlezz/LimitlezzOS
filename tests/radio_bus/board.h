@@ -36,6 +36,7 @@ struct board_faults_t {
     ns_t     low;                               /* longest time the radio was selected with nobody on the bus */
 };
 extern board_faults_t board_faults;
+extern ns_t board_kept;                         /* longest time the loop task had the bus */
 
 /* ---- the SX1262 ---- */
 struct radio_packet_t { ns_t start; float mhz; int sf; float khz; int preamble; std::string data; };
@@ -55,6 +56,7 @@ void board_radio_hang(void);                    /* as seen on the device: BUSY a
 void board_radio_hang_at(uint8_t op);           /* the same, but when this command comes next */
 void board_radio_restart_at(uint8_t op);        /* a brown-out: all settings are gone when this command comes next */
 bool board_radio_hung(void);
+void board_radio_nonsense(int after, int n);    /* `after` more resets go well, n leave it answering "failed" to everything */
 void board_radio_absent(void);                  /* no radio on the board at all */
 bool board_radio_listens(void);                 /* for LoRa packets */
 bool board_radio_sleeps(void);

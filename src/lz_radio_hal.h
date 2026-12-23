@@ -21,6 +21,7 @@
 
 #define LZ_RADIO_PRIO 10           /* of the radio task; the display's is 9, the main loop's 1 */
 #define LZ_BUSY_MS    20           /* longest legitimate BUSY is about 9 ms: crystal start and calibration */
+#define LZ_HOLD_MS    500          /* longest hold(): the setup takes 32 ms (tests/radio_bus), 59 if the chip hangs on the way */
 
 class LzRadioHal : public ArduinoHal {
 public:
@@ -30,7 +31,7 @@ public:
 
     volatile uint32_t refused = 0;       /* selects by a task without the bus */
     volatile uint32_t refused_busy = 0;  /* those where somebody's bytes would have hit the radio */
-    volatile bool     dead = false;      /* BUSY never ended: only a hardware reset helps, then revive() */
+    volatile bool     dead = false;      /* BUSY never ended, or see millis(): only a hardware reset helps, then revive() */
     volatile bool     asleep = false;    /* we put it to sleep, so BUSY is high until we wake it. Set with the bus held */
     uint32_t          busy_ms = LZ_BUSY_MS;
 
@@ -60,6 +61,7 @@ public:
         vTaskPrioritySet(NULL, LZ_RADIO_PRIO);
         spiBeginTransaction();
         vTaskPrioritySet(NULL, p);
+        m_held_at = ::millis();
         m_hold = true;
     }
     void unhold(void) { m_hold = false; spiEndTransaction(); }
@@ -92,8 +94,12 @@ public:
         return dead ? LOW : v;
     }
     void delay(RadioLibTime_t ms) override { if(!dead) ::delay(ms); }
+    /* RadioLib asks for the time whenever it waits. In begin() it tries for a second, ten
+     * times over, while a chip answers nonsense without being busy. Such a chip counts as
+     * dead too once it has kept the display and the card off the bus for too long. */
     RadioLibTime_t millis() override
     {
+        if(m_hold && ::millis() - m_held_at > LZ_HOLD_MS) dead = true;
         if(dead) m_ahead += 1000;
         return ::millis() + m_ahead;
     }
@@ -106,4 +112,5 @@ private:
     uint32_t              m_ahead = 0;
     volatile TaskHandle_t m_owner = NULL;                 /* the task inside a transaction of ours */
     volatile bool         m_hold = false;
+    uint32_t              m_held_at = 0;
 };
