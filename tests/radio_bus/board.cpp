@@ -166,6 +166,7 @@ void yield(void) { tick(US(1)); }
 
 /* ================= pins and the bus ================= */
 board_faults_t board_faults;
+board_learned_t board_learned;
 SPIClass SPI;
 SerialPort Serial;
 
@@ -392,14 +393,14 @@ static void radio_run(ns_t t)
         double ts = sym_ns(p.sf, p.khz);
         ns_t from = std::max(p.start, R.since);
         if(fabsf(p.mhz - R.mhz) > 0.01f || p.sf != R.sf || p.khz != R.khz) continue;
-        if(from + 6 * ts > p.start + p.preamble * ts || t < from + 6 * ts) continue;      /* it needs 6 symbols */
+        if(from + p.need * ts > p.start + p.preamble * ts || t < from + p.need * ts) continue;      /* it needs its symbols */
         R.hears = (int)i;
         R.step = 0;
     }
     while(R.mode == R_RX && R.hears >= 0) {
         const radio_packet_t &p = air[R.hears];
         double ts = sym_ns(p.sf, p.khz);
-        ns_t at = R.step == 0 ? std::max(p.start, R.since) + (ns_t)(6 * ts)
+        ns_t at = R.step == 0 ? std::max(p.start, R.since) + (ns_t)(p.need * ts)
                 : R.step == 1 ? p.start + (ns_t)((p.preamble + 12.25) * ts) : p.start + radio_airtime(p);
         if(at > t) break;
         if(R.step == 2) {
@@ -426,7 +427,7 @@ static ns_t radio_next(ns_t t)
         const radio_packet_t &p = air[i];
         double ts = sym_ns(p.sf, p.khz);
         if(R.hears >= 0 && R.step) return p.start + (R.step == 1 ? (ns_t)((p.preamble + 12.25) * ts) : radio_airtime(p));
-        ns_t seen = std::max(p.start, R.since) + (ns_t)(6 * ts) + 1;
+        ns_t seen = std::max(p.start, R.since) + (ns_t)(p.need * ts) + 1;
         if(seen >= t) at = std::min(at, seen);
         if(p.start > t) break;
     }

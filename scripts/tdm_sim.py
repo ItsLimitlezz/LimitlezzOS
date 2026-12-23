@@ -37,8 +37,10 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import functools
 import math
 import random
+import statistics
 import sys
 from dataclasses import dataclass, field, replace
 
@@ -95,7 +97,7 @@ PROF = (
 )
 
 ADVERT_LEN = 122
-RETUNE = 0.3      # one change of network in the firmware, simulated chip (not measured on a T-Deck)
+RETUNE = 0.4      # one change of network in the firmware, measured on a T-Deck
 LATE = 3.0        # usual lateness of a change
 
 # Bytes on air. Approximate sizes, used for airtime tables and traffic mixes.
@@ -531,19 +533,30 @@ def sniff_windows(n: float, retune: float, margin: float = 3.0):
     return l_mt, l_mc
 
 
-def firmware_windows(need: float, retune: float = RETUNE):
-    """The rule in the firmware (hop_windows() in src/radio_hop.h). `need` is the measured
-    number of preamble symbols, never taken as less than 6; each window allows half a symbol more. If the MeshCore
-    window fits into Meshtastic's spare preamble it takes just that and Meshtastic misses
-    nothing; otherwise both get the same catch rate."""
-    need = max(need, 6.0)
-    least = [(need + 0.5) * PROF[i].tsym + 1.0 for i in (MT, MC)]
-    spare = [spare_preamble(PROF[i], need, need) for i in (MT, MC)]
-    l_mt, l_mc = least[MT], spare[MT] - 2 * retune - LATE
-    if l_mc < least[MC]:
-        l_mt += 2.0
-        l_mc = max(least[MC], l_mt + spare[MT] - spare[MC])
-    return l_mt, l_mc
+@functools.lru_cache(maxsize=None)
+def firmware_windows(need: float, sd: float = 0.0, retune: float = RETUNE):
+    """The rule in the firmware (hop_windows() in src/radio_hop.h): of all pairs of windows the
+    one with which it expects to hear most, as the mean of both networks. The packets need
+    `need` preamble symbols, with a standard deviation of `sd`. One that needs more than the
+    window has room for is missed; of the others at least 6 symbols must be left when a window
+    opens, or as many as they need. Each window is half a symbol and 1 ms longer than its room.
+    The firmware also counts packets with a shorter preamble; here all have the usual one."""
+    needs = [need] if not sd else [round(4 * statistics.NormalDist(need, sd).inv_cdf((k + 0.5) / 25)) / 4 for k in range(25)]
+
+    def windows(n: int):
+        rooms = sorted(set(range(5, 45)) | {x for x in needs if x > 5})
+        return [(r, (r + 0.5) * PROF[n].tsym + 1.0) for r in rooms if r <= 10 or (r + 0.5) * PROF[n].tsym + 1.0 <= 90.0]
+
+    def catch(n: int, room: float, window: float, cycle: float) -> float:
+        left = [window + PROF[n].preamble_ms - (x + max(x, 6.0)) * PROF[n].tsym for x in needs if x <= room]
+        return sum(min(cycle, max(0.0, x)) for x in left) / cycle
+
+    best = (-1.0, 0.0, 0.0)
+    for r_mt, l_mt in windows(MT):
+        for r_mc, l_mc in windows(MC):
+            cycle = l_mt + l_mc + 2 * retune + LATE
+            best = max(best, (catch(MT, r_mt, l_mt, cycle) + catch(MC, r_mc, l_mc, cycle), l_mt, l_mc))
+    return best[1:]
 
 
 def section(title: str) -> None:
@@ -775,8 +788,8 @@ def report_windows(packets: int, seed: int) -> None:
 
 
 def harsh(n: int, need: float, sd: float, false_rate: float, duration_s: float, seed: int) -> float:
-    """Catch rate when the need varies from packet to packet: windows for its 97th percentile."""
-    win = firmware_windows(need + 1.88 * sd)
+    """Catch rate when the need varies from packet to packet."""
+    win = firmware_windows(need, sd)
     cfg = Config(probe=(("rx", win[MT]), ("rx", win[MC])), retune=RETUNE, late=2 * LATE, n_det=need, n_lock=need,
                  need_sd=sd, false_rate=false_rate, traffic=isolated(n, 40, 0.004))
     return simulate(cfg, duration_s, seed).catch(n)
@@ -784,8 +797,8 @@ def harsh(n: int, need: float, sd: float, false_rate: float, duration_s: float, 
 
 def report_harsh(packets: int, seed: int) -> None:
     section("9. The same with a chip and a band that are less kind")
-    print("The symbols needed vary from packet to packet (standard deviation, windows for the 97th")
-    print("percentile), and noise looks like a preamble (per second of listening). Catch % Meshtastic/MeshCore.")
+    print("The symbols needed vary from packet to packet (standard deviation), and noise looks like")
+    print("a preamble (per second of listening). Catch % Meshtastic/MeshCore.")
     print(f"{'needs':>6}{'spread':>8}" + "".join(f"{f'{f:g} false/s':>16}" for f in (0, 0.1, 0.5, 2)))
     for need in (5, 6, 7):
         for sd in (0, 0.5, 1.0, 1.5):
@@ -840,9 +853,9 @@ def selftest(seed: int) -> int:
                 ok = False
     print("airtime against RadioLib getTimeOnAir():", "agree" if ok else "MISMATCH")
     # the firmware's windows (docs/dual-mesh-radio-design.md, "As built")
-    for need, a, b in ((4, 54, 29), (5, 54, 29), (6, 54, 29), (7, 64, 44), (8, 73, 40), (9, 81, 36)):
+    for need, a, b in ((4, 46.1, 45.0), (5, 46.1, 36.8), (6, 54.2, 28.6), (6.5, 58.3, 20.5), (7, 62.4, 16.4), (8, 70.6, 18.4), (9, 78.8, 20.5)):
         w = firmware_windows(need)
-        if abs(w[MT] - a) > 1.0 or abs(w[MC] - b) > 1.0:
+        if abs(w[MT] - a) > 0.1 or abs(w[MC] - b) > 0.1:
             print(f"windows for {need} symbols: {w[MT]:.1f}/{w[MC]:.1f} ms, the firmware uses {a}/{b}")
             ok = False
     # less kind conditions cost packets, never gain any

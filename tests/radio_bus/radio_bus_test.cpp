@@ -21,6 +21,13 @@
 struct packet_t { ns_t start, end, spare; bool heard; };    /* spare: so late it can still be picked up */
 static std::vector<packet_t> packets[2];        /* Meshtastic, MeshCore */
 
+/* how many symbols of its preamble the SX1262 of a T-Deck needed to report a packet, on 23 December
+ * 2026. One in 25 Meshtastic packets was an odd one. (Those under 2.5 symbols, as many again, are not in here.) */
+static const float NEED_MT[] = { 2.5f, 2.5f, 2.5f, 2.75f, 2.75f, 2.75f, 2.75f, 2.75f, 2.75f, 3, 3, 3, 3, 3, 3, 3, 3, 3.25f, 3.5f, 3.5f, 3.5f, 3.75f, 4, 5, 9.5f };
+static const float NEED_MC[] = { 2.5f, 2.5f, 2.5f, 2.75f, 2.75f, 2.75f, 2.75f, 2.75f, 2.75f, 2.75f, 2.75f, 2.75f, 2.75f, 2.75f, 3, 3, 3, 3, 3, 3, 4.5f };
+
+static bool as_measured;
+
 static void traffic_add(int net, ns_t t, int fill)
 {
     uint8_t f[256];
@@ -30,11 +37,15 @@ static void traffic_add(int net, ns_t t, int fill)
              "....................................................................................................");
     radio_packet_t p = { t, 906.875f, 11, 250, 16, "" };
     if(net) p = { t, 910.525f, 7, 62.5f, 32, "" };
+    if(as_measured) {
+        if(net && i % 2) p.preamble = 16;           /* as older MeshCore versions send it: 21 packets of 42 */
+        p.need = net ? NEED_MC[i * 5 % (sizeof NEED_MC / sizeof *NEED_MC)] : NEED_MT[i * 7 % (sizeof NEED_MT / sizeof *NEED_MT)];
+    }
     int n = net ? mc_group_encode(f, sizeof f, MC_PUBLIC_SECRET, 1700000000 + i, "Peer", text)
                 : mt_build_text(f, sizeof f, 0xAABBCC00 + i % 7, 0xFFFFFFFF, 0x1000 + i, i % 3 ? 3 : 0, false, text);
     p.data.assign((char *)f, n);
     board_radio.air.push_back(p);
-    packets[net].push_back({ t, t + radio_airtime(p), (ns_t)((p.preamble - 6) * (1 << p.sf) / p.khz * 1e6), false });
+    packets[net].push_back({ t, t + radio_airtime(p), (ns_t)((p.preamble - p.need) * (1 << p.sf) / p.khz * 1e6), false });
 }
 /* a packet every two seconds or so, one network after the other */
 static void traffic_dense(bool mt, bool mc, ns_t end)
@@ -80,6 +91,8 @@ static void count(int net, ns_t from, ns_t to, int *could, int *did, int *all)
 }
 
 /* ---- the firmware around the driver ---- */
+/* inside.cpp: the windows for these packets; what we should hear with them, and with slots, in % */
+struct inside_windows_t { float ms[2], hop[2], slots[2], whole, cut; };
 extern "C" {
 const lz_identity_t *lz_svc_identity(void)
 {
@@ -98,11 +111,21 @@ void lz_backend_rf_cad(bool on);
 bool lz_backend_mc_send_public(const char *text);
 bool lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync, char *why, int n);
 void inside_mc_freq(float mhz);
+bool inside_learn(const float *mt, int n, const float *mc, int m, int cut, inside_windows_t *w);
+void inside_judge(int *minutes, int times);
+float inside_slow(void);
+bool inside_restart(void);
+int  inside_measured(int net);
+void inside_catch(float mt, float mc, inside_windows_t *w);
 /* what it says about our own frame */
-static struct { ns_t at; unsigned failed, counted; } own;
+static struct { ns_t at; unsigned failed, counted, fell; bool measured; } own;
 void lz_core_on_tx_failed(uint32_t) { own.failed++; }
 void lz_core_on_mc_channel_self(const char *text) { own.failed += !strncmp(text, "[not sent]", 10); }
-void lz_dbg_log(uint32_t, const char *, const char *fmt, ...) { own.counted += strstr(fmt, "tx failed") != NULL; }
+void lz_dbg_log(uint32_t, const char *, const char *fmt, ...)
+{
+    own.counted += strstr(fmt, "tx failed") != NULL;
+    own.fell += strstr(fmt, "using slots") != NULL;
+}
 }
 void lz_mtpki_init(void) {}
 bool lz_mtpki_ready(void) { return false; }
@@ -112,7 +135,7 @@ int  lz_mtpki_decrypt(const uint8_t *, uint32_t, uint32_t, const uint8_t *, int,
 
 /* ---- scenarios ---- */
 enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
-       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096, SLOW = 8192 };
+       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096, SLOW = 8192, DEC23 = 32768 };
 static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
@@ -197,7 +220,7 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "both networks, the loop sends",      BOTH | LOOP,          60 },
     { "both networks, a task sends",        BOTH | TASK,          60 },
     { "both networks, all of it",           BOTH | ALL,           60 },
-    { "hopping, the loop sends",            BOTH | HOP | LOOP,    60 },      /* without learning first */
+    { "hopping, the loop sends",            BOTH | HOP | LOOP,    60 },      /* with windows for 6 symbols, from `rf ndet` */
     { "hopping, a task sends",              BOTH | HOP | TASK,    60 },
     { "hopping, all of it",                 BOTH | HOP | ALL,     60 },
     { "MeshCore, all of it",                MESHCORE | ALL,       40 },
@@ -221,6 +244,7 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "'rf mc', both networks",             BOTH | HOP | CARD | BAND, 40 },
     { "no radio on the board",              MESHTASTIC | ALL | ABSENT, 20 },
     { "'rf wake on', all of it",            MESHTASTIC | ALL | WAKE,  40 },
+    { "an hour like 23 December",           BOTH | LOOP | DEC23, 3600 },      /* packets as measured, and the firmware had learned what it had then */
 };
 static ns_t end_at, worst_loop, worst_call;
 static ns_t hung_at, back_at, hung_loop;        /* hung_loop: slowest pass from one to the other */
@@ -315,8 +339,9 @@ static void loop_task(void *)
     memset(&board_faults, 0, sizeof board_faults);            /* that is setup()'s, before the bus runs */
     board_limit(end_at + MS(5000), [] { endless = true; finish(); });
     lz_backend_init();
+    own.measured = inside_measured(0) == 25 && inside_measured(1) == 21;
     if(what & WAKE) lz_backend_rf_wake(true);
-    if(what & HOP) lz_backend_rf_ndet(6);       /* what the radio in board.cpp needs */
+    if(what & HOP) lz_backend_rf_ndet(6);
     if(what & NOCAD) lz_backend_rf_cad(false);
     dumps.resets = board_radio.resets;
     ns_t nap_at = MS(3000);
@@ -366,7 +391,7 @@ static void finish(void)
     printf("%-34s early %u  foreign %u  both on MISO %u  clashes %u  bus ended %u  low without the bus %.1f ms\n",
            name, f.early, f.foreign, f.fights, f.clashes, f.ended, f.low / 1e6);
     if(endless) printf("%-34s the loop never came back\n", "");
-    /* learning takes both networks half an hour in a long run: count that by itself */
+    /* older firmware listens in slots for half an hour in a long run, to learn: count that by itself */
     ns_t half = end_at > MS(2400e3) ? MS(1800e3) : 0;
     int could[2], did[2], all[2];
     for(ns_t from = 0;; from = half) {
@@ -405,6 +430,10 @@ static void finish(void)
         ok &= !board_radio.hangs;
         int pct = what & HOP ? 60 : (what & BOTH) == BOTH ? 15 : what & NAP ? 60 : 100;
         for(int n = 0; n < 2; n++) ok &= did[n] * 100 >= could[n] * pct;
+        if(what & DEC23) {
+            printf("%-34s measured until then %s; hopping given up %u times\n", "", own.measured ? "used" : "LOST", own.fell);
+            ok &= own.measured && did[0] * 100 >= could[0] * 85 && did[1] * 100 >= could[1] * 70 && !own.fell;
+        }
         if(!(what & MESHCORE)) ok &= board_radio.sent.size() * 2 >= packets[0].size();
     }
     if(what & NAP && board_radio.naps) {
@@ -424,9 +453,96 @@ static void finish(void)
     _exit(!ok);                                 /* the other tasks are still there */
 }
 
+/* what 335c0f5 had in its flash that day: 9.5 symbols for Meshtastic, because of a single packet, 6 for MeshCore */
+static void learned_until_then(void)
+{
+    static struct { uint8_t sf, bw, pre, need, hist[48]; } net[2] = { { 11, 125, 16, 38, {} }, { 7, 31, 32, 24, {} } };
+    for(float n : NEED_MT) net[0].hist[(int)(4 * n)]++;
+    for(float n : NEED_MC) net[1].hist[(int)(4 * n)]++;
+    memcpy(board_learned.data, net, board_learned.n = sizeof net);
+}
+
+/* The windows the hopper chooses for the packets it has measured */
+static bool learning(void)
+{
+    static const float ODD[3] = { 9.5f, 9.5f, 9.5f }, EIGHT[25] = { 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8 };
+    float three[27];
+    memcpy(three, NEED_MT, sizeof NEED_MT);
+    three[25] = three[26] = 9.5f;
+    /* Meshtastic and MeshCore packets as measured, more MeshCore packets with a short preamble; what the windows must be */
+    const struct { const char *name; const float *mt; int n; const float *mc; int m, cut; float lo[2], hi[2]; int least[2]; } CASE[] = {
+        { "nothing measured yet",         NULL,    0,  NULL,    0,  0,  { 45, 35 }, { 56, 60 }, { 90, 75 } },
+        { "23 December",                  NEED_MT, 25, NEED_MC, 21, 21, { 45, 35 }, { 56, 60 }, { 90, 75 } },
+        { "the same without the odd one", NEED_MT, 24, NEED_MC, 21, 21, { 45, 35 }, { 56, 60 }, { 95, 75 } },
+        { "three odd ones",               three,   27, NEED_MC, 21, 21, { 45, 35 }, { 56, 60 }, { 85, 75 } },
+        { "one packet, an odd one",       ODD,     1,  NEED_MC, 3,  1,  { 45, 35 }, { 56, 60 }, { 85, 75 } },
+        { "the first three are odd ones", ODD,     3,  NEED_MC, 3,  1,  { 45, 30 }, { 56, 60 }, { 70, 70 } },
+        { "only short preambles",         NEED_MT, 25, NULL,    0,  40, { 45, 40 }, { 56, 80 }, { 90, 60 } },
+        { "only whole preambles",         NEED_MT, 25, NEED_MC, 21, 0,  { 45, 30 }, { 56, 60 }, { 90, 85 } },
+        { "a chip that needs 8 symbols",  EIGHT,   25, EIGHT,   25, 5,  { 70, 18 }, { 73, 50 }, { 60, 40 } },
+    };
+    bool all = true;
+    inside_windows_t w = {}, usual = {};
+    for(const auto &c : CASE) {
+        if(!inside_learn(c.mt, c.n, c.mc, c.m, c.cut, &w)) { printf("%-34s not in this source tree\n", "learning"); return true; }
+        if(!c.n) usual = w;
+        float hop = (w.hop[0] + w.hop[1]) / 2, slots = (w.slots[0] + w.slots[1]) / 2;
+        bool ok = hop > slots + (c.mt == EIGHT ? 3 : 15);
+        for(int i = 0; i < 2; i++) ok &= w.ms[i] >= c.lo[i] && w.ms[i] <= c.hi[i] && w.hop[i] >= c.least[i];
+        if(c.n + c.m && c.n + c.m < 10) ok &= fabsf(w.ms[0] - usual.ms[0]) < 9;            /* a few packets change little */
+        printf("%-34s %5.1f / %4.1f ms, hears %3.0f / %2.0f %% (whole preambles %3.0f, short ones %2.0f), slots %2.0f / %2.0f %%%s\n", c.name, w.ms[0], w.ms[1],
+               w.hop[0], w.hop[1], w.whole, w.cut, w.slots[0], w.slots[1], ok ? "" : "   WRONG");
+        all &= ok;
+        if(c.n != 25 || c.mt != NEED_MT || c.m != 21 || !c.cut) continue;
+        float now = hop;
+        static const float OLD[2][2] = { { 84.9f, 19.4f }, { 54.2f, 28.9f } };
+        for(const float *old : OLD) {
+            inside_catch(old[0], old[1], &w);
+            printf("%-34s %5.1f / %4.1f ms, hears %3.0f / %2.0f %% (whole preambles %3.0f, short ones %2.0f)\n",
+                   old[0] > 80 ? "   as learned until then" : "   'rf ndet 6' until then", old[0], old[1], w.hop[0], w.hop[1], w.whole, w.cut);
+            all &= now > (w.hop[0] + w.hop[1]) / 2;
+        }
+    }
+    bool same = inside_restart();
+    printf("%-34s %s\n", "after a restart", same ? "the same" : "NOT THE SAME");
+    all &= same;
+    float room = inside_slow();
+    printf("%-34s room for %.1f\n", "8 symbols, MeshCore with SF11", room);
+    all &= room >= 8;
+    int minutes[8] = {};
+    inside_judge(minutes, 8);
+    printf("%-34s", "hopping is worse each time: slots");
+    for(int k = 0; k < 8; k++) { printf(" %d", minutes[k]); all &= minutes[k] == (k < 4 ? 5 << k : 80); }
+    puts(" minutes");
+    printf("%-34s %s\n", "learning", all ? "ok" : "FAILED");
+    return all;
+}
+static void learning_task(void *)
+{
+    bool ok = learning();
+    fflush(stdout);
+    _exit(!ok);
+}
+
+/* wait for the scenario's process: did it go wrong? */
+static bool went_wrong(pid_t p, const char *name)
+{
+    int st = 0;
+    waitpid(p, &st, 0);
+    if(st && !WIFEXITED(st)) printf("%-34s CRASHED\n", name);
+    return st != 0;
+}
+
 int main(int argc, char **argv)
 {
     int bad = 0, ran = 0;
+    if(argc < 2 || (argc == 2 && strstr("learning", argv[1]))) {
+        ran++;
+        fflush(stdout);
+        pid_t p = fork();
+        if(!p) board_run(learning_task);
+        bad += went_wrong(p, "learning");
+    }
     for(int i = 0; i < (int)(sizeof SCENE / sizeof *SCENE); i++) {
         if(argc > 2 ? strcmp(SCENE[i].name, argv[1]) != 0 : argc > 1 && !strstr(SCENE[i].name, argv[1])) continue;
         ran++;
@@ -437,13 +553,13 @@ int main(int argc, char **argv)
             scene_no = i;
             what = SCENE[i].what;
             end_at = MS(1000.0 * (argc > 2 ? atoi(argv[2]) : SCENE[i].seconds));
-            if(argc > 2) traffic_real(end_at - MS(5000));
+            as_measured = what & DEC23;
+            if(as_measured) learned_until_then();
+            if(argc > 2 || as_measured) traffic_real(end_at - MS(5000));
             else traffic_dense(what & MESHTASTIC, what & MESHCORE, end_at - MS(3000));
             board_run(loop_task);
         }
-        int st = 0;
-        waitpid(p, &st, 0);
-        if(st) { bad++; if(!WIFEXITED(st)) printf("%-34s CRASHED\n", SCENE[i].name); }
+        bad += went_wrong(p, SCENE[i].name);
     }
     printf(bad || !ran ? "%d scenarios, %d FAILED\n" : "all right\n", ran, bad);
     return bad || !ran;
