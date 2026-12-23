@@ -147,7 +147,9 @@ after a pause, are left out. `perf empty` sends nothing to the panel: "nothing
 drawn" is what the object tree, the styles and the text layout cost by themselves.
 
 The cache misses are counted by the chip, for both cores together. "about ms" is
-calculated: 1.05 us for a line from flash, 0.45 us from PSRAM.
+calculated: 1.05 us for a line from flash, 0.45 us from PSRAM. Flash data is counted
+only where the chip is told that flash data lies; before that was set, the column
+read 0 and those misses may have counted as PSRAM. "n/a" = still not counting.
 
 ## Measure The Touch Screen
 
