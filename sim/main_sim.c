@@ -58,6 +58,7 @@
 #include "sim_fs.h"
 #include "sim_radio.h"
 #include "ui/pix/lz_pix.h"
+#include "ui/perf/lz_perf.h"
 #include <SDL.h>
 #include <dirent.h>
 #include <errno.h>
@@ -2795,6 +2796,33 @@ static int codec_selftest(void)
 
 static void pix_line(const char *l) { puts(l); }
 
+/* `perf empty` may send nothing while it runs, and must leave drawing as it was */
+static int perf_selftest(void)
+{
+    static lv_color_t was[LZ_W * LZ_H];
+    lv_refr_now(NULL);
+    memcpy(was, fb, sizeof fb);
+    unsigned long sent = flushed_px;
+    lz_perf_empty(3, pix_line);
+    bool quiet = flushed_px == sent;
+    memset(fb, 0xA5, sizeof fb);
+    lv_refr_now(NULL);
+    bool ok = quiet && !memcmp(was, fb, sizeof fb);
+    puts(ok ? "perf empty: PASS" : "perf empty: FAIL");
+    /* the stages must add up to the whole frame (only our own renderer has
+     * markers here: LVGL's stages need the T-Deck's linker) */
+    lz_perf_frame("on", pix_line);
+    lz_prof_frame(LZ_W * LZ_H);                      /* a pause: not counted */
+    for(int i = 0; i < 20; i++) {
+        lv_obj_invalidate(lv_scr_act());
+        lv_refr_now(NULL);
+        lz_prof_frame(i == 7 ? 100 : LZ_W * LZ_H);
+    }
+    lz_perf_frame("", pix_line);
+    lz_perf_frame("off", pix_line);
+    return !ok;
+}
+
 int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
@@ -2885,7 +2913,7 @@ int main(int argc, char **argv)
     if(uitest) {
         extern int focus_selftest(const lv_color_t *fb, const unsigned long *flushed);
         extern int home_touch_test(void (*finger)(int x, int y, bool down));
-        int bad = strcmp(argv[1], "--selftest") == 0 ? lz_pix_selftest(4000, pix_line) : 0;
+        int bad = strcmp(argv[1], "--selftest") == 0 ? lz_pix_selftest(4000, pix_line) + perf_selftest() : 0;
         bad += home_touch_test(sim_finger);
         return focus_selftest(fb, &flushed_px) + bad;
     }

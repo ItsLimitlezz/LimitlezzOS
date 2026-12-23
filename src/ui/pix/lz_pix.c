@@ -10,6 +10,7 @@
 #pragma GCC optimize("O2")          /* the project builds its own sources with -Os */
 #endif
 #include "lz_pix.h"
+#include "../perf/lz_perf.h"
 #include "lvgl.h"
 #include "src/draw/sw/lv_draw_sw.h"
 #include <string.h>
@@ -457,7 +458,7 @@ static HOT int blend_op(const lv_draw_sw_blend_dsc_t *dsc, bool masked)
     return masked ? OP_FILL_MASK : dsc->opa >= LV_OPA_MAX ? OP_FILL : OP_FILL_OPA;
 }
 
-static HOT void blend_cb(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *dsc)
+static HOT void blend_do(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *dsc)
 {
     const uint32_t t0 = CYCLES();
     const uint8_t *mask = NULL;
@@ -499,6 +500,13 @@ static HOT void blend_cb(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *dsc)
         g_st[op].px += (uint32_t)(w * h);
         g_st[op].cyc += CYCLES() - t0;
     }
+}
+
+static HOT void blend_cb(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *dsc)
+{
+    LZ_STAGE(BLEND);
+    blend_do(ctx, dsc);
+    LZ_STAGE_END(BLEND);
 }
 
 /* Background of a rounded rectangle. LVGL fills a mask for every corner row,
@@ -561,12 +569,17 @@ static HOT bool rect_bg(lv_draw_ctx_t *ctx, const lv_draw_rect_dsc_t *dsc, const
         lv_draw_mask_free_param(&mp);
     }
     const int y1 = LV_MAX(c.y1, bg.y1 + r), y2 = LV_MIN(c.y2, bg.y2 - r);
-    if(y1 <= y2) lz_pix_fill_opa(base + ds * y1 + c.x1, ds, w, y2 - y1 + 1, color, (uint8_t)opa);
+    if(y1 <= y2) {
+        LZ_STAGE(BLEND);
+        lz_pix_fill_opa(base + ds * y1 + c.x1, ds, w, y2 - y1 + 1, color, (uint8_t)opa);
+        LZ_STAGE_END(BLEND);
+    }
     return true;
 }
 
 static HOT void rect_cb(lv_draw_ctx_t *ctx, const lv_draw_rect_dsc_t *dsc, const lv_area_t *coords)
 {
+    LZ_STAGE(RECTS);
     const uint32_t t0 = CYCLES();
     const bool outer = !g_nested;
     g_nested = true;
@@ -584,6 +597,7 @@ static HOT void rect_cb(lv_draw_ctx_t *ctx, const lv_draw_rect_dsc_t *dsc, const
         g_st[OP_RECT].calls++;
         g_st[OP_RECT].cyc += CYCLES() - t0;
     }
+    LZ_STAGE_END(RECTS);
 }
 
 /* A 4-bit glyph straight from the font to the screen. LVGL first unpacks it into
@@ -653,6 +667,7 @@ static HOT bool letter(lv_draw_ctx_t *ctx, const lv_draw_label_dsc_t *dsc, const
 
 static HOT void letter_cb(lv_draw_ctx_t *ctx, const lv_draw_label_dsc_t *dsc, const lv_point_t *pos, uint32_t code)
 {
+    LZ_STAGE(LETTERS);
     const uint32_t t0 = CYCLES();
     const bool outer = !g_nested;
     g_nested = true;
@@ -662,6 +677,7 @@ static HOT void letter_cb(lv_draw_ctx_t *ctx, const lv_draw_label_dsc_t *dsc, co
         g_st[OP_TEXT].calls++;
         g_st[OP_TEXT].cyc += CYCLES() - t0;
     }
+    LZ_STAGE_END(LETTERS);
 }
 
 void lz_pix_install(void)
