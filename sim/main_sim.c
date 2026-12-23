@@ -36,7 +36,8 @@
  * `--selftest`   runs the codec round-trip tests, then the UI in-place update tests
  *                (sim/focus_test.c); `--focustest` runs only the latter,
  *                `--scrolltest` only the scroll compositor's (sim/scroll_test.c),
- *                `--apptest` only the app runtime (sim/app_rt_test.c).
+ *                `--apptest` only the app runtime (sim/app_rt_test.c). With LZ_CARD_ONLY=1
+ *                in the environment: only what a failing card does to it and to the store.
  * `--appshots <dir>` screenshots of the scripted sample apps.
  * `--store ...`, `--storeui`, `--storeplay ...`  App Store without a window, for tests/test_appstore.py.
  * scripts/draw_count.sh builds and runs a variant that counts what is drawn.
@@ -3689,7 +3690,9 @@ int main(int argc, char **argv)
         extern int scroll_selftest(const lv_color_t *fb, bool prepared);
         extern int home_touch_test(void (*finger)(int x, int y, bool down));
         extern int app_rt_selftest(const char *datadir, void (*bmp)(const char *), const char *shot_dir);
-        if(strcmp(argv[1], "--apptest") == 0) return app_rt_selftest(datadir, NULL, NULL) ? 1 : 0;
+        extern int card_selftest(void);           /* last: it starts the services again and again */
+        if(strcmp(argv[1], "--apptest") == 0)
+            return app_rt_selftest(datadir, NULL, NULL) + (getenv("LZ_CARD_ONLY") ? card_selftest() : 0) ? 1 : 0;
         if(scrolltest) return scroll_selftest(fb, false);
         bool all = strcmp(argv[1], "--selftest") == 0;
         int bad = all ? lz_pix_selftest(4000, pix_line) + perf_selftest() : 0;
@@ -3699,7 +3702,6 @@ int main(int argc, char **argv)
         bad += focus_selftest(fb, &flushed_px);
         bad += scroll_selftest(fb, true);
         if(all) bad += app_rt_selftest(datadir, NULL, NULL);
-        extern int card_selftest(void);           /* last: it starts the services again and again */
         if(all) bad += card_selftest();
         return bad ? 1 : 0;
     }

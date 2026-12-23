@@ -6,6 +6,8 @@
 #include "ui/ui.h"
 #include "ui/home_layout.h"
 #include "services/mesh.h"
+#include "services/app_rt.h"
+#include "services/appstore.h"
 #include "card_fault.h"
 #include "sim_fs.h"
 #include "services/debug_trace.h"
@@ -545,6 +547,133 @@ static void test_no_card(void)
     S.view = LZ_V_HOME;
 }
 
+/* ---- the card has to be started again, but an app or an install is at it ---- */
+
+extern uint32_t lz_storage_wait_ms;
+
+static bool says(const lv_obj_t *o, const char *text)
+{
+    if(lv_obj_has_class(o, &lv_label_class) && strstr(lv_label_get_text(o), text)) return true;
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) if(says(lv_obj_get_child(o, (int32_t)i), text)) return true;
+    return false;
+}
+
+static void loops(unsigned ms)
+{
+    for(uint32_t t = SDL_GetTicks(); SDL_GetTicks() - t < ms; ) {
+        lz_svc_loop();
+        lz_svc_ui_poll(false);
+        lv_timer_handler();
+        SDL_Delay(1);
+    }
+}
+
+/* From now on the card does not answer, until it is started again. The files of an app
+ * still work: only a restart that takes them away would harm it. */
+static void sick(void)
+{
+    lz_store_hold(LZ_FILE_NODES, false, "nodes.db");
+    lz_svc_loop();                         /* a new trouble, not the old one */
+    cf_restarts = 0;
+    lz_store_hold(LZ_FILE_NODES, true, "nodes.db");
+    cf_set(DIR, -1, 0);
+    cf_heal_after = 1;
+}
+
+static void try_again(void)
+{
+    S.view = LZ_V_SETTINGS; S.nav_depth = 0; S.focus = 18; lz_rebuild();
+    lz_ui_key(LZ_K_ENTER, 0);
+    lz_ui_key(LZ_K_ENTER, 0);
+}
+
+static void test_busy(void)
+{
+    static char big[40000];
+    static lz_local_app_t apps[LZ_MAX_LOCAL_APPS];
+    put_all_back();
+    cf_clear();
+    system("mkdir -p " DIR "/apps/play");
+    memset(big, 'b', sizeof big);
+    put("apps/play/big.txt", big, sizeof big);
+    static const char MANIFEST[] = "{\"id\":\"play.test\",\"name\":\"Play\",\"version\":\"1.0.0\",\"author\":\"A\",\"entry\":\"main.lua\","
+        "\"api_version\":\"0.2\",\"permissions\":[\"display\",\"input\",\"storage\"]}";
+    static const char PLAY[] = "function on_frame() local n = storage.get('n', 0) assert(#app.read('big.txt') == 40000)"
+        " if n % 9 == 0 then storage.set('n', n + 1) end m = (m or 0) + 1 gfx.text(9, 9, m, 0xFFFFFF, 14) end";
+    put("apps/play/manifest.json", MANIFEST, sizeof MANIFEST - 1);
+    put("apps/play/main.lua", PLAY, sizeof PLAY - 1);
+    boot();
+    int n = lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS), at = -1;
+    for(int i = 0; i < n; i++) if(!strcmp(apps[i].id, "play.test")) at = i;
+    if(at >= 0) lz_open_local_app(&apps[at]);
+    loops(300);
+    check(at >= 0 && lz_rt_state() == LZ_RT_RUNNING, "busy: an app runs and reads its files all the time");
+
+    lz_storage_first_ms = 1;
+    lz_storage_wait_ms = 400;
+    sick();
+    loops(200);
+    check(!cf_restarts && lz_store_held(), "busy: the card is not started again at once");
+    loops(500);
+    check(cf_restarts && !lz_store_held() && people_now() == 20, "busy: but after a while, between two of its files");
+    check(lz_rt_state() == LZ_RT_RUNNING && !cf_broken, "busy: and the app does not notice");
+    S.view = LZ_V_HOME; S.nav_depth = 0; lz_rebuild();
+    loops(100);
+
+    /* the card works, but one file does not: only the user asks for a restart */
+    lz_storage_first_ms = 10000;
+    lz_storage_wait_ms = 60000;
+    for(int heals = 0; heals < 2; heals++) {
+        sick();
+        cf_set("nodes.db", -1, 0);
+        cf_heal_after = heals;
+        lz_as_app_opened();                /* it is still closing */
+        try_again();
+        check(!cf_restarts && lz_svc_storage_asked() && says(lz_ui_root(), "The card is in use"), "Try again: waits for an app that is closing, and says so");
+        loops(300);
+        check(!cf_restarts, "Try again: for as long as it takes");
+        lz_as_app_closed();
+        loops(600);
+        check(cf_restarts == 1 && !lz_svc_storage_asked() && !says(lz_ui_root(), "The card is in use") &&
+              says(lz_ui_root(), heals ? "All files on the card can be read" : "It still cannot be read"), heals ?
+              "Try again: then it is done, and the screen says that all is well" : "Try again: then it is done, and the screen says that it did not help");
+    }
+    sick();
+    lz_as_sim_state(LZ_AS_LIST, NULL, 0, LZ_AS_OK);
+    try_again();
+    check(!cf_restarts && lz_as_cancelling() && says(lz_ui_root(), "The card is in use"), "Try again: ends a refresh of the store's list");
+    lz_as_sim_state(LZ_AS_IDLE, NULL, 0, LZ_AS_OK);
+    loops(600);
+    check(cf_restarts == 1 && !lz_store_held(), "Try again: and is done after it");
+
+    sick();
+    lz_as_sim_state(LZ_AS_DOWNLOAD, "some.app", 40, LZ_AS_OK);
+    try_again();
+    check(!cf_restarts && !lz_as_cancelling() && says(lz_ui_root(), "An app is being installed"), "Try again: says that an app is being installed");
+    lz_as_sim_state(LZ_AS_IDLE, NULL, 0, LZ_AS_OK);
+    lz_ui_key(LZ_K_ENTER, 0);
+    check(cf_restarts == 1 && !lz_store_held(), "Try again: works once that is done");
+
+    /* an install that takes too long is stopped, and the restart waits for its end */
+    lz_storage_first_ms = 1;
+    lz_storage_wait_ms = 200;
+    sick();
+    lz_as_sim_state(LZ_AS_DOWNLOAD, "some.app", 40, LZ_AS_OK);
+    lz_card_use();
+    loops(100);
+    check(!cf_restarts && !lz_as_cancelling(), "an install goes first");
+    loops(400);
+    check(!cf_restarts && lz_as_cancelling(), "but not for ever, and its files are closed before");
+    lz_card_done();
+    loops(50);
+    check(cf_restarts == 1 && !lz_store_held() && !lz_card_in_use(), "then the card is started again");
+    lz_as_sim_state(LZ_AS_IDLE, NULL, 0, LZ_AS_OK);
+    lz_storage_first_ms = 10000;
+    lz_storage_wait_ms = 60000;
+    cf_clear();
+    S.view = LZ_V_HOME; S.nav_depth = 0; lz_rebuild();
+}
+
 int card_selftest(void)
 {
     lz_view_t view = S.view;
@@ -689,6 +818,7 @@ int card_selftest(void)
     test_full();
     test_rename();
     test_give_up();
+    test_busy();
     test_no_card();
 
     /* nothing there: the normal first start */
@@ -700,6 +830,9 @@ int card_selftest(void)
     lz_settings_save();
     lz_svc_flush();
     check(slurp("identity.txt").n > 0 && slurp("nodes.db").n > 0 && slurp("settings.cfg").n > 0, "and everything is saved on it");
+
+    if(cf_broken) printf("     %s\n", cf_broken_why);
+    check(!cf_broken && !cf_open_files(), "the card was never started again with a file open");
 
     cf_clear();
     lz_store_init(NULL);
