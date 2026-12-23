@@ -34,9 +34,8 @@ static const char *g_shot = "";
 
 /* looked at and left as they are */
 static const char *const FINE[] = {
+    "25x12 box of icon EA0B",                       /* the bolt sits in the battery: 11 of these 12 rows */
     "cut off: box 7x7 loses 2 rows at the top",     /* the circle that cuts the mute moon out of a disc */
-    "cut off: icon EA0B",                           /* the bolt is higher than the battery it lies on */
-    "116x25 box of icon EACD: icon EACD",           /* the route glyph itself is drawn high in its square */
 };
 
 static void found(const char *what)
