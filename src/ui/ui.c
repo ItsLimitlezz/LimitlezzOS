@@ -2,6 +2,7 @@
 #include "vlist.h"
 #include "ui_debug.h"
 #include "lq/lq.h"
+#include "pix/lz_pix.h"
 #include "../services/debug_trace.h"
 #include "../services/debug_mirror.h"
 #include <string.h>
@@ -264,6 +265,7 @@ void lz_ui_init(lv_obj_t *root)
 /* first frame: the lock screen, before any storage is available */
 void lz_ui_init_early(lv_obj_t *root, int look, int bright)
 {
+    lz_pix_install();                      /* before the first frame */
     memset(&S, 0, sizeof(S));
     S.view = LZ_V_LOCK;
     settings_defaults();

@@ -19,6 +19,7 @@
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
 #include "ui/ui.h"
+#include "ui/pix/lz_pix.h"
 
 /* TDM / radio-profile hooks (implemented in backend_sx1262.cpp). Declared weak
  * so the console links even on builds without the scheduler. */
@@ -71,6 +72,10 @@ static void cmd_help(void)
         "  perf                 display refresh rate + render/flush time (resets)\n"
         "  disp                 full-screen change mode, timing, longest bus hold\n"
         "  disp mode direct|whole|scan|sync  how a screen change is sent (until reboot)\n"
+        "  pix [on|c|off]       fast pixel routines: vector, plain C, or LVGL's own\n"
+        "  pix stats            time per kind of drawing since the last call\n"
+        "  pix test [n]         compare every routine with LVGL's pixels (seconds)\n"
+        "  pix bench            cycles per pixel: LVGL, C, vector\n"
         "  net mt|mc on|off     enable/disable a network (drives TDM)\n"
         "  airtime [mt|balanced|mc]  show/set split preference\n"
         "  rf                   show radio profile + TDM schedule\n"
@@ -829,6 +834,20 @@ static void cmd_id(void)
                   id->id, id->long_name, id->short_name, (unsigned)id->num);
 }
 
+static void pix_line(const char *l) { Serial.println(l); }
+
+static void cmd_pix(char *args)
+{
+    if(!strcmp(args, "on")) lz_pix_set_mode(LZ_PIX_VECTOR);
+    else if(!strcmp(args, "c")) lz_pix_set_mode(LZ_PIX_C);
+    else if(!strcmp(args, "off")) lz_pix_set_mode(LZ_PIX_LVGL);
+    else if(!strcmp(args, "stats")) { lz_pix_stats(pix_line); return; }
+    else if(!strcmp(args, "bench")) { lz_pix_bench(pix_line); return; }
+    else if(!strncmp(args, "test", 4)) { int n = atoi(args + 4); lz_pix_selftest(n > 0 ? n : 500, pix_line); return; }
+    static const char *const M[] = { "off (LVGL)", "plain C", "on (vector)" };
+    Serial.printf("pixel routines: %s\n", M[lz_pix_mode()]);
+}
+
 static void dispatch(char *line)
 {
     while(*line == ' ') line++;
@@ -850,6 +869,7 @@ static void dispatch(char *line)
         if(lz_disp_cmd) { char b[320]; lz_disp_cmd(args, b, sizeof b); Serial.print(b); }
         else Serial.println("[--] display modes not present");
     }
+    else if(!strcmp(line, "pix"))     cmd_pix(args);
     else if(!strcmp(line, "airtime")) cmd_airtime(args);
     else if(!strcmp(line, "rf"))      cmd_rf(args);
     else if(!strcmp(line, "mc"))      cmd_mc(args);
