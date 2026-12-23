@@ -127,12 +127,22 @@ inline void    *heap_caps_calloc(size_t n, size_t size, uint32_t) { return callo
 inline uint32_t esp_random(void) { return (uint32_t)rand() * 2654435761u; }
 inline void     esp_fill_random(void *p, size_t n) { while(n--) ((uint8_t *)p)[n] = (uint8_t)esp_random(); }
 
-class Preferences {                      /* always empty */
+extern struct board_learned_t { uint8_t data[256]; size_t n; } board_learned;
+class Preferences {                      /* empty, but for what the hopper has learned */
 public:
     bool   begin(const char *, bool = false) { return true; }
     void   end(void) {}
-    size_t getBytes(const char *, void *, size_t) { return 0; }
-    size_t putBytes(const char *, const void *, size_t n) { return n; }
+    size_t getBytes(const char *key, void *to, size_t most)
+    {
+        if(strcmp(key, "learn2") || board_learned.n > most) return 0;       /* the real one refuses as well */
+        memcpy(to, board_learned.data, board_learned.n);
+        return board_learned.n;
+    }
+    size_t putBytes(const char *key, const void *from, size_t n)
+    {
+        if(!strcmp(key, "learn2") && n <= sizeof board_learned.data) memcpy(board_learned.data, from, board_learned.n = n);
+        return n;
+    }
 };
 class Ed25519 {
 public:

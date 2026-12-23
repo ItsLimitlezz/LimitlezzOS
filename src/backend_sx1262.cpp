@@ -751,11 +751,9 @@ static void hop_service(uint32_t now)
 {
     if(g_hop_inline) hop_step();
     hop_drain();
-    static bool fell;
-    if(fell != g_hop_fell) {
-        fell = g_hop_fell;
-        lz_dbg_log(fell ? LZ_DBG_ERR : LZ_DBG_RADIO, NULL, fell ? "radio: hopping too slow, using slots" : "radio: trying to hop again");
-    }
+    bool fell = g_hop_fell;
+    hop_judge();
+    if(fell && !g_hop_fell) lz_dbg_log(LZ_DBG_RADIO, NULL, "radio: trying to hop again");
     hand_out(millis());
 }
 
@@ -2026,17 +2024,18 @@ static void learn_load(void)
 {
     Preferences p;
     if(!p.begin("lzhop", false)) return;
-    if(p.getBytes("learn2", &g_learn, sizeof g_learn) != sizeof g_learn) memset(&g_learn, 0, sizeof g_learn);
+    /* an older firmware saved the counts only */
+    if(p.getBytes("learn2", &g_learn, sizeof g_learn) < sizeof g_learn.net) memset(&g_learn, 0, sizeof g_learn);
     p.end();
 }
 
-/* keep what the hopper learned: a new result at once, the counts once an hour */
+/* keep what the hopper learned: once an hour, more often while it is little */
 static void learn_save(uint32_t now)
 {
     static uint32_t last;
     static int saved_n;
     int n = hist_n(g_learn.net[0].hist) + hist_n(g_learn.net[1].hist);
-    if(!g_learn_new && (now - last < 3600000u || n == saved_n)) return;
+    if(!g_learn_new && (now - last < (n < 100 ? 600000u : 3600000u) || n == saved_n)) return;
     g_learn_new = false; last = now; saved_n = n;
     Preferences p;
     if(!p.begin("lzhop", false)) return;
@@ -2365,10 +2364,19 @@ extern "C" void lz_backend_rf_slots(bool on) { g_hop_slots = on; g_hop_fell = fa
 
 /* how much exclusive time is given back to the other network; 100 = strict split */
 /* preamble symbols the hop windows allow for, until reboot; 0 = as learned */
-extern "C" void lz_backend_rf_ndet(float sym) { g_hop_ndet_user = sym <= 0 ? 0 : sym < HOP_NDET_MIN ? HOP_NDET_MIN : sym > HOP_NDET_MAX ? HOP_NDET_MAX : sym; }
+extern "C" void lz_backend_rf_ndet(float sym)
+{
+    g_hop_ndet_user = sym <= 0 ? 0 : sym < HOP_NDET_MIN ? HOP_NDET_MIN : sym > HOP_NDET_MAX ? HOP_NDET_MAX : sym;
+    if(g_hop_on) hop_windows();
+}
 
-/* learn the symbols needed from scratch */
-extern "C" void lz_backend_rf_relearn(void) { hop_learn_reset(0); hop_learn_reset(1); g_learn_new = true; }
+/* learn what the packets are like from scratch */
+extern "C" void lz_backend_rf_relearn(void)
+{
+    hop_learn_reset(0); hop_learn_reset(1);
+    g_learn_new = true;
+    if(g_hop_on) hop_windows();
+}
 extern "C" void lz_backend_rf_cad(bool on) { g_cad_on = on; }
 /* false = refused: it failed once since the restart */
 extern "C" bool lz_backend_rf_agc(bool on)
@@ -2484,8 +2492,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         "\nsharing: %s%s, repay %d%%\n"
         "hops: %lu, late (>10 ms) %lu, lateness avg %.1f max %.1f ms\n"
         "bus wait: avg %.2f max %.1f ms | retune: min %.2f avg %.2f max %.2f ms\n",
-        slots ? "slots" : "hopping", g_hop_inline ? " (no task)" : g_hop_fell ? " (fell back)"
-              : slots && !g_hop_slots ? " (learning)" : "",
+        slots ? "slots" : "hopping", g_hop_inline ? " (no task)" : g_hop_fell ? " (fell back)" : H.look ? " (checking)" : "",
         g_hop_repay,
         (unsigned long)s.hops, (unsigned long)s.late, avg_ms(s.late_us, s.hop_n), s.late_max_us / 1000.0,
         avg_ms(s.bus_us, s.hop_n), s.bus_max_us / 1000.0,
@@ -2499,22 +2506,15 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
             (unsigned long)s.pre[i], (unsigned long)s.falseh[i], s.false_us[i] * 100.0 / all,
             (unsigned long)s.hdr[i], (unsigned long)s.hdr_err[i], (unsigned long)s.rx[i], (unsigned long)s.crc[i],
             avg_ms(s.lead_us[i], s.lead_n[i]), s.lead_max_us[i] / 1000.0, (unsigned long)s.stays[i], (unsigned long)s.stay_hit[i]);
-    for(int i = 0; i < 2; i++) {
-        const uint8_t *hs[2] = { g_learn.net[i].hist, g_hop_hist[i] };
-        /* packets the window is too short for are never heard while hopping, so this
-         * is only as good as the number of packets measured */
-        char est[24] = "not known yet";
-        if(!slots && g_hop_est[i] >= 0 && hist_n(hs[0]) >= HOP_LEARN_MIN)
-            snprintf(est, sizeof est, "at least %d%%", (int)(g_hop_est[i] * (100 - hop_missed(i)) / 100));
-        if(k < n)
-            k += snprintf(buf + k, n - k, "%s%s: chip needs %.2f preamble symbols (%s), window %.1f ms, expected catch %s (%d packets measured, %lu with a short preamble)\n  packets by symbols needed:",
-                          i ? "\n" : "", i ? "MC" : "MT", (double)hop_ndet(i), g_hop_ndet_user > 0 ? "set by hand" : g_learn.net[i].need ? "measured" : "assumed",
-                          g_hrf[i].sniff_us / 1000.0, est, hist_n(hs[0]), (unsigned long)g_need_odd[i]);
-        for(int m = 0; m < 2; m++) {
-            if(k < n) k += snprintf(buf + k, n - k, m ? " | normal windows" : " long windows");
-            for(int j = 0; j < NEED_BINS && k < n; j++)
-                if(hs[m][j]) k += snprintf(buf + k, n - k, " %.2f:%u", j / 4.0, hs[m][j]);
-        }
+    for(int i = 0; i < 2 && k < n; i++) {
+        const auto &kind = g_learn.kind[i];
+        const uint8_t *h = g_learn.net[i].hist;
+        k += snprintf(buf + k, n - k, "%s%s: window %.1f ms, room for %.2f preamble symbols%s, expected catch %.0f%%", i ? "\n" : "", i ? "MC" : "MT",
+                      g_hrf[i].sniff_us / 1000.0, (double)hop_room(i), g_hop_ndet_user > 0 ? " (set by hand)" : "", (double)(slots ? g_slot_est[i] : g_hop_est[i][0]));
+        if(k < n && !slots) k += snprintf(buf + k, n - k, " (whole preambles %.0f%%, short ones %.0f%%; with slots %.0f%%)", (double)g_hop_est[i][1], (double)g_hop_est[i][2], (double)g_slot_est[i]);
+        if(k < n) k += snprintf(buf + k, n - k, " (%d packets measured; short preambles %u of %u, %.1f symbols; heard with %.1f symbols at least)\n  packets by symbols needed:",
+                                hist_n(h), kind.cut, kind.whole + kind.cut, kind.pre / 4.0, (double)s.least[i]);
+        for(int j = 0; j < NEED_BINS && k < n; j++) if(h[j]) k += snprintf(buf + k, n - k, " %.2f:%u", j / 4.0, h[j]);
     }
     if(k < n)
         k += snprintf(buf + k, n - k,

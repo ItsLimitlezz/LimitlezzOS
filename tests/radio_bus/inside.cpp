@@ -7,3 +7,84 @@ extern "C" void inside_mc_freq(float mhz)
     g_prof[PROF_MC].freq = mhz;
     lz_backend_set_networks(g_net_mt, g_net_mc);            /* tune to it */
 }
+
+/* how many packets of a network have been measured? */
+extern "C" int inside_measured(int net) { return hist_n(g_learn.net[net].hist); }
+
+/* the windows for packets of these needs, and `cut` more MeshCore packets with a preamble of 16 symbols */
+struct inside_windows_t { float ms[2], hop[2], slots[2], whole, cut; };
+#ifdef HOP_LOCK
+extern "C" void inside_catch(float mt, float mc, inside_windows_t *w)
+{
+    float ms[2] = { mt, mc }, round = mt + mc + 2 * g_hop_retune_ms;
+    for(int i = 0; i < 2; i++) {
+        hop_air_t a;
+        hop_air(i, &a, 0);
+        g_hrf[i].sniff_us = (uint32_t)(ms[i] * 1000);
+        w->ms[i] = ms[i];
+        w->hop[i] = hop_expect(i, &a, ms[i], round);
+        w->slots[i] = g_slot_est[i];
+    }
+    w->whole = g_hop_est[1][1];
+    w->cut = g_hop_est[1][2];
+}
+extern "C" bool inside_learn(const float *mt, int n, const float *mc, int m, int cut, inside_windows_t *w)
+{
+    hop_learn_reset(0); hop_learn_reset(1);
+    g_learn.net[0].unused = 38;                             /* 9.5 symbols, as an older firmware left it there */
+    for(int k = 0; k < n; k++)   hop_learn(0, mt[k], 40, true);
+    for(int k = 0; k < m; k++)   hop_learn(1, mc[k], 40, true);
+    for(int k = 0; k < cut; k++) hop_learn(1, 16 + 2.75f, 40, true);
+    g_hop_retune_ms = 0.41f;                                /* as measured */
+    if(!hop_rf_build()) return false;
+    inside_catch(g_hrf[0].sniff_us / 1000.0f, g_hrf[1].sniff_us / 1000.0f, w);
+    return true;
+}
+/* save what was learned, forget it, load it: is all of it back? */
+extern "C" bool inside_restart(void)
+{
+    hop_learn_t was = g_learn;
+    g_learn_new = true;
+    learn_save(0);
+    memset(&g_learn, 0, sizeof g_learn);
+    learn_load();
+    return !memcmp(&was, &g_learn, sizeof was);
+}
+/* a slow MeshCore setting, for packets that need 8 symbols: for how many has the window room? */
+extern "C" float inside_slow(void)
+{
+    rf_prof_t was = g_prof[PROF_MC];
+    g_prof[PROF_MC].sf = 11;                                /* 33 ms a symbol */
+    hop_learn_reset(1);
+    for(int k = 0; k < 60; k++) hop_learn(1, 8, 40, true);
+    float room = hop_rf_build() ? hop_room(1) : 0;
+    g_prof[PROF_MC] = was;
+    hop_rf_build();
+    return room;
+}
+/* Every retune takes 60 ms, so slots are better, whenever hopping is tried: for how many
+ * minutes does it give up, each time? */
+static void ten_seconds(void)
+{
+    H.slots = g_hop_fell;                                   /* as the task does */
+    g_timing = { true, !H.slots, 0, { 46, 49 }, { 0, 0 }, 60, 1 };
+    hop_judge();
+}
+extern "C" void inside_judge(int *minutes, int times)
+{
+    for(int k = 0; k < times; k++) {
+        int checks = 0;
+        while(!g_hop_fell && checks < 100) { ten_seconds(); checks++; }
+        for(minutes[k] = checks == HOP_CHECK_BAD ? 0 : -1000; g_hop_fell && minutes[k] < 1000; minutes[k]++) {
+            g_judge.fell_ms -= 60000;
+            ten_seconds();
+        }
+    }
+}
+#else
+extern "C" void inside_catch(float, float, inside_windows_t *) {}
+extern "C" bool inside_learn(const float *, int, const float *, int, int, inside_windows_t *) { return false; }
+extern "C" void inside_judge(int *, int) {}
+extern "C" float inside_slow(void) { return 8; }
+extern "C" bool inside_restart(void) { return true; }
+#endif

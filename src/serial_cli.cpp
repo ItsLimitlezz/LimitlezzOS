@@ -113,7 +113,7 @@ static void cmd_help(void)
         "  rf agc now           test: do that once; `rf` shows how it went\n"
         "  rf peek              test: read packets from the chip while they come in\n"
         "  rf crash             test: reset the radio chip and see it recover\n"
-        "  rf ndet <6-10>|auto|relearn  preamble symbols the hop windows allow for (auto)\n"
+        "  rf ndet <5-10>|auto|relearn  preamble symbols the hop windows have room for (auto)\n"
         "  rf reset             zero the radio counters\n"
         "  rf mc <f> <bw> <sf> <cr> [sync]  tune MeshCore RF, 902-928 MHz (e.g. rf mc 910.525 62.5 7 5)\n"
         "  rf dump              transmit current limit and receive gain, read from the chip\n"
@@ -276,7 +276,7 @@ static void cmd_rf(char *args)
         else if(!strcmp(args, "reset")) { lz_backend_rf_reset(); Serial.println("[ok] radio counters reset"); }
         else if(strcmp(args, "crash") == 0 && lz_backend_rf_crash) { lz_backend_rf_crash(); Serial.println("[ok] radio chip reset; it should be back within seconds"); }
         else if(strcmp(args, "ndet auto") == 0) { lz_backend_rf_ndet(0); Serial.println("[ok] preamble symbols as learned"); }
-        else if(strcmp(args, "ndet relearn") == 0 && lz_backend_rf_relearn) { lz_backend_rf_ndet(0); lz_backend_rf_relearn(); Serial.println("[ok] learning again, with slots"); }
+        else if(strcmp(args, "ndet relearn") == 0 && lz_backend_rf_relearn) { lz_backend_rf_ndet(0); lz_backend_rf_relearn(); Serial.println("[ok] learning again"); }
         else if((strcmp(args, "agc on") == 0 || strcmp(args, "agc off") == 0) && lz_backend_rf_agc) {
             if(lz_backend_rf_agc(args[5] == 'n')) Serial.printf("[ok] gain control reset on a quiet network: %s\n", args + 4);
             else Serial.println("[!!] it failed since the restart: off until the next one");
@@ -284,7 +284,7 @@ static void cmd_rf(char *args)
         else if(strcmp(args, "agc now") == 0 && lz_backend_rf_agc_now) Serial.println(lz_backend_rf_agc_now() ? "[ok] gain control reset within a second, see `rf`" : "[!!] it failed since the restart: off until the next one");
         else if(strcmp(args, "peek") == 0 && lz_backend_rf_peek) { char b[700]; lz_backend_rf_peek(b, sizeof b); Serial.println(b); return; }
         else if((strcmp(args, "cad on") == 0 || strcmp(args, "cad off") == 0) && lz_backend_rf_cad) { lz_backend_rf_cad(args[5] == 'n'); Serial.printf("[ok] LoRa check before sending: %s\n", args + 4); }
-        else if(sscanf(args, "ndet %f", &sym) == 1) { lz_backend_rf_ndet(sym); Serial.println("[ok] preamble symbols set (6 to 10)"); }
+        else if(sscanf(args, "ndet %f", &sym) == 1) { lz_backend_rf_ndet(sym); Serial.println("[ok] preamble symbols set (5 to 10)"); }
         else if(sscanf(args, "repay %d", &pct) == 1) { lz_backend_rf_repay(pct); Serial.println("[ok] repayment set"); }
     }
     /* `rf mc <freq> <bw> <sf> <cr> [sync]` live-tunes the MeshCore profile */

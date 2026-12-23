@@ -11,9 +11,9 @@ The model and every table can be reproduced with `python scripts/tdm_sim.py` (`-
 
 ## As built
 
-Stage 3 (hopping) with stage 1 (slots) as the run-time fallback, in `src/radio_hop.h`, `src/lz_radio.h`, `src/sd_bus.cpp` and `src/backend_sx1262.cpp`. **Nothing here has been measured on a T-Deck yet**: the numbers come from running the firmware code against a simulated SX1262, with 6 preamble symbols needed for detection unless noted. Before trusting hopping, take the first ten minutes of measurements in section 9.
+Stage 3 (hopping) with stage 1 (slots) as the run-time fallback, in `src/radio_hop.h`, `src/lz_radio.h`, `src/sd_bus.cpp` and `src/backend_sx1262.cpp`. **Measured on a T-Deck** (23 December 2026): how many preamble symbols the packets need, how long a retune takes (0.4 ms) and how late the hops are (0.6 ms on average, 4 at most). The catch rates come from running the firmware code against a simulated SX1262, with 6 preamble symbols needed for detection unless noted.
 
-**Serial commands.** `rf` shows the counters, `rf reset` zeroes them, `rf hop` / `rf slots` choose the mode, `rf repay <0-100>` sets the repayment, `rf ndet <6-10>` sets by hand how many preamble symbols the chip needs (`rf ndet auto` returns to the measured value), `rf ndet relearn` measures again, `rf cad on|off` switches the LoRa part of the channel check (a test switch: off means sending without it), `rf agc on|off` the gain control reset (off by default), `rf agc now` does one reset, `rf peek` tests whether a packet can be read while it comes in, and `rf crash` resets the chip to test the recovery. Settings do not survive a reboot; what was measured does.
+**Serial commands.** `rf` shows the counters, `rf reset` zeroes them, `rf hop` / `rf slots` choose the mode, `rf repay <0-100>` sets the repayment, `rf ndet <5-10>` sets by hand for how many preamble symbols the windows have room (`rf ndet auto` returns to the measured packets), `rf ndet relearn` forgets what was measured, `rf cad on|off` switches the LoRa part of the channel check (a test switch: off means sending without it), `rf agc on|off` the gain control reset (off by default), `rf agc now` does one reset, `rf peek` tests whether a packet can be read while it comes in, and `rf crash` resets the chip to test the recovery. Settings do not survive a reboot; what was measured does.
 
 **What differs from the plan below, and why**
 
@@ -21,12 +21,12 @@ Stage 3 (hopping) with stage 1 (slots) as the run-time fallback, in `src/radio_h
 - *RadioLib selects the chip before it takes that lock*, to wake it up. When another task sent the screen, pixels reached the radio as commands and hung it. `src/lz_radio_hal.h` prevents that, see `tdeck-debugging.md`.
 - *The task runs on core 1 at priority 10*, above the main loop on the same core, so it gets the bus the moment the loop gives it up.
 - *RadioLib's cached members are private*, so a subclass cannot update them. The hopper sends the commands itself and the normal RadioLib setup is redone when hopping stops. A retune is one batch: the bus is taken once, the interrupt line is checked, and 7 commands go out at 8 MHz (2 MHz if a write and read-back test of the chip's buffer fails).
-- *Uneven windows.* See below: at 6 symbols it is 54 / 29 ms, not 52 / 44 ms.
+- *Uneven windows.* See below: for the packets measured it is 46 / 49 ms, at 6 symbols 54 / 29 ms, not 52 / 44 ms.
 - *A lost chip is revived.* If it forgot its settings, holds BUSY for 20 ms, or fails three times in a row, the main loop pulses NRESET, sets it up and tunes it again. RadioLib by itself waits a second for BUSY in every command, and for ever after starting a transmit; those waits end after 20 ms too. From then until the next setup the chip is not selected: RadioLib still sends the rest of its commands, and a chip that was only slow could miss the frame and take the command to send. The setup keeps the bus for about 30 ms, because RadioLib would take it a hundred times and a scrolling screen could get in between every time. A chip that is not busy but answers nonsense would make RadioLib try for 10 s; after 500 ms it counts as hanging, and the bus is free again. In the simulation the radio is back 0.15 s after it hangs, and no pass of the main loop takes longer than 45 ms. Current limit and receive gain are written back as they last were. Further tries wait 1, 10 and 60 seconds.
 - *8 MHz is checked all the time*, because one good test at the start proves little on a shared bus. Every packet is read twice, every frame to send is read back, and a register is checked every 10 s. An error means 2 MHz until the next setup or start of hopping, which tests again; after three errors it stays at 2 MHz until a restart.
 - *Seven SPI transactions per retune holds only outside RadioLib's setters.* With `RADIOLIB_SPI_PARANOID` each write adds a status read, and `setPacketParams()` adds two register accesses.
 - *After a transmit the chip falls back to `STDBY_RC`*, which would restart the TCXO. The fallback mode is set to `STDBY_XOSC` while hopping.
-- *Lateness alone is not a reason to fall back.* Even 100 ms late, hopping beats slots. The firmware falls back when the catch rate expected from the measured windows is under 55 %, or after repeated chip faults, for 30 s in a row. It tries again after 5 minutes.
+- *Lateness alone is not a reason to fall back.* Even 100 ms late, hopping beats slots. The firmware falls back when slots should hear at least 3 points more, calculated for the same packets and the same lateness, or after repeated chip faults, for 30 s in a row. It tries again after 5 minutes, and waits twice as long after each failure, up to 80 minutes, until hopping has gone well for an hour.
 - *Relaying stays on* with both networks on (the owner's decision).
 - *MeshCore reply windows* (130 to 400 ms) open for every DM, because the hop count is not known at that point.
 
@@ -38,7 +38,7 @@ Stage 3 (hopping) with stage 1 (slots) as the run-time fallback, in `src/radio_h
 - A frame that cannot be written to the chip without errors in four tries is not sent.
 - A chip that has just lost its settings (brown-out) still takes a frame, but would send it in FSK mode on the frequency it starts up with. So it is asked for its packet type right before every transmit. If that is not LoRa, the frame stays in the queue until the chip has been set up again, and this does not count as a failed attempt. With one network on, RadioLib starts the transmit, and 1 to 2 ms remain between the question and the start, more if another task takes the bus in between.
 
-A free channel costs about 20 ms. With both networks on, a frame leaves as soon as its network had one quiet window. The measured need for preamble symbols plays no part in it: while it is unknown the radio uses slots, and a frame waits 94 ms (Meshtastic) or 75 ms (MeshCore) in the median case, 95 % go out within 0.4 / 0.6 s. 93 to 97 % of the answers to our frames are heard then, 98 % when hopping.
+A free channel costs about 20 ms. With both networks on, a frame leaves as soon as its network had one quiet window: after 90 ms in the median case, 95 % within 0.15 s; with slots 95 % within 0.3 s.
 
 **Listening.**
 
@@ -54,57 +54,62 @@ A free channel costs about 20 ms. With both networks on, a frame leaves as soon 
 - An unanswered Meshtastic direct message is sent three times with the same packet id, so the receiver shows it once. A late acknowledgement counts for 10 minutes. After a restart it is sent again only if it is known to be less than 10 minutes old; otherwise it is marked as failed. Only an acknowledgement addressed to us, from the node the message was for, means "delivered"; a repeater's copy of our own packet only means "sent". After "I do not have your key" it is sent once more, with a new id.
 - A missing key is asked for at 0, 10 and 60 s; the message waits up to 3 minutes for it.
 
-**The windows follow what the chip needs.** A window that is too short for a packet hears nothing, with no error of any kind, and the datasheet does not say how many preamble symbols the SX1262 needs. So it is measured for each network:
+**The windows follow what the packets need.** A window that is too short for a packet hears nothing, with no error of any kind, and the datasheet does not say how many preamble symbols the SX1262 needs. On the T-Deck nearly all packets of both networks needed at most 4, and one in 60 more than 5. Some MeshCore senders have a preamble of 16 symbols, not 32 like ours. So:
 
-- A network without a measurement keeps the radio on slots while it is being heard (30 minutes since the last packet). Slots catch every kind of packet about half of the time. Once it is silent, hopping starts with windows for 8 symbols.
-- 20 packets heard in slots with their whole preamble settle the number: the 97th percentile, in quarter symbols, but never less than 6 until the real spread is known.
-- Packets heard while hopping can only raise it, because those that need more than the window allows are missing. To notice those, 1 window in 64 is long enough for any packet (1 in 16 when more than 7 symbols are in use). Only packets heard in these long windows, or in slots, can lower it.
-- When more than 3 % of the packets heard in long windows would have been missed, the number goes up. A minority below that is hardly heard: `rf` therefore says "expected catch at least X %", which allows for what so few measured packets can hide.
-- A packet that seems to need more than 10.5 symbols has a shorter preamble than it should. It is counted, not learned from.
-- The windows allow half a symbol more. If the MeshCore window fits into Meshtastic's spare preamble it takes just that, so Meshtastic misses nothing. Otherwise both get the same catch rate.
-- A 3 minute check with slots runs twice a day, and when a network has been silent for 15 minutes. If more than 3 % of the packets heard there (and at least three) would have been missed, the network is measured again.
+- Hopping starts at once, with these usual values. They count like 16 packets, so a few measured ones, or a single odd one, change little.
+- A packet is counted, by the symbols it needed, if it was heard in slots or in a window of 20 symbols, which is long enough for any packet. Every 64th window is one, every 16th while fewer than 30 packets have been counted. In shorter windows those that need more would be missing.
+- Packets with a short preamble are counted too, with its length. They are missed first, because it is over before we come back.
+- From these counts the firmware calculates what it would hear with every pair of windows, and takes the best pair, as the mean of both networks. A packet counts as heard if 6 symbols of its preamble are left when the window opens. That number is assumed; `rf` shows the fewest a packet was heard with.
+- A MeshCore window as long as Meshtastic's preamble allows costs Meshtastic nothing, and gives short MeshCore preambles a better chance.
+- A 3 minute check with slots runs twice a day, and when a network has been silent for 15 minutes. If hopping would have missed more than half of the packets heard there (and at least two), only these count from then on.
+- The counts are saved every 10 minutes at first, later once an hour. An older firmware does not read them and begins again; what it saved itself is taken over, except for the number of symbols it had settled on.
 
-| Symbols needed | Windows | Meshtastic / MeshCore (firmware, simulated) |
+| Packets | Windows | Meshtastic / MeshCore (firmware, simulated) |
 |---|---|---|
-| 4 | 54 / 29 ms | 99.0 / 89.7 % |
-| 5 | 54 / 29 ms | 98.8 / 84.8 % |
-| 6 | 54 / 29 ms | 98.6 / 81.5 % |
-| 6.5 | 58 / 21 ms | 98.3 / 72.7 % |
-| 7 | 64 / 44 ms | 74.7 / 72.9 % |
-| 8 | 73 / 40 ms | 64.6 / 62.4 % |
-| 9 | 81 / 36 ms, then falls back to slots | 47.5 / 54.7 % |
-| one in five 6, the rest 8 | 73 / 40 ms | 70.1 / 63.1 % |
+| As measured, 28 % of MeshCore short | 46 / 49 ms | 95 / 87 % |
+| As measured, half of MeshCore short | 46 / 51 ms | 96 / 84 % |
+| As measured, all of MeshCore short | 46 / 53 ms | 94 / 68 % |
+| All need 4 symbols | 46 / 45 ms | 99 / 98 % |
+| 5 | 46 / 37 ms | 99 / 95 % |
+| 6 | 54 / 29 ms | 98 / 80 % |
+| 6.5 | 58 / 20 ms | 98 / 73 % |
+| 7 | 62 / 16 ms | 97 / 65 % |
+| 8 | 71 / 18 ms | 77 / 56 % |
+| 9 | 79 / 20 ms | 59 / 50 % |
+| One in five 6, the rest 8 | 71 / 18 ms | 80 / 56 % |
 
-These are for a kind world: every packet needs the same, nothing sounds like a preamble by mistake, the chip is never BUSY for long. The next table takes that away. The need varies per packet and per sender (small: standard deviations 0.5 and 0.7 symbols; large: 0.8 and 1.2).
+Slots at 50/50 hear 57 / 57 % of the ones with a whole preamble. If the packets need more than 6 symbols, the first hour is poor (Meshtastic 37 % at 7 symbols, 15 % at 8), because the usual values are wrong then and few packets are heard to correct them. A chip like that has not been seen.
+
+These are for a kind world: nothing sounds like a preamble by mistake, the chip is never BUSY for long. The next table takes that away. The need varies per packet and per sender (small: standard deviations 0.5 and 0.7 symbols; large: 0.8 and 1.2). "The rest" is false preambles, BUSY, bus traffic, 20 % of channel checks missed and 5 % false, own frames.
 
 | Less kind, simulated | Meshtastic / MeshCore |
 |---|---|
-| Need 6, small spread | 87 / 78 % |
-| Need 6, large spread | 88 / 69 % |
+| As measured, 30 % of MeshCore short, and the rest | 93 / 85 % |
+| Need 6, small spread | 95 / 73 % |
+| Need 6, large spread | 92 / 68 % |
 | Need 6, false preambles 0.1 / 0.5 per second | 98 / 80 %, 96 / 75 % |
-| Need 6, every command 0.15 / 0.5 ms longer | 99 / 79 %, 98 / 74 % |
-| Need 6, small spread, false preambles, BUSY, bus traffic, 20 % of channel checks missed and 5 % false, own frames | 84-89 / 65-66 % |
-| The same with large spread, 0.5 false preambles per second, 40 % missed and 20 % false checks | 67-83 / 56-59 % |
-| Need 7, small spread and the rest | 60-76 / 57-61 % |
-| Need 5, small spread and the rest | 92-96 / 75-79 % |
-| Slots, small spread and the rest | 57-58 / 56-57 % |
+| Need 6, every command 0.15 / 0.5 ms longer | 98 / 79 %, 98 / 74 % |
+| Need 6, small spread and the rest | 87-93 / 63-73 % |
+| The same with large spread, 0.5 false preambles per second, 40 % missed and 20 % false checks | 79-89 / 59-71 % |
+| Need 7, small spread and the rest | 83-88 / 55 % |
+| Need 5, small spread and the rest | 92-95 / 79-82 % |
+| Slots, small spread and the rest | 55-57 / 55-58 % |
 
-So expect Meshtastic somewhere between 60 and 96 % and MeshCore between 56 and 79 %, depending on what the chip turns out to need. The low end is about what slots give, and the firmware goes back to them by itself when the expected rate is no better. Ranges are three runs each.
+Ranges are three runs each. A minority with a higher need is given up if the others gain more by it: if one in ten packets needs 8 symbols and the rest 6, the windows stay at 54 / 29 ms and those are missed.
 
-A minority with a higher need: if 10 % or 4 % of the packets need 8 symbols and the rest 6, the windows grow to 8 and the minority is heard at 64 / 67 % (Meshtastic), at the price of MeshCore, 80 to 66 %. At 2 % the windows stay, and that minority is heard at 3 % only. A sender with preambles of 12 symbols instead of 16 can push the windows up; with half of all packets from it the others are heard at 54 to 62 % (as with slots), and it is over within a day after it stops.
+*What this replaces.* The first version took the 97th percentile of the packets measured, at least 6 symbols, and went back to slots when it expected less than 55 %. On the T-Deck one Meshtastic packet in 25 needed 9.5 symbols, and with fewer than 34 packets the 97th percentile is the highest of them: windows of 85 / 19 ms, an expected catch of 55 to 58 %, and a fall back to slots 30 s after hopping began, again and again. It did not count short preambles in what it expected either. For the packets of that day it heard 73 / 70 % in the first hour and 83 / 70 % later, now it is 95 / 78 % and 93 / 81 % (half of MeshCore short).
 
-In the first 1000 seconds after a first boot, whatever the chip needs, slots give 47 to 70 % on both.
-
-`tests/radio_bus` counts the same with the real RadioLib and with other users of the bus. The traffic is that of the T-Deck on its desk, 140 Meshtastic and 600 MeshCore packets an hour, and the chip needs 6 symbols. "Before" is the sharing this replaces, which switched networks with RadioLib's own calls. The first half hour is listed by itself, because hopping learns for about 20 minutes and uses slots until then:
+`tests/radio_bus` counts the same with the real RadioLib and with other users of the bus. The traffic is that of the T-Deck on its desk, 140 Meshtastic and 600 MeshCore packets an hour. "Before" is the sharing this replaces, which switched networks with RadioLib's own calls. In the first four rows the chip needs 6 symbols, which the firmware has to find out; the last one has the packets measured on 23 December, half of the MeshCore ones short, and starts from what the first version had learned:
 
 | Heard, Meshtastic / MeshCore | Before | First half hour | The hour after it |
 |---|---|---|---|
-| The screen stands still | 25 / 33 % | 81 / 63 % | 95.5 / 80 % |
-| It scrolls, sent by the main loop | 28 / 29 % | 79 / 59 % | 95.5 / 79 % |
-| It scrolls, sent by its own task | 26 / 33 % | 81 / 61 % | 95.5 / 80 % |
-| The same in frames of full height, with card writes | 12 / 16 % | 84 / 61 % | 98 / 79 % |
+| The screen stands still | 25 / 33 % | 93 / 78 % | 97 / 76 % |
+| It scrolls, sent by the main loop | 28 / 29 % | 75 / 84 % | 97 / 73 % |
+| It scrolls, sent by its own task | 26 / 33 % | 90 / 77 % | 96 / 71 % |
+| The same in frames of full height, with card writes | 12 / 16 % | 88 / 79 % | 95 / 74 % |
+| It scrolls, packets of 23 December | | 93 / 82 % | 87 / 79 % |
 
-In the last row the main loop often waits for the bus until a frame is through, because the display's task is more important and takes it again at once. The old switch threw away a packet that ended during such a wait. The radio task is more important than the display's.
+In the fourth row the main loop often waits for the bus until a frame is through, because the display's task is more important and takes it again at once. The old switch threw away a packet that ended during such a wait. The radio task is more important than the display's.
 
 | Case, 6 symbols | Meshtastic / MeshCore |
 |---|---|
@@ -115,12 +120,12 @@ In the last row the main loop often waits for the bus until a frame is through, 
 | Busy Meshtastic with relaying, messages | 95.1 / 84.7 % |
 | One false preamble per second of listening | 93.6 / 70.4 % |
 
-| Bus load, isolated packets | Catch rate | Lateness avg / max |
-|---|---|---|
-| Small UI updates at 60 fps (1 to 5 ms holds) | 99.5 / 82.6 % | 0.8 / 6 ms |
-| Constant redraw (5 to 20 ms holds) | 95.7 / 81.2 % | 7.5 / 21 ms |
-| UI plus SD saves with whole requests | 97.8 / 82.0 % | 2.6 / 400 ms |
-| Bus held 100 to 300 ms all the time | 55.3 / 58.0 % | 150 / 300 ms |
+| Bus load, isolated packets | 6 symbols | As measured, 30 % of MeshCore short | Lateness avg / max |
+|---|---|---|---|
+| Small UI updates at 60 fps (1 to 5 ms holds) | 98 / 80 % | 96 / 89 % | 0.7 / 6 ms |
+| Constant redraw (5 to 20 ms holds) | 95 / 76 % | 95 / 86 % | 7.5 / 21 ms |
+| UI plus SD saves with whole requests | 96 / 80 % | 94 / 88 % | 2.5 / 400 ms |
+| Bus held 100 to 300 ms all the time | 60 / 59 % | 68 / 60 % | 155 / 300 ms |
 
 ## 1. Summary
 
@@ -488,7 +493,7 @@ All changes are in `src/backend_sx1262.cpp` unless stated. The transmit path is 
 In this order, before trusting hopping. Both networks on, a second node of each kind a few metres away, `rf reset` before each step. Write down the whole `rf` output each time.
 
 1. **Warm sleep** (1 minute). `rf agc now`, five times, a second or more apart, then `rf`. Good: "gain control resets: 5" without "FAILED", "radio chip: ok, reset 0 times", and a packet from each network still arrives. If it says FAILED, note the chip errors (datasheet table 13-86; 0xffff = no answer), leave it off and go on: nothing else depends on it. Repeat once with one network only. If all ten work, `rf agc on` for the rest of the day.
-2. **Preamble need and its spread** (4 minutes). `rf slots`, `rf ndet relearn`, then at least 50 packets on each network, from more than one sender and at different distances if possible. Read "packets by symbols needed" under "long windows". All within 6: hopping should reach the upper end of the range above. A tail beyond 7, or a second group: expect the lower end. Everything below 5: the minimum of 6 (`HOP_NDET_MIN`) can come down, which helps MeshCore.
+2. **Preamble need and its spread** (4 minutes). `rf slots`, `rf ndet relearn`, then at least 50 packets on each network, from more than one sender and at different distances if possible. Read "packets by symbols needed": nearly all should be 4 or less. If they are higher, compare with the tables above. "short preambles" says how many MeshCore packets have fewer symbols than ours. Later, while hopping, "heard with ... symbols at least" should be 6 or less: if it stays above 7 after some hundred packets, `HOP_LOCK` is too low and the windows are chosen for packets that are not heard.
 3. **False preambles** (2 minutes). `rf hop`, senders quiet. In `rf`: "false" for each network divided by the seconds of listening. Under 0.1 per second costs nothing worth mentioning, 0.5 costs MeshCore about 7 points; above 2, use slots and look for interference.
 4. **Status bits** (1 minute). Send 10 packets on each network. "preambles" must be headers plus false, "headers" must be packets plus crc plus bad. Preambles at 0 while packets arrive means the preamble bit never comes and hopping cannot work: `rf slots`. "chip faults", "failed reads" and "slowed down" should be 0. Then `rf peek`.
 5. **Channel check** (2 minutes). "noise floor" should be between about -120 and -105 dBm on both. With the band quiet, send 10 messages on each network: "LoRa heard" counts false alarms, "no result" must be 0. Then let the second node send its longest messages one after the other and send 10 more: they must wait, "LoRa heard" or "channel loud" must rise, and "sent anyway" may count MeshCore only. A message reported as failed after a minute with a quiet band means the check is always busy.
@@ -511,8 +516,8 @@ Pass marks: stage 1 at 45 % or more per network in step 3; stage 3 at 75 % or mo
 
 The traffic of the neighbourhood is enough for a first answer. It changes with the hour, so compare within a few hours.
 
-1. Both networks on, then `rf reset`. `rf` says "sharing: slots (learning)" until 20 packets of each network are measured. At 140 Meshtastic packets an hour that takes about 20 minutes. Slots hear about 56 % of both networks, so the packets counted until then tell how much there is to hear.
-2. When it says "sharing: hopping", `rf reset` again and wait an hour. `rx` per network should be about 1.1 to 1.7 times what slots gave per hour for Meshtastic, 1.0 to 1.4 times for MeshCore.
+1. Both networks on, `rf slots`, then `rf reset`. After half an hour `rf` tells how much there is to hear: "expected catch" says which share of it slots get, about 70 % of Meshtastic and 46 % of MeshCore at 60 / 40.
+2. `rf hop`, `rf reset` again and wait an hour. `rf` says "sharing: hopping", without "(fell back)". `rx` per hour should be about 1.3 times what slots gave for Meshtastic, 1.7 times for MeshCore, and the expected catch about 96 and 85 %.
 3. Meanwhile `rf dump` once a minute: 0x38 and 0x96, or "(change pending)". Scroll a list for ten minutes of that hour.
 4. `rf` afterwards: "radio chip: ok, reset 0 times", "refused 0 times", late hops under 1 %, 0 chip faults, failed reads and slow-downs, and "stack free" above 500.
 5. `rf crash` three times, more than ten minutes apart. The log says "radio: SX1262 lost its settings, resetting it" and within a second "radio: SX1262 is back". Sooner after each other the resets wait on purpose: 1, 10 and 60 seconds.
