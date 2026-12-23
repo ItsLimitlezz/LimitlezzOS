@@ -30,6 +30,7 @@ extern "C" void lz_backend_set_airtime(int mode)          __attribute__((weak));
 extern "C" int  lz_backend_tdm_info(char *buf, int n)     __attribute__((weak));
 extern "C" void lz_backend_rf_front(int ocp_ma, int boost) __attribute__((weak));
 extern "C" int  lz_backend_rf_dump(char *buf, int n) __attribute__((weak));
+extern "C" void lz_backend_rf_wake(bool on) __attribute__((weak));
 extern "C" void lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync) __attribute__((weak));
 extern "C" int  lz_backend_mc_id(char *buf, int n)        __attribute__((weak));
 extern "C" bool lz_backend_mc_advert_now(bool flood)      __attribute__((weak));
@@ -94,6 +95,7 @@ static void cmd_help(void)
         "  rf dump              transmit current limit and receive gain, read from the chip\n"
         "  rf ocp 60|140        transmit current limit in mA (until reboot)\n"
         "  rf boost on|off      receive gain (until reboot)\n"
+        "  rf wake on|off       test: RadioLib selects the chip without the bus again; refused, 'rf' counts it\n"
         "  mc                   show our MeshCore identity (pubkey)\n"
         "  mc advert [local]    broadcast a MeshCore self-advert (flood, or zero-hop)\n"
         "  mc send <text>       send a message on the MeshCore Public channel\n"
@@ -242,6 +244,7 @@ static void cmd_rf(char *args)
             return;
         }
     }
+    if(args && lz_backend_rf_wake && !strncmp(args, "wake o", 6)) lz_backend_rf_wake(!strcmp(args, "wake on"));
     /* `rf mc <freq> <bw> <sf> <cr> [sync]` live-tunes the MeshCore profile */
     if(args && args[0] && lz_backend_mc_tune) {
         char sub[8] = {0}; float freq = 0, bw = 0; int sf = 0, cr = 0;
@@ -252,7 +255,7 @@ static void cmd_rf(char *args)
         }
     }
     if(lz_backend_tdm_info) {
-        char buf[420];
+        char buf[540];
         lz_backend_tdm_info(buf, sizeof buf);
         Serial.println(buf);
     } else {
