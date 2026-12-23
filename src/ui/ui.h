@@ -110,6 +110,7 @@ void lz_glide_step(lv_indev_t *indev, bool pressed, uint32_t now_ms);   /* glide
 #define LZ_FLAG_TAPPABLE LV_OBJ_FLAG_USER_1        /* set by lz_nav_track() and lz_on_click() */
 void lz_press_feedback(lv_indev_drv_t *drv, uint8_t code);
 void lz_press_aim(const lv_indev_t *indev, const lv_indev_data_t *data);   /* at the end of its read_cb */
+lv_obj_t *lz_press_lit(void);                      /* for the tests */
 int  lz_nav_radius(const lv_obj_t *obj);           /* corners of its focus lens, -1 = its own */
 void lz_rebuild(void);
 bool lz_ui_take_rebuilt(void);  /* true once after each rebuild: the next refresh shows a new screen */
@@ -131,6 +132,7 @@ int  lz_nav_kept_scroll(void);                /* offset this screen will be scro
 bool lz_nav_returning(void);                  /* true while lz_back() builds the screen */
 void lz_nav_untrack(lv_obj_t *obj);           /* a tracked object is about to be deleted (vlist) */
 void lz_on_click(lv_obj_t *obj, void (*fn)(void));  /* tap handler for chrome elements */
+void lz_on_press(lv_obj_t *obj, void (*fn)(void));   /* at touch-down: only where no swipe or long press can start */
 
 /* Rows built only once they come near the viewport (lazy.c). cb creates the row
  * in `parent`, `height` px tall, tracks it with lz_nav_track_lens() and returns it. */

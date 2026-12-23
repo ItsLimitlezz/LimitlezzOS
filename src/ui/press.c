@@ -17,6 +17,8 @@ static bool       g_lit;
 static uint32_t   g_since;
 static lv_point_t g_from;
 
+lv_obj_t *lz_press_lit(void) { return g_lit ? g_obj : NULL; }
+
 static void draw_cb(lv_event_t *e)
 {
     lv_obj_t *obj = lv_event_get_target(e);

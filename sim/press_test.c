@@ -128,6 +128,17 @@ int press_tests(const lv_color_t *fb)
     }
 
     S.net_mt = true;
+    static const lz_view_t WITH_BACK[] = { LZ_V_SETTINGS, LZ_V_CONTACTS, LZ_V_SYSTEM };
+    for(int i = 0; i < 3; i++) {
+        S.view = LZ_V_HOME; S.nav_depth = 0; lz_rebuild(); settle();
+        lz_go(WITH_BACK[i]); settle();
+        finger(true, 22, 24); settle();
+        check(S.view == LZ_V_HOME, "the back button acts at touch-down");
+        unsigned n = lz_rebuild_count();
+        SDL_Delay(450); finger(true, 22, 24); finger(true, 60, 90); finger(false, 60, 90); settle();
+        check(S.view == LZ_V_HOME && lz_rebuild_count() == n && lz_press_lit() == NULL, "and the same touch does nothing more");
+    }
+
     S.settings.look = 0; lq_set_look(LQ_LOOK_GLASS);
     S.view = LZ_V_HOME; S.nav_depth = 0; lz_go(LZ_V_SETTINGS); S.focus = 0; lz_rebuild(); settle();
     lv_obj_scroll_to_y(lz_nav_focus_obj() ? lv_obj_get_parent(lv_obj_get_parent(lz_nav_focus_obj())) : lv_scr_act(), 0, LV_ANIM_OFF); settle();
