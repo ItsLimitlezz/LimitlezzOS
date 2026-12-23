@@ -34,6 +34,9 @@ extern "C" {
 #define LZ_DISP_TASK 1
 #endif
 #include "services/disp_phase.h"
+#ifndef LZ_PHASE_LINE_NS
+#define LZ_PHASE_LINE_NS 49000
+#endif
 #include "ui/pix/lz_pix.h"
 extern "C" void lz_pix_swap(uint16_t *p, uint32_t n) { for(uint32_t i = 0; i < n; i++) p[i] = (uint16_t)(p[i] << 8 | p[i] >> 8); spend(n * 5); }
 extern "C" void lz_pix_fill(uint16_t *d, int st, int w, int h, uint16_t c) { for(int y = 0; y < h; y++) for(int x = 0; x < w; x++) d[y * st + x] = c; }
@@ -56,7 +59,8 @@ static void lv_area_set(lv_area_t *a, int x1, int y1, int x2, int y2) { *a = { (
 static bool lv_disp_flush_is_last(lv_disp_drv_t *d) { return d->last; }
 static void lv_disp_flush_ready(lv_disp_drv_t *) {}
 static void *lv_scr_act() { return 0; }
-static void lv_obj_invalidate(void *) {}
+static bool g_invalid;
+static void lv_obj_invalidate(void *) { g_invalid = true; }
 #define LV_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define LV_MAX(a, b) ((a) > (b) ? (a) : (b))
 #define LV_CLAMP(a, v, b) LV_MAX(a, LV_MIN(v, b))
@@ -75,7 +79,10 @@ static uint32_t g_frames;
 static void perf_frame(uint32_t, uint32_t) { g_frames++; }
 extern "C" void lz_disp_release(void);
 static bool lz_radio_shares_bus;             /* no radio task here: only `disp guard` asks */
+static bool g_dimmed;
+static bool lz_is_dimmed() { return g_dimmed; }
 static std::map<std::string, uint32_t> g_flash;       /* all of it is in one namespace */
+static std::map<std::string, std::string> g_flash_bytes;
 struct Preferences {
     bool begin(const char *, bool) { return true; }
     void end(void) {}
@@ -83,6 +90,9 @@ struct Preferences {
     bool remove(const char *k) { return g_flash.erase(k); }
     uint32_t getUInt(const char *k, uint32_t d) { return isKey(k) ? g_flash[k] : d; }
     size_t putUInt(const char *k, uint32_t v) { g_flash[k] = v; return 4; }
+    size_t getBytesLength(const char *k) { return g_flash_bytes[k].size(); }
+    size_t getBytes(const char *k, void *p, size_t n) { memcpy(p, g_flash_bytes[k].data(), n); return n; }
+    size_t putBytes(const char *k, const void *p, size_t n) { g_flash_bytes[k].assign((const char *)p, n); return n; }
 };
 #include "lgfx_device.inc"
 static WORD_ALIGNED_ATTR lv_color_t band_mem[2][LZ_W * LZ_BAND_ROWS];
@@ -268,6 +278,8 @@ static void lvgl_frame(bool full)
 {
     lv_disp_drv_t drv{};
     D = {};
+    full |= g_invalid;
+    g_invalid = false;
     int na = full ? 1 : 1 + rnd(3);
     for(int i = 0; i < na; i++) {
         int x = full ? 0 : rnd(320), y = full ? 0 : rnd(240), w = full ? 320 : 1 + rnd(320 - x), h = full ? 240 : 1 + rnd(240 - y);
@@ -386,6 +398,9 @@ static void guard_print(void)
            g_snd_sel.before[0], g_snd_sel.during[0], g_snd_sel.before[1], g_snd_sel.during[1], g_snd_sel.missed, g_snd_sel.raised, g_snd_sel.wait_max / 1000.0);
 }
 #endif
+#if HAS_LOCK
+static void lock_on_for(double place_off);
+#endif
 /* the UI loop, as in loop(): radio, card, LVGL, a moving list. How long does the radio live? */
 static void run(int mode, int secs, bool both, int tx_every, bool installer)
 {
@@ -394,6 +409,9 @@ static void run(int mode, int secs, bool both, int tx_every, bool installer)
     R.both = both; R.tx_every = tx_every;
     R.next_tx = R.slot = millis();
     radio_air(true, RF_FREQ_MHZ, RF_SF);
+#if HAS_LOCK
+    if(getenv("LOCK")) lock_on_for(atof(getenv("LOCK")));
+#endif
     if(installer) xTaskCreatePinnedToCore([](void *) { for(;;) { card_round(2000); delay(1 + rnd(20)); } }, "appstore", 0, nullptr, 1, nullptr, 0);
     const uint64_t t0 = now_ns();
     uint64_t broken = 0, longest = 0, seen = 0, deaf = 0;
@@ -436,6 +454,9 @@ static void run(int mode, int secs, bool both, int tx_every, bool installer)
 #if HAS_SENDER
     char b[1200];
     if(g_verbose) { lz_disp_cmd("", b, sizeof b); printf("%s", b); }
+#endif
+#if HAS_LOCK
+    if(getenv("LOCK")) { lock_text(b, sizeof b); printf("  %s", b); }
 #endif
 }
 
@@ -507,6 +528,24 @@ static void new_lines(void)
     while(N.rows > 1) { N.late_rows++; lz_vlist_pump(); }
     while(N.ahead < 0) ahead(0, 0, 0);
 }
+/* both networks on: a task of the radio's own changes the channel. As measured on the T-Deck: 20
+ * times a second, and it has the bus for 0.41 ms, in 3 of 100 for 1.1 ms */
+static struct { int every_us; volatile bool stop; uint32_t n; double hold; uint32_t seed = 7; } HX;
+static int hrnd(int n) { HX.seed = HX.seed * 1103515245u + 12345u; return (int)((HX.seed >> 12) % n); }
+static void hopper(void *)
+{
+    for(;;) {
+        const uint32_t due = micros() + HX.every_us * (HX.n & 1 ? 16 : 4) / 10 - 3000 + hrnd(6000);
+        while((int32_t)(due - micros()) > 0) delay((due - micros()) / 1000 + 1);
+        if(HX.stop) for(;;) delay(1000);
+        SPI.beginTransaction(SPISettings(16000000, MSBFIRST, SPI_MODE0));
+        const uint32_t us = hrnd(100) < 3 ? 1100 : 250 + hrnd(310);
+        spend(us * 1000ull);
+        SPI.endTransaction();
+        HX.n++; HX.hold += us;
+    }
+}
+static double env(const char *k, double d) { const char *v = getenv(k); return v ? atof(v) : d; }
 static void list(int mode, const std::string &what, double ms, double beside, int speed, int row_us)
 {
     const auto *c = SCREEN;
@@ -542,11 +581,19 @@ static void list(int mode, const std::string &what, double ms, double beside, in
     static std::vector<uint64_t> col[3][2][320], read;
     g_on_px = [&](int x, int y, uint64_t t) { for(size_t k = 0; k < part.size(); k++) { if(y == part[k].first) col[k][0][x].push_back(t); if(y == part[k].second) col[k][1][x].push_back(t); } };
     char b[1200];
+    /* the display's own clock: so many per cent slower than we think, and to and fro in a minute */
+    const double slow = env("CLOCK", 0) / 100, wobble = env("WOBBLE", 0) / 100;
+    panel_clock(LZ_PHASE_LINE_NS * (1 + slow), wobble);
+#if HAS_LOCK
+    if(getenv("LOCK")) lock_on_for(atof(getenv("LOCK")));
+#endif
     lz_disp_cmd("", b, sizeof b);                            /* its counts start again */
     g_frames = 0; T = {}; g_pieces = 0;
-    R.both = true;
+    HX.every_us = (int)env("HOPS", 0);
+    R.both = !HX.every_us;
+    if(HX.every_us) xTaskCreatePinnedToCore(hopper, "hop", 0, nullptr, 10, nullptr, 1);
     R.slot = millis();
-    radio_air(true, RF_FREQ_MHZ, RF_SF);
+    if(R.both) radio_air(true, RF_FREQ_MHZ, RF_SF);
     const uint64_t t0 = now_ns();
     static lv_timer_t pic = { 16, 0 };
     D.refr_timer = &pic;
@@ -572,8 +619,10 @@ static void list(int mode, const std::string &what, double ms, double beside, in
     if(mode == DS_OLD) SC_OPS.finish();
     const double s = (now_ns() - t0) / 1e9;
     g_on_px = nullptr;
+    HX.stop = true;
     check("list");
     radio_air(false, 0, 0);
+    if(HX.n) printf("  %.1f hops a second, each has the bus for %.2f ms\n", HX.n / s, HX.hold / HX.n / 1000);
     const size_t n = col[0][1][x0].size();
     double off = 0, begin = 0, middle = 0;
     std::vector<double> each;
@@ -587,28 +636,46 @@ static void list(int mode, const std::string &what, double ms, double beside, in
     printf("%s, %s, %d px a frame, %.1f ms composing, %.1f beside: %.1f frames a second, %.1f pieces a frame; composing takes %.1f ms, %.1f waiting\n", MODE[mode], c->name, speed, ms, beside, g_frames / s, (double)g_pieces / g_frames, T.compose / 1000.0 / g_frames, T.wait / 1000.0 / g_frames);
     printf("  finger to first column %.1f ms, to the middle %.1f; off the panel's pace by %.2f ms a frame, 1 in 20 by %.2f, worst %.2f\n", begin / n / 1e6, middle / n / 1e6, off / n / 1e6, each[n * 19 / 20], each.back());
     if(mode != DS_OLD) printf("  late blocks: %.1f of %.1f a frame, by up to %.1f ms; longest hold %.2f ms\n", (double)g_snd_st.late / g_frames, (double)g_snd_st.blocks / g_frames, g_snd_st.late_max / 1000.0, g_snd_st.hold_max / 1000.0);
-    if(mode == DS_PACED && g_snd_st.late * 100 > g_snd_st.blocks) { printf("  more than 1 block in 100 is late\n"); g_fail = true; }
-    /* torn: a refresh in which one part of the list shows two frames */
+    if(mode == DS_PACED && !HX.every_us && g_snd_st.late * 100 > g_snd_st.blocks) { printf("  more than 1 block in 100 is late\n"); g_fail = true; }
+    /* torn: a refresh in which one part of the list shows two frames. at(x): when it shows column x */
+    size_t a[3][320], d[3][320];                             /* frames begun, done */
+    auto again = [&] { memset(a, 0, sizeof a); memset(d, 0, sizeof d); };
+    auto refresh = [&](auto at, uint32_t *torn) {
+        bool any = false;
+        for(size_t k = 0; k < part.size(); k++) {
+            size_t lo = SIZE_MAX, hi = 0;
+            for(int x = x0; x < x1; x += 2) {
+                const uint64_t t = (uint64_t)at(x);
+                while(a[k][x] < n && col[k][0][x][a[k][x]] <= t) a[k][x]++;
+                while(d[k][x] < n && col[k][1][x][d[k][x]] <= t) d[k][x]++;
+                lo = std::min(lo, d[k][x]); hi = std::max(hi, a[k][x]);
+            }
+            if(lo != hi) { any = true; if(!k) torn[0]++; }
+        }
+        torn[1] += any;
+    };
+    const double till = t0 + s * 1e9 - 5e7;
+    if(slow || wobble || getenv("LOCK")) {                   /* on the display that was there */
+        uint32_t torn[2] = {}, refreshes = 0;
+        again();
+        for(double r = ceil(panel_lines(t0) / LZ_PHASE_LINES) + 1; panel_when((r + 1) * LZ_PHASE_LINES) < till; r++, refreshes++)
+            refresh([&](int x) { return panel_when(r * LZ_PHASE_LINES + LZ_PHASE_TOP + x); }, torn);
+        const double secs = (till - t0) / 1e9;
+        printf("  on this display, %+.0f %% and %.0f %% to and fro, %s: torn refreshes a second %.2f, in the list or beside a bar %.2f\n", slow * 100, wobble * 100,
+               getenv("LOCK") ? "in step with it" : "without the lock", torn[0] / secs, torn[1] / secs);
+#if HAS_LOCK
+        if(getenv("LOCK")) { lock_text(b, sizeof b); printf("  %s", b); if(torn[1]) g_fail = true; }
+#endif
+        return;
+    }
     printf("  torn refreshes a second, in the list (or in a line beside a bar):");
     for(double e : { 0.0, 0.01, -0.01, 0.03 }) {
-        const double lp = 49000 / (1 + e), per = lp * LZ_PHASE_LINES;
+        const double lp = LZ_PHASE_LINE_NS / (1 + e), per = lp * LZ_PHASE_LINES;
         uint32_t torn[2] = {}, refreshes = 0;
         for(int ph = 0; ph < 48; ph++) {
-            size_t a[3][320] = {}, d[3][320] = {};           /* frames begun, done */
-            for(double base = t0 + per * (2 + ph / 48.0); base + per < t0 + s * 1e9 - 5e7; base += per, refreshes++) {
-                bool any = false;
-                for(size_t k = 0; k < part.size(); k++) {
-                    size_t lo = SIZE_MAX, hi = 0;
-                    for(int x = x0; x < x1; x += 2) {
-                        const uint64_t t = (uint64_t)(base + (LZ_PHASE_TOP + x) * lp);
-                        while(a[k][x] < n && col[k][0][x][a[k][x]] <= t) a[k][x]++;
-                        while(d[k][x] < n && col[k][1][x][d[k][x]] <= t) d[k][x]++;
-                        lo = std::min(lo, d[k][x]); hi = std::max(hi, a[k][x]);
-                    }
-                    if(lo != hi) { any = true; if(!k) torn[0]++; }
-                }
-                torn[1] += any;
-            }
+            again();
+            for(double base = t0 + per * (2 + ph / 48.0); base + per < till; base += per, refreshes++)
+                refresh([&](int x) { return base + (LZ_PHASE_TOP + x) * lp; }, torn);
         }
         printf("%s %.1f (%.1f)", e ? "," : "", torn[0] / (refreshes * per / 1e9), torn[1] / (refreshes * per / 1e9));
         if(e) printf(" at %+.0f %%", e * 100);
@@ -644,7 +711,7 @@ static void sweep(int mode)
             for(int x = 0; x < LZ_W * LZ_BAND_ROWS; x++) band_mem[0][x].full = (uint16_t)rnd(65536);
             spend(rnd(1000));
             if(mode == DS_OLD) disp_bus_take(), disp_send(0, 0, 64, 240, band_mem[0]), disp_bus_drop();
-            else snd_strip(0, 0, 64, snd_frame_start(), true);
+            else snd_strip(0, 0, 64, micros(), true);
             spend(at);
             o.f();
             snd_idle();
@@ -728,79 +795,35 @@ static void rogues(int secs)
     guard_print();
 }
 #endif
-#if HAS_ASK
-/* `disp read` in every way of sending, with a display that puts so many bits before the number,
- * or never answers. Then again while the card is written on the other core, and while a task
- * that never heard of the lock pulls the selects low. The picture after it must be right. */
-static void ask(void)
-{
-    static const struct { int bits; uint32_t line_ns; } P[] = { { 1, 49000 }, { 0, 48500 }, { 8, 49800 }, { 9, 47000 }, { -1, 49000 } };
-    static const char *const WITH[] = { "", ", card busy", ", with a rogue" };
-    static volatile bool card, idle;
-    char b[1200];
-    start(DS_PACED);
-    radio_air(true, RF_FREQ_MHZ, RF_SF);
-    faults_clear();
-    xTaskCreatePinnedToCore([](void *) { for(;;) { idle = !card; if(card) card_round(2000); delay(1 + rnd(20)); } }, "appstore", 0, nullptr, 1, nullptr, 0);
-    for(int k = 0; k < 3; k++) {
-        card = k == 1;
-        while(!card && !idle) delay(1);
-        if(k == 2) { g_rogue = true; G = { 2, false, false, false, 0 }; xTaskCreatePinnedToCore(rogue, "rogue", 0, nullptr, 12, nullptr, 1); }
-        for(auto &p : P) for(int m : { DS_PACED, DS_FAST, DS_OLD }) {
-            if(k == 2 && m == DS_OLD) continue;              /* has no guard */
-            send_mode(m);
-            panel_answers(p.bits, p.line_ns);
-            lvgl_frame(true);
-            for(int i = 0; i < 3; i++) { scroll_frame(25); lz_disp_release(); }
-            const double want = p.bits < 0 ? 0 : p.line_ns * LZ_PHASE_LINES / 1000.0;
-            double is = 0;
-            bool ok = true;
-            for(int i = k ? 6 : 1; ok && i; i--) {
-                g_cal_phase = {};
-                lz_disp_cmd("read", b, sizeof b);
-                is = g_cal_phase.period_us;
-                /* with others on the bus the questions can be too far apart: right, or not measured */
-                ok = (k || p.bits < 0) && !is ? !!strstr(b, "[--]") : fabs(is - want) < want / 300 && g_cal_phase.shift == p.bits && !strstr(b, "[--]");
-            }
-            scroll_frame(25);
-            lz_disp_release();
-            check("the frame after the question");
-            lvgl_frame(false);
-            check("LVGL after the question");
-            printf("%-5s%s, %2d bits first, line %u ns: %.0f us a refresh%s\n", MODE[m], WITH[k], p.bits, p.line_ns, is, ok ? "" : ", WRONG");
-            if(!ok) g_fail = true;
-        }
-    }
-    G.stop = true;
-    while(!G.done) delay(1);
-    snd_idle();
-    digitalWrite(RADIO_CS, HIGH);
-    digitalWrite(SDCARD_CS, HIGH);
-    if(!G.n) g_fail = true;
-    faults_print("  ");
-    guard_print();
-}
-#endif
 #if HAS_STROBE
-/* `disp strobe` and somebody who looks at the strip, rolls the ball against the movement and
- * clicks when it stands still, for displays that are faster or slower than we think. */
+/* ---- somebody who looks at the screen and rolls the ball ---- */
 static struct {
-    double lp; uint64_t t0;                              /* the display: ns per line, start of a refresh */
-    uint16_t col[320]; uint32_t m[320];                  /* now in its memory; the next refresh of this line */
+    uint16_t col[320]; uint32_t m[320], m0;              /* now in the display's memory; the next refresh of this line */
     std::vector<std::array<uint16_t, 320>> seen;         /* what each refresh showed */
-    bool hands, click; int left, dir, still; uint64_t next, every, look;
+    bool hands, place, click; int left, dir, still; uint64_t next, every, look;
 } E;
 static void eyes(int x, uint64_t t)
 {
-    for(uint32_t &m = E.m[x]; E.t0 + (uint64_t)(((double)m * LZ_PHASE_LINES + LZ_PHASE_TOP + x) * E.lp) <= t; m++) {
+    for(uint32_t &m = E.m[x]; panel_when(((double)E.m0 + m) * LZ_PHASE_LINES + LZ_PHASE_TOP + x) <= t; m++) {
         if(E.seen.size() <= m) E.seen.resize(m + 100);
         E.seen[m][x] = E.col[x];
     }
 }
-static double drift(int refreshes)                       /* of the edges, in pixels a second, + to the right */
+static void eyes_open(bool hands, bool place)
+{
+    E = {};
+    E.m0 = (uint32_t)(panel_lines(now_ns()) / LZ_PHASE_LINES) + 1;
+    E.hands = hands; E.place = place;
+    g_on_px = [](int x, int y, uint64_t t) { if(y == 120) { eyes(x, t); E.col[x] = g_panel[x][y]; } };
+}
+static int eyes_now(void)                                /* up to this refresh all has been seen */
 {
     for(int x = 0; x < 320; x++) eyes(x, now_ns());
-    const int to = *std::min_element(E.m, E.m + 320);
+    return *std::min_element(E.m, E.m + 320);
+}
+static double drift(int refreshes)                       /* of the edges, in pixels a second, + to the right */
+{
+    const int to = eyes_now();
     double sum = 0; int n = 0, was[2] = { -1, -1 };
     for(int m = std::max(0, to - refreshes); m < to; m++) {
         int at[2] = { -1, -1 };
@@ -810,7 +833,15 @@ static double drift(int refreshes)                       /* of the edges, in pix
             was[k] = at[k];
         }
     }
-    return n ? sum / n * 1e9 / (LZ_PHASE_LINES * E.lp) : 1e9;
+    const double now = now_ns();
+    return n ? sum / n * 1e9 / (panel_when(panel_lines(now) + LZ_PHASE_LINES) - now) : 1e9;
+}
+static double white_at(void)                             /* the middle of the white block; -1: there is none */
+{
+    const int to = eyes_now();
+    double sum = 0; int n = 0;
+    for(int m = std::max(0, to - 20); m < to; m++) for(int x = 0; x < 320; x++) if(E.seen[m][x] == 0xFFFF) { sum += x; n++; }
+    return n > 200 ? sum / n : -1;
 }
 static int ball_sideways(void)
 {
@@ -818,8 +849,9 @@ static int ball_sideways(void)
     if(!E.hands) return 0;
     if(E.left) { if(t < E.next) return 0; E.left--; E.next += E.every; E.look = t + 800000000; return E.dir; }
     if(t < E.look) return 0;
+    if(!E.look) { E.look = t + 800000000; return 0; }
     E.look = t + 800000000;
-    const double v = drift(40), a = fabs(v);
+    const double v = E.place ? white_at() < 0 ? -200 : white_at() - 159.5 : drift(40), a = fabs(v);
     E.still = a < 3 ? E.still + 1 : 0;
     E.click = E.still == 2;
     if(E.still) return 0;
@@ -830,26 +862,28 @@ static int ball_sideways(void)
     return 0;
 }
 static bool ball_clicked(void) { const bool c = E.click; E.click = false; return c; }
+/* `disp strobe`: the ball is rolled against the movement and clicked when the strip stands
+ * still, for displays that are faster or slower than we think. */
 static void strobe(void)
 {
     char b[1200];
     start(DS_PACED);
     radio_air(true, RF_FREQ_MHZ, RF_SF);
     faults_clear();
-    g_on_px = [](int x, int y, uint64_t t) { if(y == 120) { eyes(x, t); E.col[x] = g_panel[x][y]; } };
     for(double e : { 0.0, 0.002, -0.002, 0.01, -0.01, 0.05, -0.05 }) {
         double way = 0;
+        const double lp = 49000 * (1 + e);
+        panel_clock(lp);
         for(bool hands : { false, true }) {
-            E = {};
-            E.lp = 49000 * (1 + e); E.t0 = now_ns() + rnd(16000000); E.hands = hands;
+            eyes_open(hands, false);
             const uint64_t t0 = now_ns();
             lz_disp_cmd(hands ? "strobe 120" : "strobe 3", b, sizeof b);
             if(!hands) { way = drift(100); if(g_line_ns != LZ_PHASE_LINE_NS) g_fail = true; continue; }
             const uint32_t is = g_line_ns;
             g_line_ns = LZ_PHASE_LINE_NS;
             line_load();                                 /* as after a restart */
-            const bool ok = fabs(is - E.lp) < 15 && g_line_ns == is && (!e || (way < 0) == (e > 0)) && !strstr(b, "no click");
-            printf("a display that takes %.0f ns a line: the edge goes %+.0f px a second; %u after %.0f s of rolling, %u after a restart%s\n", E.lp, way, is, (now_ns() - t0) / 1e9, g_line_ns, ok ? "" : ", WRONG");
+            const bool ok = fabs(is - lp) < 15 && g_line_ns == is && (!e || (way < 0) == (e > 0)) && !strstr(b, "no click");
+            printf("a display that takes %.0f ns a line: the edge goes %+.0f px a second; %u after %.0f s of rolling, %u after a restart%s\n", lp, way, is, (now_ns() - t0) / 1e9, g_line_ns, ok ? "" : ", WRONG");
             if(!ok) g_fail = true;
             lz_disp_cmd("line 49000", b, sizeof b);
             if(!g_flash.empty() || g_line_ns != 49000) { puts("the default is not back"); g_fail = true; }
@@ -858,6 +892,220 @@ static void strobe(void)
     g_on_px = nullptr;
     lvgl_frame(true);
     check("after the strip");
+    faults_print("  ");
+    guard_print();
+}
+#endif
+#if HAS_LOCK
+/* ---- displays that answer in all sorts of ways ---- */
+static uint64_t one_bit(bool v) { return (uint64_t)v << 47 | 0xFFull << 39; }      /* 0000ff80 or 00007f80: what the T-Deck's says */
+static uint64_t number(int n, int after) { return (uint64_t)n << (48 - after); }
+static uint64_t noise(void) { return (uint64_t)rand() << 62 ^ (uint64_t)rand() << 31 ^ rand(); }
+/* rises: the bit goes up when the display is at this line, counted from vsync; -1: none follows the refresh */
+static const struct { const char *name; int rises; bool counts; std::function<uint64_t(const Asked &, int line)> says; } PANEL[] = {
+    { "one bit, high from line 0 to 255",             0, false, [](const Asked &, int l) { return one_bit(l < 256); } },
+    { "one bit, high from line 256 on",             256, false, [](const Asked &, int l) { return one_bit(l >= 256); } },
+    { "one bit, low in the porch",                   10, false, [](const Asked &, int l) { return one_bit(l >= 10 && l < 330); } },
+    { "one bit, high in the porch",                 330, false, [](const Asked &, int l) { return one_bit(l < 10 || l >= 330); } },
+    { "one bit that turns in every refresh",          0, false, [](const Asked &q, int) { return one_bit((int)(q.lines / 340) & 1); } },
+    { "one bit, and only with 35h",                 100, false, [](const Asked &q, int l) { return one_bit(q.te < 0 || (l >= 100 && l < 200)); } },
+    { "line numbers after 1 bit",                   256, true,  [](const Asked &, int l) { return number(l, 1); } },
+    { "line numbers after 1 bit, 0 in the porch",   256, true,  [](const Asked &, int l) { return number(l < 10 || l >= 330 ? 0 : l, 1) | 0xFFull << 39; } },
+    { "line numbers after 0 bits",                  256, true,  [](const Asked &, int l) { return number(l, 0); } },
+    { "line numbers after 9 bits, the rest noise",  256, true,  [](const Asked &, int l) { return number(l, 9) | (noise() & 0x7FFFFFFFFFull); } },
+    { "line numbers, but once 0 after pixels",      256, true,  [](const Asked &q, int l) { return number(q.first ? 0 : l, 1); } },      /* known of the ST7789 */
+    { "one bit, but once low after pixels",           0, false, [](const Asked &q, int l) { return one_bit(l < 256 && !q.first); } },
+    { "never answers",                               -1, false, nullptr },
+    { "one bit, always high",                        -1, false, [](const Asked &, int) { return one_bit(true); } },
+    { "one bit, low for the first question",         -1, false, [](const Asked &q, int) { return one_bit(!q.first); } },
+    { "lines since the question",                    -1, false, [](const Asked &q, int) { return number((int)(q.wait_us / 49), 1); } },
+    { "our own 44h",                                 -1, false, [](const Asked &q, int) { return number(q.tear_line, 1); } },
+    { "nonsense",                                    -1, false, [](const Asked &, int) { return noise(); } },
+    { "one bit, every 10 ms",                        -1, false, [](const Asked &, int) { return one_bit(now_ns() / 5000000 & 1); } },
+    { "one bit, every 25 ms",                        -1, false, [](const Asked &, int) { return one_bit(now_ns() / 12500000 & 1); } },
+    { "one bit, 1 of 20 answers wrong",              -1, false, [](const Asked &, int l) { return one_bit((l < 256) ^ !(rand() % 20)); } },
+    { "one bit, up to 2 ms early or late",           -1, false, [](const Asked &q, int l) { return one_bit(l > 100 + (int)((uint32_t)(q.lines / 340) * 2654435761u >> 26) && l < 300); } },
+};
+static void panel_is(int i)
+{
+    const auto says = PANEL[i].says;
+    if(!says) { g_panel_says = nullptr; return; }
+    g_panel_says = [says](const Asked &q, uint64_t &b) {
+        b = q.cmd == 0x04 ? 0x858552ull << 39 : q.cmd == 0x45 ? says(q, (int)fmod(q.lines, 340)) : 0x9C00ull << 48;
+        return true;
+    };
+}
+static int panel_place(int i) { return ((LZ_PHASE_TOP - PANEL[i].rises) % 340 + 340) % 340; }      /* lines from the rise to the first visible line */
+/* how far beside the truth the lock is, in lines */
+static double lock_off_by(int i)
+{
+    const uint32_t us = micros();
+    const double lines = panel_lines((double)now_ns() - (double)(int32_t)(us - g_lock.rise) * 1000) - PANEL[i].rises;
+    return lines - round(lines / 340) * 340;
+}
+static void lock_on_for(double place_off)                /* the display says no more than one bit, and its place is this wrong */
+{
+    char b[1200];
+    panel_is(0);
+    lz_disp_cmd("lock on", b, sizeof b);
+    if(g_lock.state != LZ_LOCK_ON) sim_error("no lock: %s", b);
+    g_lock.place = (int16_t)(((int)(panel_place(0) + place_off) % 340 + 340) % 340);
+}
+/* `disp read`, `disp lock on` and `place` with each of them, by clocks that are right or not. The
+ * frames after that must keep away from the refresh, and the picture must be right. */
+static void ask(void)
+{
+    char b[1200], r[1200];
+    start(DS_PACED);
+    radio_air(true, RF_FREQ_MHZ, RF_SF);
+    faults_clear();
+    static const double CLOCK[] = { 49000, 48510, 49490, 47530, 50470 };
+    for(int i = 0; i < (int)std::size(PANEL); i++) {
+        const auto &p = PANEL[i];
+        const double lp = CLOCK[i % 5];
+        panel_clock(lp, i % 3 == 2 ? 0.002 : 0);
+        panel_is(i);
+        g_flash_bytes.clear();
+        memset(&g_lock_cfg, 0, sizeof g_lock_cfg);
+        if(g_verbose) printf("==== %s, %.0f ns a line\n", p.name, lp);
+        lz_disp_cmd("read", r, sizeof r);
+        if(g_verbose) printf("%s", r);
+        lz_disp_cmd("lock on", b, sizeof b);
+        if(g_verbose) printf("%s", b);
+        const bool want = p.rises >= 0, is = g_lock.state == LZ_LOCK_ON;
+        bool ok = want == is && want == !strncmp(r, "[ok]", 4) && want == !!g_lock_cfg.on;
+        printf("%-44s", p.name);
+        if(is && want) {
+            const double off = lock_off_by(i), line = g_lock.period_ns / 340.0;
+            printf(": in step, off by %+.1f lines, %.0f ns a line (%.0f)", off, line, lp);
+            ok &= fabs(off) < 8 && fabs(line - lp) < lp / 250 && (g_lock.place >= 0) == p.counts;
+            if(!p.counts) {                              /* by eye */
+                eyes_open(true, true);
+                lz_disp_cmd("lock place", b, sizeof b);
+                g_on_px = nullptr;
+                if(g_verbose) printf("%s  white at %.0f\n", b, white_at());
+            }
+            const int place = g_lock.place;
+            printf(", place %d (%d)", place, panel_place(i));
+            ok &= place >= 0 && abs((place - panel_place(i) + 510) % 340 - 170) < 20 && g_lock_cfg.place == place;
+            /* as after a restart */
+            send_mode(DS_FAST);
+            memset(&g_lock_cfg, 0, sizeof g_lock_cfg);
+            lock_load();
+            send_mode(DS_PACED);
+            for(int k = 0; k < 40 && g_lock.state != LZ_LOCK_ON; k++) delay(10);
+            ok &= g_lock.state == LZ_LOCK_ON && g_lock.place == place;
+            /* lines between the refresh and the pixels that are written */
+            static double lo, hi;
+            lo = 340; hi = 0;
+            g_on_px = [](int x, int, uint64_t t) { const double d = fmod(panel_lines(t) - LZ_PHASE_TOP - x + 340, 340); lo = std::min(lo, d); hi = std::max(hi, d); };
+            for(int k = 0; k < 60; k++) { scroll_frame(25); lz_disp_release(); yield(); }
+            snd_idle();
+            g_on_px = nullptr;
+            printf(", pixels %.0f to %.0f lines after the refresh", lo, hi);
+            ok &= lo > 40 && hi < 300;
+        } else {
+            printf(": %s", is ? "in step" : "no lock");
+            for(int k = 0; k < 5; k++) { scroll_frame(25); lz_disp_release(); }
+        }
+        lvgl_frame(false);
+        check("after the questions");
+        lz_disp_cmd("lock off", b, sizeof b);
+        const uint32_t asked = g_panel_asked;
+        delay(5000);
+        ok &= g_panel_asked == asked && !g_lock_cfg.on && g_lock.state == LZ_LOCK_OFF;
+        printf("%s\n", ok ? "" : ", WRONG");
+        if(!ok) g_fail = true;
+    }
+    faults_print("  ");
+    guard_print();
+}
+/* In step for a long time: the display's clock goes to and fro, the radio hops, the card is written on
+ * the other core, somebody pulls the selects low, lists move and rest. Then the display stops
+ * answering for a while, and the screen is dark for a while. */
+static void lock(int secs)
+{
+    static volatile bool card, writes;
+    char b[1200];
+    start(DS_PACED);
+    faults_clear();
+    HX.every_us = 50000;
+    xTaskCreatePinnedToCore(hopper, "hop", 0, nullptr, 10, nullptr, 1);
+    xTaskCreatePinnedToCore([](void *) { for(;;) { writes = card; if(writes) card_round(2000); writes = false; delay(1 + rnd(20)); } }, "appstore", 0, nullptr, 1, nullptr, 0);
+    G = { 2, false, false, false, 0 };
+    auto stretch = [&](const char *name, int i, double seconds, double most, int clear) {        /* so many lines between the pixels and the refresh; 0: somebody else keeps the bus too long */
+        const uint64_t t0 = now_ns(), ns = g_panel_ns;
+        const uint32_t asked = g_panel_asked, lost = g_lock.lost;
+        double worst = 0, on = 0, n = 0, lo = 340, hi = 0;
+        static bool placed;                              /* frames that began while it was in step */
+        placed = false;
+        g_on_px = [&](int x, int, uint64_t t) { if(!placed) return; const double d = fmod(panel_lines(t) - LZ_PHASE_TOP - x + 340, 340); lo = std::min(lo, d); hi = std::max(hi, d); };
+        while(now_ns() - t0 < seconds * 1e9) {
+            const bool in = g_lock.state == LZ_LOCK_ON && g_panel_says;
+            n++; on += in;
+            if(in) worst = std::max(worst, fabs(lock_off_by(i)));
+            if(!in) placed = false;
+            if((now_ns() / 3000000000ull) & 1) { scroll_frame(25); if(in) { snd_idle(); placed = true; } }
+            else delay(5);
+            if(rnd(100) == 0) { snd_idle(); placed = false; lvgl_frame(false); snd_idle(); }      /* these bands go by rows */
+            if(rnd(100) == 0) check(name);
+        }
+        snd_idle();
+        g_on_px = nullptr;
+        const double s = (now_ns() - t0) / 1e9;
+        const bool ok = worst < most && (!clear || (lo > clear && hi < 340 - clear));
+        printf("%-46s %4.0f s: in step %3.0f %%, off by %4.1f lines at most, lost %u times; %.1f questions a second, %.2f ms a second; pixels %.0f to %.0f lines after the refresh%s\n",
+               name, s, 100 * on / n, worst, g_lock.lost - lost, (g_panel_asked - asked) / s, (g_panel_ns - ns) / 1e6 / s, lo, hi, ok ? "" : ", WRONG");
+        if(!ok) g_fail = true;
+        return on / n;
+    };
+    static const struct { int panel; double clock; } RUN[] = { { 0, 0.988 }, { 2, 1 }, { 7, 1.03 }, { 10, 0.97 } };
+    for(const auto &run : RUN) {
+        const int i = run.panel;
+        printf("%s\n", PANEL[i].name);
+        panel_clock(49000 * run.clock);
+        panel_is(i);
+        lz_disp_cmd("lock on", b, sizeof b);
+        g_lock.place = g_lock_cfg.place = (int16_t)panel_place(i);
+        if(stretch("  at a steady pace", i, secs, 25, 40) < 1) g_fail = true;
+        card = true;
+        if(stretch("  the card is written", i, secs, 25, 0) < 1) g_fail = true;
+        card = false;
+        while(writes) delay(1);
+        if(faults()) { faults_print("  "); g_fail = true; }
+        G.stop = G.done = false;
+        xTaskCreatePinnedToCore(rogue, "rogue", 0, nullptr, 12, nullptr, 1);
+        g_rogue = true;
+        if(stretch("  and somebody pulls the selects low", i, 10, 40, 0) < 0.2) g_fail = true;       /* it may lose it: the bus is hardly ever free */
+        G.stop = true;
+        while(!G.done) delay(1);
+        digitalWrite(RADIO_CS, HIGH); digitalWrite(SDCARD_CS, HIGH);
+        g_rogue = false;
+        if(g_fault[F_TWO].n || g_snd_sel.missed) { faults_print("  "); g_fail = true; }
+        faults_clear();                                  /* the others are what it did itself */
+        if(!radio_ok()) { sim_error("radio: %s", radio_state()); radio_begin(); }
+        g_panel_says = nullptr;
+        if(stretch("  no answer", i, 20, 1e9, 0) > 0 || g_lock.state == LZ_LOCK_ON) g_fail = true;
+        panel_is(i);
+        for(int k = 0; k < 6000 && g_lock.state != LZ_LOCK_ON; k++) delay(10);
+        if(stretch("  it answers again", i, 10, 25, 40) < 1) g_fail = true;
+        g_dimmed = true;
+        delay(3000);
+        const uint32_t asked = g_panel_asked;
+        delay(20000);
+        if(g_panel_asked != asked) { printf("  %u questions in the dark, WRONG\n", g_panel_asked - asked); g_fail = true; }
+        g_dimmed = false;
+        delay(700);
+        if(stretch("  after the dark", i, 10, 25, 40) < 1) g_fail = true;
+        if(g_verbose) { lz_disp_cmd("", b, sizeof b); printf("%s", b); }
+        lz_disp_cmd("lock off", b, sizeof b);
+    }
+    panel_clock(49000, 0.01, 60);
+    panel_is(0);
+    lz_disp_cmd("lock on", b, sizeof b);
+    g_lock.place = (int16_t)panel_place(0);
+    puts("one bit, and the clock goes 1 % to and fro in a minute");
+    if(stretch("  120 s", 0, 120, 40, 20) < 1) g_fail = true;
     faults_print("  ");
     guard_print();
 }
@@ -882,7 +1130,9 @@ static int usage(void)
 {
     puts("bus_test run <paced|fast|old|mix> <seconds> <one|two> <ms between messages> [installer]\n"
          "         list <paced|fast|old> [screen] [ms composing] [ms beside it] [px per frame] [us per new row]\n"
-         "         sweep <paced|fast|old> | guard <seconds> [broken] | rogue <seconds> | nochip <paced|old> | ask | strobe");
+         "         sweep <paced|fast|old> | guard <seconds> [broken] | rogue <seconds> | nochip <paced|old> | strobe | ask | lock [seconds]\n"
+         "list: HOPS=50000 lets a task of the radio's own change the channel, CLOCK=1 WOBBLE=1 a display that is 1 % slower and goes\n"
+         "1 % to and fro. list and run: LOCK=0 `disp lock` with a place that is 0 lines wrong");
     return 2;
 }
 int main(int argc, char **argv)
@@ -906,8 +1156,9 @@ int main(int argc, char **argv)
         else if(w == "guard") guard(atoi(arg(2, "5").c_str()), arg(3, "") == "broken");
         else if(w == "rogue") rogues(atoi(arg(2, "5").c_str()));
 #endif
-#if HAS_ASK
+#if HAS_LOCK
         else if(w == "ask") ask();
+        else if(w == "lock") lock(atoi(arg(2, "20").c_str()));
 #endif
 #if HAS_STROBE
         else if(w == "strobe") strobe();
@@ -920,7 +1171,9 @@ int main(int argc, char **argv)
     });
     if(!ok) { usage(); fflush(stdout); _exit(2); }
     bool bad = g_fail || faults() || C.bad || g_wrong || g_sim_errors || !radio_ok();
-    printf("%s\n", bad ? "FAILED" : "ok");
+    if(bad) printf("FAILED:%s%s%s%s%s%s\n", g_fail ? " a result" : "", faults() ? " bus faults" : "", C.bad ? " the card" : "", g_wrong ? " the picture" : "",
+                   g_sim_errors ? " the simulation" : "", radio_ok() ? "" : " the radio");
+    else puts("ok");
     fflush(stdout);
     _exit(bad);
 }
