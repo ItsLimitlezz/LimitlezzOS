@@ -12,7 +12,8 @@
 #
 # Left out on purpose, they save least per byte: scroller.c's frame (2371 bytes,
 # runs once per frame), store (914), pump, list_step. The compositor's loops
-# (k_copy to compose) and src/ui/pix are placed in their sources.
+# (k_copy to compose), src/ui/pix and the display's sender task are placed in
+# their sources.
 #
 # LVGL functions by name; static ones and our own as file.c:function.
 # In the comments: calls per scroll frame / per screen opened, bytes.
@@ -107,3 +108,9 @@ _lv_area_is_in                                   # 11 / 322, 134
 _lv_ll_get_next                                  # 10 / 119, 11
 lv_area_set                                      # 10 / 300, 17
 lv_area_get_size                                 # 9 / 349, 30
+
+# LovyanGFX's register writes: the display's sender task (disp_send.h, placed in its
+# source) makes five for every block, 20 blocks per frame. Not listed:
+# Bus_SPI::writeBytes (1361, half of it unused here)
+_ZN4lgfx2v17Bus_SPI12writeCommandEjj             # 60, 123
+_ZN4lgfx2v17Bus_SPI9writeDataEjj                 # 40, 124

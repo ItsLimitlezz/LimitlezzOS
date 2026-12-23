@@ -86,6 +86,7 @@ static SDL_Texture *tex;
  * composes the same frames; g_clock_ahead: how far it went in front */
 uint64_t sim_clock_us;
 bool sim_wire_free;                   /* sending takes no time on that clock */
+bool sim_sender = true;               /* the display has a task of its own, in step with the panel (disp_send.h) */
 static uint32_t g_clock_ahead;
 #ifdef LZ_DRAW_COUNT
 extern uint32_t draw_count_now;
@@ -359,14 +360,38 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
  * scroll_test.c's clock as long as the T-Deck's wire, 0.2 us per pixel */
 static lv_color_t sc_buf[2][LZ_SC_TILE_PX];
 static int sc_left;
-static uint64_t sc_end;
-static void sc_begin(void) { }
+static uint64_t sc_end, sc_free[2];   /* the wire is through; each buffer can be filled again */
+static bool sc_first;
+static void sc_begin(void) { sc_first = true; }
+static bool sc_queued(void);
+/* when a queued piece is through: 16 columns at a time, each when the panel's
+ * refresh is due there, a frame one refresh after the last at the earliest */
+static uint64_t sc_paced(const lz_sc_rect_t *r, int n)
+{
+    static uint64_t start;
+    static int x0;
+    uint64_t end = sc_end > sim_clock_us ? sc_end : sim_clock_us;
+    if(sim_wire_free) return end;
+    if(sc_first) { start = start + 16660 > sim_clock_us && start < sim_clock_us + 50000 ? start + 16660 : sim_clock_us; x0 = r[0].x; }
+    sc_first = false;
+    for(int i = 0, k; i < n; i = k) {
+        int rows = 0;
+        for(k = i; k < n && r[k].x == r[i].x; k++) rows += r[k].h;
+        for(int x = 0; x < r[i].w; x += 16) {
+            uint64_t due = start + (uint64_t)(r[i].x + x - x0) * 49;
+            end = (end > due ? end : due) + (uint64_t)(LV_MIN(16, r[i].w - x) * rows) / 5;
+        }
+    }
+    return end;
+}
 static void sc_send(const lz_sc_rect_t *r, int n)
 {
     uint64_t end = sc_end > sim_clock_us ? sc_end : sim_clock_us;
-    if(sim_clock_us) sim_clock_us = end;
+    const bool paced = sim_clock_us && sc_queued();
+    if(paced) end = sc_paced(r, n);
+    else if(sim_clock_us) sim_clock_us = end;
     for(int i = 0; i < n; i++) {
-        if(!sim_wire_free) end += (uint64_t)(r[i].w * r[i].h) / 5;
+        if(!sim_wire_free && !paced) end += (uint64_t)(r[i].w * r[i].h) / 5;
         const lv_color_t *p = r[i].px;
         for(int x = 0; x < r[i].w; x++, p += r[i].h) {
             for(int y = 0; y < r[i].h; y++) fb[(r[i].y + y) * LZ_W + r[i].x + x] = p[y];
@@ -376,15 +401,23 @@ static void sc_send(const lz_sc_rect_t *r, int n)
     }
     sc_left = 3;
     sc_end = end;
+    sc_free[r[0].px >= sc_buf[1]] = end;
 }
 unsigned long sim_flushed_px(void) { return flushed_px; }
-static bool sc_busy(void)
+static bool sc_queued(void)
+{
+    static int old = -1;
+    if(old < 0) old = getenv("LZ_SC_OLD") != NULL;
+    return sim_sender && !old;
+}
+static bool sc_busy(int buf)
 {
     if(!sim_clock_us) return sc_left > 0 && sc_left--;
-    if(sim_clock_us >= sc_end) return false;
+    if(sim_clock_us >= (sc_queued() ? sc_free[buf] : sc_end)) return false;
     sim_clock_us += 50;
     return true;
 }
+static int  sc_left_us(int buf) { return sim_clock_us ? (int)((int64_t)(sc_queued() ? sc_free[buf] : sc_end) - (int64_t)sim_clock_us) : 2000; }
 static void sc_finish(void) { if(sim_clock_us && sim_clock_us < sc_end) sim_clock_us = sc_end; }
 static void sc_frame(uint32_t us, uint32_t px)
 {
@@ -396,7 +429,7 @@ static void sc_frame(uint32_t us, uint32_t px)
     SDL_RenderPresent(ren);
 }
 static uint32_t sc_us(void) { return sim_clock_us ? (uint32_t)sim_clock_us : (uint32_t)(SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency()); }
-static const lz_sc_ops_t SC_OPS = { { sc_buf[0], sc_buf[1] }, sc_begin, sc_send, sc_busy, sc_finish, sc_frame, sc_us, malloc, malloc };
+static const lz_sc_ops_t SC_OPS = { { sc_buf[0], sc_buf[1] }, sc_begin, sc_send, sc_queued, sc_busy, sc_left_us, sc_finish, sc_frame, sc_us, malloc, malloc };
 static void sc_monitor(lv_disp_drv_t *d, uint32_t ms, uint32_t px)
 {
     (void)d; (void)px;
@@ -987,7 +1020,7 @@ static bool phase_tears(double g, double P, double W)
 
 static int disp_phase_selftest(char *err, int cap)
 {
-    static const int P[] = { 15300, 16100, 16860, 17700, 18500 }, W[] = { 15400, 15700, 16500 };
+    static const int P[] = { 15300, 16100, 16660, 17700, 18500 }, W[] = { 15400, 15700, 16500 };
     static const int SH[] = { 0, 1, 8, 9 };
     for(int p = 0; p < 5; p++) {
         for(int w = 0; w < 3; w++) for(int g = 0; g < LZ_PHASE_LINES; g++) {

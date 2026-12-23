@@ -77,7 +77,11 @@ static void cmd_help(void)
         "  perf                 display refresh rate + render/flush time (resets)\n"
         "  perf frame [off]     where a frame's time goes, stage by stage: call, scroll, call again\n"
         "  perf empty [n]       redraw times with parts of the drawing left out\n"
-        "  disp                 full-screen change mode, timing, longest bus hold\n"
+        "  disp                 how the picture is sent, timing, longest bus hold\n"
+        "  disp send paced|fast|old  in step with the panel, at full speed, or without the display task\n"
+        "  disp tear paced|fast [s]  test picture: two colours in one refresh = a tear (flickers)\n"
+        "  disp swap cpu|panel  who swaps the two bytes of a pixel; wrong colours = the panel does not\n"
+        "  disp line <ns>       time the panel takes per line, 49000 by default\n"
         "  disp mode direct|whole|scan|sync  how a screen change is sent (until reboot)\n"
         "  pix [on|c|off]       fast pixel routines: vector, plain C, or LVGL's own\n"
         "  pix stats            time per kind of drawing since the last call\n"
@@ -882,7 +886,7 @@ static void dispatch(char *line)
         else Serial.println("[--] display perf not present");
     }
     else if(!strcmp(line, "disp")) {
-        if(lz_disp_cmd) { char b[320]; lz_disp_cmd(args, b, sizeof b); Serial.print(b); }
+        if(lz_disp_cmd) { char b[640]; lz_disp_cmd(args, b, sizeof b); Serial.print(b); }
         else Serial.println("[--] display modes not present");
     }
     else if(!strcmp(line, "scroll") || !strcmp(line, "scrolltest")) {

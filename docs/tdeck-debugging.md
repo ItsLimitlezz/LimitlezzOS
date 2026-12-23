@@ -239,6 +239,7 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `dbg last`         | Print events saved from before the last reset or crash. |
 | `sys`              | System status (versions, uptime, reset reason).         |
 | `perf`             | Performance counters.                                   |
+| `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp tear paced\|fast [s]`. |
 | `stats`            | Radio and mesh statistics.                              |
 | `rxlog on`         | Log incoming radio packets.                             |
 

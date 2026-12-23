@@ -27,7 +27,7 @@ void focus_case_key(char k);
 
 static const lv_color_t *g_fb;
 extern uint64_t sim_clock_us;             /* main_sim.c: only moves here, so every run is the same */
-extern bool sim_wire_free;
+extern bool sim_wire_free, sim_sender;
 void sim_clock_set(bool own);
 static void wait_ms(int ms) { sim_clock_us += (uint64_t)ms * 1000; }
 
@@ -189,7 +189,9 @@ static int lens_steps(const char *name)
 /* ---- a flick at the T-Deck's pace ----
  * The loop of main_tdeck.cpp on the test's clock: LVGL's timers, the frame (the
  * clock runs while it waits for the wire), `other` us for the rest, and the
- * pause. Every frame must move the list, and at one speed. */
+ * pause. Every frame must show the list at a new place, and at one speed. The
+ * finger is read in the turn that draws, or the move is shown a turn late; with
+ * the display in step, that may take two frames to settle. */
 static lv_indev_t *g_finger;
 static int  g_finger_y;
 static bool g_finger_down;
@@ -232,22 +234,26 @@ static int flick(const char *name, int other)
     for(uint64_t t0 = sim_clock_us; sim_clock_us - t0 < 120000; ) { g_finger_y = 200 - (int)((sim_clock_us - t0) / 1000); loop_once(other); }
     g_finger_down = false;
     loop_once(other);
-    unsigned f0 = lz_sc_frames(), stale = 0;
-    int moves = 0, y = lv_obj_get_scroll_y(b);
+    unsigned f0 = lz_sc_frames(), stale = 0, late = 0;
+    int moves = 0, y = lv_obj_get_scroll_y(b), turn_y = y;
     uint64_t t0 = sim_clock_us;
     while(lv_indev_get_scroll_obj(g_finger)) {
         unsigned f = lz_sc_frames();
         loop_once(other);
         int now = lv_obj_get_scroll_y(b);
+        bool moved = now != turn_y;
+        turn_y = now;
+        if(lz_sc_frames() == f) continue;
+        if(!moved) late++;
         if(now != y) moves++;
-        else if(lz_sc_frames() != f) stale++;
+        else stale++;
         y = now;
     }
     double s = (double)(sim_clock_us - t0) / 1e6, frames = lz_sc_frames() - f0;
-    printf("info: scroll: flick on %s with %.1f ms beside the frame: %.1f frames/s, %.1f moves/s, %u frames without a move\n",
-           name, other / 1000.0, frames / s, moves / s, stale);
+    printf("info: scroll: flick on %s, %s, with %.1f ms beside the frame: %.1f frames/s, %.1f moves/s, %u frames without a move, %u a turn late\n",
+           name, sim_sender ? "in step" : "send old", other / 1000.0, frames / s, moves / s, stale, late);
     for(int i = 0; i < 200; i++) loop_once(other);
-    return stale > 1 || moves + 2 < frames;
+    return stale > 1 || late > 2 || moves + 2 < frames;
 }
 
 int scroll_selftest(const lv_color_t *fb, bool prepared)
@@ -337,7 +343,11 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
     for(int c = 0; ; c++) {
         const char *name = focus_case_open(c, 0);
         if(!name) break;
-        if(!strcmp(name, "Meshtastic nodes")) for(int o = 500; o <= 9500; o += 1500) if(flick(name, o)) { fails++; printf("FAIL: scroll: the glide after a flick stands still in some frames\n"); }
+        if(!strcmp(name, "Meshtastic nodes")) for(int old = 0; old < 2; old++) {
+            sim_sender = !old;
+            for(int o = 500; o <= 9500; o += 1500) if(flick(name, o)) { fails++; printf("FAIL: scroll: the glide after a flick stands still or comes late in some frames\n"); }
+            sim_sender = true;
+        }
         if(!strcmp(name, "Settings") || !strcmp(name, "Messages, direct") || !strcmp(name, "App Store"))
             if(lens_steps(name)) { fails++; printf("FAIL: scroll: lens on %s\n", name); }
         focus_case_close(c);
