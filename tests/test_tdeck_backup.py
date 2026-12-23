@@ -80,9 +80,9 @@ class TestBackup(base.Case):
     def start(self):
         everything, self.ends, ask = tb.Card.listing, [], tb.Card._ask
 
-        def listing(card):
+        def listing(card, *without):
             """Without the simulator's own files, which it goes on writing."""
-            return {p: v for p, v in everything(card).items() if "/" in p or p in CARD or p == "late"}
+            return {p: v for p, v in everything(card, *without).items() if "/" in p or p in CARD or p == "late"}
 
         def noted(card, what):
             got = ask(card, what)
@@ -328,6 +328,22 @@ class TestBackup(base.Case):
         (self.folder / "sd" / "all bytes").write_bytes(b"?")
         self.run_it("--compare", self.folder)
         self.assertRegex(self.said, r"DAMAGED IN THE BACKUP .*all bytes")
+
+    def test_compare_without(self):
+        self.put("maps/5/1/2.bin", b"tile")
+        self.put("mapsheet/1.txt", b"another folder")
+        self.start()
+        self.assertEqual(self.backup(), 0, self.said)
+        shutil.rmtree(self.card / "maps")
+        self.assertEqual(self.run_it("--compare", self.folder), 1)
+        self.assertEqual(self.run_it("--compare", self.folder, "--without", "maps/"), 0, self.said)
+        self.assertRegex(self.said, r"not looked at: maps\n")
+        self.put("maps/6/1/2.bin", b"new")
+        self.assertEqual(self.run_it("--compare", self.folder, "--without", "maps"), 0, self.said)
+        self.assertNotIn("maps/", self.said)
+        (self.card / "mapsheet" / "1.txt").unlink()
+        self.assertEqual(self.run_it("--compare", self.folder, "--without", "maps"), 1)
+        self.assertRegex(self.said, r"MISSING .*mapsheet/1.txt")
 
     def test_place(self):
         self.start()

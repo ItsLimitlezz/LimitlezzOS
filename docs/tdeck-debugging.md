@@ -71,6 +71,7 @@ T-Deck, is only read, and the T-Deck can be used meanwhile:
 ```
 python3 scripts/tdeck_backup.py                      # a new folder in ~/T-Deck-Backups
 python3 scripts/tdeck_backup.py --compare <backup>   # is all of it still on the card?
+python3 scripts/tdeck_backup.py --compare <backup> --without maps    # not this large folder
 ```
 
 - **A backup holds private messages and keys.** Only you can open its folder, and the
