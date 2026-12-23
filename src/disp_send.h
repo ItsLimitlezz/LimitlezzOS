@@ -15,7 +15,7 @@
  * earliest one refresh after the last one.
  *
  * LVGL's own bands (a clock, a focus step) go out by rows, unpaced, in pieces of
- * 8 rows: composing them by columns would take a whole refresh per band.
+ * 12 rows: composing them by columns would take a whole refresh per band.
  *
  * Every block sets its own window, so nothing that happens on the bus between two
  * blocks can shift the picture. */
@@ -29,7 +29,7 @@
 #define SND_STACK     2048               /* deepest call path 720 bytes, one interrupt frame and the vector registers 540 */
 #define SND_QUEUE     28                 /* two buffers of the compositor's rectangles */
 #define SND_COLS      16                 /* columns per bus hold */
-#define SND_ROWS_PX   2560               /* pixels per bus hold when sending rows: 0.51 ms */
+#define SND_ROWS_PX   3840               /* pixels per bus hold when sending rows: 0.77 ms */
 #define SND_LATE_US   200
 
 /* how the panel reads what comes next, and how a job is sent */
@@ -63,11 +63,13 @@ static uint32_t           g_line_ns = LZ_PHASE_LINE_NS;
 static uint8_t            g_snd_panel = 0xFF;    /* the panel's present state; 0xFF = unknown */
 static struct { volatile uint32_t hold_max, wait_max, late, late_max, blocks, gap_min; } g_snd_st;
 
-/* ---------------- the task ---------------- */
+/* ---------------- the task ----------------
+ * In internal RAM (1 KB): it wakes for every block, about 20 times per frame, in
+ * between drawing that has pushed it out of the instruction cache. */
 
 static void snd_timer_cb(void *) { if(g_snd_task) xTaskNotifyGive(g_snd_task); }
 
-static void snd_until(uint32_t t)
+static void IRAM_ATTR snd_until(uint32_t t)
 {
     for(;;) {
         int32_t left = (int32_t)(t - micros());
@@ -83,7 +85,7 @@ static bool     g_snd_held, g_snd_sending;
 static uint32_t g_snd_t0, g_snd_gone;    /* bus taken; when the present transfer is through */
 static uint32_t g_snd_freed;             /* bus given back; 0 = not within a frame */
 
-static void snd_take(void)
+static void IRAM_ATTR snd_take(void)
 {
     if(g_snd_held) return;
     uint32_t t = micros();
@@ -94,14 +96,14 @@ static void snd_take(void)
     g_snd_held = true;
 }
 
-static void snd_wire(void)               /* the present transfer is through */
+static void IRAM_ATTR snd_wire(void)               /* the present transfer is through */
 {
     if(g_snd_sending) snd_until(g_snd_gone);
     g_snd_sending = false;
     lcd.waitDMA();
 }
 
-static void snd_give(void)
+static void IRAM_ATTR snd_give(void)
 {
     if(!g_snd_held) return;
     snd_wire();
@@ -131,7 +133,7 @@ static void snd_panel(uint8_t fl)
     g_snd_panel = fl;
 }
 
-static void snd_run(const snd_job_t *j)
+static void IRAM_ATTR snd_run(const snd_job_t *j)
 {
     static int cols;                     /* columns sent since the bus was taken */
     static uint8_t was;
@@ -182,7 +184,7 @@ static void snd_run(const snd_job_t *j)
     }
 }
 
-static void snd_task(void *)
+static void IRAM_ATTR snd_task(void *)
 {
     snd_job_t j;
     for(;;) {
@@ -213,7 +215,13 @@ static bool snd_start(void)
 }
 
 static inline bool snd_busy(int buf) { return g_snd_pending[buf]; }
-static void snd_wait(int buf)  { while(g_snd_pending[buf]) xSemaphoreTake(g_snd_done, pdMS_TO_TICKS(5)); }
+static void snd_wait(int buf)            /* asleep all the while */
+{
+    if(!g_snd_pending[buf]) return;
+    uint32_t t0 = micros();
+    while(g_snd_pending[buf]) xSemaphoreTake(g_snd_done, pdMS_TO_TICKS(5));
+    if(micros() - t0 >= 2000) g_paused_ms = millis();     /* the sender only wakes between blocks, so the idle task ran */
+}
 static void snd_idle(void)     { snd_wait(0); snd_wait(1); }     /* the bus is free of us, too */
 static int  snd_left_us(int buf)
 {

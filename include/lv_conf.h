@@ -19,11 +19,9 @@
  * (main_tdeck.cpp), where every pixel is written several times per frame. */
 #define LV_MEM_POOL_INCLUDE "esp_heap_caps.h"
 #define LV_MEM_POOL_ALLOC(size) heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
-/* pixel, mask and text inner loops in IRAM: they alternate with widget code
- * thousands of times per frame and would keep falling out of the 16 KB
- * instruction cache (refill comes from flash) */
-#include "esp_attr.h"
-#define LV_ATTRIBUTE_FAST_MEM IRAM_ATTR
+/* LV_ATTRIBUTE_FAST_MEM stays empty: what runs from internal RAM is chosen by
+ * function in scripts/hot_functions.txt. LVGL's own choice was 14 KB, two thirds
+ * of it for code a scrolling list never calls. */
 #endif
 /* libc memcpy copies words even when source and destination are misaligned to
  * each other; LVGL's own falls back to single bytes */

@@ -32,6 +32,7 @@
 #include <FFat.h>
 #include <Preferences.h>
 #include <esp_ota_ops.h>
+#include <esp_timer.h>
 #include <esp_image_format.h>
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
@@ -316,6 +317,7 @@ typedef uint32_t __attribute__((may_alias)) u32a;
 /* RGB565 to the panel's byte order, in place */
 static void swap_px(lv_color_t *px, uint32_t n) { lz_pix_swap((uint16_t *)px, n); }
 
+static uint32_t g_paused_ms;             /* when this task last slept for a tick or more: loop() */
 #include "disp_send.h"
 
 /* How pixels get to the panel. `disp send` on the serial console. */
@@ -327,6 +329,42 @@ static bool g_panel_swaps;               /* `disp swap panel`: sent as they lie 
 static bool cpu_swaps(void) { return g_send == DS_OLD || !g_panel_swaps; }
 /* finished pixels to the byte order they are sent in, in place */
 static void to_panel(lv_color_t *px, uint32_t n) { if(cpu_swaps()) swap_px(px, n); }
+
+/* ---- waiting for the wire (`disp send old`) ----
+ * How long a transfer takes is known when it starts, so the task sleeps through
+ * it instead of asking the chip over and over: other tasks get that time. A tick
+ * is too coarse for this (1 ms), so a timer wakes the task just before the end. */
+static SemaphoreHandle_t  g_nap;
+static esp_timer_handle_t g_nap_timer;
+static uint32_t g_sent_at, g_sent_us;    /* the running transfer */
+
+static void nap_wake(void *) { xSemaphoreGive(g_nap); }
+static void nap_init(void)
+{
+    esp_timer_create_args_t a = {};
+    a.callback = nap_wake;
+    a.name = "wire";
+    g_nap = xSemaphoreCreateBinary();
+    if(esp_timer_create(&a, &g_nap_timer) != ESP_OK) g_nap_timer = NULL;
+}
+/* sleep until the running transfer is about to end; at once if there is none */
+static void disp_nap(void)
+{
+    if(!g_nap || !g_nap_timer || !lcd.dmaBusy()) return;
+    int32_t left = (int32_t)(g_sent_at + g_sent_us - micros()) - 60;       /* 60 us: waking up */
+    if(left < 100) return;
+    xSemaphoreTake(g_nap, 0);
+    if(esp_timer_start_once(g_nap_timer, (uint64_t)left) != ESP_OK) return;
+    if(xSemaphoreTake(g_nap, pdMS_TO_TICKS(left / 1000 + 3)) != pdTRUE) esp_timer_stop(g_nap_timer);
+    if(left >= 2000) g_paused_ms = millis();
+}
+static void disp_wait(void) { disp_nap(); lcd.waitDMA(); }
+static void disp_send(int x, int y, int w, int h, lv_color_t *px)
+{
+    lcd.pushImageDMA(x, y, w, h, (lgfx::swap565_t *)px);
+    g_sent_at = micros();
+    g_sent_us = (uint32_t)((uint64_t)(w * h) * 16000000u / LZ_DISP_SPI_HZ);
+}
 
 /* ---- `disp send old`: this task sends, and holds the bus ----
  * Held from the start of a transfer to the next flush, so while LVGL draws. It
@@ -342,7 +380,7 @@ static void disp_bus_take(void)
 static void disp_bus_drop(void)
 {
     if(lcd.getStartCount() == 0) return;
-    lcd.waitDMA();
+    disp_wait();
     uint32_t held = micros() - g_hold_t0;
     if(held > g_hold_max) g_hold_max = held;
     lcd.endWrite();
@@ -499,9 +537,9 @@ static void send_frame(void)
             disp_bus_drop();
             disp_bus_take();
         }
-        lcd.pushImageDMA(0, (int)i * rows, w, rows, (lgfx::swap565_t *)b);
+        disp_send(0, (int)i * rows, w, rows, b);
     }
-    lcd.waitDMA();
+    disp_wait();
     if(g_by_columns) lcd.setRotation(1);
     disp_bus_drop();
     g_send_us = micros() - t0;
@@ -516,7 +554,6 @@ static void send_frame(void)
  * on the wire; LVGL never draws at the same time. The bus is offered between
  * two buffers, so a hold is one buffer: about 3.1 ms. */
 static bool g_sc_cols;                      /* the panel is in column order (send old) */
-static uint32_t g_sc_due;
 static bool     g_sc_first;                 /* the next tile starts a frame */
 
 static void sc_begin(void) { g_sc_first = true; }
@@ -564,19 +601,20 @@ static void sc_send(const lz_sc_rect_t *r, int n)
     disp_bus_take();
     if(!g_sc_cols) { lcd.setRotation(6); g_sc_cols = true; }
     for(int i = 0; i < n; i++) {
-        if(i) lcd.waitDMA();
-        lcd.pushImageDMA(r[i].y, r[i].x, r[i].h, r[i].w, (lgfx::swap565_t *)r[i].px);
+        if(i) disp_wait();
+        disp_send(r[i].y, r[i].x, r[i].h, r[i].w, r[i].px);
     }
-    g_sc_due = micros() + (uint32_t)(r[n - 1].w * r[n - 1].h) / 5;
 }
 static bool sc_queued(void) { return g_send != DS_OLD; }
 static bool sc_busy(int buf) { return g_send != DS_OLD ? snd_busy(buf) : lcd.dmaBusy(); }
-static int  sc_left(int buf) { return g_send != DS_OLD ? snd_left_us(buf) : (int)(g_sc_due - micros()); }
+static int  sc_left(int buf) { return g_send != DS_OLD ? snd_left_us(buf) : (int)(g_sent_at + g_sent_us - micros()); }
+/* sleep until the buffer is free, or nearly so */
+static void sc_nap(int buf)  { if(g_send != DS_OLD) snd_wait(buf); else disp_nap(); }
 static void sc_finish(void)
 {
     if(!g_sc_cols) return;
     disp_bus_take();
-    lcd.waitDMA();
+    disp_wait();
     lcd.setRotation(1);
     g_sc_cols = false;
     disp_bus_drop();
@@ -586,7 +624,7 @@ static uint32_t sc_us(void) { return micros(); }
 static void *sc_big(size_t n)  { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
 static void *sc_fast(size_t n) { return heap_caps_malloc_prefer(n, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, MALLOC_CAP_SPIRAM); }
 static const lz_sc_ops_t SC_OPS = { { band_mem[0], band_mem[1] }, sc_begin, sc_send, sc_queued, sc_busy, sc_left,
-                                    sc_finish, sc_frame, sc_us, sc_big, sc_fast };
+                                    sc_finish, sc_frame, sc_us, sc_big, sc_fast, sc_nap };
 static_assert(LZ_SC_TILE_PX == LZ_W * LZ_BAND_ROWS, "the compositor fills render bands");
 
 /* ---- the `disp` command ---- */
@@ -747,7 +785,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
     LZ_STAGE_END(WIRE);
     LZ_STAGE(SEND);
     disp_bus_take();
-    lcd.pushImageDMA(area->x1, area->y1, w, h, (lgfx::swap565_t *)px);
+    disp_send(area->x1, area->y1, w, h, px);
     LZ_STAGE_END(SEND);
 #else
     lcd.startWrite();
@@ -1106,6 +1144,9 @@ void setup()
     backlight_set(0);                    /* lit once the first frame is on the panel */
     Serial.println("[ok] ST7789 display init");
 
+#if LZ_DISP_FAST
+    nap_init();
+#endif
     lv_init();
     static lv_disp_draw_buf_t draw_buf;
     static lv_disp_drv_t disp_drv;
@@ -1379,6 +1420,18 @@ static void ntp_poll(void)
                   tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
 }
 
+/* until one of LVGL's timers is due, 0 = now */
+static uint32_t lvgl_due_ms(void)
+{
+    uint32_t due = UINT32_MAX;
+    for(lv_timer_t *t = lv_timer_get_next(NULL); t; t = lv_timer_get_next(t)) {
+        if(t->paused) continue;
+        uint32_t ran = lv_tick_elaps(t->last_run), left = ran >= t->period ? 0 : t->period - ran;
+        if(left < due) due = left;
+    }
+    return due;
+}
+
 void loop()
 {
     LZ_STAGE_SET(LOOP);
@@ -1498,8 +1551,28 @@ void loop()
                                            * watching the screen does not slow it down */
     LZ_STAGE_END(MIRROR);
     lz_dbg_device_tick(t4 - t0, t2 - t1, t4 - t3);
+#if LZ_DISP_FAST
+    {
+        LZ_STAGE(LAST);
+        lz_disp_release();               /* the pause below is also for whoever waits for the bus */
+        LZ_STAGE_END(LAST);
+    }
+#endif
     LZ_STAGE(DELAY);
-    delay(LZ_DISP_FAST ? 1 : 5);
+#if LZ_DISP_FAST
+    /* No pause while LVGL is behind (a list moves and its next frame is due), just
+     * a turn for tasks of the same priority. But this core's idle task must run too:
+     * it frees the memory of finished tasks. So at least one whole tick per 100 ms,
+     * counting that the next pass takes as long as this one. */
+    uint32_t due = lvgl_due_ms();        /* asked now: a compositor frame came after LVGL's timers */
+    if(due == 0 && 2 * millis() - t0 - g_paused_ms < 100) yield();
+    else {
+        delay(due ? 1 : 2);              /* 2: the first tick may be nearly over */
+        g_paused_ms = millis();
+    }
+#else
+    delay(5);
+#endif
     LZ_STAGE_END(DELAY);
 }
 

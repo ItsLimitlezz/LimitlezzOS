@@ -32,6 +32,7 @@ typedef struct {
     uint32_t (*us)(void);
     void    *(*alloc_big)(size_t n);  /* PSRAM */
     void    *(*alloc_fast)(size_t n); /* internal RAM */
+    void     (*nap)(int buf);         /* sleep until it is no longer busy, or nearly so; may be NULL */
 } lz_sc_ops_t;
 
 void lz_sc_init(lv_disp_t *disp, const lz_sc_ops_t *ops);   /* after lv_disp_drv_register */
