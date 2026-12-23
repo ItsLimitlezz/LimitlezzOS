@@ -418,6 +418,8 @@ static bool hop_next(bool force)
     lz_airtime_split_pct(g_airtime_mode, &mt, &mc);
     int creditor = H.debt > 0 ? PROF_MC : PROF_MT;
     int64_t owed = (H.debt > 0 ? H.debt : -H.debt) / (H.debt > 0 ? mt : mc);
+    /* due soon, and no time for a useful window on the other network before that */
+    if(to_reply != HOP_FOREVER && to_reply < g_hrf[1 - H.reply_prof].sniff_us) to_reply = HOP_FOREVER;
     if(H.reply_prof >= 0 && to_reply == HOP_FOREVER) {          /* an answer is due now */
         p = H.reply_prof; kind = HW_REPLY; len = H.reply_to - now;
         H.reply_prof = -1;
@@ -431,6 +433,7 @@ static bool hop_next(bool force)
         g_hs.repay_n++;
     } else {
         p = H.next; len = hop_window_us(p);
+        if(len > to_reply) len = to_reply;
         H.next = 1 - p; H.owe_probe = false;
     }
 
