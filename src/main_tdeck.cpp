@@ -777,6 +777,54 @@ static int tear_test(int mode, int secs, char *buf, int n)
                     (unsigned)frames, ms / 1000.0, frames * 1000.0 / (ms ? ms : 1), (unsigned)g_line_ns);
 }
 
+/* The line time by eye. A strip turns white, half a refresh later black, and so on. If the
+ * panel takes as long for a refresh as we think, each of its lines meets the same colour every
+ * time: a part of the strip is white, the rest black, and the edges stand still. They go to the
+ * right if our number is too large and to the left if it is too small; one round in T seconds
+ * is 817 / T ns. Rolling the ball sideways pushes them, a click keeps the number. Blocks this
+ * task meanwhile. */
+static int  ball_sideways(void);         /* its steps since the last call, + to the right */
+static bool ball_clicked(void);
+static int strobe_test(int secs, char *buf, int n)
+{
+    enum { TOP = 100, ROWS = 40 };
+    const int was = g_send;
+    const uint32_t line = g_line_ns;
+    if(!g_snd_task) return snprintf(buf, n, "[--] no display task\n");
+    send_mode(DS_FAST);
+    test_colour(0, 0xFFFF);
+    test_colour(1, 0x0000);
+    ball_sideways();                         /* what came before does not count */
+    ball_clicked();
+    bool keep = false;
+    const uint32_t t0 = micros() + 5000;
+    uint32_t rolled = millis();
+    uint64_t ns = 0;                         /* since t0; half refreshes add up without an error */
+    for(int b = 0; !keep && ns < (uint64_t)secs * 1000000000u && !Serial.available(); b = !b) {
+        snd_wait(SND_BAND(b));
+        snd_job_t j = {};
+        j.w = LZ_W; j.y[0] = TOP; j.h[0] = ROWS;
+        j.n = 1; j.at = b * LZ_W * LZ_BAND_ROWS; j.frees = SND_BAND(b);
+        j.slot = t0 + (uint32_t)(ns / 1000);
+        j.fl = (cpu_swaps() ? 0 : SND_LE) | SND_WAIT;
+        snd_put(&j);
+        if(const int d = ball_sideways()) {
+            const uint32_t now = millis();
+            g_line_ns = LV_CLAMP(LINE_NS_MIN, (int)g_line_ns + d * (now - rolled < 60 ? 50 : 10), LINE_NS_MAX);
+            rolled = now;
+        }
+        keep = ball_clicked();
+        ns += g_line_ns * (LZ_PHASE_LINES / 2);
+    }
+    snd_idle();
+    send_mode(was);
+    lv_obj_invalidate(lv_scr_act());
+    const uint32_t to = g_line_ns;
+    if(keep) { line_save(); return snprintf(buf, n, "strobe test: line %u ns, kept over a restart\n", (unsigned)to); }
+    g_line_ns = line;
+    return snprintf(buf, n, "strobe test: no click, it was at %u ns; line %u ns as before\n", (unsigned)to, (unsigned)line);
+}
+
 /* Does the panel answer on its data line? Nothing uses this yet. */
 static bool read_test(void)
 {
@@ -847,7 +895,7 @@ static int name_of(const char *s, const char *const *names, int n)
 extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
 {
     static const char USAGE[] = "usage: disp [send paced|fast|old] [mode direct|whole|scan|sync]\n"
-                                "            [swap cpu|panel] [line <ns>] [tear paced|fast [seconds]] [guard [seconds]] [read]\n";
+                                "            [swap cpu|panel] [line <ns>] [strobe [seconds]] [tear paced|fast [seconds]] [guard [seconds]] [read]\n";
     if(!strncmp(args, "mode ", 5)) {
         int m = name_of(args + 5, DM_NAME, DM_COUNT);
         if(m == DM_COUNT) return snprintf(buf, n, USAGE);
@@ -879,6 +927,9 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
         int m = name_of(what, DS_NAME, DS_OLD);
         if(m == DS_OLD || secs < 1 || secs > 60) return snprintf(buf, n, USAGE);
         return tear_test(m, secs, buf, n);
+    } else if(!strncmp(args, "strobe", 6)) {
+        int secs = args[6] ? atoi(args + 6) : 60;
+        return secs < 1 || secs > 300 ? snprintf(buf, n, USAGE) : strobe_test(secs, buf, n);
     } else if(!strcmp(args, "read")) {
         if(!g_snd_task) return snprintf(buf, n, "[--] no display task\n");
         if(!read_test()) return snprintf(buf, n, "[--] no scan position on the panel's data line\n");
@@ -1010,6 +1061,24 @@ static void IRAM_ATTR isr_click(void)
     if(digitalRead(TRACKBALL_CLICK) == LOW) { fell = now; low = true; }
     else { if(low && now - fell >= 8) tb_clicked = true; low = false; }
 }
+
+#if LZ_DISP_FAST
+/* for a test that blocks loop(): what it takes is gone for the UI */
+static int ball_sideways(void)
+{
+    noInterrupts();
+    const int n = tb_right - tb_left;
+    tb_up = tb_down = tb_left = tb_right = 0;
+    interrupts();
+    return n;
+}
+static bool ball_clicked(void)
+{
+    const bool c = tb_clicked;
+    tb_clicked = false;
+    return c;
+}
+#endif
 
 /* ---- touch: the reports come from input_tdeck.cpp ---- */
 static lv_indev_t *g_touch_indev;

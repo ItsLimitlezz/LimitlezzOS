@@ -173,6 +173,22 @@ News from the radio never rebuilds the screen under a finger or while a list mov
 it waits until both are over. If `scrolltest` still says "the screen was rebuilt",
 something calls `lz_rebuild()` directly and should call `lz_svc_ui_later()`.
 
+### Torn Pictures
+
+The display does not tell when it refreshes. So the picture of a moving list is sent at
+the pace the display should have: 49 us per line, 60 refreshes a second. The clock in the
+display is not exact and differs from one T-Deck to the next. 1 % off makes a third more
+torn refreshes, 3 % off twice as many.
+
+| Command                | What it does                                                |
+|------------------------|-------------------------------------------------------------|
+| `disp strobe [s]`      | Sets the pace by eye, on the T-Deck itself. A strip across the screen is part white, part black. If the edges move, roll the ball sideways against the movement, fast for big steps and slowly for small ones, until they stand still. A click keeps the pace; without a click the old one stays. |
+| `disp line <ns>`       | Sets the pace as a number, in ns per line. Kept over a restart. `disp line 49000` goes back to the default. |
+| `disp tear paced [s]`  | Orange and blue pictures in turn. A refresh that shows both is a torn one. |
+| `disp read`            | Asks the display for the line it is at, 80 times, to measure the pace. Many displays do not answer: the raw values are all `ffffffff` then. |
+
+The device does nothing else during these tests, and any key on the console ends them.
+
 ## Measure The Touch Screen
 
 Type these on the serial console:
@@ -297,7 +313,7 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `perf`             | Performance counters.                                   |
 | `scroll`           | The compositor for lists, the last flick and its longest gap; `scroll old\|new` switches it. |
 | `scrolltest`       | Scrolls the open list and measures it; `scrolltest [old\|new\|jump] [seconds] [pixels per frame]`. |
-| `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp tear paced\|fast [s]`, `disp guard [s]`. |
+| `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp strobe [s]`, `disp line <ns>`, `disp tear paced\|fast [s]`, `disp read`, `disp guard [s]`. |
 | `stats`            | Radio and mesh statistics.                              |
 | `rxlog on`         | Log incoming radio packets.                             |
 

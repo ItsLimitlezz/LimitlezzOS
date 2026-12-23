@@ -13,6 +13,7 @@ extern "C" {
 #include "lgfx.h"
 #include "flags.h"
 #include <algorithm>
+#include <array>
 #include <map>
 #include <unistd.h>
 
@@ -58,6 +59,7 @@ static void *lv_scr_act() { return 0; }
 static void lv_obj_invalidate(void *) {}
 #define LV_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define LV_MAX(a, b) ((a) > (b) ? (a) : (b))
+#define LV_CLAMP(a, v, b) LV_MAX(a, LV_MIN(v, b))
 #define LZ_STAGE(x)
 #define LZ_STAGE_END(x)
 #define LZ_STAGE_ALWAYS(x)
@@ -772,6 +774,87 @@ static void ask(void)
     guard_print();
 }
 #endif
+#if HAS_STROBE
+/* `disp strobe` and somebody who looks at the strip, rolls the ball against the movement and
+ * clicks when it stands still, for displays that are faster or slower than we think. */
+static struct {
+    double lp; uint64_t t0;                              /* the display: ns per line, start of a refresh */
+    uint16_t col[320]; uint32_t m[320];                  /* now in its memory; the next refresh of this line */
+    std::vector<std::array<uint16_t, 320>> seen;         /* what each refresh showed */
+    bool hands, click; int left, dir, still; uint64_t next, every, look;
+} E;
+static void eyes(int x, uint64_t t)
+{
+    for(uint32_t &m = E.m[x]; E.t0 + (uint64_t)(((double)m * LZ_PHASE_LINES + LZ_PHASE_TOP + x) * E.lp) <= t; m++) {
+        if(E.seen.size() <= m) E.seen.resize(m + 100);
+        E.seen[m][x] = E.col[x];
+    }
+}
+static double drift(int refreshes)                       /* of the edges, in pixels a second, + to the right */
+{
+    for(int x = 0; x < 320; x++) eyes(x, now_ns());
+    const int to = *std::min_element(E.m, E.m + 320);
+    double sum = 0; int n = 0, was[2] = { -1, -1 };
+    for(int m = std::max(0, to - refreshes); m < to; m++) {
+        int at[2] = { -1, -1 };
+        for(int x = 1; x < 320; x++) if(E.seen[m][x] != E.seen[m][x - 1]) at[!E.seen[m][x]] = x;
+        for(int k = 0; k < 2; k++) {
+            if(at[k] >= 0 && was[k] >= 0 && abs(at[k] - was[k]) < 110) { sum += at[k] - was[k]; n++; }
+            was[k] = at[k];
+        }
+    }
+    return n ? sum / n * 1e9 / (LZ_PHASE_LINES * E.lp) : 1e9;
+}
+static int ball_sideways(void)
+{
+    const uint64_t t = now_ns();
+    if(!E.hands) return 0;
+    if(E.left) { if(t < E.next) return 0; E.left--; E.next += E.every; E.look = t + 800000000; return E.dir; }
+    if(t < E.look) return 0;
+    E.look = t + 800000000;
+    const double v = drift(40), a = fabs(v);
+    E.still = a < 3 ? E.still + 1 : 0;
+    E.click = E.still == 2;
+    if(E.still) return 0;
+    E.dir = v > 0 ? -1 : 1;
+    E.next = t;
+    E.left = a > 60 ? std::min(15.0, a / 30) : 1 + a / 8;        /* a flick, or slowly */
+    E.every = a > 60 ? 30000000 : 150000000;
+    return 0;
+}
+static bool ball_clicked(void) { const bool c = E.click; E.click = false; return c; }
+static void strobe(void)
+{
+    char b[1200];
+    start(DS_PACED);
+    radio_air(true, RF_FREQ_MHZ, RF_SF);
+    faults_clear();
+    g_on_px = [](int x, int y, uint64_t t) { if(y == 120) { eyes(x, t); E.col[x] = g_panel[x][y]; } };
+    for(double e : { 0.0, 0.002, -0.002, 0.01, -0.01, 0.05, -0.05 }) {
+        double way = 0;
+        for(bool hands : { false, true }) {
+            E = {};
+            E.lp = 49000 * (1 + e); E.t0 = now_ns() + rnd(16000000); E.hands = hands;
+            const uint64_t t0 = now_ns();
+            lz_disp_cmd(hands ? "strobe 120" : "strobe 3", b, sizeof b);
+            if(!hands) { way = drift(100); if(g_line_ns != LZ_PHASE_LINE_NS) g_fail = true; continue; }
+            const uint32_t is = g_line_ns;
+            g_line_ns = LZ_PHASE_LINE_NS;
+            line_load();                                 /* as after a restart */
+            const bool ok = fabs(is - E.lp) < 15 && g_line_ns == is && (!e || (way < 0) == (e > 0)) && !strstr(b, "no click");
+            printf("a display that takes %.0f ns a line: the edge goes %+.0f px a second; %u after %.0f s of rolling, %u after a restart%s\n", E.lp, way, is, (now_ns() - t0) / 1e9, g_line_ns, ok ? "" : ", WRONG");
+            if(!ok) g_fail = true;
+            lz_disp_cmd("line 49000", b, sizeof b);
+            if(!g_flash.empty() || g_line_ns != 49000) { puts("the default is not back"); g_fail = true; }
+        }
+    }
+    g_on_px = nullptr;
+    lvgl_frame(true);
+    check("after the strip");
+    faults_print("  ");
+    guard_print();
+}
+#endif
 /* no radio chip answers: does the start of the radio leave the display and the card alone? */
 static void nochip(void)
 {
@@ -792,7 +875,7 @@ static int usage(void)
 {
     puts("bus_test run <paced|fast|old|mix> <seconds> <one|two> <ms between messages> [installer]\n"
          "         list <paced|fast|old> [screen] [ms composing] [ms beside it] [px per frame] [us per new row]\n"
-         "         sweep <paced|fast|old> | guard <seconds> [broken] | rogue <seconds> | nochip <paced|old> | ask");
+         "         sweep <paced|fast|old> | guard <seconds> [broken] | rogue <seconds> | nochip <paced|old> | ask | strobe");
     return 2;
 }
 int main(int argc, char **argv)
@@ -818,6 +901,9 @@ int main(int argc, char **argv)
 #endif
 #if HAS_ASK
         else if(w == "ask") ask();
+#endif
+#if HAS_STROBE
+        else if(w == "strobe") strobe();
 #endif
 #if HAS_SENDER
         else if(w == "sweep") sweep(mode(arg(2, "paced")));

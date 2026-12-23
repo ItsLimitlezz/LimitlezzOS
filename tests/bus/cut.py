@@ -26,4 +26,4 @@ if '#include "disp_send.h"' in m:            # when the next frame begins, and w
 put("scroller.inc", part(sh, "#define LZ_SC_TILE_PX", "} lz_sc_ops_t;", True))
 put("radio.inc", ('#include "lz_radio_hal.h"\n' if "lz_radio_hal.h" in r else "") + part(r, "#define PIN_LORA_NSS", "static volatile bool g_dio_flag;") +
     part(r, "typedef struct { float freq", "static bool     g_net_mt") + part(r, "static const uint32_t RX_SETTLE_MS", "/* tune to a profile and (re)start"))
-put("flags.h", "#define HOLE_COLS %d\n#define HAS_ASK %d\n#define HAS_SENDER %d\n#define HAS_GUARD %d\n" % (2 if "g_hole[x >> 1]" in sc else 1, "panel_ask(" in m, '#include "disp_send.h"' in m, "g_snd_sel" in (read("disp_send.h") if os.path.exists(os.path.join(src, "disp_send.h")) else "")))
+put("flags.h", "#define HOLE_COLS %d\n#define HAS_ASK %d\n#define HAS_STROBE %d\n#define HAS_SENDER %d\n#define HAS_GUARD %d\n" % (2 if "g_hole[x >> 1]" in sc else 1, "panel_ask(" in m, "strobe_test(" in m, '#include "disp_send.h"' in m, "g_snd_sel" in (read("disp_send.h") if os.path.exists(os.path.join(src, "disp_send.h")) else "")))
