@@ -757,7 +757,7 @@ static void handle_rx_mt(void)
                 if(lz_dbg_on(LZ_DBG_RADIO))
                     lz_dbg_log(LZ_DBG_RADIO, NULL, "ack for 0x%08x from !%08x",
                                (unsigned)d.request_id, (unsigned)f.from);
-                lz_core_on_ack(d.request_id);   /* delivery ack for one of our DMs */
+                if(f.to == me) lz_core_on_ack(f.from, d.request_id);   /* delivery ack for one of our DMs */
             }
         }
     }
