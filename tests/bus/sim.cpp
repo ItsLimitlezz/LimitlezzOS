@@ -816,6 +816,7 @@ static struct Card : Chip {
             case 13: r1(0); out.push_back(0); break;
             case 9:  { r1(0); uint32_t n = (uint32_t)(mem.size() >> 19) - 1; uint8_t d[18] = { 0x40, 0xE, 0, 0x32, 0x5B, 0x59, 0, (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n, 0x7F, 0x80, 0x0A, 0x40, 0, 1 };
                        uint16_t k = CRC16((const char *)d, 16); d[16] = k >> 8; d[17] = (uint8_t)k; out.insert(out.end(), { 0xFF, 0xFE }); out.insert(out.end(), d, d + 18); break; }
+            case 10: { r1(0); out.insert(out.end(), { 0xFF, 0xFE }); for(int i = 0; i < 16; i++) out.push_back(0x20 + i); out.insert(out.end(), { 0, 0 }); break; }     /* serial number and so on */
             case 17: r1(0); block(a); break;
             case 18: r1(0); sec = a; reading = true; break;
             case 12: r1(0); break;

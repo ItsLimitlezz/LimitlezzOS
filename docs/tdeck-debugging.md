@@ -263,8 +263,8 @@ settings each time. It ends with `[ok]`, or at the first fault with `[!!] STOP`.
 runs with one network on. With both, the radio has a task of its own, and the commands
 that task sends would reach the card while the test has it selected.
 
-`tests/bus/run.sh` runs the display code, the radio class, RadioLib and the SD library
-on a simulated bus with real select lines; see `usage()` in `bus_test.cpp`.
+`tests/bus/run.sh` runs the display code, the radio class, the card driver, RadioLib and
+the SD library on a simulated bus with real select lines; see `usage()` in `bus_test.cpp`.
 
 `tests/radio_bus/run.sh` runs the radio driver with the real RadioLib on a simulated
 board, where the screen scrolls, the card is written to and the radio hangs. It needs a

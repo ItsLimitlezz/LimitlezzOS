@@ -223,8 +223,8 @@ FRESULT f_mount(FATFS *fs, const char *drv, BYTE)
 FRESULT f_mkfs(const char *, BYTE, DWORD, void *, UINT) { return FR_DISK_ERR; }
 
 static uint8_t g_drv = 0xFF;
-static void sd_end(void) { if(g_drv != 0xFF) { sdcard_unmount(g_drv); sdcard_uninit(g_drv); g_drv = 0xFF; } }     /* SDFS::end, SDFS::begin */
-static bool sd_begin(uint32_t hz)
+void sd_end(void) { if(g_drv != 0xFF) { sdcard_unmount(g_drv); sdcard_uninit(g_drv); g_drv = 0xFF; } }     /* SDFS::end, SDFS::begin */
+bool sd_begin(uint32_t hz)
 {
     if(g_drv != 0xFF) return true;
     SPI.begin();
@@ -234,6 +234,17 @@ static bool sd_begin(uint32_t hz)
     sd_end();
     return false;
 }
+#if HAS_SD_BUS                               /* the firmware's own driver, card.cpp */
+bool lz_sd_start(int cs);
+extern "C" bool lz_store_card_restart(void);
+void card_print(const char *indent);
+static bool card_start(void) { return lz_sd_start(SDCARD_CS); }
+static bool card_restart(void) { return lz_store_card_restart(); }
+#else
+static void card_print(const char *) {}
+static bool card_start(void) { return sd_begin(4000000); }
+static bool card_restart(void) { sd_end(); return card_start(); }
+#endif
 static struct { uint32_t n, bad; } C;
 static int rnd(int n);
 /* writes 1 to 8 sectors, reads them back */
@@ -366,7 +377,7 @@ static bool start(int mode)
 #endif
     lvgl_frame(true);
     check("start");
-    if(!sd_begin(4000000)) sim_error("the card does not start");
+    if(!card_start()) sim_error("the card does not start");
     int st = radio_begin();
     if(st) sim_error("the radio does not start: %d", st);
     if(!radio_ok()) sim_error("after the start: %s", radio_state());
@@ -426,6 +437,7 @@ static void run(int mode, int secs, bool both, int tx_every, bool installer)
            installer ? ", installer on core 0" : "", secs, g_frames, longest / 1e6, g_wrong, g_pictures);
     printf("  radio: %u commands, %u retunes, %u sent and %u failed, heard %u of %u, %u garbage commands; card: %u rounds, %u bad\n",
            radio_frames(), R.retunes, R.sent, R.failed, radio_heard(false), radio_heard(true), radio_bad(), C.n, C.bad);
+    card_print("  ");
     faults_print("  ");
     if(broken) printf("  radio wrong for the first time after %.3f s: %s\n", broken / 1e9, how.c_str());
     if(deaf) printf("  radio DEAF from %.3f s on\n", deaf / 1e9);
@@ -633,7 +645,7 @@ static void sweep(int mode)
         { "send", [] { radio_tx_start(); while(R.sending) { delay(1); radio_tx_poll(); } } },
         { "card read", [] { if(g_disk[g_drv]->read(g_drv, sec, 100, 2) != RES_OK) C.bad++; } },
         { "card write", [] { if(g_disk[g_drv]->write(g_drv, sec, 200, 2) != RES_OK) C.bad++; } },
-        { "card restart", [] { sd_end(); if(!sd_begin(4000000)) C.bad++; } },
+        { "card restart", [] { if(!card_restart()) C.bad++; } },
     };
     for(auto &o : ops) {
         int hit = 0, broke = 0, n = 0;
