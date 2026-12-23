@@ -5,6 +5,7 @@
  * until it is about to be seen. Unlike lz_vlist the rows may sit in any
  * container, between headings and cards, and stay once built. */
 #include "ui.h"
+#include "scroller.h"
 #include "lq/lq.h"
 
 #define LAZY_MAX    64
@@ -14,8 +15,9 @@ static struct { lv_obj_t *ph; int idx; lz_lazy_cb cb; } g_wait[LAZY_MAX];
 static int       g_wait_n;
 static lv_obj_t *g_body;
 static bool      g_queued;
+static bool      g_reach;       /* scrolled; the compositor will ask for new rows */
 
-void lz_lazy_reset(void) { g_wait_n = 0; g_body = NULL; }
+void lz_lazy_reset(void) { g_wait_n = 0; g_body = NULL; g_reach = false; }
 
 bool lz_lazy_fill(void)
 {
@@ -23,7 +25,9 @@ bool lz_lazy_fill(void)
     lv_area_t v, a;
     lv_obj_update_layout(g_body);
     lv_obj_get_coords(g_body, &v);
-    int keep = 0;
+    int keep = 0, built_n = 0;
+    lz_sc_building(true);
+    static lv_obj_t *rows[LAZY_MAX];
     for(int i = 0; i < g_wait_n; i++) {
         lv_obj_t *ph = g_wait[i].ph;
         lv_obj_get_coords(ph, &a);
@@ -32,10 +36,13 @@ bool lz_lazy_fill(void)
         lv_obj_t *row = g_wait[i].cb(lv_obj_get_parent(ph), g_wait[i].idx);
         lv_obj_move_to_index(row, (int32_t)lv_obj_get_index(ph));
         lv_obj_del(ph);
+        rows[built_n++] = row;
     }
     bool built = keep != g_wait_n;
     g_wait_n = keep;
     if(built) lv_obj_update_layout(g_body);
+    lz_sc_building(false);
+    for(int i = 0; i < built_n; i++) lz_sc_dirty(rows[i]);
     return built;
 }
 
@@ -51,7 +58,17 @@ static void fill_async(void *p)
 static void scroll_cb(lv_event_t *e)
 {
     (void)e;
+    if(lz_sc_defers()) { g_reach = true; return; }
     if(g_wait_n && !g_queued) { g_queued = true; lv_async_call(fill_async, NULL); }
+}
+
+bool lz_lazy_pump(void)
+{
+    if(!g_reach) return false;
+    g_reach = false;
+    if(!lz_lazy_fill()) return false;
+    lq_lens_flush();
+    return true;
 }
 
 void lz_lazy_row(lv_obj_t *body, lv_obj_t *parent, int height, int idx, lz_lazy_cb cb)

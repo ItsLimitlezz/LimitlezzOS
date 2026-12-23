@@ -1,5 +1,6 @@
 /* Settings (airtime scheduler, first-class network toggles, grouped rows)
  * + System (battery ring & stats, opened via Settings -> Device) */
+#include "../scroller.h"
 #include "../ui.h"
 #include "../lq/lq.h"
 #include <stdio.h>
@@ -376,6 +377,7 @@ static void system_refresh_cb(lv_timer_t *tm)
     lz_sysinfo_t si; lz_svc_sysinfo(&si);
     char upv[20]; fmt_uptime(si.uptime_s, upv, sizeof upv);
     lv_label_set_text(g_uptime_lbl, upv);     /* live tick, scroll position kept */
+    lz_sc_dirty(g_uptime_lbl);                /* LVGL reports no change while it is off screen */
 }
 static void system_timer_del_cb(lv_event_t *e) { lv_timer_del((lv_timer_t *)lv_event_get_user_data(e)); }
 

@@ -1,0 +1,1097 @@
+/* Scroll compositor, see scroller.h.
+ *
+ * A picture of the list is kept line by line in a ring in PSRAM. In Glass the
+ * wallpaper stands still while the list moves over it, so a line cannot hold
+ * finished pixels. Each pixel is instead "colour + weight x background", where
+ * the background is one of the fixed full-screen wallpapers (sharp, blurred,
+ * blurred + tint). LVGL fills the lines through its own drawing code: only the
+ * last step, blending into a buffer, is replaced (sc_blend). In Solid and
+ * Outdoor the background is one colour, and the lines are finished pixels.
+ *
+ * The same format holds what lies over the list (header, hint bar) and the
+ * focus lens, which LVGL draws on top of everything.
+ *
+ * Most of a line is plain: a run of background, a run of finished pixels. Runs
+ * are found once, when the line is stored, so a frame is mostly copying.
+ *
+ * Frames go out by landscape columns, the way the panel refreshes itself, and
+ * leave out what cannot change: the inside of the header, the side margins.
+ *
+ * Nothing here is thread-safe or needs to be: one core composes a frame in less
+ * time than the panel takes to receive it. The rest of that wait goes into
+ * drawing the lines that come into view next (pump). */
+#ifdef __XTENSA__
+#pragma GCC optimize("O2")            /* our sources are built with -Os */
+#endif
+#include "scroller.h"
+#include "ui.h"
+#include "ui_debug.h"
+#include "lq/lq.h"
+#include "src/draw/sw/lv_draw_sw.h"
+#include "../services/debug_trace.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SW        320
+#define SH        240
+#define RING      1024                /* list lines kept, a power of two */
+#define SLICE     8                   /* lines drawn by LVGL at a time */
+#define AHEAD     40                  /* lines drawn before they come into view */
+#define LENS_H    264
+#define RUNS      47
+#define SETTLE_MS 120                 /* still for this long: LVGL draws the screen again */
+#define GLIDE_MS  100                 /* a trackball jump */
+#define GLIDE_MAX 200                 /* px; further than that it jumps */
+#define OTHERS    12
+
+/* a run: end x (exclusive, 9 bits) | kind << 9 | background << 11 */
+enum { K_OPAQUE, K_COPY, K_OVER, K_MIX };
+#define RUN(end, kind, bg) (uint16_t)((end) | (kind) << 9 | (bg) << 11)
+
+typedef struct {
+    uint16_t n, x0, x1;               /* x0..x1: where it differs from the bare background */
+    uint16_t run[RUNS];
+} line_t;
+
+/* c: colour already multiplied by its share. w: 0..32 share of the background,
+ * or for K_MIX (edges of a panel) panel share << 4 | background share, 0..15 */
+typedef struct { lv_color_t *c; uint8_t *w; line_t *ln; } layer_t;
+
+static const lz_sc_ops_t *O;
+static lv_disp_t *g_disp;
+static void (*g_next_start)(lv_disp_drv_t *);
+static bool     g_on = true, g_ready, g_failed;
+static layer_t  g_list, g_over, g_lens, g_top;       /* g_top: above the lens (key hints) */
+static int16_t  g_tag[RING];          /* which list line a ring line holds, -1 = none */
+static bool     g_over_ok[SH];
+static uint8_t  g_hole[SW][4];        /* per column: two spans hidden by opaque parts above the list */
+static bool     g_holes_ok;
+static uint32_t *g_cap;               /* SLICE lines being drawn */
+static unsigned g_overflow, g_frames;
+
+/* ---- state of the screen that is shown ---- */
+static int8_t   g_elig = -1;          /* -1 = not checked since the last rebuild */
+static bool     g_opaque;             /* Solid, Outdoor: no wallpaper */
+static lv_color_t g_bgcol;
+static int      g_height;             /* of the list; a change moves everything */
+static int      g_view;               /* list line at the top of the viewport on the panel */
+static int      g_px0, g_px1;         /* columns the last frame drew into */
+static lv_area_t g_lens_was;          /* where it drew the lens; x2 < x1 = nowhere */
+static int      g_lens_w, g_lens_h, g_lens_ext;   /* what g_lens holds, 0 = nothing */
+
+static bool     g_expect, g_scrolled, g_lens_moved, g_due, g_bypass, g_building, g_moving;
+static lv_area_t g_others[OTHERS];
+static int      g_others_n;
+static uint32_t g_last_ms, g_reset_ms;
+static int      g_settle;
+static bool     g_glide_req;
+static int      g_glide_from;
+static uint32_t g_glide_t0;
+static uint32_t g_slice_us = 1500;
+
+static struct { uint32_t compose, rows, wait, period_max, px, time[LZ_SC_T_COUNT], frames, last, slices; } T;
+
+static lv_obj_t *body_get(void) { return lz_nav_scroll(); }
+
+bool lz_sc_enabled(void) { return g_on && g_ready; }
+bool lz_sc_moving(void)  { return g_moving || g_due; }
+unsigned lz_sc_frames(void) { return g_frames; }
+bool lz_sc_defers(void)  { return g_on && g_ready && g_elig == 1; }
+
+/* ================= inner loops =================
+ * Plain C on purpose: vector versions can take their place. dst advances by
+ * `step` pixels, because a tile is stored by columns. */
+
+static void LV_ATTRIBUTE_FAST_MEM k_copy(lv_color_t *dst, int step, const lv_color_t *src, int n)
+{
+    for(; n >= 4; n -= 4, src += 4) {
+        dst[0] = src[0]; dst[step] = src[1]; dst[2 * step] = src[2]; dst[3 * step] = src[3];
+        dst += 4 * step;
+    }
+    for(; n > 0; n--, dst += step) *dst = *src++;
+}
+
+static inline uint16_t scale(uint32_t c, uint32_t w)      /* c * w / 32 */
+{
+    c = (((c | c << 16) & 0x07E0F81Fu) * w >> 5) & 0x07E0F81Fu;
+    return (uint16_t)(c | c >> 16);
+}
+
+/* dst = c + bg * w */
+static void LV_ATTRIBUTE_FAST_MEM k_over(lv_color_t *dst, int step, const lv_color_t *c, const uint8_t *w,
+                                         const lv_color_t *bg, int n)
+{
+    for(; n > 0; n--, dst += step, c++, bg++) {
+        uint32_t k = *w++;
+        dst->full = k ? (uint16_t)(c->full + scale(bg->full, k)) : c->full;
+    }
+}
+
+/* dst = c + dst * w */
+static void LV_ATTRIBUTE_FAST_MEM k_onto(lv_color_t *dst, int step, const lv_color_t *c, const uint8_t *w, int n)
+{
+    for(; n > 0; n--, dst += step, c++) {
+        uint32_t k = *w++;
+        dst->full = k ? (uint16_t)(c->full + scale(dst->full, k)) : c->full;
+    }
+}
+
+static inline uint32_t up16(uint32_t v) { return v + (v >> 3); }     /* 0..15 to 0..16 */
+
+/* the soft edge of a panel: two backgrounds at once */
+static void k_mix(lv_color_t *dst, int step, const lv_color_t *c, const uint8_t *w,
+                  const lv_color_t *a, const lv_color_t *b, int n)
+{
+    for(; n > 0; n--, dst += step, c++, a++, b++) {
+        uint32_t m = up16(*w >> 4), k = up16(*w & 15);
+        w++;
+        uint32_t s = (uint32_t)scale(a->full, (16 - m) * 2) + scale(b->full, m * 2);
+        dst->full = (uint16_t)(c->full + scale(s, k * 2));
+    }
+}
+
+/* ================= drawing into lines =================
+ * One pixel while LVGL draws: colour | w (0..255) << 16 | background << 24 |
+ * its share against the sharp wallpaper (0..15) << 27 */
+#define PX_CLEAR (255u << 16)
+
+static lv_draw_sw_ctx_t g_dc;
+static bool g_capturing;
+static int  g_mark = -1;
+
+bool lz_sc_capturing(void) { return g_capturing; }
+void lz_sc_mark(int bg)    { g_mark = bg; }
+
+static inline uint32_t px_over(uint32_t d, lv_color_t col, uint32_t a)
+{
+    lv_color_t c = { .full = (uint16_t)d };
+    c = lv_color_mix(col, c, (uint8_t)a);
+    uint32_t w = d >> 16 & 255;
+    if(w) w = w * (32 - ((a + 4) >> 3)) >> 5;
+    return (d & 0xFF000000u) | w << 16 | c.full;
+}
+
+static uint32_t px_mark(uint32_t d, uint32_t a)
+{
+    const uint32_t full = PX_CLEAR | (uint32_t)g_mark << 24 | 15u << 27;
+    if(a >= LV_OPA_MAX) return full;
+    if(!a) return d;
+    uint32_t w0 = d >> 16 & 255, bg = d >> 24 & 7, m = d >> 27 & 15;
+    d = px_over(d, lv_color_black(), a);
+    uint32_t w = (d >> 16 & 255) + a;
+    if(w > 255) w = 255;
+    if(!w0) { bg = (uint32_t)g_mark; m = 15; }
+    else if(!m) { bg = (uint32_t)g_mark; m = (a * 15 + w / 2) / w; }
+    else if(bg != (uint32_t)g_mark && a >= 128) { bg = (uint32_t)g_mark; m = 15; }
+    return (d & 0xFFFFu) | w << 16 | bg << 24 | m << 27;
+}
+
+/* stands in for lv_draw_sw_blend_basic(), with the same arithmetic */
+static void LV_ATTRIBUTE_FAST_MEM sc_blend(lv_draw_ctx_t *dc, const lv_draw_sw_blend_dsc_t *d)
+{
+    const lv_opa_t *mask = d->mask_buf;
+    if(mask && d->mask_res == LV_DRAW_MASK_RES_TRANSP) return;
+    if(d->mask_res == LV_DRAW_MASK_RES_FULL_COVER) mask = NULL;
+    lv_area_t a;
+    if(!_lv_area_intersect(&a, d->blend_area, dc->clip_area)) return;
+    int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
+    uint32_t *dst = (uint32_t *)dc->buf + SW * (a.y1 - dc->buf_area->y1) + (a.x1 - dc->buf_area->x1);
+    int ms = 0, ss = 0;
+    if(mask) {
+        ms = lv_area_get_width(d->mask_area);
+        mask += ms * (a.y1 - d->mask_area->y1) + (a.x1 - d->mask_area->x1);
+    }
+    const lv_color_t *src = d->src_buf;
+    if(src) {
+        ss = lv_area_get_width(d->blend_area);
+        src += ss * (a.y1 - d->blend_area->y1) + (a.x1 - d->blend_area->x1);
+    }
+    uint32_t opa = d->opa;
+    bool solid = opa >= LV_OPA_MAX;
+
+    for(int y = 0; y < h; y++, dst += SW, mask = mask ? mask + ms : NULL, src = src ? src + ss : NULL) {
+        if(g_mark >= 0) {
+            for(int x = 0; x < w; x++)
+                dst[x] = px_mark(dst[x], !mask ? opa : solid ? mask[x] : mask[x] * opa >> 8);
+        } else if(!mask && solid) {
+            if(src) for(int x = 0; x < w; x++) dst[x] = src[x].full;
+            else for(int x = 0; x < w; x++) dst[x] = d->color.full;
+        } else if(!mask && !src) {
+            uint16_t pm[3];
+            uint32_t o = (opa + 4) >> 3;
+            lv_color_premult(d->color, (uint8_t)(o << 3), pm);
+            uint8_t inv = (uint8_t)(255 - (o << 3));
+            uint32_t was = ~dst[0], res = 0;
+            for(int x = 0; x < w; x++) {
+                if(dst[x] != was) {
+                    was = dst[x];
+                    lv_color_t c = { .full = (uint16_t)was };
+                    c = lv_color_mix_premult(pm, c, inv);
+                    res = (was & 0xFF000000u) | ((was >> 16 & 255) * (32 - o) >> 5) << 16 | c.full;
+                }
+                dst[x] = res;
+            }
+        } else if(!mask) {
+            for(int x = 0; x < w; x++) dst[x] = px_over(dst[x], src[x], opa);
+        } else {
+            for(int x = 0; x < w; x++) {
+                uint32_t m = mask[x];
+                if(!m) continue;
+                lv_color_t c = src ? src[x] : d->color;
+                if(!solid) m = m == LV_OPA_COVER ? opa : m * opa >> 8;
+                dst[x] = m == LV_OPA_COVER ? c.full : px_over(dst[x], c, m);
+            }
+        }
+    }
+}
+
+static inline uint32_t min_u(uint32_t a, uint32_t b) { return a < b ? a : b; }
+
+/* keep c + background * k / 32 inside each channel, whatever the background */
+static uint16_t fit(uint32_t c, uint32_t k)
+{
+    uint32_t hi5 = 31 - (31 * k >> 5), hi6 = 63 - (63 * k >> 5);
+    return (uint16_t)(min_u(c >> 11, hi5) << 11 | min_u(c >> 5 & 63, hi6) << 5 | min_u(c & 31, hi5));
+}
+
+/* store one drawn line. scr_y >= 0: a fixed line on the screen; its panels show
+ * known wallpaper pixels, so only what lies underneath stays open */
+static void store(layer_t *l, int idx, const uint32_t *px, bool opaque, int scr_y)
+{
+    lv_color_t *cp = l->c + idx * SW;
+    uint8_t *wp = l->w + idx * SW;
+    line_t *ln = l->ln + idx;
+    static uint16_t ends[SW];
+    static uint8_t what[SW];           /* kind | bg << 2 */
+    int n = 0, x0 = SW, x1 = 0;
+
+    for(int x = 0; x < SW; x++) {
+        uint32_t c = px[x] & 0xFFFF, w = px[x] >> 16 & 255, bg = px[x] >> 24 & 7, m = px[x] >> 27;
+        int kind;
+        if(scr_y >= 0 && w && m && bg) {
+            const lv_color_t *p = lq_bg_pixels((int)bg);
+            uint32_t part = w * m / 15, k = (part * 32 + 127) / 255;
+            if(p) c = fit(c, k) + scale(p[scr_y * SW + x].full, k);
+            w -= part;
+            m = 0;
+        }
+        if(!m) bg = 0;
+        if(!w) { kind = K_OPAQUE; bg = 0; wp[x] = 0; }
+        else if(m && m < 15) {
+            uint32_t k = w >> 4;
+            kind = K_MIX;
+            wp[x] = (uint8_t)(m << 4 | k);
+            c = fit(c, up16(k) * 2);
+            /* two rounded halves can exceed the brightest value by nothing, but keep room */
+        } else {
+            uint32_t k = w * 32 / 255;
+            wp[x] = (uint8_t)k;
+            kind = k == 32 && !c ? K_COPY : K_OVER;
+            if(kind == K_OVER) c = fit(c, k);
+        }
+        cp[x].full = (uint16_t)c;
+        if(opaque ? c != g_bgcol.full : !(kind == K_COPY && !bg)) { if(x < x0) x0 = x; x1 = x + 1; }
+        uint8_t is = (uint8_t)(kind | bg << 2);
+        if(n && what[n - 1] == is) ends[n - 1] = (uint16_t)(x + 1);
+        else { what[n] = is; ends[n++] = (uint16_t)(x + 1); }
+    }
+
+    /* short plain pieces between glyphs join the blended run around them */
+    int k = 0;
+    for(int i = 0; i < n; i++) {
+        int len = ends[i] - (i ? ends[i - 1] : 0), kind = what[i] & 3, bg = what[i] >> 2;
+        if(k) {
+            uint16_t last = ln->run[k - 1];
+            int lk = last >> 9 & 3, lb = last >> 11;
+            if(lk == K_OVER && ((kind == K_OVER && bg == lb) ||
+               (len < 8 && (kind == K_OPAQUE || (kind == K_COPY && bg == lb)) &&
+                i + 1 < n && what[i + 1] == (K_OVER | lb << 2)))) {
+                ln->run[k - 1] = RUN(ends[i], K_OVER, lb);
+                continue;
+            }
+            if(k == RUNS) { ln->run[k - 1] = RUN(ends[i], K_OVER, lb); g_overflow++; continue; }
+        }
+        ln->run[k++] = RUN(ends[i], kind, bg);
+    }
+    ln->n = (uint16_t)k;
+    ln->x0 = (uint16_t)x0;
+    ln->x1 = (uint16_t)x1;
+}
+
+static void cap_begin(const lv_area_t *area, uint32_t clear)
+{
+    for(int i = 0; i < SW * SLICE; i++) g_cap[i] = clear;
+    g_dc.base_draw.buf = g_cap;
+    g_dc.base_draw.buf_area = (lv_area_t *)area;
+    g_dc.base_draw.clip_area = area;
+    g_capturing = true;
+}
+
+static void cap_obj(lv_obj_t *o)
+{
+    if(!lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) lv_obj_redraw(&g_dc.base_draw, o);
+}
+
+/* ================= the three layers ================= */
+
+static int view_h(void)
+{
+    lv_area_t v;
+    lv_obj_get_coords(body_get(), &v);
+    return (v.y2 < SH - 1 ? v.y2 : SH - 1) - v.y1 + 1;
+}
+
+static bool missing(int from, int to)
+{
+    for(; from < to; from++) if(g_tag[from & (RING - 1)] != from) return true;
+    return false;
+}
+
+/* draw the first missing piece of [from, to); false = nothing is missing */
+static bool list_step(int from, int to)
+{
+    if(from < 0) from = 0;
+    while(from < to && g_tag[from & (RING - 1)] == from) from++;
+    if(from >= to) return false;
+    int n = 1;
+    while(n < SLICE && from + n < to && g_tag[(from + n) & (RING - 1)] != from + n) n++;
+
+    uint32_t t0 = O->us();
+    lv_obj_t *b = body_get();
+    lv_area_t v, a;
+    lv_obj_get_coords(b, &v);
+    int y = v.y1 + from - lv_obj_get_scroll_y(b);
+    lv_area_set(&a, 0, (lv_coord_t)y, SW - 1, (lv_coord_t)(y + n - 1));
+    cap_begin(&a, g_opaque ? g_bgcol.full : PX_CLEAR);
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(b); i++) cap_obj(lv_obj_get_child(b, (int32_t)i));
+    g_capturing = false;
+    for(int i = 0; i < n; i++) {
+        int idx = (from + i) & (RING - 1);
+        store(&g_list, idx, g_cap + i * SW, g_opaque, -1);
+        g_tag[idx] = (int16_t)(from + i);
+    }
+    uint32_t us = O->us() - t0;
+    g_slice_us = (g_slice_us * 3 + us) / 4;
+    T.rows += us;
+    T.slices++;
+    return true;
+}
+
+/* lines about to come into view, as far as their rows exist */
+static bool ahead(int view, int vh)
+{
+    return (lz_vlist_has(view + vh, view + vh + AHEAD) && list_step(view + vh, view + vh + AHEAD))
+        || (lz_vlist_has(view > AHEAD ? view - AHEAD : 0, view) && list_step(view - AHEAD, view));
+}
+
+static void holes_find(void)
+{
+    memset(g_hole, 0, sizeof g_hole);
+    for(int y = 0; y < SH; y++) {
+        const line_t *ln = g_over.ln + y;
+        for(int i = 0, x = 0; i < ln->n; i++) {
+            int end = ln->run[i] & 511;
+            if(end - x >= 32 && (ln->run[i] >> 9 & 3) == K_OPAQUE)
+                for(; x < end; x++) {
+                    uint8_t *h = g_hole[x] + (y < SH / 2 ? 0 : 2);
+                    if(h[1] == y && h[1]) h[1]++;                    /* goes on */
+                    else if(!h[1]) { h[0] = (uint8_t)y; h[1] = (uint8_t)(y + 1); }
+                }
+            x = end;
+        }
+    }
+    g_holes_ok = true;
+}
+
+/* header, hint bar, badges: everything above the list except the lens */
+static bool over_step(void)
+{
+    int y = 0;
+    while(y < SH && g_over_ok[y]) y++;
+    if(y == SH) {
+        if(g_holes_ok) return false;
+        holes_find();
+        return true;
+    }
+    uint32_t t0 = O->us();
+    int n = 1;
+    while(n < SLICE && y + n < SH && !g_over_ok[y + n]) n++;
+    lv_area_t a;
+    lv_area_set(&a, 0, (lv_coord_t)y, SW - 1, (lv_coord_t)(y + n - 1));
+    lv_obj_t *b = body_get(), *root = lv_obj_get_parent(b), *lens = lq_lens_shown();
+    lv_obj_t *lay[2] = { lv_disp_get_layer_top(g_disp), lv_disp_get_layer_sys(g_disp) };
+    for(int top = 0; top < 2; top++) {
+        cap_begin(&a, PX_CLEAR);
+        if(!top) for(uint32_t i = 0; i < lv_obj_get_child_cnt(root); i++) {
+            lv_obj_t *o = lv_obj_get_child(root, (int32_t)i);
+            if(o != b) cap_obj(o);
+        }
+        bool above = !lens;           /* it is a child of one of the layers */
+        for(int l = 0; l < 2; l++)
+            for(uint32_t i = 0; i < lv_obj_get_child_cnt(lay[l]); i++) {
+                lv_obj_t *o = lv_obj_get_child(lay[l], (int32_t)i);
+                if(o == lens) above = true;
+                else if(above == (top == 1)) cap_obj(o);
+            }
+        g_capturing = false;
+        for(int i = 0; i < n; i++) store(top ? &g_top : &g_over, y + i, g_cap + i * SW, false, y + i);
+    }
+    for(int i = 0; i < n; i++) g_over_ok[y + i] = true;
+    g_holes_ok = false;
+    T.rows += O->us() - t0;
+    return true;
+}
+
+static bool lens_box(lv_obj_t *lens, lv_area_t *a)     /* with its glow */
+{
+    if(!lens) return false;
+    int ext = _lv_obj_get_ext_draw_size(lens);
+    lv_obj_get_coords(lens, a);
+    lv_area_increase(a, (lv_coord_t)ext, (lv_coord_t)ext);
+    return lv_area_get_width(a) <= SW && lv_area_get_height(a) <= LENS_H;
+}
+
+static bool lens_step(void)
+{
+    lv_obj_t *lens = lq_lens_shown();
+    lv_area_t box, a;
+    if(!lens_box(lens, &box)) return false;
+    int w = lv_area_get_width(&box), h = lv_area_get_height(&box);
+    if(g_lens_w == w && g_lens_h == h) return false;
+    uint32_t t0 = O->us();
+    for(int y = 0; y < h; y += SLICE) {
+        int n = h - y < SLICE ? h - y : SLICE;
+        lv_area_set(&a, box.x1, (lv_coord_t)(box.y1 + y), (lv_coord_t)(box.x1 + SW - 1), (lv_coord_t)(box.y1 + y + n - 1));
+        cap_begin(&a, PX_CLEAR);
+        cap_obj(lens);
+        g_capturing = false;
+        for(int i = 0; i < n; i++) store(&g_lens, y + i, g_cap + i * SW, false, -1);
+    }
+    g_lens_w = w;
+    g_lens_h = h;
+    T.rows += O->us() - t0;
+    return true;
+}
+
+/* ================= a frame ================= */
+
+static struct { int view, v0, v1, y0, y1; bool lens;      /* v: the list, y: what is sent */
+    lv_area_t lens_at; const lv_color_t *bg[LZ_SC_BGS]; } F;
+
+static void lay(lv_color_t *dst, int step, const layer_t *l, int idx, int off, int x0, int x1)
+{
+    const line_t *ln = l->ln + idx;
+    const lv_color_t *c = l->c + idx * SW;
+    const uint8_t *w = l->w + idx * SW;
+    for(int i = 0, a = 0; i < ln->n && a + off < x1; i++) {
+        int b = ln->run[i] & 511, kind = ln->run[i] >> 9 & 3;
+        int s = a + off < x0 ? x0 - off : a, e = b + off > x1 ? x1 - off : b;
+        a = b;
+        if(s >= e || kind == K_COPY) continue;
+        lv_color_t *d = dst + (s + off - x0) * step;
+        if(kind == K_OPAQUE) k_copy(d, step, c + s, e - s);
+        else k_onto(d, step, c + s, w + s, e - s);
+    }
+}
+
+static void LV_ATTRIBUTE_FAST_MEM compose(lv_color_t *out, int x0, int x1, int y0, int y1)
+{
+    int h = y1 - y0;
+    for(int y = y0; y < y1; y++, out++) {
+        bool in = y >= F.v0 && y < F.v1;
+        int idx = (F.view + y - F.v0) & (RING - 1);
+        const line_t *ln = g_list.ln + idx;
+        const lv_color_t *c = g_list.c + idx * SW;
+        const uint8_t *w = g_list.w + idx * SW;
+        if(!in) {                     /* beside the list: only its surroundings */
+            if(g_opaque) for(int x = x0; x < x1; x++) out[(x - x0) * h] = g_bgcol;
+            else k_copy(out, h, F.bg[0] + y * SW + x0, x1 - x0);
+        } else for(int i = 0, a = 0; i < ln->n && a < x1; i++) {
+            int b = ln->run[i] & 511, s = a < x0 ? x0 : a, e = b > x1 ? x1 : b;
+            a = b;
+            if(s >= e) continue;
+            lv_color_t *d = out + (s - x0) * h;
+            const lv_color_t *bg = F.bg[ln->run[i] >> 11] + y * SW + s;
+            switch(ln->run[i] >> 9 & 3) {
+                case K_OPAQUE: k_copy(d, h, c + s, e - s); break;
+                case K_COPY:   k_copy(d, h, bg, e - s); break;
+                case K_OVER:   k_over(d, h, c + s, w + s, bg, e - s); break;
+                default:       k_mix(d, h, c + s, w + s, F.bg[0] + y * SW + s, bg, e - s); break;
+            }
+        }
+        if(g_over.ln[y].x1) lay(out, h, &g_over, y, 0, x0, x1);
+        if(F.lens && y >= F.lens_at.y1 && y <= F.lens_at.y2)
+            lay(out, h, &g_lens, y - F.lens_at.y1, F.lens_at.x1, x0, x1);
+        if(g_top.ln[y].x1) lay(out, h, &g_top, y, 0, x0, x1);
+    }
+}
+
+/* rows of columns x..x+1 that need no drawing: under the header, for example */
+static void holes_at(int x, bool lens, uint8_t h[4])
+{
+    for(int k = 0; k < 4; k += 2) {
+        const uint8_t *p = g_hole[x] + k, *q = g_hole[x + 1 < SW ? x + 1 : x] + k;
+        int a = p[0] > q[0] ? p[0] : q[0], b = p[1] < q[1] ? p[1] : q[1];
+        if(a < F.y0) a = F.y0;
+        if(b > F.y1) b = F.y1;
+        /* LVGL draws the lens over the header too */
+        if(lens && b > a && ((F.lens && F.lens_at.y1 < b && F.lens_at.y2 >= a) ||
+                             (g_lens_was.x2 >= g_lens_was.x1 && g_lens_was.y1 < b && g_lens_was.y2 >= a))) b = a;
+        if(b - a < 8) a = b = 0;
+        h[k] = (uint8_t)a;
+        h[k + 1] = (uint8_t)b;
+    }
+}
+
+/* does the frame send everything in here? Its lines were drawn again (inv_cb) */
+static bool covered(const lv_area_t *a)
+{
+    if(a->y1 < F.v0 || a->y2 >= F.v1) return false;
+    for(int x = a->x1; x <= a->x2; x++)
+        for(int k = 0; k < 4; k += 2) if(g_hole[x][k] <= a->y2 && g_hole[x][k + 1] > a->y1) return false;
+    return true;
+}
+
+/* the wire is busy: use the time. wait = false: return when there is nothing (more) to do */
+static void pump(uint32_t sent_at, uint32_t sent_px, bool wait)
+{
+    uint32_t t0 = O->us(), spent = T.rows, t1;
+    bool tried = false;
+    while(O->busy()) {
+        int32_t left = (int32_t)(sent_px / 5) - (int32_t)(O->us() - sent_at);       /* 0.2 us per pixel */
+        if(tried || left < (int32_t)g_slice_us / 2) { if(wait) continue; break; }
+        t1 = O->us();
+        if(lz_vlist_pump() || lz_lazy_pump()) { T.rows += O->us() - t1; continue; }
+        int vh = F.v1 - F.v0;
+        tried = !ahead(F.view, vh);
+    }
+    T.wait += (O->us() - t0) - (T.rows - spent);
+}
+
+static void frame(void)
+{
+    uint32_t t_frame = O->us();
+    lv_obj_t *b = body_get();
+    lv_area_t v;
+    lv_obj_get_coords(b, &v);
+    F.v0 = v.y1;
+    F.v1 = F.v0 + view_h();
+    int sy = lv_obj_get_scroll_y(b), vh = F.v1 - F.v0;
+
+    /* a jump by trackball: the UI is there already, the picture follows */
+    uint32_t now = lv_tick_get();
+    if(g_glide_req) {
+        int d = g_view - sy;
+        bool warm = d && d <= GLIDE_MAX && d >= -GLIDE_MAX && !g_others_n;
+        for(int i = 0; i < vh && warm; i++) warm = g_tag[(g_view + i) & (RING - 1)] == g_view + i;
+        g_glide_from = warm ? d : 0;
+        g_glide_t0 = now - 16;
+    } else if(g_scrolled || g_others_n) g_glide_from = 0;
+    g_glide_req = false;
+    int off = 0;
+    if(g_glide_from) {
+        int left = GLIDE_MS - (int)(now - g_glide_t0);
+        if(left > 0) off = g_glide_from * left / GLIDE_MS * left / GLIDE_MS;
+        if(!off) g_glide_from = 0;
+    }
+    F.view = sy + off;
+    if(F.view < 0) F.view = 0;
+
+    lv_area_t others[OTHERS];
+    int others_n = g_others_n;
+    memcpy(others, g_others, sizeof others);
+    g_others_n = 0;
+    g_disp->inv_p = 0;
+    memset(g_disp->inv_area_joined, 0, sizeof g_disp->inv_area_joined);
+    g_scrolled = g_lens_moved = false;
+
+    if(missing(F.view, F.view + vh)) {
+        while(lz_vlist_pump() || lz_lazy_pump()) { }           /* new lines in view: their rows must exist */
+        while(list_step(F.view, F.view + vh)) { }
+    }
+    while(over_step()) { }
+    int left_n = 0;
+    for(int i = 0; i < others_n; i++) if(!covered(&others[i])) others[left_n++] = others[i];
+    others_n = left_n;
+    lens_step();
+    lv_obj_t *lens = lq_lens_shown();
+    F.lens = lens_box(lens, &F.lens_at);
+    if(F.lens && off && lq_reduce_motion()) lv_area_move(&F.lens_at, 0, (lv_coord_t)-off);   /* stays on its row */
+    for(int i = 0; i < LZ_SC_BGS; i++) F.bg[i] = lq_bg_pixels(i) ? lq_bg_pixels(i) : lq_bg_pixels(0);
+
+    /* rows: the list, and wherever the lens is or was */
+    F.y0 = F.v0;
+    F.y1 = F.v1;
+    if(F.lens) { F.y0 = LV_MIN(F.y0, F.lens_at.y1); F.y1 = LV_MAX(F.y1, F.lens_at.y2 + 1); }
+    if(g_lens_was.x2 >= g_lens_was.x1) { F.y0 = LV_MIN(F.y0, g_lens_was.y1); F.y1 = LV_MAX(F.y1, g_lens_was.y2 + 1); }
+    F.y0 = LV_MAX(F.y0, 0);
+    F.y1 = LV_MIN(F.y1, SH);
+    int rows_all = F.y1 - F.y0;
+
+    /* columns that change: what is there now and what was there before */
+    int x0 = SW, x1 = 0;
+    for(int i = 0; i < vh; i++) {
+        const line_t *ln = g_list.ln + ((F.view + i) & (RING - 1));
+        if(ln->x0 < x0) x0 = ln->x0;
+        if(ln->x1 > x1) x1 = ln->x1;
+    }
+    if(F.lens) { x0 = LV_MIN(x0, F.lens_at.x1); x1 = LV_MAX(x1, F.lens_at.x2 + 1); }
+    int nx0 = x0, nx1 = x1;
+    x0 = LV_MAX(0, LV_MIN(x0, g_px0)) & ~1;
+    x1 = (LV_MIN(SW, LV_MAX(x1, g_px1)) + 1) & ~1;
+    g_px0 = nx0;
+    g_px1 = nx1;
+
+    O->begin();
+    uint32_t px_all = 0, sent_at = 0, sent_px = 0;
+    int bi = 0;
+    for(int x = x0; x < x1; bi ^= 1) {
+        lz_sc_rect_t r[LZ_SC_RECTS];
+        int n = 0, used = 0;
+        uint32_t t0 = O->us();
+        while(x < x1 && n + 3 <= LZ_SC_RECTS) {               /* strips with the same gaps */
+            uint8_t h[4], q[4];
+            holes_at(x, true, h);
+            int rows = 1 + rows_all - (h[1] - h[0]) - (h[3] - h[2]), wmax = (LZ_SC_TILE_PX - used) / rows & ~1, w = 2;      /* +1: never 0 */
+            if(wmax < 8 && wmax < x1 - x) break;
+            while(w < wmax && x + w < x1) {
+                holes_at(x + w, true, q);
+                if(abs(q[0] - h[0]) + abs(q[1] - h[1]) + abs(q[2] - h[2]) + abs(q[3] - h[3]) > (w < 4 ? 0 : 8)) break;
+                /* keep to what both leave out */
+                int s = rows_all;
+                for(int k = 0; k < 4; k += 2) {
+                    q[k] = LV_MAX(q[k], h[k]);
+                    q[k + 1] = LV_MIN(q[k + 1], h[k + 1]);
+                    if(q[k + 1] < q[k]) q[k + 1] = q[k];
+                    s -= q[k + 1] - q[k];
+                }
+                if(s * (w + 2) > LZ_SC_TILE_PX - used) break;
+                memcpy(h, q, 4);
+                w += 2;
+            }
+            int cut[4] = { h[1] > h[0] ? h[0] : F.y0, h[1] > h[0] ? h[1] : F.y0,
+                           h[3] > h[2] ? h[2] : F.y1, h[3] > h[2] ? h[3] : F.y1 };
+            int span[3][2] = { { F.y0, cut[0] }, { cut[1], cut[2] }, { cut[3], F.y1 } };
+            for(int k = 0; k < 3; k++) {
+                int a = span[k][0], e = span[k][1];
+                if(e <= a) continue;
+                r[n].x = (int16_t)x; r[n].y = (int16_t)a; r[n].w = (int16_t)w; r[n].h = (int16_t)(e - a);
+                r[n].px = O->buf[bi] + used;
+                compose(r[n].px, x, x + w, a, e);
+                used += w * (e - a);
+                n++;
+            }
+            x += w;
+        }
+        T.compose += O->us() - t0;
+        if(sent_px) pump(sent_at, sent_px, true);
+        O->send(r, n);
+        sent_at = O->us();
+        sent_px = (uint32_t)(r[n - 1].w * r[n - 1].h);
+        px_all += (uint32_t)used;
+    }
+    pump(sent_at, sent_px, false);    /* the last piece is still on its way */
+    g_lens_was = F.lens_at;
+    if(!F.lens) g_lens_was.x2 = (lv_coord_t)(g_lens_was.x1 - 1);
+    g_view = F.view;
+    g_moving = true;
+    g_settle = 0;
+    g_last_ms = now;
+    g_frames++;
+    uint32_t end = O->us();
+    if(T.last && end - T.last > T.period_max) T.period_max = end - T.last;
+    T.last = end;
+    T.frames++;
+    T.px += px_all;
+    O->frame(end - t_frame, px_all);
+
+    if(others_n) {                    /* something else changed as well: LVGL draws that part over it */
+        O->finish();
+        g_bypass = true;
+        for(int i = 0; i < others_n; i++) _lv_inv_area(g_disp, &others[i]);
+        g_bypass = false;
+        _lv_disp_refr_timer(g_disp->refr_timer);
+    }
+    if(g_glide_from) lv_timer_resume(g_disp->refr_timer);     /* the next step */
+}
+
+/* ================= what changed? ================= */
+
+static void drop_lines(int from, int to)
+{
+    if(to - from >= RING) { from = 0; to = RING - 1; memset(g_tag, 0xFF, sizeof g_tag); return; }
+    for(int i = from; i <= to; i++) if(i >= 0 && g_tag[i & (RING - 1)] == i) g_tag[i & (RING - 1)] = -1;
+}
+
+static void forget(void)
+{
+    memset(g_tag, 0xFF, sizeof g_tag);
+    memset(g_over_ok, 0, sizeof g_over_ok);
+    g_holes_ok = false;
+    g_lens_w = 0;
+    g_elig = -1;
+    g_height = -1;
+}
+
+void lz_sc_reset(void)
+{
+    forget();
+    g_expect = g_glide_req = false;
+    g_glide_from = 0;
+    g_reset_ms = lv_tick_get();
+}
+
+void lz_sc_scrolled(lv_obj_t *body)
+{
+    (void)body;
+    if(g_disp && lv_disp_is_invalidation_enabled(g_disp)) g_expect = true;
+}
+
+void lz_sc_glide(void) { g_glide_req = true; }
+
+void lz_sc_dirty(lv_obj_t *obj)
+{
+    lv_obj_t *b = body_get();
+    if(!g_ready || !b || !obj) return;
+    lv_area_t v, a;
+    lv_obj_get_coords(b, &v);
+    lv_obj_get_coords(obj, &a);
+    int ext = _lv_obj_get_ext_draw_size(obj), sy = lv_obj_get_scroll_y(b);
+    drop_lines(a.y1 - ext - v.y1 + sy, a.y2 + ext - v.y1 + sy);
+}
+
+/* is `a` the redraw of an object with this box? LVGL adds up to 5 px around it */
+static bool redraws(const lv_area_t *a, lv_area_t box)
+{
+    static const lv_area_t scr = { 0, 0, SW - 1, SH - 1 };
+    lv_area_t wide = box;
+    lv_area_increase(&wide, 5, 5);
+    return _lv_area_intersect(&box, &box, &scr) && _lv_area_is_in(&box, a, 0) && _lv_area_is_in(a, &wide, 0);
+}
+
+/* rows are being built: LVGL redraws the cards and lists around them as well,
+ * though nothing changes but those rows (lz_sc_dirty) */
+void lz_sc_building(bool on) { g_building = on; }
+
+/* LVGL reports every area it wants to draw again: sort them */
+static void inv_cb(lv_disp_drv_t *drv, lv_area_t *a)
+{
+    (void)drv;
+    if(g_bypass || g_disp->rendering_in_progress) return;
+    lv_obj_t *b = body_get();
+    lv_area_t v;
+    if(g_building && (g_moving || g_scrolled)) { g_scrolled = true; return; }
+    if(b && g_expect) {               /* the list itself, right after its scroll event */
+        lv_obj_get_coords(b, &v);
+        if(redraws(a, v)) {
+            g_expect = false;
+            g_scrolled = true;
+            return;
+        }
+    }
+    lv_obj_t *lens = lq_lens_shown();
+    if(lens) {
+        int ext = _lv_obj_get_ext_draw_size(lens);
+        lv_obj_get_coords(lens, &v);
+        lv_area_increase(&v, (lv_coord_t)ext, (lv_coord_t)ext);
+        if(redraws(a, v)) { g_lens_moved = true; return; }
+    }
+    if(lv_area_get_size(a) >= SW * SH * 9 / 10) { forget(); g_others_n = OTHERS + 1; return; }
+    if(g_others_n < OTHERS) g_others[g_others_n++] = *a;
+    else _lv_area_join(&g_others[OTHERS - 1], &g_others[OTHERS - 1], a);
+    if(b) {
+        lv_obj_get_coords(b, &v);
+        int off = lv_obj_get_scroll_y(b) - v.y1;
+        drop_lines(a->y1 + off, a->y2 + off);
+        for(int y = a->y1; y <= a->y2; y++) g_over_ok[y] = false;
+    }
+}
+
+/* LVGL starts drawing */
+static void start_cb(lv_disp_drv_t *drv)
+{
+    lv_obj_t *b = body_get();
+    uint32_t px = 0;
+    for(int i = 0; i < g_disp->inv_p; i++) if(!g_disp->inv_area_joined[i]) px += lv_area_get_size(&g_disp->inv_areas[i]);
+    g_others_n = 0;
+    g_scrolled = g_lens_moved = g_expect = false;
+    if(px >= SW * SH * 3 / 4) {       /* the panel shows LVGL's picture from now on */
+        g_moving = false;
+        g_px0 = 0; g_px1 = SW;
+        g_glide_from = 0;
+        g_lens_was.x1 = 0; g_lens_was.x2 = -1;
+    }
+    if(b && !g_moving) g_view = lv_obj_get_scroll_y(b);
+    if(g_next_start) g_next_start(drv);
+}
+
+/* ================= running it ================= */
+
+static bool layer_alloc(layer_t *l, int lines)
+{
+    l->c = O->alloc_big((size_t)lines * SW * sizeof(lv_color_t));
+    l->w = O->alloc_big((size_t)lines * SW);
+    l->ln = O->alloc_big((size_t)lines * sizeof(line_t));
+    return l->c && l->w && l->ln;
+}
+
+static bool eligible(void)
+{
+    lv_obj_t *b = body_get();
+    if(!g_on || g_failed || !b || g_others_n > OTHERS) return false;
+    if(g_elig < 0) {
+        lv_obj_t *root = lv_obj_get_parent(b);
+        lv_area_t v, a;
+        lv_obj_get_coords(b, &v);
+        g_elig = root == lz_ui_root() && v.x1 == 0 && lv_area_get_width(&v) == SW && v.y1 >= 0 && v.y2 < SH
+              && lv_obj_get_style_bg_opa(b, 0) == LV_OPA_TRANSP && !lv_obj_get_style_border_width(b, 0)
+              && lv_obj_get_style_opa(b, 0) == LV_OPA_COVER && !lv_obj_has_flag(b, LV_OBJ_FLAG_HIDDEN);
+        for(uint32_t i = 0; g_elig && i < lv_obj_get_index(b); i++) {       /* nothing may lie under it */
+            lv_obj_t *o = lv_obj_get_child(root, (int32_t)i);
+            lv_obj_get_coords(o, &a);
+            if(!lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) && _lv_area_is_on(&a, &v)) g_elig = 0;
+        }
+        g_opaque = lq_look() != LQ_LOOK_GLASS;
+        g_bgcol = lv_obj_get_style_bg_color(root, 0);
+    }
+    if(g_elig && !g_ready) {
+        g_cap = O->alloc_fast(SW * SLICE * sizeof *g_cap);
+        g_ready = g_cap && layer_alloc(&g_list, RING) && layer_alloc(&g_over, SH) && layer_alloc(&g_top, SH) && layer_alloc(&g_lens, LENS_H);
+        if(!g_ready) { g_failed = true; lz_dbg_log(LZ_DBG_ERR, NULL, "scroll: no memory, LVGL draws scrolling"); return false; }
+        lv_draw_sw_init_ctx(g_disp->driver, &g_dc.base_draw);
+        g_dc.blend = sc_blend;
+    }
+    if(!g_elig) return false;
+    int h = lv_obj_get_scroll_top(b) + lv_obj_get_scroll_bottom(b);
+    if(h != g_height) { g_height = h; memset(g_tag, 0xFF, sizeof g_tag); }
+    return true;
+}
+
+static void refr_cb(lv_timer_t *t)
+{
+    if(g_on) {
+        lv_obj_update_layout(g_disp->act_scr);
+        lv_obj_update_layout(g_disp->top_layer);
+        lv_obj_update_layout(g_disp->sys_layer);
+        bool move = g_scrolled || g_glide_from || (g_moving && g_lens_moved);
+        if(!g_scrolled) g_glide_req = false;
+        lv_area_t box;
+        lv_obj_t *lens = lq_lens_shown();
+        if(move && eligible() && (!lens || lens_box(lens, &box))) {
+            g_due = true;             /* lz_sc_run() draws it, once LVGL's timers are through */
+            lv_timer_pause(t);
+            return;
+        }
+        if(g_scrolled) while(lz_vlist_pump() || lz_lazy_pump()) { }
+        if(g_glide_from || (g_moving && g_lens_moved)) lv_obj_invalidate(g_disp->act_scr);
+    }
+    _lv_disp_refr_timer(t);
+}
+
+static bool touching(void)
+{
+    for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
+        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) return true;
+    return false;
+}
+
+static void bench_step(void);
+
+void lz_sc_run(void)
+{
+    if(!g_disp) return;
+    lv_disp_t *was = _lv_refr_get_disp_refreshing();
+    _lv_refr_set_disp_refreshing(g_disp);
+    if(g_due) {
+        g_due = false;
+        if(eligible()) frame();
+        else { g_bypass = true; lv_obj_invalidate(g_disp->act_scr); g_bypass = false; }
+    } else if(lz_vlist_pump() || lz_lazy_pump()) {            /* rows that no frame had time for */
+    } else if(g_on && g_disp->inv_p == 0 && !lz_is_dimmed()) {
+        if(g_moving) {                /* back to LVGL's own picture, a band at a time so input never waits */
+            if(lv_tick_elaps(g_last_ms) >= SETTLE_MS && !touching()) {
+                lv_area_t a;
+                lv_area_set(&a, 0, (lv_coord_t)(g_settle * 48), SW - 1, (lv_coord_t)(g_settle * 48 + 47));
+                g_bypass = true;
+                _lv_inv_area(g_disp, &a);
+                g_bypass = false;
+                if(++g_settle == SH / 48) {
+                    g_moving = false;
+                    g_px0 = 0; g_px1 = SW;
+                    g_lens_was.x1 = 0; g_lens_was.x2 = -1;
+                }
+            }
+        } else if(lv_tick_elaps(g_reset_ms) > 30 && body_get() && eligible() && g_height > 0) {
+            /* nothing to do: get ready, a slice per call */
+            int sy = lv_obj_get_scroll_y(body_get()), vh = view_h();
+            if(!list_step(sy, sy + vh) && !over_step() && !lens_step()) ahead(sy, vh);
+        }
+    }
+    bench_step();
+    _lv_refr_set_disp_refreshing(was);
+}
+
+void lz_sc_enable(bool on)
+{
+    if(on == g_on) return;
+    if(!on && g_disp) {
+        g_due = g_moving = false;
+        g_glide_from = 0;
+        lv_obj_invalidate(g_disp->act_scr);
+    }
+    g_on = on;
+    forget();
+}
+
+void lz_sc_init(lv_disp_t *disp, const lz_sc_ops_t *ops)
+{
+    O = ops;
+    g_disp = disp;
+    g_next_start = disp->driver->render_start_cb;
+    disp->driver->render_start_cb = start_cb;
+    disp->driver->rounder_cb = inv_cb;
+    lv_timer_set_cb(disp->refr_timer, refr_cb);
+    g_px1 = SW;
+    lz_sc_reset();
+}
+
+/* ================= measuring ================= */
+
+void lz_sc_time(int what, uint32_t us) { T.time[what] += us; }
+
+void lz_sc_lvgl_frame(void)
+{
+    if(!O) return;
+    uint32_t now = O->us();
+    if(T.last && now - T.last > T.period_max) T.period_max = now - T.last;
+    T.last = now;
+    T.frames++;
+}
+
+static struct {
+    int phase, last;                  /* 0 = old path, 1 = new, 2 = jumps on the new one */
+    int px, dir, secs, start_y;
+    uint32_t t0, jump_at, jumps, jump_us, jump_f0;
+    bool on, was_on, jump_wait;
+    lv_obj_t *body;
+    unsigned visit;
+} B;
+
+static void say(const char *fmt, ...)
+{
+    char b[LZ_DBG_LINE_MAX];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    lz_dbg_raw(b);
+}
+
+static void bench_phase(int phase)
+{
+    B.phase = phase;
+    B.dir = 1;
+    lz_sc_enable(phase > 0);
+    lv_obj_scroll_to_y(B.body, 0, LV_ANIM_OFF);
+    memset(&T, 0, sizeof T);
+    B.t0 = O->us();
+    B.jumps = B.jump_us = 0;
+    B.jump_wait = false;
+    B.jump_at = B.t0;
+}
+
+static void bench_report(uint32_t us)
+{
+    static const char *const NAME[3] = { "old (LVGL)", "new (compositor)", "jumps (trackball)" };
+    double f = T.frames ? T.frames : 1, s = us / 1e6;
+    if(B.phase == 2) {
+        say("%s: %u jumps, %.1f frames each", NAME[2], (unsigned)B.jumps, B.jumps ? (double)T.frames / B.jumps : 0);
+        say("  first new picture after %.1f ms, longest gap between frames %.1f ms",
+            B.jumps ? B.jump_us / 1000.0 / B.jumps : 0, T.period_max / 1000.0);
+        return;
+    }
+    say("%s: %u frames in %.1f s = %.1f fps, %.1f ms per frame (longest %.1f)", NAME[B.phase],
+        (unsigned)T.frames, s, T.frames / s, us / 1000.0 / f, T.period_max / 1000.0);
+    double lv = T.time[LZ_SC_T_LVGL] - (double)T.time[LZ_SC_T_LVWAIT], wait = B.phase ? T.wait : T.time[LZ_SC_T_LVWAIT];
+    if(B.phase) lv = T.rows;
+    double rest = us - T.compose - lv - wait - T.time[LZ_SC_T_TOUCH];
+    say("  per frame: compose %.2f ms, LVGL %.2f, wire wait %.2f, touch %.2f, other %.2f; %u px",
+        T.compose / 1000.0 / f, lv / 1000.0 / f, wait / 1000.0 / f, T.time[LZ_SC_T_TOUCH] / 1000.0 / f,
+        rest / 1000.0 / f, (unsigned)(T.px / (T.frames ? T.frames : 1)));
+}
+
+static void bench_stop(void)
+{
+    B.on = false;
+    lz_sc_enable(B.was_on);
+}
+
+static void bench_step(void)
+{
+    if(!B.on) return;
+    if(body_get() != B.body || lz_nav_visit() != B.visit) { bench_stop(); say("scrolltest stopped: the screen changed"); return; }
+    lz_note_activity();
+    uint32_t now = O->us();
+    if(B.jump_wait && T.frames != B.jump_f0) { B.jump_wait = false; B.jump_us += now - B.jump_at; }
+    if(now - B.t0 >= (uint32_t)B.secs * 1000000u) {
+        bench_report(now - B.t0);
+        if(B.phase < B.last) { bench_phase(B.phase + 1); return; }
+        lv_obj_scroll_to_y(B.body, (lv_coord_t)B.start_y, LV_ANIM_OFF);
+        bench_stop();
+        say("scrolltest done");
+        return;
+    }
+    if(g_disp->inv_p || g_due) return;                        /* the last step is not on the panel yet */
+    if(B.phase == 2 && now - B.jump_at < 300000u && B.jumps) return;
+    int px = B.phase == 2 ? 130 : B.px;
+    int room = B.dir > 0 ? lv_obj_get_scroll_bottom(B.body) : lv_obj_get_scroll_top(B.body);
+    if(room <= 0) { B.dir = -B.dir; return; }
+    if(px > room) px = room;
+    if(B.phase == 2) { lz_sc_glide(); T.last = 0; B.jump_at = now; B.jumps++; B.jump_wait = true; B.jump_f0 = T.frames; }
+    lv_obj_scroll_by(B.body, 0, (lv_coord_t)(-B.dir * px), LV_ANIM_OFF);
+}
+
+static bool word(const char **s, const char *w)
+{
+    size_t n = strlen(w);
+    if(strncmp(*s, w, n) || ((*s)[n] && (*s)[n] != ' ')) return false;
+    *s += n;
+    while(**s == ' ') (*s)++;
+    return true;
+}
+
+bool lz_sc_command(const char *s)
+{
+    if(word(&s, "scroll")) {
+        if(word(&s, "new")) lz_sc_enable(true);
+        else if(word(&s, "old")) lz_sc_enable(false);
+        else if(*s) { say("usage: scroll [new|old]"); return true; }
+        say("scroll: %s%s, %u frames, slice %u us, %u line overflows", g_on ? "new (compositor)" : "old (LVGL)",
+            g_failed ? ", no memory" : g_ready ? "" : ", not used yet", g_frames, (unsigned)g_slice_us, g_overflow);
+        return true;
+    }
+    if(!word(&s, "scrolltest")) return false;
+    if(!O) { say("[--] no compositor on this display"); return true; }
+    lv_obj_t *b = body_get();
+    int first = 0, last = 2;
+    if(word(&s, "old")) last = 0;
+    else if(word(&s, "new")) first = last = 1;
+    else if(word(&s, "jump")) first = last = 2;
+    int secs = 0, px = 0;
+    sscanf(s, "%d %d", &secs, &px);
+    if(!b || lv_obj_get_scroll_top(b) + lv_obj_get_scroll_bottom(b) < 40) { say("[--] open a list that scrolls first"); return true; }
+    if(B.on) bench_stop();
+    B.secs = secs < 1 ? 4 : secs > 60 ? 60 : secs;
+    B.px = px < 1 ? 6 : px > 120 ? 120 : px;
+    B.last = last;
+    B.body = b;
+    B.visit = lz_nav_visit();
+    B.start_y = lv_obj_get_scroll_y(b);
+    B.was_on = g_on;
+    B.on = true;
+    say("scrolltest on %s: %d s each, %d px per frame", lz_view_name(S.view), B.secs, B.px);
+    bench_phase(first);
+    return true;
+}

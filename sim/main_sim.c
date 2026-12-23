@@ -31,10 +31,12 @@
  *                inbox state (threads/decode/dedup/self-echo/ACK/TDM), then
  *                exits non-zero on any failure. CI regression value.
  * `--selftest`   runs the codec round-trip tests, then the UI in-place update tests
- *                (sim/focus_test.c); `--focustest` runs only the latter.
+ *                (sim/focus_test.c); `--focustest` runs only the latter,
+ *                `--scrolltest` only the scroll compositor's (sim/scroll_test.c).
  */
 #include "lvgl.h"
 #include "ui/ui.h"
+#include "ui/scroller.h"
 #include "ui/lq/lq.h"
 #include "ui/ui_debug.h"
 #include "services/app_permissions.h"
@@ -119,7 +121,8 @@ static bool dev_poll(void)
         if(!have) return !eof;
         if(line[0] == '@') lz_mirror_line(line);
         else if(!strncmp(line, "dbg", 3) && (line[3] == 0 || line[3] == ' ')) lz_dbg_command(line[3] ? line + 4 : "");
-        else if(line[0]) { printf("[--] the simulator only knows 'dbg' commands\n"); fflush(stdout); }
+        else if(lz_sc_command(line)) { }
+        else if(line[0]) { printf("[--] the simulator only knows 'dbg', 'scroll' and 'scrolltest' commands\n"); fflush(stdout); }
     }
 }
 
@@ -318,6 +321,43 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
     lv_disp_flush_ready(drv);
 }
 
+/* the scroll compositor's display: tiles stored by columns go into fb. "Busy"
+ * a few times per tile, so that it also does its work between tiles */
+static lv_color_t sc_buf[2][LZ_SC_TILE_PX];
+static int sc_left;
+static void sc_begin(void) { }
+static void sc_send(const lz_sc_rect_t *r, int n)
+{
+    for(int i = 0; i < n; i++) {
+        const lv_color_t *p = r[i].px;
+        for(int x = 0; x < r[i].w; x++, p += r[i].h) {
+            for(int y = 0; y < r[i].h; y++) fb[(r[i].y + y) * LZ_W + r[i].x + x] = p[y];
+            lz_mirror_flush(r[i].x + x, r[i].y, r[i].x + x, r[i].y + r[i].h - 1, (const uint16_t *)p);
+        }
+        flushed_px += (unsigned long)(r[i].w * r[i].h);
+    }
+    sc_left = 3;
+}
+static bool sc_busy(void) { return sc_left > 0 && sc_left--; }
+static void sc_finish(void) { }
+static void sc_frame(uint32_t us, uint32_t px)
+{
+    (void)us; (void)px;
+    if(!ren) return;
+    SDL_UpdateTexture(tex, NULL, fb, LZ_W * sizeof(lv_color_t));
+    SDL_RenderClear(ren);
+    SDL_RenderCopy(ren, tex, NULL, NULL);
+    SDL_RenderPresent(ren);
+}
+static uint32_t sc_us(void) { return (uint32_t)(SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency()); }
+static const lz_sc_ops_t SC_OPS = { { sc_buf[0], sc_buf[1] }, sc_begin, sc_send, sc_busy, sc_finish, sc_frame, sc_us, malloc, malloc };
+static void sc_monitor(lv_disp_drv_t *d, uint32_t ms, uint32_t px)
+{
+    (void)d; (void)px;
+    lz_sc_time(LZ_SC_T_LVGL, ms * 1000);
+    lz_sc_lvgl_frame();
+}
+
 static void write_bmp(const char *path)
 {
     lv_refr_now(NULL);          /* force a synchronous redraw into fb */
@@ -369,6 +409,7 @@ static void pump(int ms)
     for(int t = 0; t < ms; t += 5) {
         services_tick();
         lv_timer_handler();
+        lz_sc_run();
         SDL_Delay(5);   /* advance real wall-clock so tick-based timers fire */
     }
 }
@@ -2721,6 +2762,8 @@ int main(int argc, char **argv)
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
 
     bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0);
+    bool scrolltest = argc >= 2 && strcmp(argv[1], "--scrolltest") == 0;
+    uitest = uitest || scrolltest;
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
     bool headless = uitest || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery));
     g_headless = headless;
@@ -2738,7 +2781,8 @@ int main(int argc, char **argv)
     disp_drv.ver_res = LZ_H;
     disp_drv.flush_cb = flush_cb;
     disp_drv.draw_buf = &draw_buf;
-    lv_disp_drv_register(&disp_drv);
+    disp_drv.monitor_cb = sc_monitor;
+    lz_sc_init(lv_disp_drv_register(&disp_drv), &SC_OPS);
 
     static lv_indev_drv_t indev_drv;
     lv_indev_drv_init(&indev_drv);
@@ -2790,7 +2834,9 @@ int main(int argc, char **argv)
 
     if(uitest) {
         extern int focus_selftest(const lv_color_t *fb, const unsigned long *flushed);
-        return focus_selftest(fb, &flushed_px);
+        extern int scroll_selftest(const lv_color_t *fb, bool prepared);
+        int bad = scrolltest ? 0 : focus_selftest(fb, &flushed_px);
+        return bad + scroll_selftest(fb, !scrolltest);
     }
     if(gallery) {
         extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));
@@ -2806,6 +2852,7 @@ int main(int argc, char **argv)
         while(dev_poll()) {
             services_tick();
             lv_timer_handler();
+            lz_sc_run();
             lz_mirror_poll(6);
             SDL_Delay(2);
         }
@@ -2873,6 +2920,7 @@ int main(int argc, char **argv)
         }
         services_tick();
         lv_timer_handler();
+        lz_sc_run();
         SDL_Delay(5);
     }
     SDL_Quit();

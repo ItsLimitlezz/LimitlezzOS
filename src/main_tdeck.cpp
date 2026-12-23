@@ -37,6 +37,7 @@
 #include <LovyanGFX.hpp>
 #include "lvgl.h"
 #include "ui/ui.h"
+#include "ui/scroller.h"
 #include "ui/lq/lq.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
@@ -201,6 +202,7 @@ static lv_color_t draw_buf_mem[LZ_W * 40];   /* internal-RAM fallback */
 /* ---- render/flush timing for the `perf` serial command (LVGL monitor_cb) ---- */
 static uint32_t g_perf_frames, g_perf_ms, g_perf_px, g_perf_t0, g_perf_max_ms;
 static void lz_disp_release(void);
+static void perf_frame(uint32_t time_ms, uint32_t px);
 
 static void monitor_cb(lv_disp_drv_t *drv, uint32_t time_ms, uint32_t px)
 {
@@ -208,6 +210,13 @@ static void monitor_cb(lv_disp_drv_t *drv, uint32_t time_ms, uint32_t px)
     /* The refresh is over. Free the bus now: the timers after it in the same
      * lv_timer_handler() call can send a message or read the card. */
     lz_disp_release();
+    lz_sc_time(LZ_SC_T_LVGL, time_ms * 1000);
+    lz_sc_lvgl_frame();
+    perf_frame(time_ms, px);
+}
+
+static void perf_frame(uint32_t time_ms, uint32_t px)
+{
     if(!g_perf_t0) g_perf_t0 = millis();
     g_perf_frames++;
     lz_dbg_frame_done();
@@ -428,6 +437,52 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
 }
 #endif
 
+#if LZ_DISP_FAST
+/* ---- the scroll compositor's output (ui/scroller.c) ----
+ * Rectangles stored by landscape columns, sent in the direction the panel
+ * refreshes in, like send_frame(). It fills one render band while the other is
+ * on the wire; LVGL never draws at the same time. The bus is offered between
+ * two buffers, so a hold is one buffer: about 3.1 ms. */
+static bool g_sc_cols;                      /* the panel is in column order */
+
+static void sc_begin(void) { }
+static void sc_send(const lz_sc_rect_t *r, int n)
+{
+    int px = 0;
+    for(int i = 0; i < n; i++) {
+        const uint16_t *p = (const uint16_t *)r[i].px;
+        for(int x = 0; x < r[i].w && lz_mirror_on(); x++, p += r[i].h)
+            lz_mirror_flush(r[i].x + x, r[i].y, r[i].x + x, r[i].y + r[i].h - 1, p);
+        px += r[i].w * r[i].h;
+    }
+    swap_px(r[0].px, px);                   /* they lie one after the other */
+    disp_bus_drop();
+    disp_bus_take();
+    if(!g_sc_cols) { lcd.setRotation(6); g_sc_cols = true; }
+    for(int i = 0; i < n; i++) {
+        if(i) lcd.waitDMA();
+        lcd.pushImageDMA(r[i].y, r[i].x, r[i].h, r[i].w, (lgfx::swap565_t *)r[i].px);
+    }
+}
+static bool sc_busy(void) { return lcd.dmaBusy(); }
+static void sc_finish(void)
+{
+    if(!g_sc_cols) return;
+    disp_bus_take();
+    lcd.waitDMA();
+    lcd.setRotation(1);
+    g_sc_cols = false;
+    disp_bus_drop();
+}
+static void sc_frame(uint32_t us, uint32_t px) { perf_frame((us + 500) / 1000, px); }
+static uint32_t sc_us(void) { return micros(); }
+static void *sc_big(size_t n)  { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
+static void *sc_fast(size_t n) { return heap_caps_malloc_prefer(n, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, MALLOC_CAP_SPIRAM); }
+static const lz_sc_ops_t SC_OPS = { { band_mem[0], band_mem[1] }, sc_begin, sc_send, sc_busy, sc_finish,
+                                    sc_frame, sc_us, sc_big, sc_fast };
+static_assert(LZ_SC_TILE_PX == LZ_W * LZ_BAND_ROWS, "the compositor fills render bands");
+#endif
+
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 {
     uint32_t w = area->x2 - area->x1 + 1;
@@ -447,7 +502,9 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
      * lz_disp_release(), so SD/LoRa never cut into a transfer. The pixels are
      * already in panel order, so LovyanGFX sends this buffer without a copy. */
     swap_px(px, w * h);                     /* overlaps the other band's transfer */
+    uint32_t w0 = micros();
     disp_bus_drop();                        /* the other buffer's transfer must be done */
+    lz_sc_time(LZ_SC_T_LVWAIT, micros() - w0);
     disp_bus_take();
     lcd.pushImageDMA(area->x1, area->y1, w, h, (lgfx::swap565_t *)px);
 #else
@@ -464,6 +521,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 static void lz_disp_release(void)
 {
 #if LZ_DISP_FAST
+    sc_finish();
     disp_bus_drop();
 #endif
 }
@@ -546,7 +604,9 @@ static void touch_poll(lv_indev_data_t *data);
 static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
     (void)drv;
+    uint32_t t0 = micros();
     touch_poll(data);
+    lz_sc_time(LZ_SC_T_TOUCH, micros() - t0);
     lz_glide_step(g_touch_indev, data->state == LV_INDEV_STATE_PRESSED);
 }
 
@@ -833,7 +893,11 @@ void setup()
     disp_drv.flush_cb = flush_cb;
     disp_drv.monitor_cb = monitor_cb;
     disp_drv.draw_buf = &draw_buf;
+#if LZ_DISP_FAST
+    lz_sc_init(lv_disp_drv_register(&disp_drv), &SC_OPS);
+#else
     lv_disp_drv_register(&disp_drv);
+#endif
 
     /* 5) I2C peripherals: keyboard (0x55) + GT911 touch */
     Wire.begin(BOARD_I2C_SDA, BOARD_I2C_SCL);
@@ -1064,6 +1128,7 @@ static void ntp_poll(void)
 
 void loop()
 {
+    lz_disp_release();                   /* finish display DMA before radio/SD use the bus */
     /* trackball roll: 2 pulses per focus step debounces jitter; a strong left
      * flick (many pulses at once) is a deliberate back gesture */
     /* vertical is responsive; horizontal has a bigger deadzone so left/right
@@ -1163,8 +1228,9 @@ void loop()
     lz_svc_ui_poll(ui_touch_busy());     /* at most one redraw for everything above */
     uint32_t t3 = millis();
     lv_timer_handler();
+    lz_disp_release();
+    lz_sc_run();                         /* a list that moves; its last piece is still being sent below */
     uint32_t t4 = millis();
-    lz_disp_release();                   /* finish display DMA before radio/SD use the bus */
     lz_mirror_poll(t4 - t3 >= 5 ? 2 : 6); /* screen mirror: catches up between frames, so that
                                            * watching the screen does not slow it down */
     lz_dbg_device_tick(t4 - t0, t2 - t1, t4 - t3);

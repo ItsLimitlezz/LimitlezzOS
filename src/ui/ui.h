@@ -113,6 +113,7 @@ void lz_settings_save(void);    /* persist user-facing settings after a change *
 void lz_nav_set(int cols, int count, void (*activate)(int idx));
 void lz_nav_set_skip(bool (*is_disabled)(int idx));   /* focus skips these indices */
 void lz_nav_set_scroll(lv_obj_t *scroll_container);
+lv_obj_t *lz_nav_scroll(void);                     /* the list of this screen, or NULL */
 void lz_nav_track(lv_obj_t *obj, int idx);    /* scrolled into view when focused; tap = select */
 /* Same, and opts the item in to moving the focus without a rebuild: use it only
  * when the focus lens (this radius, same as its lq_lens_target()) is the ONLY

@@ -15,6 +15,7 @@
 #include "lvgl.h"
 #include "ui/ui.h"
 #include "ui/ui_debug.h"
+#include "ui/scroller.h"
 #include "ui/lq/lq.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
@@ -32,6 +33,7 @@ static const unsigned long *g_flushed;
 static void render(void)
 {
     lv_timer_handler();      /* deferred list recycling */
+    lz_sc_run();
     lv_refr_now(NULL);
 }
 
@@ -334,12 +336,9 @@ static int place_tests(void)
     return g_place_fails;
 }
 
-int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
+/* long lists for the tests, also those in scroll_test.c */
+void focus_test_data(void)
 {
-    static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
-    int fails = 0;
-    g_fb = fb; g_flushed = flushed;
-    setvbuf(stdout, NULL, _IOLBF, 0);
     lz_note_activity();
 
     /* long lists (not longer: 64-bit objects fill the 96 KB LVGL heap sooner): more heard nodes, contacts and chats than fit on screen */
@@ -364,6 +363,26 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
     for(int i = 0; i < lz_svc_thread_count_all(); i++) lz_svc_thread_at(i)->last_ts = mid_minute(lz_svc_thread_at(i)->last_ts);
     lz_wifi_set_enabled(true);            /* the scan finishes by itself */
     for(int i = 0; i < 100 && lz_wifi_status() == LZ_WIFI_SCANNING; i++) { lz_wifi_loop(); lv_timer_handler(); SDL_Delay(20); }
+}
+
+/* the same screens for scroll_test.c; NULL = no more */
+const char *focus_case_open(int c, int look)
+{
+    if(c >= NCASES) return NULL;
+    begin(c, look);
+    return CASES[c].name;
+}
+void focus_case_close(int c) { end(c); }
+void focus_case_key(char k)  { press(k); }
+
+int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
+{
+    static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
+    int fails = 0;
+    g_fb = fb; g_flushed = flushed;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    focus_test_data();
+    lz_sc_enable(false);          /* LVGL's own drawing; scroll_test.c compares the compositor with it */
 
     for(int c = 0; c < NCASES; c++) {
         int bad = 0;
@@ -394,6 +413,7 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
 
     fails += place_tests();
 
+    lz_sc_enable(true);
     printf(fails ? "\nUI SELFTEST: %d FAILURE(S)\n" : "\nUI SELFTEST: all passed\n", fails);
     return fails;
 }

@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "vlist.h"
+#include "scroller.h"
 #include "ui_debug.h"
 #include "lq/lq.h"
 #include "../services/debug_trace.h"
@@ -289,7 +290,8 @@ void lz_nav_set(int cols, int count, void (*activate)(int idx))
 
 void lz_nav_set_skip(bool (*fn)(int)) { g_skip = fn; }
 
-static void scroll_lens_cb(lv_event_t *e) { (void)e; lq_lens_sync(); }
+static void scroll_lens_cb(lv_event_t *e) { lz_sc_scrolled(lv_event_get_target(e)); lq_lens_sync(); }
+lv_obj_t *lz_nav_scroll(void) { return g_scroll; }
 
 void lz_nav_set_scroll(lv_obj_t *scroll)
 {
@@ -486,6 +488,7 @@ static bool focus_step(int from, int to)
     lq_lens_detach();                  /* it must not follow the old target's scroll */
     g_focus_obj = b ? b->obj : NULL;   /* NULL: place_scroll has the list build it */
     if(g_scroll) {
+        lz_sc_glide();
         place_scroll(true, true);
         lz_lazy_fill();                /* `to` may be a placeholder: build its row */
         b = track_find(to);            /* recycling rows reorders the table */
@@ -511,6 +514,7 @@ static void build_screen(void)
     place_capture();
     g_built = NULL;
     g_track_n = 0; g_track_full = false;
+    lz_sc_reset();
 #ifdef LZ_TARGET_SIM
     g_rebuilds++;
 #endif
@@ -711,11 +715,11 @@ static void move(lz_key_t dir)
             if(dir == LZ_K_DOWN) {
                 int avail = lv_obj_get_scroll_bottom(g_scroll);
                 int d = avail < 60 ? avail : 60;
-                if(d > 0) lv_obj_scroll_by(g_scroll, 0, -d, LV_ANIM_OFF);
+                if(d > 0) { lz_sc_glide(); lv_obj_scroll_by(g_scroll, 0, -d, LV_ANIM_OFF); }
             } else if(dir == LZ_K_UP) {
                 int avail = lv_obj_get_scroll_top(g_scroll);
                 int d = avail < 60 ? avail : 60;
-                if(d > 0) lv_obj_scroll_by(g_scroll, 0, d, LV_ANIM_OFF);
+                if(d > 0) { lz_sc_glide(); lv_obj_scroll_by(g_scroll, 0, d, LV_ANIM_OFF); }
             }
         }
         return;

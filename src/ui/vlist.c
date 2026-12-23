@@ -4,6 +4,7 @@
 #include "vlist.h"
 #include "lq/lq.h"
 #include "ui.h"
+#include "scroller.h"
 #include "theme.h"
 #include <string.h>
 
@@ -58,6 +59,7 @@ static void build_row(int i)
  * without touching the scroll container (so touch momentum is preserved) */
 static void reconcile(int nf, int nl)
 {
+    lz_sc_building(true);
     for(int i = VL.win_first; i <= VL.win_last; i++) {
         if(i < 0 || i >= VL_MAX) continue;
         if((i < nf || i > nl) && VL.rows[i]) {
@@ -69,23 +71,44 @@ static void reconcile(int nf, int nl)
     for(int i = nf; i <= nl; i++) build_row(i);
     VL.win_first = nf;
     VL.win_last  = nl;
+    lv_obj_update_layout(VL.body);
+    lz_sc_building(false);
 }
 
 /* Reconcile runs deferred (lv_async_call): doing it inside the scroll event
  * could delete the row the input device is mid-gesture on. By the time this
  * fires the gesture state has settled, and reading the live scroll position
  * means a burst of scroll events collapses into one reconcile to the latest. */
-static void vl_reconcile_async(void *p)
+static bool catch_up(void)
 {
-    (void)p;
     g_pending = false;
-    if(!VL.body) return;          /* screen was rebuilt out from under us */
+    if(!VL.body) return false;    /* screen was rebuilt out from under us */
     int sy = lv_obj_get_scroll_y(VL.body);
     int nf, nl;
     compute_window(sy, &nf, &nl);
-    if(nf == VL.win_first && nl == VL.win_last) return;
+    if(nf == VL.win_first && nl == VL.win_last) return false;
     reconcile(nf, nl);
     lq_lens_flush();   /* the focused row may have been rebuilt */
+    return true;
+}
+static void vl_reconcile_async(void *p) { (void)p; catch_up(); }
+
+/* the scroll compositor calls this when it has time, or must have the rows */
+bool lz_vlist_pump(void)
+{
+    if(!g_pending || !catch_up()) return false;
+    lv_obj_update_layout(VL.body);
+    return true;
+}
+
+bool lz_vlist_has(int y0, int y1)
+{
+    if(!VL.body) return true;
+    int top = lv_obj_get_style_pad_top(VL.body, 0) + VL.header_h;
+    int a = y0 < top ? 0 : (y0 - top) / VL.stride, b = y1 < top ? 0 : (y1 - top) / VL.stride;
+    if(y1 < top || a >= VL.count) return true;      /* no rows there */
+    if(b >= VL.count) b = VL.count - 1;
+    return a >= VL.win_first && b <= VL.win_last;
 }
 
 bool lz_vlist_active(const lv_obj_t *body) { return body && VL.body == body; }
@@ -110,7 +133,9 @@ void lz_vlist_settle(void)
 static void vl_scroll_cb(lv_event_t *e)
 {
     (void)e;
-    if(!g_pending) { g_pending = true; lv_async_call(vl_reconcile_async, NULL); }
+    if(g_pending) return;
+    g_pending = true;
+    if(!lz_sc_defers()) lv_async_call(vl_reconcile_async, NULL);
 }
 
 lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,

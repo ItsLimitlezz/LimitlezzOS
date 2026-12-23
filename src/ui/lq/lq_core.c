@@ -6,6 +6,7 @@
  */
 #include "lq.h"
 #include "assets/lq_wallpapers.h"
+#include "../scroller.h"
 #include <stdlib.h>
 #include <string.h>
 #ifdef LZ_TARGET_TDECK
@@ -152,6 +153,13 @@ static const lv_img_dsc_t *wp_get(int i)
 static const lv_img_dsc_t *wp_sharp(void) { return wp_get(g_wp == LQ_WP_HOME ? 2 : 0); }
 static const lv_img_dsc_t *wp_blur(void)  { return wp_get(g_wp == LQ_WP_HOME ? 3 : 1); }
 
+/* the full-screen pictures a panel can show, for the scroll compositor */
+const lv_color_t *lq_bg_pixels(int bg)
+{
+    if(bg < 2) return (const lv_color_t *)(bg ? wp_blur() : wp_sharp())->data;
+    return bg - 2 < TINTS ? g_wp_tinted[g_wp == LQ_WP_HOME][bg - 2] : NULL;
+}
+
 /* The opaque wallpaper covers the whole root, so in Glass the root has no
  * background fill under it (that was a second full-screen write per frame).
  * Tell LVGL the root still hides everything behind it. */
@@ -210,6 +218,23 @@ static const lv_color_t *tinted_for(const lv_draw_rect_dsc_t *rd)
     return NULL;
 }
 
+/* The list is being drawn for the scroll compositor: it wants to know where a
+ * panel shows which background, not its pixels. */
+static void glass_mark(lv_draw_ctx_t *dc, lv_draw_rect_dsc_t *rd, const lv_area_t *a, lv_opa_t opa)
+{
+    const lv_color_t *tinted = opa == LV_OPA_COVER ? tinted_for(rd) : NULL;
+    lv_draw_rect_dsc_t m;
+    lv_draw_rect_dsc_init(&m);
+    m.radius = rd->radius;
+    m.bg_opa = opa;
+    int bg = 1;
+    for(int t = 0; tinted && t < TINTS; t++) if(tinted == g_wp_tinted[g_wp == LQ_WP_HOME][t]) bg = 2 + t;
+    lz_sc_mark(bg);
+    lv_draw_rect(dc, &m, a);
+    lz_sc_mark(-1);
+    if(tinted) rd->bg_opa = LV_OPA_TRANSP;
+}
+
 /* Runs right before the object's own rectangle: lay down the blurred wallpaper
  * under the object, clipped to its rounded rect. Only the four corner squares go
  * through the radius mask (copy, mask, blend per pixel); everything else is a
@@ -224,6 +249,7 @@ static void glass_backdrop_cb(lv_event_t *e)
     lv_draw_rect_dsc_t *rd = part->rect_dsc;
     lv_area_t a;
     lv_obj_get_coords(obj, &a);
+    if(lz_sc_capturing()) { glass_mark(dc, rd, &a, lv_obj_get_style_opa_recursive(obj, LV_PART_MAIN)); return; }
     lv_area_t clip, scr = { 0, 0, 319, 239 };
     if(!_lv_area_intersect(&clip, dc->clip_area, &a) || !_lv_area_intersect(&clip, &clip, &scr)) return;
 
@@ -338,6 +364,7 @@ static lv_obj_t  *g_lens_obj;      /* committed target, valid until lq_lens_deta
 static bool       g_lens_animate = true;
 
 void lq_lens_set_animate(bool on) { g_lens_animate = on; }
+lv_obj_t *lq_lens_shown(void) { return g_lens_shown ? g_lens : NULL; }
 
 static void lens_target_del_cb(lv_event_t *e)
 {
