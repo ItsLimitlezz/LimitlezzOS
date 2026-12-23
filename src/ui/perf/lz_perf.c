@@ -35,6 +35,24 @@ static void *big_alloc(size_t n) { return malloc(n); }
 
 typedef struct { uint32_t code, flash, psram; } miss_t;
 
+/* The chip tells flash data from PSRAM data by address, and that range is empty
+ * after a reset: flash data then counts as 0. Set it to the constants (fonts,
+ * tables, strings). PSRAM is mapped behind them, so it stays outside. */
+static void miss_setup(void)
+{
+#if DEVICE
+    extern const char _rodata_reserved_start, _rodata_reserved_end;      /* the core's linker script */
+    REG_WRITE(EXTMEM_DBUS_TO_FLASH_START_VADDR_REG, (uint32_t)&_rodata_reserved_start);
+    REG_WRITE(EXTMEM_DBUS_TO_FLASH_END_VADDR_REG, (uint32_t)&_rodata_reserved_end);
+#endif
+}
+static const char *flash_txt(char *b, size_t n, double v)
+{
+    if(v > 0) snprintf(b, n, "%.0f", v);
+    else snprintf(b, n, "n/a");                       /* drawing always reads some: it is not counting */
+    return b;
+}
+
 static inline miss_t miss_now(void)
 {
     miss_t m = { 0, 0, 0 };
@@ -146,6 +164,7 @@ void lz_prof_frame(uint32_t px)
 
 static void prof_start(void)
 {
+    miss_setup();
     lz_prof.on = 0;
     memset(&g, 0, sizeof g);
     lz_prof.cur = LZ_P_SERVICES;                      /* the console runs in it */
@@ -163,7 +182,7 @@ void lz_perf_frame(const char *args, lz_perf_out_t out)
         "object walk, events", "layout", "style lookups", "text lines, widths", "letters", "rectangles, corners",
         "image set-up", "masks", "pixels", "byte swap", "wait for the wire", "start of a send", "wait, last band",
         "scroll, animation", "touch", "keys", "services", "screen mirror", "delay", "rest of the loop" };
-    char b[112];
+    char b[112], fl[12];
     if(!strcmp(args, "off")) { lz_prof.on = 0; out("frame timing off"); return; }
     if(!strcmp(args, "on") || !lz_prof.on) {
         prof_start();
@@ -201,7 +220,7 @@ void lz_perf_frame(const char *args, lz_perf_out_t out)
     const uint64_t *m[2] = { g.refr_miss, g.miss };
     for(int i = 0; i < 2; i++) {
         double c = (double)m[i][0] / f, d = (double)m[i][1] / f, p = (double)m[i][2] / f;
-        snprintf(b, sizeof b, "%-20s  %5.0f  %10.0f  %5.0f   %8.2f", i ? "whole frame" : "refresh", c, d, p, miss_ms(c, d, p));
+        snprintf(b, sizeof b, "%-20s  %5.0f  %10s  %5.0f   %8.2f", i ? "whole frame" : "refresh", c, flash_txt(fl, sizeof fl, d), p, miss_ms(c, d, p));
         out(b);
     }
     snprintf(b, sizeof b, "the counting itself: about %.2f ms per frame", pairs * g.pair / (1000.0 * mhz()));
@@ -234,10 +253,11 @@ void lz_perf_empty(int n, lz_perf_out_t out)
         { "shapes",                 SHAPES | PIXELS },
         { "everything, not sent",   SHAPES | LETTERS | PIXELS },
     };
-    char b[112];
+    char b[112], fl[12];
     lv_disp_t *disp = lv_disp_get_default();
     lv_disp_drv_t *drv = disp->driver;
     lv_draw_sw_ctx_t *sw = (lv_draw_sw_ctx_t *)drv->draw_ctx;
+    miss_setup();
     if(n < 1) n = 1;
     if(n > 200) n = 200;
     lv_color_t *whole = big_alloc((size_t)LV_HOR_RES * LV_VER_RES * sizeof(lv_color_t));
@@ -277,7 +297,7 @@ void lz_perf_empty(int n, lz_perf_out_t out)
         const double us = (double)(us_now() - t0) / n;
         const miss_t m = miss_since(m0);
         const double mc = (double)m.code / n, mf = (double)m.flash / n, mp = (double)m.psram / n;
-        snprintf(b, sizeof b, "%-20s %6.2f  %5.0f  %10.0f  %12.0f  %8.2f", PASS[i].name, us / 1000.0, mc, mf, mp, miss_ms(mc, mf, mp));
+        snprintf(b, sizeof b, "%-20s %6.2f  %5.0f  %10s  %12.0f  %8.2f", PASS[i].name, us / 1000.0, mc, flash_txt(fl, sizeof fl, mf), mp, miss_ms(mc, mf, mp));
         out(b);
         *sw = sw_was;
         *drv->draw_buf = buf_was;
