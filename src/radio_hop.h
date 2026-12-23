@@ -17,14 +17,21 @@
  */
 #pragma once
 
-#define HOP_NDET          6        /* preamble symbols to detect, and to lock on (assumed; `rf` shows the measured ones) */
-#define HOP_NDET_MIN      4
-#define HOP_NDET_MAX      10
+#define HOP_NDET          8.0f     /* preamble symbols the chip needs to detect a packet, until learned (below) */
+#define HOP_NDET_MIN      4.0f
+#define HOP_NDET_MAX      10.0f
+#define HOP_NDET_EXTRA    0.5f     /* symbols a window is longer than that: too short is deaf */
+#define HOP_LEARN_MIN     20       /* packets it takes to learn it */
+#define HOP_LEARN_MAX     200      /* halve the counts here, so they follow changes */
+#define HOP_LEARN_PCT     95       /* share of the packets the windows must fit */
+#define HOP_ALIVE_MS      1800000u /* a network heard this recently is worth learning from */
 #define HOP_DEAF_MS       900000u  /* a network silent this long while hopping gets a check with slots */
 #define HOP_DEAF_LOOK_MS  180000u  /* ... which takes this long */
-#define HOP_DEAF_MAX_MS   1800000u /* ... or up to this if it does hear something there */
-#define HOP_RETUNE_MS     2.0f
-#define HOP_MARGIN_MS     3.0f
+#define HOP_RELOOK_MS     43200000u /* the same check anyway, twice a day */
+#define HOP_RETUNE_MS     0.8f     /* until measured */
+#define HOP_RETUNE_MAX_MS 2.0f
+#define HOP_MARGIN_MS     1.0f
+#define HOP_LATE_MS       3.0f     /* usual lateness of a hop */
 #define HOP_REPAY_PCT     25       /* share of exclusive time given back to the other network */
 #define HOP_BURST_US      300000u  /* longest single repayment window */
 #define HOP_DEBT_MIN_US   60000
@@ -78,23 +85,95 @@ static int hop_bw_code(float bw)
     }
 }
 
-static volatile int g_hop_ndet = HOP_NDET;
-static float hop_spare_ms(const rf_prof_t *p) { return ((float)p->preamble - 2 * g_hop_ndet) * prof_tsym_ms(p); }
+/* How many preamble symbols the chip needs before it reports a preamble is not in
+ * the datasheet, and it varies with the signal. A window that is too short for a
+ * packet never hears it, without any error. So it is measured, per network and in
+ * quarter symbols: the time from "preamble detected" to "header valid" tells how
+ * much of the preamble was used up.
+ * - Not learned yet: slots as long as the network is being heard (they catch every
+ *   packet type equally), else windows for HOP_NDET symbols.
+ * - Learned from HOP_LEARN_MIN packets heard in slots. While hopping, packets that
+ *   need more than the window allows are missing, so those may only raise it.
+ * Saved in flash. */
+#define NEED_BINS 48                          /* quarter symbols, up to 12 */
+typedef struct {
+    struct { uint8_t sf, bw, pre, need; uint8_t hist[NEED_BINS]; } net[2];   /* need: quarter symbols, 0 = not learned */
+} hop_learn_t;
+static hop_learn_t   g_learn;
+static uint8_t       g_hop_hist[2][NEED_BINS];  /* the same, heard while hopping */
+static volatile bool g_learn_new;             /* a result changed: save it */
+static volatile float g_hop_ndet_user;        /* `rf ndet`: 0 = as learned */
+static float         g_hop_retune_ms = HOP_RETUNE_MS;    /* measured, running average */
 
-/* Shortest windows that give both networks the same catch rate (sniff_windows()
- * in scripts/tdm_sim.py): 52 / 44 ms on the default profiles. A window shorter
- * than the chip needs to detect a preamble hears nothing at all. */
+static int hist_n(const uint8_t *h)
+{
+    int n = 0;
+    for(int k = 0; k < NEED_BINS; k++) n += h[k];
+    return n;
+}
+
+/* symbols network i needs. Not learned yet: HOP_NDET, or more if a packet seen so
+ * far or the other network needs more. */
+static float hop_ndet(int i)
+{
+    float n = g_hop_ndet_user;
+    if(!(n > 0) && g_learn.net[i].need) n = g_learn.net[i].need / 4.0f;
+    if(!(n > 0)) {
+        n = HOP_NDET;
+        for(int k = (int)(4 * HOP_NDET) + 1; k < NEED_BINS; k++) if(g_learn.net[i].hist[k]) n = k / 4.0f;
+        if(g_learn.net[1 - i].need / 4.0f > n) n = g_learn.net[1 - i].need / 4.0f;
+    }
+    return n < HOP_NDET_MIN ? HOP_NDET_MIN : n > HOP_NDET_MAX ? HOP_NDET_MAX : n;
+}
+
+/* forget network i, e.g. because its settings changed */
+static void hop_learn_reset(int i)
+{
+    const rf_prof_t *p = &g_prof[i];
+    memset(g_hop_hist[i], 0, NEED_BINS);
+    memset(&g_learn.net[i], 0, sizeof g_learn.net[i]);
+    g_learn.net[i].sf = p->sf; g_learn.net[i].bw = (uint8_t)(p->bw / 2); g_learn.net[i].pre = (uint8_t)p->preamble;
+}
+
+/* count one packet; returns the need that fits HOP_LEARN_PCT % of them, 0 = too few */
+static int need_count(uint8_t *h, float need)
+{
+    int k = (int)(need * 4.0f + 0.5f), n, sum = 0;
+    h[k > NEED_BINS - 1 ? NEED_BINS - 1 : k]++;
+    if((n = hist_n(h)) < HOP_LEARN_MIN) return 0;
+    for(k = 0; (sum += h[k]) * 100 < n * HOP_LEARN_PCT; k++) {}
+    if(n >= HOP_LEARN_MAX) for(int j = 0; j < NEED_BINS; j++) h[j] = (uint8_t)((h[j] + 1) / 2);
+    return k < (int)(4 * HOP_NDET_MIN) ? (int)(4 * HOP_NDET_MIN) : k > (int)(4 * HOP_NDET_MAX) ? (int)(4 * HOP_NDET_MAX) : k;
+}
+
+static void hop_learn(int i, float need, bool slots)
+{
+    int q = need_count(slots ? g_learn.net[i].hist : g_hop_hist[i], need);
+    if(!q || q == g_learn.net[i].need || (!slots && q < g_learn.net[i].need)) return;
+    if(!slots) memcpy(g_learn.net[i].hist, g_hop_hist[i], NEED_BINS);     /* the old counts are outdated */
+    memset(g_hop_hist[i], 0, NEED_BINS);
+    g_learn.net[i].need = (uint8_t)q;
+    g_learn_new = true;
+}
+
+/* preamble left when a packet is detected and must still be locked on to: how long
+ * the radio may be away from this network without missing anything */
+static float hop_spare_ms(int i) { return ((float)g_prof[i].preamble - 2 * hop_ndet(i)) * prof_tsym_ms(&g_prof[i]); }
+static float hop_min_ms(int i)   { return (hop_ndet(i) + HOP_NDET_EXTRA) * prof_tsym_ms(&g_prof[i]) + HOP_MARGIN_MS; }
+
+/* Windows. Each is at least long enough to detect a preamble that starts with it;
+ * shorter hears nothing at all. If the MeshCore window fits into Meshtastic's spare
+ * preamble it takes just that: Meshtastic then misses nothing, and MeshCore loses
+ * little because the whole round gets shorter. Otherwise both get the same catch
+ * rate (sniff_windows() in scripts/tdm_sim.py). Default profiles: 54/28 ms if 6
+ * symbols are needed, 38/61 for 4, 73/37 for 8. */
 static void hop_windows(void)
 {
-    const rf_prof_t *a = &g_prof[PROF_MT], *b = &g_prof[PROF_MC];
-    float ea = hop_spare_ms(a), eb = hop_spare_ms(b);
-    float la = g_hop_ndet * prof_tsym_ms(a) + HOP_MARGIN_MS;
-    float bmin = g_hop_ndet * prof_tsym_ms(b) + HOP_MARGIN_MS;
-    float lb = la + ea - eb;
-    if(lb < bmin) lb = bmin;
-    if(eb >= la + 2 * HOP_RETUNE_MS) {
-        float cap = ea - 2 * HOP_RETUNE_MS;
-        if(lb > cap) lb = cap;
+    float la = hop_min_ms(PROF_MT), bmin = hop_min_ms(PROF_MC);
+    float lb = hop_spare_ms(PROF_MT) - 2 * g_hop_retune_ms - HOP_LATE_MS;
+    if(lb < bmin) {
+        la += 2;
+        lb = la + hop_spare_ms(PROF_MT) - hop_spare_ms(PROF_MC);
         if(lb < bmin) lb = bmin;
     }
     g_hrf[PROF_MT].sniff_us = (uint32_t)(la * 1000.0f);
@@ -121,6 +200,8 @@ static bool hop_rf_build(void)
         /* preamble + 12.25 symbols + margin: 270 ms Meshtastic, 100 ms MeshCore */
         h->hdr_us = (uint32_t)((p->preamble + 17) * ts * 1000.0f);
         h->pkt_us = prof_airtime_us(p, 255) + 60000u;
+        if(g_learn.net[i].sf != p->sf || g_learn.net[i].bw != (uint8_t)(p->bw / 2) || g_learn.net[i].pre != p->preamble)
+            hop_learn_reset(i);
     }
     hop_windows();
     return true;
@@ -135,7 +216,6 @@ typedef struct {
     uint32_t win_n[2], win_max_us[2], lead_max_us[2], gap_max_us[2];
     uint64_t win_us[2], lead_us[2], listen_us[2], tx_us[2], hold_us[2], false_us[2];
     uint32_t repay_n, reply_n, busy, faults, rxq_full, fallbacks, checks;
-    uint16_t need[2][16];                        /* packets by preamble symbols it took to detect them */
 } hop_stats_t;
 static hop_stats_t g_hs;
 
@@ -162,7 +242,7 @@ static volatile bool g_hop_stop, g_hop_parked = true;
 static volatile bool g_hop_slots;          /* user's choice: slots instead of hopping */
 static volatile bool g_hop_fell;           /* fell back to slots by itself */
 static volatile int  g_hop_repay = HOP_REPAY_PCT;
-static volatile int  g_hop_est = -1;       /* expected catch rate from the measured timing, % */
+static volatile int  g_hop_est[2] = { -1, -1 };   /* expected catch rate from the measured timing, % */
 static bool          g_hop_inline;         /* no task: the main loop runs the steps (slots only) */
 static volatile uint32_t g_dio_us;         /* last rise of DIO1 */
 
@@ -186,12 +266,12 @@ static struct {
     uint32_t check_t0, fell_ms;            /* timing judgement */
     uint32_t c_win[2], c_n[2], c_retune, c_rn, c_faults;
     uint8_t  bad;
-    int      ndet;                         /* the windows were built for this */
+    float    ndet[2];                      /* the windows were built for these */
     bool     look;                         /* checking a silent network with slots */
-    uint32_t look_ms, heard_ms[2];
+    uint32_t look_ms, heard_ms[2];         /* the check began, or the last one ended */
     uint8_t  vain[2];                      /* checks in a row that heard nothing */
     uint8_t  hop_heard[2];                 /* packets heard while hopping, up to 20 */
-    float    need_min[2]; uint8_t need_n[2];   /* seen in that check */
+    uint8_t  look_n[2], look_over[2];      /* packets measured in the check; those hopping misses */
 } H;
 
 static bool us_reached(uint32_t now, uint32_t t) { return (int32_t)(now - t) >= 0; }
@@ -245,11 +325,11 @@ static void hop_judge(uint32_t now)
         float cycle = w[0] + w[1] + 2.0f * H.c_retune / 1000.0f / H.c_rn;
         float est = 100;
         for(int i = 0; i < 2; i++) {
-            float e = 100.0f * (w[i] + hop_spare_ms(&g_prof[i])) / cycle;
+            float e = 100.0f * (w[i] + hop_spare_ms(i)) / cycle;
+            g_hop_est[i] = e < 0 ? 0 : e > 100 ? 100 : (int)e;
             if(e < est) est = e;
         }
-        if(est < 0) est = 0;
-        g_hop_est = (int)est;
+        hop_windows();                                /* the retune time may have changed */
         bad = bad || est < HOP_MIN_CATCH;
     }
     H.bad = bad && !H.slots ? H.bad + 1 : 0;
@@ -263,37 +343,42 @@ static void hop_judge(uint32_t now)
     H.c_win[0] = H.c_win[1] = H.c_n[0] = H.c_n[1] = H.c_retune = H.c_rn = H.c_faults = 0;
 }
 
-/* A network that is silent while hopping may be quiet, or its preambles may need
- * more symbols than the windows allow: then hopping would never hear it. Listen
- * in slots for a while; packets heard there show how many symbols are needed. */
+/* still finding out what a network that is being heard needs? */
+static bool hop_learning(uint32_t ms)
+{
+    if(g_hop_ndet_user > 0) return false;
+    for(int i = 0; i < 2; i++)
+        if(!g_learn.net[i].need && ms - H.heard_ms[i] < HOP_ALIVE_MS) return true;
+    return false;
+}
+
+/* A network that is silent while hopping may be quiet, or its packets may need more
+ * symbols than they used to: then hopping would never hear it. Listen in slots for
+ * a while. If most of what is heard there would have been missed, learn it again. */
 static void hop_deaf_check(void)
 {
     uint32_t ms = millis();
     if(!H.look) {
-        if(H.slots) { H.heard_ms[0] = H.heard_ms[1] = ms; return; }
+        if(H.slots) { H.look_ms = ms; return; }
         /* every packet heard while hopping makes "just quiet" more likely */
-        bool deaf = false;
+        bool deaf = ms - H.look_ms >= HOP_RELOOK_MS;
         for(int i = 0; i < 2; i++)
-            if(ms - H.heard_ms[i] >= (HOP_DEAF_MS << H.vain[i]) * (1 + H.hop_heard[i])) deaf = true;
+            if(ms - H.look_ms >= (HOP_DEAF_MS << H.vain[i]) && ms - H.heard_ms[i] >= (HOP_DEAF_MS << H.vain[i]) * (1 + H.hop_heard[i])) deaf = true;
         if(!deaf) return;
         H.look = true; H.look_ms = ms;
-        H.need_n[0] = H.need_n[1] = 0;
+        memset(H.look_n, 0, sizeof H.look_n);
+        memset(H.look_over, 0, sizeof H.look_over);
         g_hs.checks++;
         return;
     }
-    uint32_t t = ms - H.look_ms;
-    if(t < HOP_DEAF_LOOK_MS) return;
-    int need = g_hop_ndet;
+    if(ms - H.look_ms < HOP_DEAF_LOOK_MS) return;
     for(int i = 0; i < 2; i++) {
-        if(H.need_n[i] && H.need_n[i] < 3 && t < HOP_DEAF_MAX_MS) return;       /* too few to tell */
-        if(H.need_n[i]) H.vain[i] = 0;
+        if(H.look_n[i]) H.vain[i] = 0;
         else if(H.vain[i] < 4) H.vain[i]++;                  /* nothing there either: look less often */
-        float slack = HOP_MARGIN_MS / prof_tsym_ms(&g_prof[i]);
-        if(H.need_n[i] >= 3 && H.need_min[i] > need + slack) need = (int)ceilf(H.need_min[i] - 0.25f);
+        if(!(g_hop_ndet_user > 0) && H.look_over[i] * 2 > H.look_n[i]) { hop_learn_reset(i); g_learn_new = true; }
     }
-    g_hop_ndet = need > HOP_NDET_MAX ? HOP_NDET_MAX : need;
     H.look = false;
-    H.heard_ms[0] = H.heard_ms[1] = ms;
+    H.look_ms = ms;
 }
 
 /* choose where to listen next and go there. force = the receiver must be restarted */
@@ -302,8 +387,12 @@ static void hop_next(bool force)
     uint32_t now = micros();
     hop_judge(now);
     hop_deaf_check();
-    if(H.ndet != g_hop_ndet) { H.ndet = g_hop_ndet; H.hop_heard[0] = H.hop_heard[1] = 0; hop_windows(); }
-    bool slots = g_hop_slots || g_hop_fell || g_hop_inline || H.look;
+    if(H.ndet[0] != hop_ndet(0) || H.ndet[1] != hop_ndet(1)) {
+        H.ndet[0] = hop_ndet(0); H.ndet[1] = hop_ndet(1);
+        H.hop_heard[0] = H.hop_heard[1] = 0;
+        hop_windows();
+    }
+    bool slots = g_hop_slots || g_hop_fell || g_hop_inline || H.look || hop_learning(millis());
     if(slots != H.slots) { H.slots = slots; H.debt = 0; }
 
     int p, kind = HW_NORMAL;
@@ -342,6 +431,9 @@ static void hop_next(bool force)
         if(us > g_hs.retune_max_us) g_hs.retune_max_us = us;
         if(!g_hs.retune_min_us || us < g_hs.retune_min_us) g_hs.retune_min_us = us;
         H.c_retune += us; H.c_rn++;
+        float ms = us / 1000.0f;                       /* one held up by the bus counts little */
+        if(ms > HOP_RETUNE_MAX_MS) ms = HOP_RETUNE_MAX_MS;
+        g_hop_retune_ms += (ms - g_hop_retune_ms) / 64.0f;
         if(p != H.prof) g_hs.hops++;
         H.quiet = now;
         uint32_t gap = now - H.end[p];
@@ -426,11 +518,10 @@ static void hop_irq(uint16_t irq)
             float ts = prof_tsym_ms(&g_prof[p]), whole = g_prof[p].preamble + 12.25f;
             float need = whole - lead / 1000.0f / ts;
             if(need > 2.5f && us_reached(seen, H.quiet + (uint32_t)(whole * ts * 1000.0f))) {
-                int k = (int)(need + 0.5f);
-                g_hs.need[p][k > 15 ? 15 : k]++;
-                if(H.look) {
-                    if(!H.need_n[p] || need < H.need_min[p]) H.need_min[p] = need;
-                    if(H.need_n[p] < 255) H.need_n[p]++;
+                hop_learn(p, need, H.slots);
+                if(H.look && H.look_n[p] < 255) {
+                    H.look_n[p]++;
+                    if(need > hop_ndet(p) + HOP_NDET_EXTRA + HOP_MARGIN_MS / ts) H.look_over[p]++;
                 }
             }
         } else H.hold_t0 = seen;
@@ -625,13 +716,12 @@ static bool hop_start(void)
     memset(&H, 0, sizeof H);
     H.next = (uint8_t)next;
     H.reply_prof = -1;
-    H.ndet = g_hop_ndet;
-    H.heard_ms[0] = H.heard_ms[1] = millis();
+    H.look_ms = H.heard_ms[0] = H.heard_ms[1] = millis();
     H.end[0] = H.end[1] = H.check_t0 = micros();
     H.st = HS_START;
     g_hand[0].state = g_hand[1].state = HAND_EMPTY;
     g_hop_fell = false;
-    g_hop_est = -1;
+    g_hop_est[0] = g_hop_est[1] = -1;
     g_hop_parked = g_hop_stop = false;
     lz_radio_shares_bus = !g_hop_inline;
     __atomic_store_n(&g_hop_on, true, __ATOMIC_RELEASE);

@@ -27,7 +27,8 @@ extern "C" void lz_backend_set_airtime(int mode)          __attribute__((weak));
 extern "C" int  lz_backend_tdm_info(char *buf, int n)     __attribute__((weak));
 extern "C" void lz_backend_rf_slots(bool on)              __attribute__((weak));
 extern "C" void lz_backend_rf_repay(int pct)              __attribute__((weak));
-extern "C" void lz_backend_rf_ndet(int sym)               __attribute__((weak));
+extern "C" void lz_backend_rf_ndet(float sym)             __attribute__((weak));
+extern "C" void lz_backend_rf_relearn(void)               __attribute__((weak));
 extern "C" void lz_backend_rf_reset(void)                 __attribute__((weak));
 extern "C" void lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync) __attribute__((weak));
 extern "C" int  lz_backend_mc_id(char *buf, int n)        __attribute__((weak));
@@ -75,7 +76,7 @@ static void cmd_help(void)
         "  rf                   show radio profile + TDM schedule\n"
         "  rf hop | rf slots    both networks on: hop fast (default) or fixed 500 ms slots\n"
         "  rf repay <0-100>     time given back to the other network after a packet (25)\n"
-        "  rf ndet <4-10>       preamble symbols the hop windows allow for (6)\n"
+        "  rf ndet <4-10>|auto|relearn  preamble symbols the hop windows allow for (auto)\n"
         "  rf reset             zero the radio counters\n"
         "  rf mc <f> <bw> <sf> <cr> [sync]  tune MeshCore RF (e.g. rf mc 910.525 62.5 7 5)\n"
         "  mc                   show our MeshCore identity (pubkey)\n"
@@ -211,11 +212,13 @@ static void cmd_airtime(char *args)
 static void cmd_rf(char *args)
 {
     if(args && args[0] && lz_backend_rf_slots) {
-        int pct;
+        int pct; float sym;
         if(!strcmp(args, "hop"))        { lz_backend_rf_slots(false); Serial.println("[ok] both networks on: hop"); }
         else if(!strcmp(args, "slots")) { lz_backend_rf_slots(true);  Serial.println("[ok] both networks on: fixed slots"); }
         else if(!strcmp(args, "reset")) { lz_backend_rf_reset(); Serial.println("[ok] radio counters reset"); }
-        else if(sscanf(args, "ndet %d", &pct) == 1) { lz_backend_rf_ndet(pct); Serial.println("[ok] preamble symbols set (4 to 10)"); }
+        else if(strcmp(args, "ndet auto") == 0) { lz_backend_rf_ndet(0); Serial.println("[ok] preamble symbols as learned"); }
+        else if(strcmp(args, "ndet relearn") == 0 && lz_backend_rf_relearn) { lz_backend_rf_ndet(0); lz_backend_rf_relearn(); Serial.println("[ok] learning again, with slots"); }
+        else if(sscanf(args, "ndet %f", &sym) == 1) { lz_backend_rf_ndet(sym); Serial.println("[ok] preamble symbols set (4 to 10)"); }
         else if(sscanf(args, "repay %d", &pct) == 1) { lz_backend_rf_repay(pct); Serial.println("[ok] repayment set"); }
     }
     /* `rf mc <freq> <bw> <sf> <cr> [sync]` live-tunes the MeshCore profile */
@@ -228,7 +231,7 @@ static void cmd_rf(char *args)
         }
     }
     if(lz_backend_tdm_info) {
-        const int cap = 1800;
+        const int cap = 2800;
         char *buf = (char *)ps_malloc(cap);
         if(!buf) { Serial.println("[err] out of memory"); return; }
         lz_backend_tdm_info(buf, cap);
