@@ -25,13 +25,15 @@
  *   Ctrl+B   burst: one of everything (stress the inbox)
  *   Ctrl+A   toggle ambient auto-traffic on/off
  *
- * `--shots <dir>` renders every screen headless and dumps BMPs.
+ * `--shots <dir> [look]` renders every screen headless and dumps BMPs
+ *                (look: 0 Glass, 1 Solid, 2 Outdoor).
  * `--gallery <dir>` renders the Liquid UI component gallery in all three looks.
  * `--simtest`    runs a deterministic radio scenario and asserts the resulting
  *                inbox state (threads/decode/dedup/self-echo/ACK/TDM), then
  *                exits non-zero on any failure. CI regression value.
  * `--selftest`   runs the codec round-trip tests, then the UI in-place update tests
  *                (sim/focus_test.c); `--focustest` runs only the latter.
+ * scripts/draw_count.sh builds and runs a variant that counts what is drawn.
  */
 #include "lvgl.h"
 #include "ui/ui.h"
@@ -73,7 +75,17 @@ static SDL_Window *win;
 static SDL_Renderer *ren;
 static SDL_Texture *tex;
 
-uint32_t lz_tick_ms(void) { return SDL_GetTicks(); }
+#ifdef LZ_DRAW_COUNT
+extern uint32_t draw_count_now;
+void draw_count_ctx_init(lv_disp_drv_t *drv, lv_draw_ctx_t *d);
+void draw_count_flush(const lv_area_t *a);
+void draw_count_frame(lv_disp_drv_t *d, uint32_t ms, uint32_t px);
+int  draw_count_run(const lv_color_t *fb);
+uint32_t lz_tick_ms(void) { return draw_count_now ? draw_count_now : SDL_GetTicks(); }
+#else
+static uint32_t g_shot_ms;            /* --shots: the clock moves only in pump(), so two runs draw the same */
+uint32_t lz_tick_ms(void) { return g_shot_ms ? g_shot_ms : SDL_GetTicks(); }
+#endif
 
 /* --device: the simulator behaves like a T-Deck on a USB port, with stdin and
  * stdout as the serial line (scripts/tdeck_mirror.py --sim talks to it) */
@@ -304,6 +316,9 @@ static unsigned long flushed_px;     /* pixels redrawn, for focus_test.c */
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
 {
     flushed_px += lv_area_get_size(area);
+#ifdef LZ_DRAW_COUNT
+    draw_count_flush(area);
+#endif
     lz_mirror_flush(area->x1, area->y1, area->x2, area->y2, (const uint16_t *)px);
     for(int y = area->y1; y <= area->y2; y++) {
         memcpy(&fb[y * LZ_W + area->x1], px, (area->x2 - area->x1 + 1) * sizeof(lv_color_t));
@@ -369,6 +384,9 @@ static void pump(int ms)
     for(int t = 0; t < ms; t += 5) {
         services_tick();
         lv_timer_handler();
+#ifndef LZ_DRAW_COUNT
+        if(g_shot_ms) { g_shot_ms += 5; continue; }
+#endif
         SDL_Delay(5);   /* advance real wall-clock so tick-based timers fire */
     }
 }
@@ -2762,12 +2780,18 @@ int main(int argc, char **argv)
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
 
     bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0);
+#ifdef LZ_DRAW_COUNT
+    uitest = true;                             /* the only thing this build does */
+#endif
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
     bool headless = uitest || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery));
     g_headless = headless;
     g_device = argc >= 2 && strcmp(argv[1], "--device") == 0;
     if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
 
+#ifndef LZ_DRAW_COUNT
+    if(headless && !uitest) g_shot_ms = 1000;
+#endif
     SDL_Init(headless || g_device ? 0 : SDL_INIT_VIDEO);
     lv_init();
 
@@ -2779,6 +2803,11 @@ int main(int argc, char **argv)
     disp_drv.ver_res = LZ_H;
     disp_drv.flush_cb = flush_cb;
     disp_drv.draw_buf = &draw_buf;
+#ifdef LZ_DRAW_COUNT
+    lv_disp_draw_buf_init(&draw_buf, draw_buf_mem, NULL, LZ_W * 48);     /* as on the device */
+    disp_drv.draw_ctx_init = draw_count_ctx_init;
+    disp_drv.monitor_cb = draw_count_frame;
+#endif
     lv_disp_drv_register(&disp_drv);
 
     static lv_indev_drv_t indev_drv;
@@ -2829,6 +2858,9 @@ int main(int argc, char **argv)
     }
     lz_ui_init(lv_scr_act());
 
+#ifdef LZ_DRAW_COUNT
+    return draw_count_run(fb);
+#endif
     if(uitest) {
         extern int focus_selftest(const lv_color_t *fb, const unsigned long *flushed);
         extern int home_touch_test(void (*finger)(int x, int y, bool down));
@@ -2840,6 +2872,7 @@ int main(int argc, char **argv)
         return lq_gallery_shots(argv[2], write_bmp);
     }
     if(headless) {
+        if(argc >= 4) { S.settings.look = atoi(argv[3]); lq_set_look((lq_look_t)S.settings.look); }
         return shots(argv[2]);
     }
 

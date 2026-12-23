@@ -356,14 +356,8 @@ static int place_tests(void)
     return g_place_fails;
 }
 
-int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
+void focus_seed(void)
 {
-    static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
-    int fails = 0;
-    g_fb = fb; g_flushed = flushed;
-    setvbuf(stdout, NULL, _IOLBF, 0);
-    lz_note_activity();
-
     /* long lists (not longer: 64-bit objects fill the 96 KB LVGL heap sooner): more heard nodes, contacts and chats than fit on screen */
     same_time();
     S.net_mc = true;
@@ -386,6 +380,17 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
     for(int i = 0; i < lz_svc_thread_count_all(); i++) lz_svc_thread_at(i)->last_ts = mid_minute(lz_svc_thread_at(i)->last_ts);
     lz_wifi_set_enabled(true);            /* the scan finishes by itself */
     for(int i = 0; i < 100 && lz_wifi_status() == LZ_WIFI_SCANNING; i++) { lz_wifi_loop(); lv_timer_handler(); SDL_Delay(20); }
+}
+
+int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
+{
+    static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
+    int fails = 0;
+    g_fb = fb; g_flushed = flushed;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    lz_note_activity();
+
+    focus_seed();
 
     for(int c = 0; c < NCASES; c++) {
         int bad = 0;

@@ -32,9 +32,7 @@ static void onboard_back_tap(void) { lz_ui_key(LZ_K_BACK, 0); }
 /* transparent, size-content flex row; the kit's building block */
 static lv_obj_t *plain_row(lv_obj_t *parent)
 {
-    lv_obj_t *r = lv_obj_create(parent);
-    lv_obj_remove_style_all(r);
-    lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *r = lq_obj(parent);
     lv_obj_set_size(r, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -48,9 +46,7 @@ static void onboard_dots(lv_obj_t *col)
     lv_obj_t *dots = plain_row(col);
     lv_obj_set_style_pad_column(dots, 4, 0);
     for(int i = 0; i < 4; i++) {
-        lv_obj_t *d = lv_obj_create(dots);
-        lv_obj_remove_style_all(d);
-        lv_obj_clear_flag(d, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *d = lq_obj(dots);
         lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
         if(i == S.ob_step) {
             lv_obj_set_size(d, 14, 4);
@@ -91,9 +87,7 @@ static lv_obj_t *text_field(lv_obj_t *parent, const char *value, const char *pla
     lv_obj_t *txt = lq_label(field, empty ? placeholder : value, LQ_F_HEAD,
                              empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
     if(!empty) {
-        lv_obj_t *caret = lv_obj_create(field);
-        lv_obj_remove_style_all(caret);
-        lv_obj_clear_flag(caret, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *caret = lq_obj(field);
         lv_obj_set_size(caret, 2, 18);
         lv_obj_set_style_bg_color(caret, lq_ink(LQ_INK_MESH), 0);
         lv_obj_set_style_bg_opa(caret, LV_OPA_COVER, 0);
@@ -115,9 +109,7 @@ void lz_scr_onboard(lv_obj_t *root)
     g_name_label = NULL;
     /* root is shared with other screens (the hint bar aligns to its bottom),
      * so all step content goes in its own centered column here. */
-    lv_obj_t *col = lv_obj_create(root);
-    lv_obj_remove_style_all(col);
-    lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *col = lq_obj(root);
     lv_obj_set_size(col, 320, 214);
     lv_obj_set_pos(col, 0, 0);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
@@ -153,9 +145,7 @@ void lz_scr_onboard(lv_obj_t *root)
         lv_obj_set_style_pad_right(p, 10, 0);
         lv_obj_set_style_pad_column(p, 5, 0);
         lq_avatar(p, S.draft[0] ? S.draft : "?", LQ_NET_MT, 22);
-        lv_obj_t *c = lv_obj_create(p);
-        lv_obj_remove_style_all(c);
-        lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *c = lq_obj(p);
         lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_width(c, LV_SIZE_CONTENT);
         lv_obj_set_height(c, LV_SIZE_CONTENT);
@@ -201,15 +191,11 @@ void lz_scr_onboard(lv_obj_t *root)
         onboard_dots(col);
 
         /* radar: concentric mesh rings, bright hub, three nearby-node blips */
-        lv_obj_t *radar = lv_obj_create(col);
-        lv_obj_remove_style_all(radar);
-        lv_obj_clear_flag(radar, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *radar = lq_obj(col);
         lv_obj_set_size(radar, 64, 64);
         static const lv_coord_t ring[3] = { 64, 42, 20 };
         for(int i = 0; i < 3; i++) {
-            lv_obj_t *c = lv_obj_create(radar);
-            lv_obj_remove_style_all(c);
-            lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_t *c = lq_obj(radar);
             lv_obj_set_size(c, ring[i], ring[i]);
             lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0);
             lv_obj_set_style_bg_opa(c, 0, 0);
@@ -218,9 +204,7 @@ void lz_scr_onboard(lv_obj_t *root)
             lv_obj_set_style_border_opa(c, 70, 0);
             lv_obj_center(c);
         }
-        lv_obj_t *hub = lv_obj_create(radar);
-        lv_obj_remove_style_all(hub);
-        lv_obj_clear_flag(hub, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *hub = lq_obj(radar);
         lv_obj_set_size(hub, 6, 6);
         lv_obj_set_style_radius(hub, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(hub, lq_ink(LQ_INK_PRIMARY), 0);
@@ -228,9 +212,7 @@ void lz_scr_onboard(lv_obj_t *root)
         lv_obj_center(hub);
         static const lv_coord_t blip[3][2] = { { 8, 14 }, { 50, 20 }, { 40, 52 } };
         for(int i = 0; i < 3; i++) {
-            lv_obj_t *d = lv_obj_create(radar);
-            lv_obj_remove_style_all(d);
-            lv_obj_clear_flag(d, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_t *d = lq_obj(radar);
             lv_obj_set_size(d, 4, 4);
             lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
             lv_obj_set_style_bg_color(d, lq_ink(LQ_INK_MESH), 0);
