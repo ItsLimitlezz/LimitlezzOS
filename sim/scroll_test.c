@@ -5,13 +5,14 @@
  * Every list is scrolled twice through the same positions, by hand and by
  * trackball: LVGL draws the first run, the compositor the second. Frames in
  * motion may differ by rounding (the differences are printed), the picture once
- * the list rests may not differ at all.
+ * the list rests may not differ at all. The pages of Home are swiped the same way.
  */
 #include "lvgl.h"
 #include "ui/ui.h"
 #include "ui/ui_debug.h"
 #include "ui/scroller.h"
 #include "ui/lq/lq.h"
+#include "ui/home_layout.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -21,6 +22,7 @@
 #define NPX (LZ_W * LZ_H)
 
 void focus_seed(void);
+void focus_ages(void);
 const char *focus_case_open(int c, int look);
 void focus_case_close(int c);
 void focus_case_key(char k);
@@ -31,7 +33,7 @@ extern bool sim_wire_free, sim_sender;
 extern uint32_t sim_px_ns, sim_row_us, sim_piece_us;
 void sim_clock_set(bool own);
 static void wait_ms(int ms) { sim_clock_us += (uint64_t)ms * 1000; }
-/* LZ_SCROLL_ONLY=f: only the flicks; p pictures, l lens, d new data */
+/* LZ_SCROLL_ONLY=f: only the flicks; p pictures, l lens, d new data, h Home */
 static bool part(char p) { const char *o = getenv("LZ_SCROLL_ONLY"); return !o || strchr(o, p); }
 
 /* pixels to scroll by; k = the next letter of KEYS */
@@ -196,18 +198,20 @@ static int lens_steps(const char *name)
  * finger is read in the turn that draws, or the move is shown a turn late; with
  * the display in step, that may take two frames to settle. */
 static lv_indev_t *g_finger;
-static int  g_finger_y;
+static int  g_finger_y, g_finger_x = LZ_W / 2;
 static bool g_finger_down;
 static void finger_cb(lv_indev_drv_t *d, lv_indev_data_t *data)
 {
     (void)d;
-    data->point.x = LZ_W / 2;
+    data->point.x = (lv_coord_t)g_finger_x;
     data->point.y = (lv_coord_t)g_finger_y;
     data->state = g_finger_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     lz_glide_step(g_finger, g_finger_down, lv_tick_get());
 }
 static void loop_once(int other)
 {
+    lv_timer_t *refr = lv_disp_get_default()->refr_timer;
+    if(lv_tick_elaps(refr->last_run) >= refr->period) lv_anim_refr_now();
     lv_timer_handler();
     lz_sc_run();
     sim_clock_us += (uint64_t)other;
@@ -367,7 +371,7 @@ static void data_turn(void)
         D.was_n = tn; D.follows = follows;
         memcpy(D.was, t, sizeof t);
         y = (b = lz_nav_scroll()) ? lv_obj_get_scroll_y(b) : 0;      /* it may keep the rows in place by scrolling */
-        if(g_finger_down || sim_clock_us - D.moved < 100000) D.early++;
+        if(g_finger_down || sim_clock_us - D.moved < 90000) D.early++;        /* SETTLE_MS, less the time to send a frame */
     }
     loop_once(2000);
     if(g_finger_down) D.up = sim_clock_us;
@@ -495,6 +499,292 @@ static int data_all(void)
     return fails;
 }
 
+/* ================= the pages of Home ================= */
+
+/* four of them: widgets and apps, apps below the search pill, widgets, one app */
+static void home_pages(void)
+{
+    static hl_t l;
+    static const struct { uint8_t page, slot, kind; const char *id; } AT[] = {
+        { 0, 0, HL_WIDGET, "meshtastic" }, { 0, 2, HL_WIDGET, "messages" }, { 0, 4, HL_APP, "contacts" }, { 0, 5, HL_APP, "appstore" },
+        { 1, 0, HL_LOCAL, "weather.mesh" }, { 1, 2, HL_LOCAL, "field.notes" }, { 1, 5, HL_APP, "terminal" },
+        { 2, 0, HL_WIDGET, "clock" }, { 2, 3, HL_WIDGET, "battery" }, { 2, 4, HL_WIDGET, "radio" }, { 2, 5, HL_WIDGET, "meshcore" },
+        { 3, 6, HL_APP, "files" } };
+    static const char *const DOCK[HL_DOCK] = { "messages", "meshtastic", "meshcore", "settings" };
+    memset(&l, 0, sizeof l);
+    l.custom = true;
+    l.pages = 4;
+    for(int i = 0; i < HL_DOCK; i++) { l.cell[i].kind = HL_APP; snprintf(l.cell[i].id, sizeof l.cell[i].id, "%s", DOCK[i]); }
+    for(size_t i = 0; i < sizeof AT / sizeof AT[0]; i++) {    /* all of it exists here, or the page goes */
+        hl_item_t *it = &l.cell[hl_at(AT[i].page, AT[i].slot)];
+        it->kind = AT[i].kind;
+        snprintf(it->id, sizeof it->id, "%s", AT[i].id);
+        if(AT[i].kind == HL_WIDGET && strcmp(AT[i].id, "battery") && strcmp(AT[i].id, "radio")) it[1].kind = HL_SPAN;
+    }
+    hl_save(&l);
+}
+
+static void home_news(const char *text)
+{
+    for(int i = 0; i < lz_svc_thread_count_all(); i++) lz_svc_thread_at(i)->unread = 0;
+    lz_core_on_text(0x31, LZ_BROADCAST, text, 1, -5.0f);
+}
+
+static void home_open(int look, int page, int focus, bool edit)
+{
+    g_finger_down = false;
+    focus_ages();                     /* the same time in every run */
+    home_news("early news");
+    S.settings.look = look; lq_set_look((lq_look_t)look);
+    S.view = LZ_V_HOME; S.nav_depth = 0; S.hints = false; S.settings.developer = true;
+    lz_home_storage_ready();
+    S.home_page = page; S.focus = focus;
+    lz_rebuild();
+    if(edit) lz_ui_key(LZ_K_CHAR, '2');
+}
+
+static void idle(int ms) { for(; ms > 0; ms -= 8) { wait_ms(8); turn(); } }      /* everything gets prepared */
+
+static void finger_at(int x)          /* 16 ms later; 0 = nowhere */
+{
+    wait_ms(16);
+    g_finger_down = x > 0;
+    if(x > 0) g_finger_x = x;
+    lv_timer_ready(g_finger->driver->read_timer);
+    lv_anim_refr_now();
+}
+
+/* What changes on prepared pages before a swipe; false = it did not */
+static bool news_comes(void)
+{
+    const unsigned rb = lz_rebuild_count();
+    lz_svc_ui_drawn();
+    home_news("late news");
+    for(int i = 0; i < 200; i++) { lz_svc_ui_poll(LZ_UI_IDLE); idle(8); }
+    return lz_rebuild_count() == rb;
+}
+static bool ball(const char *keys)
+{
+    for(; *keys; keys++) { lz_ui_key(*keys == 'd' ? LZ_K_DOWN : *keys == 'r' ? LZ_K_RIGHT : *keys == 'l' ? LZ_K_LEFT : LZ_K_ENTER, 0); idle(8); }
+    idle(600);
+    return S.home_page == 1;
+}
+static bool focus_flips(void) { return ball("drrrr"); }
+static bool icon_moves(void)  { return ball("errrre"); }
+static bool hints_show(void)
+{
+    S.hints = true;
+    lz_rebuild();
+    idle(640);
+    S.hints = false;
+    return true;
+}
+static bool key_in_glide(void)        /* the page is there at once, and the focus one further */
+{
+    static const int16_t X[] = { 250, 246, 228, 200, 0, 0, 0 };
+    for(int i = 0; i < 7; i++) { finger_at(X[i]); turn(); }
+    const bool on_its_way = lq_reduce_motion() || (S.home_page == 0 && lz_sc_pages_at() < 0);
+    lz_ui_key(LZ_K_RIGHT, 0);
+    return on_its_way && S.home_page == 1;
+}
+
+/* x of the finger every 16 ms; -n = it is up for n of them; 0 = the end */
+#define HOLD(n) (1000 + (n))          /* it stays for n of them */
+#define FREE_Y 28                     /* no icon there, also while editing: for all but the first touch */
+static const struct { const char *name; int page, y; bool edit; int16_t x[30]; bool (*before)(void); int focus; } SWIPES[] = {
+    { "on to the next page",    0, 110, false, { 250, 246, 241, 228, 210, 181, 150, 130, 121, -14 } },
+    { "let go half way",        1, 110, false, { 100, 108, 117, 130, 141, 150, HOLD(6), -14 } },
+    { "flicks there and back",  1, 110, false, { 250, 234, 213, -10, 60, 75, 99, -10, 60, 81, 102, -10, 250, 235, 207, -3, 250, 230, -14 } },
+    { "before the first page",  0, 110, false, { 60, 90, 130, 200, 290, 291, -14 } },
+    { "after the last page",    3, 110, false, { 290, 250, 130, 40, 20, -14 } },
+    { "to both sides",          2, 110, false, { 160, 120, 60, 10, 100, 165, 160, 240, 310, 170, 159, -14 } },
+    { "while editing",          1, FREE_Y, true, { 250, 246, 238, 190, 130, 100, -10, 60, 75, 99, -14 } },
+    { "an icon held at the side", 1, 110, true, { 100, 120, 150, 200, 260, 310, HOLD(40), 260, 160, -3, 60, 75, 99, 160, -10, 250, 246, 238, 190, -14 } },
+    { "after news",             1, 110, false, { 60, 75, 99, 160, 200, -10, 250, 230, 200, -14 }, news_comes, LZ_HOME_FOCUS },
+    { "after the trackball",    0, 110, false, { 60, 75, 99, 160, 200, -10, 250, 230, 200, -14 }, focus_flips, 0 },
+    { "after a move",           0, FREE_Y, true, { 60, 75, 99, 160, 200, -10, 250, 230, 200, -14 }, icon_moves, 5 },
+    { "a key during the glide", 0, 110, false, { -5, 60, 75, 99, -14, 250, 230, 200, -14 }, key_in_glide, 0 },
+    { "below the hints",        1, 110, false, { 60, 75, 99, 160, 200, -10, 250, 230, 200, -14 }, hints_show, LZ_HOME_FOCUS },
+};
+#define SWIPE_STEPS 96
+
+static int swipe_pictures(int look, lv_color_t *ref, long *px, long *frames, int *worst, double *jump)
+{
+    static const int FOCUS[] = { LZ_HOME_FOCUS, 5, 0 };        /* the dock, an app, a widget */
+    int fails = 0, at[SWIPE_STEPS];
+    const char *dir = getenv("LZ_SCROLL_SHOTS");
+    for(size_t s = 0; s < sizeof SWIPES / sizeof SWIPES[0]; s++) for(int f = 0; f < (SWIPES[s].before ? 1 : 3); f++) {
+        const int focus = SWIPES[s].before ? SWIPES[s].focus : FOCUS[f];
+        const bool cold = !SWIPES[s].before && (s + (size_t)f) % 2;           /* it starts before anything is prepared */
+        int bad = 0, i = 0;
+        for(int run = 0; run < 2; run++) {
+            lz_sc_enable(run);
+            home_open(look, SWIPES[s].page, focus, SWIPES[s].edit);
+            draw_lvgl();
+            if(!cold) idle(640);
+            if(SWIPES[s].before && !SWIPES[s].before() && !bad++) printf("  %s: that did not work, page %d\n", SWIPES[s].name, S.home_page);
+            g_finger_y = SWIPES[s].y;
+            i = 0;
+            int x = 0;
+            for(const int16_t *c = SWIPES[s].x; *c; c++) for(int n = *c < 0 ? -*c : *c > 1000 ? *c - 1000 : 1; n > 0 && i < SWIPE_STEPS; n--, i++) {
+                const int was = lz_sc_pages_at();
+                const unsigned fr = lz_sc_frames();
+                if(*c < 0 && x) { x = 0; finger_at(0); g_finger_y = FREE_Y; }
+                else { if(*c < 1000) x = LV_MAX(*c, 0); finger_at(x); }
+                if(!run) {
+                    draw_lvgl();
+                    at[i] = lz_sc_pages_at();
+                    memcpy(ref + (size_t)i * NPX, g_fb, NPX * sizeof *ref);
+                    continue;
+                }
+                turn();
+                if(lz_sc_pages_at() != at[i]) { if(!bad++) printf("  %s, focus %d: step %d is at %d, not %d\n", SWIPES[s].name, focus, i, lz_sc_pages_at(), at[i]); }
+                if((at[i] - was) % LZ_W && lz_sc_frames() == fr) { if(!bad++) printf("  %s, focus %d: step %d was not composed\n", SWIPES[s].name, focus, i); }
+                diff_t d = diff(ref + (size_t)i * NPX, g_fb);
+                int bx = 0, by = 0;
+                double j = block_jump(ref + (size_t)i * NPX, g_fb, &bx, &by);
+                if(j > *jump) *jump = j;
+                *px += d.px;
+                ++*frames;
+                if(d.max > *worst) *worst = d.max;
+                if(d.max > (look ? 24 : 40)) {
+                    if(!bad++) printf("  %s, focus %d, %s: step %d (at %d) differs by %d in %ld px, %d,%d..%d,%d\n", SWIPES[s].name, focus, cold ? "cold" : "warm", i, at[i], d.max, d.px, d.x1, d.y1, d.x2, d.y2);
+                    if(dir && bad == 1) { save(dir, SWIPES[s].name, look, i, "lvgl", ref + (size_t)i * NPX); save(dir, SWIPES[s].name, look, i, "new", g_fb); }
+                }
+            }
+        }
+        rest();
+        static lv_color_t snap[NPX];
+        memcpy(snap, g_fb, sizeof snap);
+        lv_obj_invalidate(lv_scr_act());
+        lv_refr_now(NULL);
+        diff_t d = diff(snap, g_fb);
+        if(lz_sc_moving() || d.px) { bad++; printf("  %s, focus %d: at rest %ld px differ by up to %d, %d,%d..%d,%d\n", SWIPES[s].name, focus, d.px, d.max, d.x1, d.y1, d.x2, d.y2); }
+        if(bad) { fails++; printf("FAIL: scroll: Home, %s\n", SWIPES[s].name); }
+    }
+    return fails;
+}
+
+/* At the T-Deck's pace: 90 ns for a pixel of Home, see FLICKS. Both ways of sending */
+typedef struct { double fps; int first, gap, stale; } pace_t;
+static pace_t swipe_at_pace(int dir, int ms, int phase)
+{
+    pace_t r = { 0, 0, 0, 0 };
+    wait_ms(phase);
+    const int from = dir < 0 ? 280 : 40;
+    int x = lz_sc_pages_at(), moves = 0;
+    uint64_t t0 = sim_clock_us, went = 0, first = 0, was = 0;
+    g_finger_x = from;
+    g_finger_down = true;
+    loop_once(OTHER_US);
+    while(sim_clock_us - t0 < 900000) {
+        int t = (int)((sim_clock_us - t0) / 1000);
+        if(t < ms) g_finger_x = from + dir * t;
+        else g_finger_down = false;
+        if(t >= 7 && !went) went = sim_clock_us;
+        unsigned f = lz_sc_frames();
+        loop_once(OTHER_US);
+        if(getenv("LZ_TURNS")) printf("  %6.1f ms: finger %d%s, pages at %d%s\n", (sim_clock_us - t0) / 1000.0, g_finger_x, g_finger_down ? "" : " up", lz_sc_pages_at(), lz_sc_frames() != f ? "" : ", no frame");
+        if(lz_sc_frames() == f) { if(!g_finger_down && !(lz_sc_pages_at() % LZ_W) && moves) break; continue; }
+        if(!first) { first = sim_clock_us; r.first = (int)((first - went) / 1000); }
+        else { moves++; if((int)(sim_clock_us - was) > r.gap) r.gap = (int)(sim_clock_us - was); }
+        if(lz_sc_pages_at() == x) r.stale++;
+        x = lz_sc_pages_at();
+        was = sim_clock_us;
+    }
+    r.fps = moves ? moves * 1e6 / (double)(was - first) : 0;
+    return r;
+}
+
+static int swipe_paces(void)
+{
+    int fails = 0;
+    for(int old = 0; old < 2; old++) for(int cold = 0; cold < 2; cold++) {
+        int bad = 0, n = 0, first = 0, gap = 0;
+        double fps = 999;
+        sim_sender = !old;
+        for(int phase = 0; phase < 20; phase += 5) {
+            home_open(0, 0, LZ_HOME_FOCUS, false);
+            draw_lvgl();
+            if(!cold) for(int i = 0; i < 80; i++) loop_once(OTHER_US);
+            sim_px_ns = 90; sim_row_us = ROW_US; sim_piece_us = PIECE_US;
+            for(int i = 0; i < 6; i++, n++) {              /* to the last page and back */
+                pace_t r = swipe_at_pace(i < 3 ? -1 : 1, 100 + 20 * i, phase);
+                if(r.fps < fps) fps = r.fps;
+                if(r.first > first) first = r.first;
+                if(r.gap > gap) gap = r.gap;
+                for(int k = 0; k < (cold ? 6 : 60); k++) loop_once(OTHER_US);      /* hardly a rest, or 0.2 s */
+                if(r.stale > 1 || r.fps < MIN_FPS || S.home_page != (i < 3 ? i + 1 : 5 - i)) { bad++; printf("  Home, %s, %s, phase %d, swipe %d: %.1f moves/s, %d frames without a move, page %d\n", old ? "send old" : "in step", cold ? "cold" : "warm", phase, i, r.fps, r.stale, S.home_page); }
+            }
+            sim_px_ns = sim_row_us = sim_piece_us = 0;
+        }
+        printf("%s: scroll: %d swipes on Home, %s, %s: at the T-Deck's speed %.1f new places a second or more, the first after %d ms at most, %.1f ms at most from one to the next\n",
+               bad ? "FAIL" : "ok  ", n, old ? "send old" : "in step", cold ? "at once" : "prepared", fps, first, gap / 1000.0);
+        fails += bad != 0;
+    }
+    sim_sender = true;
+    return fails;
+}
+
+/* a packet comes in during a swipe: it shows once the pages rest, also on the page beside them */
+static int swipe_news(void)
+{
+    int bad = 0;
+    static lv_color_t px[NPX];
+    home_open(0, 0, LZ_HOME_FOCUS, false);
+    data_begin();
+    const unsigned shown = D.shown, rb = lz_rebuild_count();
+    g_finger_y = 110; g_finger_x = 250; g_finger_down = true;
+    for(int i = 0; i < 12; i++) { data_turns(16); g_finger_x -= 11; if(i == 4) packets(1); }
+    data_turns(1500);                 /* it rests under the finger */
+    if(D.shown != shown) { bad++; printf("  Home: news was shown under a finger\n"); }
+    packets(1);
+    g_finger_x -= 6; data_turns(16); g_finger_x -= 6; data_turns(16);
+    g_finger_down = false;
+    data_turns(16);
+    for(uint64_t t0 = sim_clock_us; D.shown == shown && sim_clock_us - t0 < 3000000; ) data_turn();
+    int ms = (int)((int64_t)(D.built - D.moved) / 1000);
+    data_turns(400);
+    if(D.early || D.shown != shown + 1 || ms > 200 || lz_rebuild_count() != rb) { bad++; printf("  Home: news was shown %u times, %s%d ms after the pages came to rest, %u rebuilds\n", D.shown - shown, D.early ? "early, " : "", ms, lz_rebuild_count() - rb); }
+    memcpy(px, g_fb, sizeof px);
+    lv_obj_invalidate(lv_scr_act());
+    lv_refr_now(NULL);
+    diff_t d = diff(px, g_fb);
+    if(d.px) { bad++; printf("  Home: %ld px are wrong after the news\n", d.px); }
+    return bad;
+}
+
+static int home_tests(void)
+{
+    static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
+    lv_color_t *ref = malloc((size_t)SWIPE_STEPS * NPX * sizeof *ref);
+    int fails = 0;
+    bool dev = S.settings.developer;
+    finger_init();
+    home_pages();
+    for(int look = 0; look < 3; look++) {
+        long px = 0, frames = 0;
+        double jump = 0;
+        sim_wire_free = true;         /* the glide goes by the clock: both runs must see the same */
+        int worst = 0, bad = swipe_pictures(look, ref, &px, &frames, &worst, &jump);
+        if(jump > 6.5) bad++;
+        sim_wire_free = false;
+        printf("%s: scroll: Home, %s, %ld frames of swipes: %.2f%% of the pixels differ from LVGL, by at most %d of 255, no 8x8 block by more than %.2f\n", bad ? "FAIL" : "ok  ",
+               LOOKS[look], frames, frames ? 100.0 * (double)px / (double)frames / NPX : 0.0, worst, jump);
+        fails += bad;
+    }
+    fails += swipe_paces();
+    int bad = swipe_news();
+    printf("%s: scroll: Home: news waits until the pages rest\n", bad ? "FAIL" : "ok  ");
+    fails += bad != 0;
+    remove("lzdata_shots/home.cfg");
+    home_open(0, 0, LZ_HOME_FOCUS, false);
+    S.settings.developer = dev;
+    g_finger_x = LZ_W / 2;
+    free(ref);
+    return fails;
+}
+
 int scroll_selftest(const lv_color_t *fb, bool prepared)
 {
     static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
@@ -589,6 +879,7 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
     }
     if(all_px) fclose(all_px);
     if(part('d')) fails += data_all();
+    if(part('h')) fails += home_tests();
     sim_clock_set(false);
     free(ref); free(snap);
     printf(fails ? "\nSCROLL SELFTEST: %d FAILURE(S)\n" : "\nSCROLL SELFTEST: all passed\n", fails);

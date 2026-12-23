@@ -3189,7 +3189,7 @@ int main(int argc, char **argv)
         int bad = strcmp(argv[1], "--selftest") == 0 ? lz_pix_selftest(4000, pix_line) + perf_selftest() : 0;
         unsigned sc = lz_sc_frames();
         bad += home_touch_test(sim_finger);
-        if(lz_sc_frames() != sc) { printf("FAIL: scroll: Home's page swipes went through the list compositor\n"); bad++; }
+        if(lz_sc_frames() == sc) { printf("FAIL: scroll: Home's page swipes did not go through the compositor\n"); bad++; }
         bad += focus_selftest(fb, &flushed_px);
         bad += news_selftest(fb, &flushed_px, true);
         return bad + scroll_selftest(fb, true);

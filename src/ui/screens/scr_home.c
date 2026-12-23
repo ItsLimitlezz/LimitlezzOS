@@ -10,6 +10,7 @@
 #include "../lq/lq.h"
 #include "../home_layout.h"
 #include "../widgets.h"
+#include "../scroller.h"
 #include "../../services/debug_trace.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,6 +60,7 @@ static struct {
     uint32_t  dock_ver[HL_DOCK];
     page_t    pg[4];                 /* this page, its neighbours, and the one under the finger */
     int       off;                   /* px the pages are shifted, 0 = at rest */
+    int       turn;                  /* the glide after a swipe ends with this page flip: -1, 0, 1 */
     uint32_t  built_ms;
     bool      no_follow;             /* dragging pages turned out too slow here: flip at once */
     lq_look_t follow_look;
@@ -344,14 +346,23 @@ static page_t *page_get(int page)
         }
         if(at == H.carry && p->cell[s]) lv_obj_add_flag(p->cell[s], LV_OBJ_FLAG_HIDDEN);
     }
+    lv_disp_enable_invalidation(NULL, false);    /* beside the screen, or it is drawn whole anyway */
     lq_part_end(mine, p->box);
+    lv_disp_enable_invalidation(NULL, true);
+    lz_sc_dirty(p->box);
     return p;
 }
 
+/* all pages move as one, which the scroll compositor can do without LVGL */
 static void pages_shift(void)
 {
+    lv_obj_update_layout(H.view);                /* what else has changed is drawn as ever */
+    lv_disp_enable_invalidation(NULL, false);
     for(int i = 0; i < 4; i++)
         if(H.pg[i].box) lv_obj_set_x(H.pg[i].box, (lv_coord_t)((H.pg[i].page - S.home_page) * LZ_W + H.off));
+    lv_obj_update_layout(H.view);
+    lv_disp_enable_invalidation(NULL, true);
+    lz_sc_pages(H.view, H.off - S.home_page * LZ_W);
 }
 
 static void build_dots(void)
@@ -575,24 +586,11 @@ static void carry_end(bool drop)
 
 /* ===== flipping pages ===== */
 
-static void off_anim(void *var, int32_t v) { (void)var; H.off = v; if(H.view) pages_shift(); }
-
-static void settle_now(void)
+/* LVGL only sees what is on the screen, and here a page may still be beside it */
+static void focus_in_passing(bool on)
 {
-    if(lv_anim_del(&H.off, off_anim) || H.off) { H.off = 0; if(H.view) pages_shift(); }
-}
-
-static void settle(bool animate)
-{
-    if(!animate || lq_reduce_motion()) { settle_now(); return; }
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, &H.off);
-    lv_anim_set_exec_cb(&a, off_anim);
-    lv_anim_set_values(&a, H.off, 0);
-    lv_anim_set_time(&a, LQ_MOTION_FAST);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-    lv_anim_start(&a);
+    paint_focus(S.focus, on);
+    if(H.off && S.focus < F_DOCK) lz_sc_dirty(page_get(S.home_page)->box);
 }
 
 /* show page `np`; the focus lands in `row`, on the side it comes from */
@@ -601,7 +599,7 @@ static void flip(int np, int row)
     int dir = np > S.home_page ? 1 : -1;
     if(np < 0 || np >= H.l->pages || np == S.home_page) return;
     lz_dbg_log(LZ_DBG_UI, NULL, "home: page %d -> %d", S.home_page, np);
-    if(H.carry < 0) paint_focus(S.focus, false);
+    if(H.carry < 0) focus_in_passing(false);
     H.off += dir * LZ_W;
     S.home_page = np;
     page_get(np);
@@ -616,7 +614,42 @@ static void flip(int np, int row)
     }
     if(at < 0) at = nearest(ROW_DOCK, row == ROW_DOCK ? S.focus - F_DOCK : col);
     if(at >= 0) S.focus = focus_of(at);
-    paint_focus(S.focus, true);
+    focus_in_passing(true);
+}
+
+static void swipe_flip(int dir)
+{
+    int row = S.focus < F_DOCK ? S.focus / HL_COLS : ROW_DOCK;
+    flip(S.home_page + dir, row);
+}
+
+static void off_anim(void *var, int32_t v) { (void)var; H.off = v; if(H.view) pages_shift(); }
+
+static void settle_now(void)
+{
+    int turn = H.turn;
+    H.turn = 0;
+    bool glides = lv_anim_del(&H.off, off_anim);
+    if(turn && H.view) { swipe_flip(turn); H.built_ms -= 150; }  /* all is drawn already: the next page may be prepared */
+    if(glides || H.off) { H.off = 0; if(H.view) pages_shift(); }
+}
+static void settled(lv_anim_t *a) { (void)a; settle_now(); }
+
+/* Let the pages glide on by one, or back. The rest of the flip, the dots and the focus,
+ * waits until they are there: while they move, nothing else has to be drawn */
+static void settle(int turn)
+{
+    H.turn = turn;
+    if(lq_reduce_motion() || H.off == -turn * LZ_W) { settle_now(); return; }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, &H.off);
+    lv_anim_set_exec_cb(&a, off_anim);
+    lv_anim_set_values(&a, H.off, -turn * LZ_W);
+    lv_anim_set_time(&a, LQ_MOTION_FAST);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_ready_cb(&a, settled);
+    lv_anim_start(&a);
 }
 
 /* carrying past the last page opens a new one */
@@ -825,12 +858,6 @@ static void tap_async(void *p)
 static void drop_async(void *p) { if(S.view == LZ_V_HOME && H.view) carry_end(p != NULL); }
 static void edit_async(void *p) { (void)p; if(H.view) enter_edit(); }
 
-static void swipe_flip(int dir)
-{
-    int row = S.focus < F_DOCK ? S.focus / HL_COLS : ROW_DOCK;
-    flip(S.home_page + dir, row);
-}
-
 static void swipe_move(int dx)
 {
     int dir = dx < 0 ? 1 : -1;
@@ -861,11 +888,9 @@ static void swipe_pace(uint32_t dt)
 static void swipe_end(int dx)
 {
     int dir = dx < 0 ? 1 : -1, np = S.home_page + dir;
-    float v = dx < 0 ? -T.v : T.v;               /* speed in the direction of the swipe */
-    if(lz_tick_ms() - T.last_ms > 80) v = 0;     /* stopped before letting go */
-    if(!H.no_follow && np >= 0 && np < H.l->pages && (dx > 110 || dx < -110 || v > 0.25f) && v > -0.25f)
-        swipe_flip(dir);
-    settle(true);
+    float v = dx < 0 ? -T.v : T.v;               /* towards it, as last seen: a long frame can hide the end of a flick */
+    bool turn = !H.no_follow && np >= 0 && np < H.l->pages && (dx > 110 || dx < -110 || v > 0.25f) && v > -0.25f;
+    settle(turn ? dir : 0);
 }
 
 static void drag(const lv_point_t *p)
@@ -934,6 +959,7 @@ static void touch_cb(lv_event_t *e)
             }
             if(ax < ay) { T.dead = true; return; }
             T.swipe = true;
+            T.v = (float)dx / (float)LV_MAX(now - T.last_ms, 16) * 0.5f;
             T.last_ms = now;
         } else {
             uint32_t dt = now - T.last_ms;
@@ -951,7 +977,7 @@ static void touch_cb(lv_event_t *e)
     } else if(code == LV_EVENT_PRESS_LOST && T.down) {
         T.down = false;
         if(T.carry) lv_async_call(drop_async, NULL);
-        else if(T.swipe) settle(true);
+        else if(T.swipe) settle(0);
     } else if(code == LV_EVENT_LONG_PRESSED && T.down && !H.edit) {
         H.grab = T.at;
         lv_async_call(edit_async, NULL);
@@ -1016,6 +1042,7 @@ bool lz_home_live(void)
         bool mine = lq_part_begin();
         if(p) put(p, s); else dock_put(s);
         lq_part_end(mine, *cell);
+        if(p) lz_sc_dirty(p->box);
         if(at == H.carry) lv_obj_add_flag(*cell, LV_OBJ_FLAG_HIDDEN);
         else if(H.carry < 0 && (!p || p->page == S.home_page) && S.focus == focus_of(at)) paint_focus(S.focus, true);
     }
@@ -1119,6 +1146,8 @@ static void gone_cb(lv_event_t *e)
 {
     if(lv_event_get_target(e) != H.view) return;
     lv_anim_del(&H.off, off_anim);
+    S.home_page += H.turn;                       /* the page that was gliding in */
+    H.turn = 0;
     H.view = NULL;
 }
 
@@ -1132,7 +1161,7 @@ void lz_scr_home(lv_obj_t *root)
     memset(H.pg, 0, sizeof H.pg);
     memset(&T, 0, sizeof T);
     H.root = root;
-    H.off = 0;
+    H.off = H.turn = 0;
     H.built_ms = lz_tick_ms();
     if(H.follow_look != lq_look()) { H.follow_look = lq_look(); H.no_follow = false; }
     if(H.picker) { build_picker(root); return; }
@@ -1148,6 +1177,7 @@ void lz_scr_home(lv_obj_t *root)
     lv_obj_add_event_cb(H.view, gone_cb, LV_EVENT_DELETE, NULL);
     listen(H.view);
     page_get(S.home_page);
+    lz_sc_pages(H.view, -S.home_page * LZ_W);
     build_dots();
     listen(H.dots);
     build_dock();

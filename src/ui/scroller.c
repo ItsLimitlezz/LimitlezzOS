@@ -22,6 +22,9 @@
  * Frames go out by landscape columns, the way the panel refreshes itself, and
  * leave out what cannot change: the inside of the header, the side margins.
  *
+ * The pages of Home are kept as if they lay below each other in one list, and a
+ * frame shows two of them side by side (F.x).
+ *
  * Nothing here is thread-safe or needs to be: one core composes a frame in less
  * time than the panel takes to receive it. The rest of that wait goes into
  * drawing the lines that come into view next (pump). */
@@ -101,8 +104,8 @@ typedef struct { uint16_t c[SLICE]; uint8_t w[SLICE], bg[SLICE]; } pat_t;
 static pat_t    *g_pat;
 static int      g_pat_n;
 /* the wallpapers by columns, made when a list first shows them */
-static struct { const lv_color_t *of; lv_color_t *px; int done; } g_bg[LZ_SC_BGS];
-static uint8_t  g_bg_used;
+static struct { const lv_color_t *of; lv_color_t *px; int done; } g_bg[LZ_SC_BGS + 2];
+static uint8_t  g_bg_used[2];         /* [1]: on Home, which has other wallpapers */
 /* two columns each: from line, to line of what opaque parts above the list hide,
  * once in the upper and once in the lower half. The same all across a strip */
 static uint8_t  g_hole[SW / 2][4] __attribute__((aligned(4)));
@@ -133,16 +136,24 @@ static uint32_t g_slice_us = 1500;
 static struct { uint32_t compose, lines, rows, wait, period_max, px, time[LZ_SC_T_COUNT], frames, last, slices; } T;
 
 /* the frame being made */
-static struct { int view, v0, v1, y0, y1; bool lens;      /* v: the list, y: what is sent */
+static struct { int view, v0, v1, y0, y1, x; bool lens;   /* v: the list, y: what is sent, x: <= 0, where its column 0 is */
     lv_area_t lens_at; int lens_y0;   /* where line 0 of the lens would be */
     const lv_color_t *bg[LZ_SC_BGS];  /* by columns: [x * SH + y] */
 } F;
 
-static lv_obj_t *body_get(void) { return lz_nav_scroll(); }
+/* Home: its pages, beside each other. The empty places before the first and after
+ * the last count as pages too, so page p starts at line PAGE_LINE(p) of g_list */
+static struct { lv_obj_t *view; int x; } P;           /* x: where page 0 is on the panel */
+#define PAGE_LINES (18 * SLICE)                       /* 140 of them are seen */
+#define PAGE_LINE(p) (((p) + 1) * PAGE_LINES)
+static int page_at(int x) { return (x - P.x + 64 * SW) / SW - 64; }    /* rounded down */
+
+static lv_obj_t *body_get(void) { lv_obj_t *b = lz_nav_scroll(); return b ? b : P.view; }
 
 bool lz_sc_enabled(void) { return g_on && g_ready; }
 bool lz_sc_moving(void)  { return g_moving || g_due; }
 unsigned lz_sc_frames(void) { return g_frames; }
+int  lz_sc_pages_at(void) { return P.x; }
 bool lz_sc_defers(void)  { return g_on && g_ready && g_elig == 1; }
 
 /* scrolltest, see the end of this file */
@@ -653,9 +664,9 @@ static void store(layer_t *l, int r, bool opaque, int scr_y)
                     if(opaque ? c != g_bgcol.full : w8[i] != 32 || c || m8[i]) bare = false;
                 }
                 kind = !all_w ? C_OPAQUE : mix ? C_MIX : copy ? C_COPY + bg_of : C_OVER + bg_of;
-                if(kind == C_MIX) for(i = 0; i < SLICE; i++) g_bg_used |= (uint8_t)(1u << (m8[i] & 7));
+                if(kind == C_MIX) for(i = 0; i < SLICE; i++) g_bg_used[P.view != NULL] |= (uint8_t)(1u << (m8[i] & 7));
             }
-            if((kind & ~7) == C_COPY || (kind & ~7) == C_OVER) g_bg_used |= (uint8_t)(1u << (kind & 7));
+            if((kind & ~7) == C_COPY || (kind & ~7) == C_OVER) g_bg_used[P.view != NULL] |= (uint8_t)(1u << (kind & 7));
         }
         if(kind >= C_OPAQUE && kind < C_FLAT) {
             memcpy(TILE_C(l, x, r), c8, sizeof c8);
@@ -715,8 +726,9 @@ static bool list_step(int from, int to, bool whole)
     lv_obj_t *b = body_get();
     lv_area_t v, a;
     lv_obj_get_coords(b, &v);
-    int y = v.y1 + q * SLICE - lv_obj_get_scroll_y(b), r = q & (ROWS - 1);
-    lv_area_set(&a, 0, (lv_coord_t)y, SW - 1, (lv_coord_t)(y + SLICE - 1));
+    int y = v.y1 + q * SLICE - lv_obj_get_scroll_y(b), r = q & (ROWS - 1), x = 0;
+    if(P.view) { x = P.x + (q * SLICE / PAGE_LINES - 1) * SW; y = v.y1 + q * SLICE % PAGE_LINES; }
+    lv_area_set(&a, (lv_coord_t)x, (lv_coord_t)y, (lv_coord_t)(x + SW - 1), (lv_coord_t)(y + SLICE - 1));
     cap_begin(&a, g_opaque ? g_bgcol.full : PX_CLEAR);
     for(uint32_t i = 0; i < lv_obj_get_child_cnt(b); i++) cap_obj(lv_obj_get_child(b, (int32_t)i));
     g_capturing = false;
@@ -734,16 +746,29 @@ static bool list_step(int from, int to, bool whole)
 /* lines about to come into view, as far as their rows exist */
 static bool ahead(int view, int vh, int more)
 {
+    if(P.view) {                      /* the neighbours of the page in the middle, once they are built */
+        const int p = page_at(SW / 2);
+        for(uint32_t i = 0; i < lv_obj_get_child_cnt(P.view); i++) {
+            const int n = page_at(lv_obj_get_child(P.view, (int32_t)i)->coords.x1);
+            if((n == p - 1 || n == p + 1) && list_step(PAGE_LINE(n), PAGE_LINE(n) + vh, true)) return true;
+        }
+        return false;
+    }
     return list_step(view + vh, view + vh + more, true) || list_step(view - more, view, true);
 }
+
+/* Home has its own wallpapers. The two that its pages show have a place of their own:
+ * going to a list and back would make them anew each time */
+static int bg_place(int i) { return !P.view ? i : i == 0 ? LZ_SC_BGS : i == 2 + LQ_GLASS_DARK ? LZ_SC_BGS + 1 : i; }
 
 /* the wallpapers the cells show, by columns; a piece at a time. false = all there */
 static bool bg_step(void)
 {
     if(g_opaque) return false;
-    for(int i = 0; i < LZ_SC_BGS; i++) {
-        const lv_color_t *p = lq_bg_pixels(i);
-        if(!(g_bg_used & 1u << i) || !g_bg[i].px || !p) continue;
+    for(int b = 0; b < LZ_SC_BGS; b++) {
+        const lv_color_t *p = lq_bg_pixels(b);
+        const int i = bg_place(b);
+        if(!(g_bg_used[P.view != NULL] & 1u << b) || !g_bg[i].px || !p) continue;
         if(g_bg[i].of != p) { g_bg[i].of = p; g_bg[i].done = 0; }
         int x = g_bg[i].done;
         if(x == SW) continue;
@@ -922,9 +947,11 @@ static SC_HOT void compose(lv_color_t *out, int x0, int x1, int y0, int y1)
         lv_color_t *d = out + y - y0;
         const int at = x0 * SH + y;
         if(y >= F.v0 && y < F.v1) {   /* the list */
-            const int line = F.view + y - F.v0, k = line & (SLICE - 1);
+            const int line = F.view + y - F.v0, k = line & (SLICE - 1), end = F.x + SW, a = LV_MAX(x0, end);
             n = LV_MIN(SLICE - k, LV_MIN(F.v1, y1) - y);
-            cells(&g_list, line >> 3 & (ROWS - 1), x0, x1, k, n, d, h, at);
+            if(x0 < end) cells(&g_list, line >> 3 & (ROWS - 1), x0 - F.x, LV_MIN(x1, end) - F.x, k, n, d, h, at);
+            if(a < x1)                /* the page beside it */
+                cells(&g_list, (line + PAGE_LINES) >> 3 & (ROWS - 1), a - end, x1 - end, k, n, d + (a - x0) * h, h, at + (a - x0) * SH);
         } else {
             n = LV_MIN(SLICE, (y < F.v0 ? LV_MIN(F.v0, y1) : y1) - y);
             if(g_opaque) b_fill((uint8_t *)d, h * 2, g_bgcol.full, x1 - x0, n);
@@ -972,7 +999,7 @@ static void note_glide(void)
 {
     bool on = false;
     for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
-        if(i->proc.state == LV_INDEV_STATE_RELEASED && lv_indev_get_scroll_obj(i) == body_get()) on = true;
+        if(i->proc.state == LV_INDEV_STATE_RELEASED && (P.view ? P.x % SW != 0 : lv_indev_get_scroll_obj(i) == body_get())) on = true;
     if(on && !G.on) { G.t0 = O->us(); G.n = 0; G.gap = 0; }
     if(on) { G.t1 = O->us(); G.n++; }
     G.on = on;
@@ -1057,6 +1084,8 @@ static void frame(void)
     }
     F.view = sy + off;
     if(F.view < 0) F.view = 0;
+    F.x = 0;
+    if(P.view) { F.view = PAGE_LINE(page_at(0)); F.x = P.x + page_at(0) * SW; }
 
     lv_area_t others[OTHERS];
     int others_n = g_others_n;
@@ -1068,9 +1097,11 @@ static void frame(void)
     g_scrolled = g_lens_moved = false;
 
     for(int i = 0; i < ROWS; i++) if(g_weak[i]) { g_weak[i] = false; g_tag[i] = -1; }
-    if(missing(F.view, F.view + vh)) {
+    for(int i = 0; i <= (F.x < 0); i++) {                      /* two pages, or once */
+        const int at = F.view + i * PAGE_LINES;
+        if(!missing(at, at + vh)) continue;
         while(lz_vlist_pump() || lz_lazy_pump()) { }           /* new lines in view: their rows must exist */
-        while(list_step(F.view, F.view + vh, false)) { }
+        while(list_step(at, at + vh, false)) { }
     }
     while(over_step()) { }
     int left_n = 0;
@@ -1085,9 +1116,9 @@ static void frame(void)
         F.lens_at.y1 = lq_lens_top();
         F.lens = F.lens_at.y1 <= F.lens_at.y2;
     }
-    g_bg_used |= 1;
+    g_bg_used[P.view != NULL] |= 1;
     while(bg_step()) { }
-    for(int i = 0; i < LZ_SC_BGS; i++) F.bg[i] = g_bg[lq_bg_pixels(i) ? i : 0].px;
+    for(int i = 0; i < LZ_SC_BGS; i++) F.bg[i] = g_bg[bg_place(lq_bg_pixels(i) ? i : 0)].px;
 
     /* rows: the list, and wherever the lens is or was. If only the lens moves,
      * the list is on the panel already */
@@ -1108,6 +1139,7 @@ static void frame(void)
         if(ext[0] < x0) x0 = ext[0];
         if(ext[1] > x1) x1 = ext[1];
     }
+    if(P.view) { x0 = 0; x1 = SW; }
     if(F.lens) { x0 = LV_MIN(x0, F.lens_at.x1); x1 = LV_MAX(x1, F.lens_at.x2 + 1); }
     int nx0 = x0, nx1 = x1;
     if(still) {
@@ -1214,6 +1246,17 @@ static void drop_lines(int from, int to)
     for(; from * SLICE <= to; from++) if(g_tag[from & (ROWS - 1)] == from) g_tag[from & (ROWS - 1)] = -1;
 }
 
+/* what is in this area of the panel, or beside it, no longer looks as it was drawn */
+static void drop_area(const lv_area_t *a)
+{
+    lv_obj_t *b = body_get();
+    lv_area_t v;
+    lv_obj_get_coords(b, &v);
+    if(!P.view) { drop_lines(a->y1 - v.y1 + lv_obj_get_scroll_y(b), a->y2 - v.y1 + lv_obj_get_scroll_y(b)); return; }
+    const int y0 = LV_MAX(a->y1, v.y1) - v.y1, y1 = LV_MIN(a->y2, v.y2) - v.y1;
+    for(int p = page_at(a->x1); y0 <= y1 && p <= page_at(a->x2); p++) drop_lines(PAGE_LINE(p) + y0, PAGE_LINE(p) + y1);
+}
+
 static void forget(void)
 {
     memset(g_tag, 0xFF, sizeof g_tag);
@@ -1231,6 +1274,7 @@ void lz_sc_reset(void)
     g_expect = g_glide_req = false;
     g_glide_from = 0;
     g_reset_ms = lv_tick_get();
+    P.view = NULL;
 }
 
 void lz_sc_scrolled(lv_obj_t *body)
@@ -1243,13 +1287,25 @@ void lz_sc_glide(void) { g_glide_req = true; }
 
 void lz_sc_dirty(lv_obj_t *obj)
 {
-    lv_obj_t *b = body_get();
-    if(!g_ready || !b || !obj) return;
-    lv_area_t v, a;
-    lv_obj_get_coords(b, &v);
+    if(!g_ready || !body_get() || !obj) return;
+    lv_area_t a;
     lv_obj_get_coords(obj, &a);
-    int ext = _lv_obj_get_ext_draw_size(obj), sy = lv_obj_get_scroll_y(b);
-    drop_lines(a.y1 - ext - v.y1 + sy, a.y2 + ext - v.y1 + sy);
+    lv_area_increase(&a, 0, _lv_obj_get_ext_draw_size(obj));
+    drop_area(&a);
+}
+
+/* A swipe, or a jump from page to page: LVGL draws that, or lets it be where a swipe
+ * has just ended. What the pages look like does not change */
+static enum { NO_SHIFT, SHIFT, JUMP } g_shift;
+void lz_sc_pages(lv_obj_t *view, int x)
+{
+    const bool moved = view == P.view && x != P.x;
+    P.view = view;
+    P.x = x;
+    if(!moved) return;
+    g_shift = g_moving || x % SW ? SHIFT : JUMP;
+    lv_obj_invalidate(view);
+    g_shift = NO_SHIFT;
 }
 
 /* is `a` the redraw of an object with this box? LVGL adds up to 5 px around it */
@@ -1270,6 +1326,7 @@ static void inv_cb(lv_disp_drv_t *drv, lv_area_t *a)
 {
     (void)drv;
     if(g_bypass || g_disp->rendering_in_progress) return;
+    if(g_shift == SHIFT) { g_scrolled = true; return; }
     lv_obj_t *b = body_get();
     lv_area_t v;
     if(g_building && (g_moving || g_scrolled)) { g_scrolled = true; return; }
@@ -1291,12 +1348,11 @@ static void inv_cb(lv_disp_drv_t *drv, lv_area_t *a)
     if(lv_area_get_size(a) >= SW * SH * 9 / 10) { forget(); g_others_n = OTHERS + 1; return; }
     if(g_others_n < OTHERS) g_others[g_others_n++] = *a;
     else _lv_area_join(&g_others[OTHERS - 1], &g_others[OTHERS - 1], a);
-    if(b) {
-        lv_obj_get_coords(b, &v);
-        int off = lv_obj_get_scroll_y(b) - v.y1;
-        drop_lines(a->y1 + off, a->y2 + off);
-        for(int r = a->y1 >> 3; r <= a->y2 >> 3; r++) g_over_ok[r] = false;
-    }
+    if(!b || g_shift) return;
+    lv_obj_get_coords(b, &v);
+    if(P.view && !_lv_area_is_on(a, &v)) return;               /* nothing beside the pages is ever composed */
+    drop_area(a);
+    for(int r = a->y1 >> 3; r <= a->y2 >> 3; r++) g_over_ok[r] = false;
 }
 
 /* LVGL starts drawing */
@@ -1344,7 +1400,7 @@ static bool all_alloc(void)
     g_solid = big(OVER_ROWS * SW);
     g_pat = big(PATS * sizeof *g_pat);
     if(!g_cap || !g_solid || !g_pat) return false;
-    for(int i = 0; i < LZ_SC_BGS; i++) if(!(g_bg[i].px = big(SW * SH * sizeof(lv_color_t)))) return false;
+    for(size_t i = 0; i < sizeof g_bg / sizeof g_bg[0]; i++) if(!(g_bg[i].px = big(SW * SH * sizeof(lv_color_t)))) return false;
     return layer_alloc(&g_list, ROWS, g_ext_list, true) && layer_alloc(&g_over, OVER_ROWS, g_ext_over, false)
         && layer_alloc(&g_top, OVER_ROWS, g_ext_top, false) && layer_alloc(&g_lens, LENS_ROWS, g_ext_lens, false);
 }
@@ -1416,23 +1472,27 @@ void lz_sc_run(void)
         LZ_STAGE_END(WALK);
     } else if(lz_vlist_pump() || lz_lazy_pump()) {            /* rows that no frame had time for */
     } else if(g_on && g_disp->inv_p == 0 && !lz_is_dimmed()) {
+        if(P.view) lv_obj_update_layout(P.view);               /* where a new page is */
         if(g_moving) {                /* back to LVGL's own picture, a band at a time so input never waits */
-            if(lv_tick_elaps(g_last_ms) >= SETTLE_MS && !touching()) {
+            const int page = PAGE_LINE(page_at(SW / 2)), top = P.view ? F.v0 : 0, end = P.view ? F.v1 : SH, y = top + g_settle * 48;
+            if(P.view && !touching() && (list_step(page, page + end - top, true) || ahead(0, end - top, 0))) {    /* the next swipe may come first */
+            } else if(lv_tick_elaps(g_last_ms) >= SETTLE_MS && !touching()) {
                 lv_area_t a;
-                lv_area_set(&a, 0, (lv_coord_t)(g_settle * 48), SW - 1, (lv_coord_t)(g_settle * 48 + 47));
+                lv_area_set(&a, 0, (lv_coord_t)y, SW - 1, (lv_coord_t)(LV_MIN(y + 48, end) - 1));
                 g_bypass = true;
                 _lv_inv_area(g_disp, &a);
                 g_bypass = false;
                 T.last = 0;           /* a rest is no gap between frames */
-                if(++g_settle == SH / 48) {
+                g_settle++;
+                if(y + 48 >= end) {
                     g_moving = false;
                     g_px0 = 0; g_px1 = SW;
                     g_lens_was.x1 = 0; g_lens_was.x2 = -1;
                 }
             }
-        } else if(lv_tick_elaps(g_reset_ms) > 30 && body_get() && eligible() && g_height > 0) {
+        } else if(lv_tick_elaps(g_reset_ms) > 30 && body_get() && eligible() && (g_height > 0 || P.view)) {
             /* nothing to do: get ready, a slice per call */
-            int sy = lv_obj_get_scroll_y(body_get()), vh = view_h();
+            int sy = P.view ? PAGE_LINE(page_at(SW / 2)) : lv_obj_get_scroll_y(body_get()), vh = view_h();
             if(!list_step(sy, sy + vh, true) && !over_step() && !lens_step() && !bg_step()) ahead(sy, vh, AHEAD_IDLE);
         }
     }

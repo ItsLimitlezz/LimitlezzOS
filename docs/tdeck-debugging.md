@@ -268,7 +268,7 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `dbg last`         | Print events saved from before the last reset or crash. |
 | `sys`              | System status (versions, uptime, reset reason).         |
 | `perf`             | Performance counters.                                   |
-| `scroll`           | The compositor for lists, the last flick and its longest gap; `scroll old\|new` switches it. |
+| `scroll`           | The compositor for lists and Home's pages, the last flick and its longest gap; `scroll old\|new` switches it. |
 | `scrolltest`       | Scrolls the open list and measures it; `scrolltest [old\|new\|jump] [seconds] [pixels per frame]`. |
 | `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp tear paced\|fast [s]`. |
 | `stats`            | Radio and mesh statistics.                              |

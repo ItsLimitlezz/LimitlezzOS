@@ -1,4 +1,4 @@
-/* Scroll compositor: draws a moving list without LVGL.
+/* Scroll compositor: draws a moving list, or the pages of Home, without LVGL.
  *
  * Every line of the list is drawn by LVGL once, into PSRAM, as a picture that
  * can be laid over any background. While the list moves, each frame is put
@@ -50,6 +50,9 @@ void lz_sc_scrolled(lv_obj_t *body);  /* from LV_EVENT_SCROLL */
 void lz_sc_glide(void);               /* the next scroll is a jump: show it as a short glide */
 void lz_sc_building(bool on);
 void lz_sc_dirty(lv_obj_t *obj);      /* obj changed or was built while it may be off screen */
+/* Home: the children of `view` are pages as wide as the screen, side by side. They
+ * were moved, page 0 to x: this draws them there, and is the only one to do so */
+void lz_sc_pages(lv_obj_t *view, int x);
 /* a finger is on the screen or a list moves: a glide, a trackball jump, scrolltest.
  * Nothing may take long now. Until the list has been still for a moment; whatever
  * draws the whole screen may then do so before LVGL draws the resting list */
@@ -73,6 +76,7 @@ void lz_sc_enable(bool on);
 bool lz_sc_enabled(void);
 bool lz_sc_moving(void);              /* the panel does not show LVGL's own picture yet */
 unsigned lz_sc_frames(void);
+int  lz_sc_pages_at(void);            /* where page 0 of Home is */
 
 #ifdef __cplusplus
 }
