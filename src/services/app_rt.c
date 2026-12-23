@@ -6,6 +6,7 @@
 #include "lualib.h"
 #include "tlsf.h"
 #include <dirent.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,10 @@
 #define FILE_STEP     1024          /* ~2 ms on the 4 MHz card bus */
 #define LOG_LINES     4
 #define STUCK_MS      700           /* after this "back" no longer waits for the script */
+#define PAUSE_MS      100           /* a busy script sleeps for a moment this often */
+#define SHARE_MS      1000          /* no such pause for this long: see lz_rt_port_share() */
+#define HALT_MS       2000          /* told to stop, and still running after this: taken off the CPU */
+#define HALTED_MS     50            /* from then until its memory is freed: it is off for certain */
 
 enum { TURN_HOST, TURN_APP };
 enum { KILL_NO, KILL_LEAVE, KILL_TIME };
@@ -62,9 +67,9 @@ typedef struct {
     bool     oom;
 
     /* app side only */
-    lua_State *L;
     size_t   used, peak;
-    uint32_t breath_us, frame_us;   /* frame_us: how long the last frame took the script */
+    jmp_buf  out;                   /* leaves the script, from wherever it is */
+    uint32_t frame_us;              /* how long the last frame took the script */
 
     /* host side only */
     lz_rt_state_t state;
@@ -78,10 +83,13 @@ typedef struct {
     uint32_t given_ms, ran_ms, frame_ms, last_write_ms;
     bool     started, shown, wrote, late;
     bool     away;                  /* the script had its turn since the last look */
+    bool     halted;
+    uint32_t kill_ms;               /* since when it could have stopped; later, when it was halted */
 } rt_t;
 
 static rt_t      *R;                 /* PSRAM, NULL = off */
-static int        g_turn, g_kill;    /* the only things both sides use at once */
+static int        g_turn, g_kill;    /* the only things both sides use at once... */
+static uint32_t   g_pause_ms;        /* ...and when the app task last slept */
 static char       g_err[200];
 static bool       g_ended;
 static unsigned   g_run;
@@ -91,19 +99,50 @@ static lz_rt_stats_t g_stats;
 static int  turn_get(void)   { return __atomic_load_n(&g_turn, __ATOMIC_ACQUIRE); }
 static void turn_set(int t)  { __atomic_store_n(&g_turn, t, __ATOMIC_RELEASE); }
 static int  kill_get(void)   { return __atomic_load_n(&g_kill, __ATOMIC_RELAXED); }
+static void paused(void)     { __atomic_store_n(&g_pause_ms, lz_tick_ms(), __ATOMIC_RELAXED); }
+static uint32_t awake_ms(void) { return lz_tick_ms() - __atomic_load_n(&g_pause_ms, __ATOMIC_RELAXED); }
+#ifdef LZ_TARGET_SIM
+int lz_rt_sim_deaf;                  /* tests: play a loop in C that has no checks */
+int lz_rt_sim_deep;                  /* tests: how far below its limit the C stack got */
+uint32_t lz_rt_sim_gap;              /* tests: most CPU time between two checks, us */
+#endif
 
-/* ================= app side: runs on the app task ================= */
+/* ================= app side: runs on the app task =================
+ *
+ * Nothing here takes a lock, opens a file or calls the UI. The main loop relies on
+ * that: it may delete this task at any point (halt() below). */
+
+/* Called about every 1000 instructions, and from LZ_TICK in everything that can run
+ * long in C. Once the app is to stop, this leaves the script for good. It is not an
+ * error, so no pcall, __close or message handler of the script sees it. */
+static void rt_check(void)
+{
+#ifdef LZ_TARGET_SIM
+    if(__atomic_load_n(&lz_rt_sim_deaf, __ATOMIC_RELAXED)) return;
+    static uint32_t last;
+    uint32_t cpu = lz_rt_sim_cpu_us();
+    if(cpu > last && cpu - last > lz_rt_sim_gap) lz_rt_sim_gap = cpu - last;
+    last = cpu;
+#endif
+    if(kill_get()) longjmp(R->out, 1);
+    if(awake_ms() >= PAUSE_MS) {
+        lz_rt_port_breathe();
+        paused();
+    }
+}
 
 static void *rt_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
 {
     (void)ud;
+#ifdef LZ_TARGET_SIM
+    if(lz_lua_stack_limit - lz_sp() > lz_rt_sim_deep) lz_rt_sim_deep = (int)(lz_lua_stack_limit - lz_sp());
+#endif
+    LZ_TICK(1 + nsize / 16);
     if(nsize == 0) {
         if(ptr) { R->used -= tlsf_block_size(ptr); tlsf_free(R->heap, ptr); }
         return NULL;
     }
     bool grow = !ptr || nsize > osize;
-    /* a stopped script gets no more memory: ends loops that build big strings */
-    if(grow && kill_get()) { lz_lua_stopping = 1; return NULL; }
     size_t before = ptr ? tlsf_block_size(ptr) : 0;
     void *p = ptr ? tlsf_realloc(R->heap, ptr, nsize) : tlsf_malloc(R->heap, nsize);
     if(!p) {
@@ -116,36 +155,17 @@ static void *rt_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
     return p;
 }
 
-static void stop_hook(lua_State *L, lua_Debug *ar);
-
-/* Called about every 1000 instructions and from long loops in C. Once the app is
- * to stop, this raises an error; with a check on every instruction from then on,
- * a pcall in the script can only catch it for a moment. */
-static void rt_check(lua_State *L)
-{
-    if(kill_get()) {
-        lua_sethook(L, stop_hook, LUA_MASKCOUNT, 1);
-        lua_pushboolean(L, 0);
-        lua_error(L);
-    }
-    uint32_t now = lz_rt_port_us();
-    if(now - R->breath_us > 100000u) {
-        lz_rt_port_breathe();
-        R->breath_us = lz_rt_port_us();
-    }
-}
-
-static void stop_hook(lua_State *L, lua_Debug *ar) { (void)ar; rt_check(L); }
+static void count_hook(lua_State *L, lua_Debug *ar) { (void)L; (void)ar; rt_check(); }
 
 /* hand over to the main loop and wait for the answer */
-static void host_call(lua_State *L, int req)
+static void host_call(int req)
 {
     R->req = req;
     R->ok = false;
     turn_set(TURN_HOST);
     while(turn_get() != TURN_APP) lz_rt_port_wait();
-    R->breath_us = lz_rt_port_us();
-    if(L) rt_check(L);
+    paused();
+    rt_check();
 }
 
 static int denied(lua_State *L)
@@ -192,7 +212,7 @@ static char *package_file(lua_State *L, size_t *len)
                   strspn(path, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./") == n,
                   1, "not a file name inside this app");
     strcpy(R->name, path);
-    host_call(L, REQ_STAT);
+    host_call(REQ_STAT);
     if(!R->ok) luaL_error(L, "cannot read %s", path);
     if(R->len > LZ_RT_FILE_MAX) luaL_error(L, "%s is larger than 256 KB", path);
     size_t size = R->len;
@@ -200,7 +220,7 @@ static char *package_file(lua_State *L, size_t *len)
     strcpy(R->name, path);
     R->buf = buf;
     R->cap = size;
-    host_call(L, REQ_READ);
+    host_call(REQ_READ);
     if(!R->ok) luaL_error(L, "cannot read %s", path);
     *len = R->len;
     return buf;
@@ -218,7 +238,7 @@ static int g_image(lua_State *L)
 {
     size_t n;
     const char *b = package_file(L, &n);
-    LZ_TICK(L, n / 16);
+    LZ_TICK(n / 16);
     lz_gfx_push_bmp(L, (const uint8_t *)b, n, lua_tostring(L, 1));
     return 1;
 }
@@ -283,7 +303,7 @@ static void storage_key(lua_State *L)
 static int st_get(lua_State *L)
 {
     storage_key(L);
-    host_call(L, REQ_GET);
+    host_call(REQ_GET);
     if(!R->ok || R->len == 0) {
         if(lua_isnoneornil(L, 2)) lua_pushnil(L); else lua_pushvalue(L, 2);
         return 1;
@@ -319,7 +339,7 @@ static int st_set(lua_State *L)
         default: luaL_argerror(L, 2, "only text, numbers and true/false can be stored");
     }
     R->len = n;
-    host_call(L, REQ_SET);
+    host_call(REQ_SET);
     if(!R->ok) return luaL_error(L, "storage.set: %s", R->io);
     return 0;
 }
@@ -327,7 +347,7 @@ static int st_set(lua_State *L)
 /* ---- sandbox ---- */
 
 /* __gc methods run with the instruction hook off, so an endless loop in one could
- * not be stopped. They have no use here: apps own nothing that needs closing. */
+ * only be halted from outside. They have no use here: apps own nothing that needs closing. */
 static int b_setmetatable(lua_State *L)
 {
     int t = lua_type(L, 2);
@@ -409,7 +429,7 @@ static int app_body(lua_State *L)
     if(callback(L, "on_start")) lua_call(L, 0, 0);
 
     for(;;) {
-        host_call(L, REQ_FRAME);
+        host_call(REQ_FRAME);
         uint32_t t0 = lz_rt_port_us();
         lua_settop(L, 0);
         for(int i = 0; i < R->ev_n; i++) {
@@ -442,41 +462,45 @@ static int app_body(lua_State *L)
 static int message(lua_State *L)          /* make sure there is text to show */
 {
     if(lua_type(L, 1) == LUA_TSTRING || lua_islightuserdata(L, 1)) return 1;
-    if(!lua_isboolean(L, 1)) lua_pushfstring(L, "error value is a %s, not text", luaL_typename(L, 1));
+    lua_pushfstring(L, "error value is a %s, not text", luaL_typename(L, 1));
     return 1;
 }
 
-static void app_task(void)
+static void run_script(void)
 {
-    lz_lua_stack_limit = (const char *)__builtin_frame_address(0) - STACK_USABLE;
-    lz_lua_seed = lz_rt_port_random();
-    lz_lua_work = 0;
-    lz_lua_stack_told = 0;
-    lz_lua_stopping = 0;
-    lz_lua_check = rt_check;
-    R->breath_us = lz_rt_port_us();
-
-    int st = LUA_ERRMEM;
     lua_State *L = lua_newstate(rt_alloc, NULL);
+    int st = LUA_ERRMEM;
     if(L) {
-        R->L = L;
-        lua_sethook(L, stop_hook, LUA_MASKCOUNT, 1000);
+        lua_sethook(L, count_hook, LUA_MASKCOUNT, 1000);
         lua_gc(L, LUA_GCINC, 150, 200, 11);       /* small steps: no long pauses in a game */
         lua_pushcfunction(L, message);            /* these two cannot fail: the state is new */
         lua_pushcfunction(L, app_body);
         st = lua_pcall(L, 0, 0, 1);
     }
-    int why = kill_get();
-    bool left = L && st == LUA_ERRRUN && lua_touserdata(L, -1) == &exit_mark;
     const char *msg = L && lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : NULL;
-    if(why == KILL_LEAVE || left) R->err[0] = 0;
-    else if(why == KILL_TIME)
-        snprintf(R->err, sizeof R->err, "It ran for more than %u seconds without finishing a frame. "
-                 "Look for a loop that never ends.", (unsigned)((R->late ? LZ_RT_LIMIT_FRAME_MS : LZ_RT_LIMIT_START_MS) / 1000));
+    if(L && st == LUA_ERRRUN && lua_touserdata(L, -1) == &exit_mark) R->err[0] = 0;
     else if(st == LUA_ERRMEM)
         snprintf(R->err, sizeof R->err, "It used all of its %u KB of memory.", (unsigned)(LZ_RT_ARENA_BYTES / 1024));
     else snprintf(R->err, sizeof R->err, "%s", msg ? msg : "It stopped with an error in its error handling.");
     /* no lua_close(): the arena goes back in one piece, and nothing in it needs closing */
+}
+
+static void app_task(void)
+{
+    lz_lua_stack_limit = lz_sp() - STACK_USABLE;
+    lz_lua_seed = lz_rt_port_random();
+    lz_lua_work = 0;
+    lz_lua_stack_told = 0;
+#ifdef LZ_TARGET_SIM
+    lz_rt_sim_deep = 0;
+#endif
+    lz_lua_check = rt_check;
+    paused();
+#ifdef LZ_TARGET_SIM
+    rt_check();
+    lz_rt_sim_gap = 0;
+#endif
+    if(setjmp(R->out) == 0) run_script();
     lz_lua_check = NULL;
     R->req = REQ_END;
     turn_set(TURN_HOST);
@@ -596,8 +620,9 @@ bool lz_rt_start(const lz_local_app_t *app, const char *data_path, uint32_t data
 /* the script's turn */
 static void give(void)
 {
-    R->given_ms = lz_tick_ms();
+    R->given_ms = R->kill_ms = lz_tick_ms();
     R->away = true;
+    paused();                                 /* it slept until now */
     turn_set(TURN_APP);
     lz_rt_port_wake();
 }
@@ -750,6 +775,7 @@ static void do_load(void)
     __atomic_store_n(&g_kill, KILL_NO, __ATOMIC_RELAXED);
     R->given_ms = lz_tick_ms();
     R->away = true;
+    paused();
     turn_set(TURN_APP);
     const char *no = no_room();               /* the file took a moment to read: look again */
     if(no) { turn_set(TURN_HOST); rt_fail(no); return; }
@@ -761,15 +787,21 @@ static void do_load(void)
 static void do_end(void)
 {
     uint32_t stack_free = 0;
-    if(!lz_rt_port_join(&stack_free)) return;       /* a moment later */
+    if(R->halted) lz_rt_port_remove(&stack_free);
+    else if(!lz_rt_port_join(&stack_free)) return;  /* a moment later */
     g_stats.stack_free = stack_free;
     bool stopping = R->state == LZ_RT_STOPPING;
+    if(kill_get() == KILL_TIME)
+        snprintf(R->err, sizeof R->err, "It ran for more than %u seconds without finishing a frame. "
+                 "Look for a loop that never ends.", (unsigned)((R->late ? LZ_RT_LIMIT_FRAME_MS : LZ_RT_LIMIT_START_MS) / 1000));
+    else if(kill_get()) R->err[0] = 0;
     if(!stopping) snprintf(g_err, sizeof g_err, "%s", R->err);
     lz_dbg_log(R->err[0] ? LZ_DBG_ERR : LZ_DBG_UI, "APP ", "ended: %.70s", R->err[0] ? R->err : "ok");
     if(g_stats.frames)
         lz_dbg_log(LZ_DBG_PERF, "APP ", "%u frames, script %u us on average, %u at most", (unsigned)g_stats.frames,
                    (unsigned)(g_stats.script_us / g_stats.frames), (unsigned)g_stats.script_max_us);
-    lz_dbg_log(LZ_DBG_MEM, "APP ", "peak %u KB, stack left %u", (unsigned)(R->peak / 1024), (unsigned)stack_free);
+    lz_dbg_log(LZ_DBG_MEM, "APP ", "peak %u KB, stack left %u, longest without a pause %u ms%s", (unsigned)(R->peak / 1024),
+               (unsigned)stack_free, (unsigned)g_stats.awake_ms, R->halted ? ", had to be halted" : "");
     rt_free();
     g_ended = !stopping;
 }
@@ -795,19 +827,46 @@ static void next_frame(void)
     give();
 }
 
+static void tell_stop(int why)
+{
+    __atomic_store_n(&g_kill, why, __ATOMIC_RELAXED);
+    R->kill_ms = lz_tick_ms();
+}
+
+/* The outer safety net, for a loop in C that never looks whether it should stop:
+ * take the task off the CPU, and a moment later delete it and free its memory. It
+ * holds nothing else: see the top of the app side. True = it is halted. */
+static bool halt(void)
+{
+    if(!R->halted) {
+        if(!kill_get() || lz_tick_ms() - R->kill_ms < HALT_MS) return false;
+        lz_dbg_log(LZ_DBG_ERR, "APP ", "it does not stop, halting it");
+        lz_rt_port_halt();
+        R->halted = true;
+        R->kill_ms = lz_tick_ms();
+    }
+    if(lz_tick_ms() - R->kill_ms >= HALTED_MS) do_end();
+    return true;
+}
+
 static void check_limit(uint32_t ran)
 {
     uint32_t limit = R->late ? LZ_RT_LIMIT_FRAME_MS : LZ_RT_LIMIT_START_MS;
     if(kill_get() || ran <= limit) return;
     lz_dbg_log(LZ_DBG_ERR, "APP ", "no frame within %u ms, stopping it", (unsigned)limit);
-    __atomic_store_n(&g_kill, KILL_TIME, __ATOMIC_RELAXED);
+    tell_stop(KILL_TIME);
 }
 
 void lz_rt_poll(void)
 {
     if(!R) return;
     if(R->state == LZ_RT_LOADING) { do_load(); return; }
+    if(R->halted) { halt(); return; }
     if(turn_get() == TURN_APP) {
+        uint32_t awake = awake_ms();
+        if((int32_t)awake > (int32_t)g_stats.awake_ms) g_stats.awake_ms = awake;
+        if((int32_t)awake > SHARE_MS) lz_rt_port_share();
+        if(halt()) return;
         check_limit(R->ran_ms + (lz_tick_ms() - R->given_ms));
         return;
     }
@@ -857,7 +916,7 @@ void lz_rt_stop(void)
     g_ended = false;
     if(!R || R->state == LZ_RT_STOPPING) return;
     if(R->state == LZ_RT_LOADING) { rt_free(); return; }
-    __atomic_store_n(&g_kill, KILL_LEAVE, __ATOMIC_RELAXED);
+    if(!kill_get()) tell_stop(KILL_LEAVE);
     R->state = LZ_RT_STOPPING;
 }
 

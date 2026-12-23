@@ -388,6 +388,7 @@ static int l_strcmp (const TString *ts1, const TString *ts2) {
   size_t rl1 = tsslen(ts1);  /* real length */
   const char *s2 = getstr(ts2);
   size_t rl2 = tsslen(ts2);
+  LZ_TICK((rl1 < rl2 ? rl1 : rl2) / 32);  /* LimitlezzOS */
   for (;;) {  /* for each segment */
     int temp = strcoll(s1, s2);
     if (temp != 0)  /* not equal? */
@@ -395,6 +396,7 @@ static int l_strcmp (const TString *ts1, const TString *ts2) {
     else {  /* strings are equal up to a '\0' */
       size_t zl1 = strlen(s1);  /* index of first '\0' in 's1' */
       size_t zl2 = strlen(s2);  /* index of first '\0' in 's2' */
+      LZ_TICK(1 + zl1 / 16);  /* LimitlezzOS */
       if (zl2 == rl2)  /* 's2' is finished? */
         return (zl1 == rl1) ? 0 : 1;  /* check 's1' */
       else if (zl1 == rl1)  /* 's1' is finished? */

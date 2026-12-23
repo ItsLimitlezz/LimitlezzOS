@@ -55,7 +55,7 @@
 ** 'gcstopem' is true, because then the interpreter is in the middle of
 ** a collection step.
 */
-#define cantryagain(g)	(completestate(g) && !g->gcstopem && !lz_lua_stopping)
+#define cantryagain(g)	(completestate(g) && !g->gcstopem)
 
 
 

@@ -198,17 +198,17 @@ static lv_color_t color(lua_State *L, int i)
 }
 
 /* drawing is work the instruction hook does not see */
-static void work(lua_State *L, int w, int h)
+static void work(int w, int h)
 {
     if(w > LZ_APP_W) w = LZ_APP_W;
     if(h > LZ_APP_H) h = LZ_APP_H;
-    if(w > 0 && h > 0) LZ_TICK(L, 1 + w * h / 32);
+    if(w > 0 && h > 0) LZ_TICK(1 + w * h / 32);
 }
 
 static int g_clear(lua_State *L)
 {
     lv_color_t c = lua_isnoneornil(L, 1) ? lv_color_black() : color(L, 1);
-    work(L, LZ_APP_W, LZ_APP_H);
+    work(LZ_APP_W, LZ_APP_H);
     lz_gfx_fill(G(L), 0, 0, LZ_APP_W, LZ_APP_H, c);
     return 0;
 }
@@ -217,7 +217,7 @@ static int g_rect(lua_State *L)
 {
     int x = coord(L, 1), y = coord(L, 2), w = coord(L, 3), h = coord(L, 4);
     lv_color_t c = color(L, 5);
-    work(L, w, h);
+    work(w, h);
     if(w > 0 && h > 0) lz_gfx_fill(G(L), x, y, w, h, c);
     return 0;
 }
@@ -227,7 +227,7 @@ static int g_frame(lua_State *L)
     lz_gfx_t *g = G(L);
     int x = coord(L, 1), y = coord(L, 2), w = coord(L, 3), h = coord(L, 4);
     lv_color_t c = color(L, 5);
-    work(L, w, 2);
+    work(w, 2);
     if(w <= 0 || h <= 0) return 0;
     lz_gfx_fill(g, x, y, w, 1, c);
     lz_gfx_fill(g, x, y + h - 1, w, 1, c);
@@ -240,7 +240,7 @@ static int g_round(lua_State *L)
 {
     int x = coord(L, 1), y = coord(L, 2), w = coord(L, 3), h = coord(L, 4), r = coord(L, 5);
     lv_color_t c = color(L, 6);
-    work(L, w, h);
+    work(w, h);
     if(w <= 0 || h <= 0) return 0;
     put_round(G(L), x, y, w, h, r < 0 ? 0 : r, c);
     mark_box(G(L), x, y, w, h);
@@ -253,7 +253,7 @@ static int g_circle(lua_State *L)
     lv_color_t c = color(L, 4);
     if(r < 1) return 0;
     if(r > 400) r = 400;
-    work(L, 2 * r, 2 * r);
+    work(2 * r, 2 * r);
     put_round(G(L), x - r, y - r, 2 * r + 1, 2 * r + 1, r, c);
     mark_box(G(L), x - r, y - r, 2 * r + 1, 2 * r + 1);
     return 0;
@@ -264,7 +264,7 @@ static int g_line(lua_State *L)
     lz_gfx_t *g = G(L);
     int x0 = coord(L, 1), y0 = coord(L, 2), x1 = coord(L, 3), y1 = coord(L, 4);
     lv_color_t c = color(L, 5);
-    LZ_TICK(L, 32 + LV_ABS(x1 - x0) / 8 + LV_ABS(y1 - y0) / 8);
+    LZ_TICK(32 + LV_ABS(x1 - x0) / 8 + LV_ABS(y1 - y0) / 8);
     put_line(g, x0, y0, x1, y1, c);
     mark_box(g, LV_MIN(x0, x1), LV_MIN(y0, y1), LV_ABS(x1 - x0) + 1, LV_ABS(y1 - y0) + 1);
     return 0;
@@ -278,7 +278,7 @@ static int g_text(lua_State *L)
     lv_color_t c = color(L, 4);
     app_font_t tmp;
     font_for(lua_isnoneornil(L, 5) ? 14 : coord(L, 5), &tmp);
-    LZ_TICK(L, 256 * tmp.zoom);
+    LZ_TICK(256 * tmp.zoom);
     int w = text_run(g, x, y, s, c, &tmp, true, &h);
     /* glyphs may reach a pixel or two past their advance width */
     if(w) mark_box(g, x - 2, y, w + 4, h);
@@ -292,7 +292,7 @@ static int g_text_width(lua_State *L)
     const char *s = luaL_checkstring(L, 1);
     app_font_t tmp;
     font_for(lua_isnoneornil(L, 2) ? 14 : coord(L, 2), &tmp);
-    LZ_TICK(L, 64);
+    LZ_TICK(64);
     lua_pushinteger(L, text_run(NULL, 0, 0, s, lv_color_black(), &tmp, false, &h));
     lua_pushinteger(L, h);
     return 2;
@@ -359,7 +359,7 @@ static int g_sprite(lua_State *L)
     lua_tolstring(L, -1, &w);
     lua_pop(L, 1);
     luaL_argcheck(L, w >= 1 && w <= LZ_APP_W, 1, "rows need 1 to 320 characters");
-    LZ_TICK(L, 1 + w * h / 16);
+    LZ_TICK(1 + w * h / 16);
     sprite_t *s = sprite_new(L, (int)w, h);
     for(int y = 0; y < h; y++) {
         size_t n = 0;
@@ -405,7 +405,7 @@ static int g_draw(lua_State *L)
     luaL_argcheck(L, k >= 1 && k <= 16, 4, "scale must be 1 to 16");
     lv_area_t a;
     if(!clip_box(g, x0, y0, s->w * k, s->h * k, &a)) return 0;
-    work(L, a.x2 - a.x1 + 1, a.y2 - a.y1 + 1);
+    work(a.x2 - a.x1 + 1, a.y2 - a.y1 + 1);
     for(int y = a.y1; y <= a.y2; y++) {
         const uint16_t *src = s->px + (y - y0) / k * s->w;
         lv_color_t *d = g->px + y * LZ_APP_W;

@@ -532,6 +532,7 @@ static void solvegoto (LexState *ls, int g, Labeldesc *label) {
   if (l_unlikely(gt->nactvar < label->nactvar))  /* enter some scope? */
     jumpscopeerror(ls, gt);
   luaK_patchlist(ls->fs, gt->pc, label->pc);
+  LZ_TICK(gl->n - g);  /* LimitlezzOS */
   for (i = g; i < gl->n - 1; i++)  /* remove goto from pending list */
     gl->arr[i] = gl->arr[i + 1];
   gl->n--;
@@ -545,6 +546,7 @@ static Labeldesc *findlabel (LexState *ls, TString *name) {
   int i;
   Dyndata *dyd = ls->dyd;
   /* check labels in current function for a match */
+  LZ_TICK(1 + (dyd->label.n - ls->fs->firstlabel) / 4);  /* LimitlezzOS */
   for (i = ls->fs->firstlabel; i < dyd->label.n; i++) {
     Labeldesc *lb = &dyd->label.arr[i];
     if (eqstr(lb->name, name))  /* correct label? */
@@ -587,6 +589,7 @@ static int solvegotos (LexState *ls, Labeldesc *lb) {
   int i = ls->fs->bl->firstgoto;
   int needsclose = 0;
   while (i < gl->n) {
+    LZ_TICK(1);  /* LimitlezzOS */
     if (eqstr(gl->arr[i].name, lb->name)) {
       needsclose |= gl->arr[i].close;
       solvegoto(ls, i, lb);  /* will remove 'i' from the list */
@@ -629,6 +632,7 @@ static void movegotosout (FuncState *fs, BlockCnt *bl) {
   int i;
   Labellist *gl = &fs->ls->dyd->gt;
   /* correct pending gotos to current block */
+  LZ_TICK(gl->n - bl->firstgoto);  /* LimitlezzOS */
   for (i = bl->firstgoto; i < gl->n; i++) {  /* for each pending goto */
     Labeldesc *gt = &gl->arr[i];
     /* leaving a variable scope? */

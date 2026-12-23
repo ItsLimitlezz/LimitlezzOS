@@ -4,6 +4,7 @@
 #include "services/app_rt.h"
 #include "sim_fs.h"
 #include "sim_radio.h"
+#include "tlsf.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,6 +163,150 @@ static void test_limits(void)
          "local function c() coroutine.wrap(c)() end assert(not pcall(c))\n"
          "assert(not pcall(string.find, ('a'):rep(500), ('(a'):rep(31)..('a?'):rep(500)))\n"
          "app.exit()");
+}
+
+/* CPU time between two checks. The T-Deck needs 30 times as long for a byte loop, and
+ * 1000 times for copying and comparing (its memory is that slow). */
+#define GAP_US (400 * slowness())
+static unsigned slowness(void)          /* 1 = the computer the limits were measured on */
+{
+    static unsigned s;
+    for(int k = 0; k < 3 && s != 1; k++) {
+        volatile unsigned x = 0;
+        uint32_t t = lz_rt_sim_cpu_us();
+        for(unsigned i = 0; i < 2000000; i++) x += i;
+        t = (lz_rt_sim_cpu_us() - t) / 2500 + 1;
+        if(!s || t < s) s = t;
+    }
+    return s;
+}
+
+/* Scripts that want to keep running, or keep the CPU (a busy core 0 for 5 seconds
+ * makes the T-Deck's watchdog restart it). They must end when their time is up, and
+ * pause often until then. */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define SLOW_BUILD 1
+#endif
+#if __has_feature(thread_sanitizer)
+#define NO_SIGNALS 1                /* it delays the one that plays "halt" */
+#endif
+#endif
+#ifndef SLOW_BUILD
+#define SLOW_BUILD 0
+#endif
+static void hostile(const char *what, const char *src)
+{
+    unsigned most = GAP_US * (strstr(src, "utf8.len") || strstr(src, "s:find") || strstr(src, "8191.5") ? 10 : 1);     /* not much memory, just slow */
+    lz_rt_sim_shared = 0;
+    bool ok = start(src, ALL);
+    uint32_t t = SDL_GetTicks();
+    ok = ok && run_for(12000) && strstr(lz_rt_error(), "without finishing");
+    t = SDL_GetTicks() - t;
+    if(lz_rt_sim_gap > most) printf("  %s: %u us between two checks\n", what, (unsigned)lz_rt_sim_gap);
+    check(ok && t < LZ_RT_LIMIT_FRAME_MS + 2000, what);
+    check(SLOW_BUILD || (lz_rt_sim_gap < most && !lz_rt_sim_shared), "and it is checked often");
+    check(SLOW_BUILD || lz_rt_sim_deep < 3000, "and stays inside its stack");
+    stop_ms();
+    if(lz_rt_sim_blocks) { check(false, "memory given back"); lz_rt_sim_blocks = 0; }
+}
+
+static void test_hostile(void)
+{
+    /* calls in which Lua's own hook is off */
+    hostile("endless message handler",
+            "local function deep(n) if n > 0 then deep(n - 1) end return n end\n"
+            "local function f() while true do end end\n"
+            "function on_frame() deep(60) xpcall(f, f) end");
+    hostile("endless __close in a coroutine",
+            "local function f() while true do end end\n"
+            "function on_frame() coroutine.wrap(function() local x <close> = setmetatable({}, {__close=f}) f() end)() end");
+    hostile("__close that starts again and again",
+            "local function f() local x <close> = setmetatable({}, {__close=function() f() end}) while true do end end\n"
+            "function on_frame() while true do pcall(f) end end");
+
+    /* a chain of coroutines that already ran once: each one resumed on top of the last */
+    start("local n, co, deep = 190, {}, 0\n"
+          "for i = 1, n do\n"
+          "  co[i] = coroutine.create(function() coroutine.yield() deep = i local t = {i}\n"
+          "    if co[i + 1] then assert(coroutine.resume(co[i + 1])) end end)\n"
+          "  coroutine.resume(co[i]) end\n"
+          "local ok, e = coroutine.resume(co[1])\n"
+          "assert(not ok and e:find('C stack overflow') and deep > 5, tostring(e) .. deep) app.exit()", ALL);
+    check(run_for(3000) && !lz_rt_error()[0], "a long chain of resumed coroutines is an error");
+    printf("  app: resumed coroutines got %d B below the stack limit\n", lz_rt_sim_deep);
+    check(SLOW_BUILD || lz_rt_sim_deep < 3000, "that keeps the stack inside its margin");
+    stop_ms();
+
+    /* much work in one instruction */
+    #define EIGHT(s) s " " s " " s " " s " " s " " s " " s " " s
+    hostile("sorting one long string", "local s = ('x'):rep(500000) local t = {} for i = 1, 4000 do t[i] = s end function on_frame() while true do table.sort(t) end end");
+    hostile("comparing long strings", "local h = ('x'):rep(150000) local a, b, c = h .. 'yy', h .. 'yy' function on_frame() while true do " EIGHT("c = a < b") " end end");
+    hostile("comparing strings of zeros", "local h = ('\\0'):rep(150000) local a, b, c = h .. 'yy', h .. 'yy' function on_frame() while true do " EIGHT("c = a < b") " end end");
+    hostile("equality of long strings", "local h = ('x'):rep(200000) local a, b, c = h .. 'yy', h .. 'yy' function on_frame() while true do " EIGHT("c = a == b") " end end");
+    hostile("next over an empty table", "local t = {} for i = 1, 8000 do t[i + 0.5] = true end for i = 1, 8000 do t[i + 0.5] = nil end local n = next function on_frame() while true do " EIGHT("n(t)") " end end");
+    /* a string that does not fit: a full collection first, then the error */
+    hostile("full collections", "local t = {} for i = 1, 7000 do t[i] = {} end local a = ('x'):rep(200000) local function f() return a .. a .. a .. a .. a end\n"
+            "local p = pcall function on_frame() while true do " EIGHT("p(f)") " end end");
+    hostile("joining long strings", "local a = ('x'):rep(120000) local c function on_frame() while true do " EIGHT("c = a .. a") " end end");
+    hostile("a table that is counted again for each key",
+            "local t = {} for i = 1, 8192 do t[i + 0.5] = 1 end local i = 1 function on_frame() while true do t[i + 0.5] = nil i = i + 1 t[i + 8191.5] = 1 end end");
+    hostile("utf8.len", "local s, f = ('a'):rep(500000), utf8.len function on_frame() while true do " EIGHT("f(s)") " end end");
+    hostile("string.packsize", "local s, f = ('b'):rep(500000), string.packsize function on_frame() while true do " EIGHT("f(s)") " end end");
+    hostile("text without a match", "local s, p = ('x'):rep(300000), ('y'):rep(200000) function on_frame() while true do " EIGHT("s:find(p)") " end end");
+    hostile("numbers with many digits", "local s, f = ('1'):rep(200000) .. '.5', tonumber function on_frame() while true do " EIGHT("f(s)") " end end");
+    hostile("unpacking", "local t = {} for i = 1, 7000 do t[i] = i end local u = table.unpack function on_frame() while true do " EIGHT("u(t)") " end end");
+    good("numbers of up to 200 characters", ALL,
+         "assert(tonumber(('0'):rep(195)..'12.5') == 12.5 and tonumber(('0'):rep(250)) == nil and '10' + 5 == 15) app.exit()");
+
+    /* the parser: little source, much work */
+    static char src[LZ_RT_SOURCE_MAX];
+    size_t n = 0;
+    n += (size_t)snprintf(src, sizeof src, "local a = 1 if a == 2 then ");
+    while(n < sizeof src - 80) n += (size_t)snprintf(src + n, sizeof src - n, "goto a ");
+    snprintf(src + n, sizeof src - n, "end ::a:: for i = 1, 2000 do end app.exit()");
+    good("many gotos", ALL, src);
+    check(SLOW_BUILD || lz_rt_sim_gap < GAP_US, "and loading them is checked often");
+    n = (size_t)snprintf(src, sizeof src, "local a = 1 local b = a");
+    while(n < sizeof src - 80) n += (size_t)snprintf(src + n, sizeof src - n, " and a");
+    snprintf(src + n, sizeof src - n, " for i = 1, 2000 do end app.exit()");
+    good("a long condition", ALL, src);
+    check(SLOW_BUILD || lz_rt_sim_gap < GAP_US, "and loading it is checked often");
+}
+
+/* a loop in C that never looks whether it should stop: a fault of ours, not of the script */
+static void test_halt(void)
+{
+#ifndef NO_SIGNALS
+    const char *loop = "function on_frame() while true do end end";
+    lz_rt_sim_shared = 0;
+    start(loop, ALL);
+    run_for(200);
+    __atomic_store_n(&lz_rt_sim_deaf, 1, __ATOMIC_RELAXED);
+    uint32_t t = SDL_GetTicks();
+    check(run_for(9000) && strstr(lz_rt_error(), "without finishing"), "a loop without checks is halted");
+    check(SDL_GetTicks() - t < LZ_RT_LIMIT_FRAME_MS + 3000, "soon enough");
+    check(lz_rt_sim_shared > 0, "and the idle task ran meanwhile");
+    stop_ms();
+    check(lz_rt_sim_blocks == 0, "its memory is given back");
+    lz_rt_sim_deaf = 0;
+    start(loop, ALL);
+    run_for(200);
+    __atomic_store_n(&lz_rt_sim_deaf, 1, __ATOMIC_RELAXED);
+    check(stop_ms() < 3000 && lz_rt_state() == LZ_RT_OFF && lz_rt_sim_blocks == 0, "also when its screen is left");
+    lz_rt_sim_deaf = 0;
+    good("the next app runs as usual", ALL, "app.exit()");
+#endif
+}
+
+static void test_heap(void)
+{
+    static uint64_t mem[4096];
+    tlsf_t h = tlsf_create_with_pool(mem, sizeof mem);
+    char *p = tlsf_malloc(h, 100);
+    strcpy(p, "still here");
+    check(!tlsf_realloc(h, p, tlsf_block_size_max()) && !tlsf_realloc(h, p, SIZE_MAX - 2) && tlsf_block_size(p) >= 100 &&
+          !strcmp(p, "still here"), "growing a block to an impossible size fails");
 }
 
 static void test_errors(void)
@@ -427,6 +572,9 @@ int app_rt_selftest(const char *datadir, void (*bmp)(const char *), const char *
         test_sandbox();
         test_permissions();
         test_limits();
+        test_hostile();
+        test_halt();
+        test_heap();
         test_errors();
         test_room();
         test_storage();

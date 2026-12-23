@@ -418,6 +418,7 @@ LUA_API const char *lua_tolstring (lua_State *L, int idx, size_t *len) {
   }
   if (len != NULL)
     *len = tsslen(tsvalue(o));
+  LZ_TICK(tsslen(tsvalue(o)) / 256);  /* LimitlezzOS: the caller will read it */
   lua_unlock(L);
   return getstr(tsvalue(o));
 }

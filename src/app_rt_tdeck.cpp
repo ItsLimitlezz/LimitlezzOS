@@ -16,6 +16,12 @@ static void task_main(void *)
     vTaskSuspend(NULL);              /* the main loop deletes it: then its stack is really free */
 }
 
+/* Same priority as the loop task, below Wi-Fi and Bluetooth. The idle task of core 0
+ * feeds the watchdog, and gets no time while this one is busy: hence the short sleeps
+ * (breathe), and priority 0, shared with the idle task, when those stay away. */
+#define PRIORITY 1
+static void awake(void) { if(uxTaskPriorityGet(NULL) != PRIORITY) vTaskPrioritySet(NULL, PRIORITY); }
+
 extern "C" {
 void *lz_rt_port_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
 void  lz_rt_port_free(void *p)   { heap_caps_free(p); }
@@ -31,22 +37,28 @@ bool lz_rt_port_run(void (*fn)(void), size_t stack)
 {
     g_fn = fn;
     g_done = false;
-    /* same priority as the loop task, below Wi-Fi and Bluetooth */
-    return xTaskCreatePinnedToCore(task_main, "app", stack, NULL, 1, &g_task, 0) == pdPASS;
+    return xTaskCreatePinnedToCore(task_main, "app", stack, NULL, PRIORITY, &g_task, 0) == pdPASS;
 }
 
-void lz_rt_port_wait(void)    { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)); }
+void lz_rt_port_wait(void)    { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)); awake(); }
 void lz_rt_port_wake(void)    { if(g_task) xTaskNotifyGive(g_task); }
-void lz_rt_port_breathe(void) { vTaskDelay(1); }     /* the idle task feeds the watchdog */
+void lz_rt_port_breathe(void) { vTaskDelay(1); awake(); }
+void lz_rt_port_share(void)   { if(g_task && uxTaskPriorityGet(g_task) != tskIDLE_PRIORITY) vTaskPrioritySet(g_task, tskIDLE_PRIORITY); }
+void lz_rt_port_halt(void)    { if(g_task) vTaskSuspend(g_task); }
 
 bool lz_rt_port_join(uint32_t *stack_free)
 {
     if(!g_task) return true;
     if(!g_done || eTaskGetState(g_task) != eSuspended) return false;
+    lz_rt_port_remove(stack_free);
+    return true;
+}
+
+void lz_rt_port_remove(uint32_t *stack_free)
+{
     *stack_free = uxTaskGetStackHighWaterMark(g_task);
     vTaskDelete(g_task);
     g_task = NULL;
-    return true;
 }
 
 uint32_t lz_rt_port_us(void)     { return micros(); }

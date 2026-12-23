@@ -8,7 +8,8 @@
  * script that hangs cannot stop the mesh, the UI or the way out of the app.
  *
  * Everything the script allocates comes out of one block (LZ_RT_ARENA_BYTES).
- * That block is the memory limit, and giving it back frees all of it.
+ * That block is the memory limit, and giving it back frees all of it. Stopping a
+ * script is therefore one jump out of it, which it cannot catch or delay.
  */
 #ifndef LZ_APP_RT_H
 #define LZ_APP_RT_H
@@ -66,10 +67,14 @@ typedef struct {
     uint32_t frames;                          /* finished ones */
     uint64_t script_us;                       /* the script's time for all of them */
     uint32_t script_max_us;                   /* and for the slowest */
+    uint32_t awake_ms;                        /* longest time the app task did not sleep */
 } lz_rt_stats_t;
 void          lz_rt_stats(lz_rt_stats_t *out);    /* of the current or last run */
 #ifdef LZ_TARGET_SIM
 extern uint32_t lz_rt_sim_internal;           /* tests: free internal RAM */
+extern int      lz_rt_sim_deaf, lz_rt_sim_shared, lz_rt_sim_deep;
+extern uint32_t lz_rt_sim_gap;
+uint32_t        lz_rt_sim_cpu_us(void);       /* used by the calling thread */
 #endif
 
 /* ---- port: src/app_rt_tdeck.cpp, sim/app_rt_sim.c ---- */
@@ -81,6 +86,9 @@ void     lz_rt_port_wait(void);               /* app task: sleep until woken */
 void     lz_rt_port_wake(void);               /* main loop: wake the app task */
 void     lz_rt_port_breathe(void);            /* app task: let lower priorities run */
 bool     lz_rt_port_join(uint32_t *stack_free);   /* main loop: true once the task is gone */
+void     lz_rt_port_share(void);              /* main loop: the app has not slept for long, let the idle task run too */
+void     lz_rt_port_halt(void);               /* main loop: the app task never runs again... */
+void     lz_rt_port_remove(uint32_t *stack_free);  /* ...and a moment later: delete it */
 uint32_t lz_rt_port_us(void);
 uint32_t lz_rt_port_random(void);
 

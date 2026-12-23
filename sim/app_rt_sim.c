@@ -3,6 +3,14 @@
 #include "services/app_rt.h"
 #include <SDL.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 
 static SDL_Thread *g_thread;
 static SDL_sem *g_sem;
@@ -41,6 +49,43 @@ bool lz_rt_port_run(void (*fn)(void), size_t stack)
 
 void lz_rt_port_wait(void)    { SDL_SemWaitTimeout(g_sem, 100); }
 void lz_rt_port_wake(void)    { SDL_SemPost(g_sem); }
+int lz_rt_sim_shared;
+void lz_rt_port_share(void)   { lz_rt_sim_shared++; }
+
+/* A thread cannot be deleted from outside, but it can be made to sleep for ever; its
+ * own stack stays behind. */
+#ifdef _WIN32
+uint32_t lz_rt_sim_cpu_us(void)
+{
+    FILETIME a, b, k, u;
+    GetThreadTimes(GetCurrentThread(), &a, &b, &k, &u);
+    return u.dwLowDateTime / 10;
+}
+void lz_rt_port_halt(void)
+{
+    HANDLE h = OpenThread(THREAD_SUSPEND_RESUME, FALSE, (DWORD)SDL_GetThreadID(g_thread));
+    if(h) { SuspendThread(h); CloseHandle(h); }
+}
+#else
+uint32_t lz_rt_sim_cpu_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return (uint32_t)(t.tv_sec * 1000000 + t.tv_nsec / 1000);
+}
+static void sleep_for_ever(int sig) { (void)sig; for(;;) pause(); }
+void lz_rt_port_halt(void)
+{
+    signal(SIGUSR2, sleep_for_ever);
+    pthread_kill((pthread_t)SDL_GetThreadID(g_thread), SIGUSR2);
+}
+#endif
+void lz_rt_port_remove(uint32_t *stack_free)
+{
+    *stack_free = 0;
+    SDL_DetachThread(g_thread);
+    g_thread = NULL;
+}
 void lz_rt_port_breathe(void) { SDL_Delay(0); }
 
 bool lz_rt_port_join(uint32_t *stack_free)

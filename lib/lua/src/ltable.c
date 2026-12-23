@@ -350,6 +350,7 @@ int luaH_next (lua_State *L, Table *t, StkId key) {
   unsigned int asize = luaH_realasize(t);
   unsigned int i = findindex(L, t, s2v(key), asize);  /* find original key */
   for (; i < asize; i++) {  /* try first array part */
+    LZ_TICK(1);  /* LimitlezzOS */
     if (!isempty(&t->array[i])) {  /* a non-empty entry? */
       setivalue(s2v(key), i + 1);
       setobj2s(L, key + 1, &t->array[i]);
@@ -357,6 +358,7 @@ int luaH_next (lua_State *L, Table *t, StkId key) {
     }
   }
   for (i -= asize; cast_int(i) < sizenode(t); i++) {  /* hash part */
+    LZ_TICK(1);  /* LimitlezzOS */
     if (!isempty(gval(gnode(t, i)))) {  /* a non-empty entry? */
       Node *n = gnode(t, i);
       getnodekey(L, s2v(key), n);
@@ -603,6 +605,7 @@ static void rehash (lua_State *L, Table *t, const TValue *ek) {
   int totaluse;
   for (i = 0; i <= MAXABITS; i++) nums[i] = 0;  /* reset counts */
   setlimittosize(t);
+  LZ_TICK(t->alimit + 2u * cast_uint(sizenode(t)));  /* LimitlezzOS */
   na = numusearray(t, nums);  /* count keys in array part */
   totaluse = na;  /* all those keys are integer keys */
   totaluse += numusehash(t, nums, &na);  /* count keys in hash part */
