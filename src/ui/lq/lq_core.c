@@ -423,8 +423,8 @@ static void glass_backdrop_cb(lv_event_t *e)
     for(int i = 0; i < n; i++) {
         wp_piece(dc, &d, &vis[i], tinted ? tinted : blur, a.x1, a.y1 + r, a.x2, a.y2 - r);   /* middle rows */
         if(r > 0) {                                                                  /* between the corners */
-            wp_piece(dc, &d, &vis[i], blur, a.x1 + r, a.y1, a.x2 - r, a.y1 + r - 1);
-            wp_piece(dc, &d, &vis[i], blur, a.x1 + r, a.y2 - r + 1, a.x2 - r, a.y2);
+            wp_piece(dc, &d, &vis[i], tinted ? tinted : blur, a.x1 + r, a.y1, a.x2 - r, a.y1 + r - 1);
+            wp_piece(dc, &d, &vis[i], tinted ? tinted : blur, a.x1 + r, a.y2 - r + 1, a.x2 - r, a.y2);
         }
     }
     if(r > 0 && (clip.y1 < a.y1 + r || clip.y2 > a.y2 - r)) {
@@ -440,16 +440,20 @@ static void glass_backdrop_cb(lv_event_t *e)
     }
 
     if(tinted) {
-        /* the middle has its tint; draw the rest of the background here, corner
-         * rows only, and leave the border to LVGL */
+        /* only the corner squares still need their tint: with a mask, the wallpaper
+         * and the tint have to go on one after the other. The border is LVGL's. */
         lv_draw_rect_dsc_t bg;
         lv_draw_rect_dsc_init(&bg);
         bg.radius = rd->radius;
         bg.bg_color = rd->bg_color;
         bg.bg_opa = rd->bg_opa;
-        lv_area_t top = { a.x1, a.y1, a.x2, a.y1 + r - 1 }, bot = { a.x1, a.y2 - r + 1, a.x2, a.y2 };
-        if(r > 0 && _lv_area_intersect(&top, &top, &clip)) { dc->clip_area = &top; lv_draw_rect(dc, &bg, &a); }
-        if(r > 0 && _lv_area_intersect(&bot, &bot, &clip)) { dc->clip_area = &bot; lv_draw_rect(dc, &bg, &a); }
+        for(int i = 0; i < 4 && r > 0; i++) {
+            lv_coord_t x = i & 1 ? a.x2 - r + 1 : a.x1, y = i & 2 ? a.y2 - r + 1 : a.y1;
+            lv_area_t c = { x, y, x + r - 1, y + r - 1 };
+            if(!_lv_area_intersect(&c, &c, &clip)) continue;
+            dc->clip_area = &c;
+            lv_draw_rect(dc, &bg, &a);
+        }
         rd->bg_opa = LV_OPA_TRANSP;
     }
     dc->clip_area = old_clip;
