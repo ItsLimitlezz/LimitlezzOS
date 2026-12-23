@@ -99,6 +99,7 @@ static const uint32_t RX_SETTLE_MS = 8;
 static bool     g_listening;              /* radio is in RX (false = parked in standby) */
 static uint32_t g_rx_settle_until;
 
+static uint32_t g_rx_ms;                  /* one network on: last packet */
 static uint32_t g_pre_ms;                 /* one network on: a preamble was detected then (0 = none) */
 
 /* Enter RX. PREAMBLE_DETECTED and HEADER_VALID are not in RadioLib's default RX IRQ
@@ -146,7 +147,7 @@ static void drain_rx(void)
     g_dio_flag = false;
     uint16_t irq = radio.getIrqStatus();
     if(irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED) {
-        g_pre_ms = millis() | 1u;                       /* noise does this too: tx_service() waits for a header, not longer */
+        g_pre_ms = (millis() - 1) | 1u;                 /* never in the future. Noise does this too: tx_service() waits for a header, not longer */
         radio.irqClear(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
     }
     if(!(irq & RADIOLIB_SX126X_IRQ_RX_DONE)) return;    /* preamble only, or a stale edge */
@@ -155,6 +156,7 @@ static void drain_rx(void)
     if(len <= 0 || len > (int)sizeof buf) { rx_start(); return; }
     int st = radio.readData(buf, len);
     rx_start();
+    if(st == RADIOLIB_ERR_NONE) g_rx_ms = millis();
     if(st != RADIOLIB_ERR_NONE) { g_crc_n[g_active]++; return; }
     float snr = radio.getSNR();
     handle_rx(g_active, buf, len, snr, (int)radio.getRSSI());
@@ -336,7 +338,7 @@ static uint32_t tx_backoff_ms(const txq_t *e)
 static bool tx_forced(const txq_t *e, uint32_t now) { return e->busy_ms && now - e->busy_ms > TX_BUSY_MAX_MS; }
 static void tx_busy(txq_t *e, uint32_t now)
 {
-    if(!e->busy_ms) e->busy_ms = now | 1u;
+    if(!e->busy_ms) e->busy_ms = (now - 1) | 1u;
     e->not_before = now + tx_backoff_ms(e);
 }
 
@@ -1924,6 +1926,30 @@ static void chip_check(uint32_t now)
     else apply_profile(g_active);
 }
 
+/* one network on: reset the gain control when nothing has been heard for a minute.
+ * true = under way, leave the radio alone. */
+static bool agc_service(uint32_t now)
+{
+    static uint32_t at;
+    static bool on;
+    if(!on) {
+        if(!g_agc_on || !g_listening || now - g_agc.ms < AGC_QUIET_MS || now - g_rx_ms < AGC_QUIET_MS || txq_free() != TXQ_N) return false;
+        if((g_pre_ms && now - g_pre_ms < 2000) || (radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_HEADER_VALID)) return false;
+        on = true; at = now;
+        g_agc.step = 0;
+        g_listening = false;
+    }
+    if(g_chip_lost) { on = false; return false; }
+    if(!time_reached(now, at)) return true;
+    uint32_t w = radio.nap(g_agc.step++);
+    if(w) { at = now + w / 1000 + 1; return true; }
+    on = false;
+    if(radio.dead || !radio.napOk || !radio.isLora()) { g_chip_lost = true; return true; }
+    agc_done();
+    apply_profile(g_active);
+    return false;
+}
+
 /* test: reset the chip behind the driver's back (`rf crash`) */
 extern "C" void lz_backend_rf_crash(void)
 {
@@ -2017,6 +2043,7 @@ void lz_backend_loop(void)
         /* Process a completed packet FIRST: a retune (apply_profile -> standby)
          * would drop the frame still in the radio buffer. */
         drain_rx();
+        if(agc_service(now)) return;
         chip_check(now);
         if(g_chip_lost) return;
         cfg_apply();
@@ -2239,6 +2266,25 @@ extern "C" void lz_backend_rf_ndet(float sym) { g_hop_ndet_user = sym <= 0 ? 0 :
 /* learn the symbols needed from scratch */
 extern "C" void lz_backend_rf_relearn(void) { hop_learn_reset(0); hop_learn_reset(1); g_learn_new = true; }
 extern "C" void lz_backend_rf_cad(bool on) { g_cad_on = on; }
+extern "C" void lz_backend_rf_agc(bool on) { g_agc_on = on; }
+
+/* `rf peek`: show the results so far; start a new round when none is running */
+extern "C" int lz_backend_rf_peek(char *buf, int n)
+{
+    int k = snprintf(buf, n, "reading packets while they come in (needs both networks on):\n");
+    for(int i = 0; i < g_peek.n && k < n; i++)
+        k += snprintf(buf + k, n - k, "  %s, %d bytes: right at the header %d, 15 symbols later %d\n", g_peek.res[i].prof ? "MeshCore" : "Meshtastic",
+                      g_peek.res[i].len, g_peek.res[i].hdr, g_peek.res[i].later);
+    if(g_peek.left <= 0) {
+        if(!g_peek.at_hdr) g_peek.at_hdr = (uint8_t *)malloc(512);
+        if(!g_peek.at_hdr) return k;
+        g_peek.later = g_peek.at_hdr + 256;
+        g_peek.n = 0;
+        g_peek.left = PEEK_N;
+        if(k < n) k += snprintf(buf + k, n - k, "testing the next %d packets, repeat the command to see them", PEEK_N);
+    } else if(k < n) k += snprintf(buf + k, n - k, "%d packets to go", (int)g_peek.left);
+    return k;
+}
 extern "C" void lz_backend_rf_repay(int pct) { g_hop_repay = pct < 0 ? 0 : pct > 100 ? 100 : pct; }
 
 static uint32_t g_hs_since;                   /* counters started then */
@@ -2293,6 +2339,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         "last MeshCore advert to all: %s\n"
         "radio chip: %s, reset %lu times, last setup took %lu ms\n"
         "before sending: channel loud %lu, LoRa heard %lu of %lu checks%s, sent anyway %lu | noise floor %.0f / %.0f dBm\n"
+        "gain control resets: %lu%s, noise floor before the last one %.0f / %.0f dBm\n"
         "switches: %lu",
         mode, (unsigned long)w[0], (unsigned long)w[1],
         act == PROF_MT ? "Meshtastic" : "MeshCore",
@@ -2306,6 +2353,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         adv, g_chip_lost ? "NOT ANSWERING" : "ok", (unsigned long)g_fix.n, (unsigned long)g_fix.ms,
         (unsigned long)s.busy, (unsigned long)s.cad_busy, (unsigned long)s.cad_n, g_cad_on ? "" : " (off)", (unsigned long)s.forced,
         (double)g_floor[0], (double)g_floor[1],
+        (unsigned long)g_agc.n, g_agc_on ? "" : " (off)", (double)g_agc.before[0], (double)g_agc.before[1],
         (unsigned long)s.hops);
     if(!g_hop_on || k >= n) return k;
 

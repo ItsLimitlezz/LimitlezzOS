@@ -36,6 +36,7 @@ public:
     volatile bool dead = false;         /* BUSY never ended: only a hardware reset helps */
     uint32_t      clock = LZ_SPI_SLOW;
     uint32_t      got_us = 0;           /* when the last retune got the bus */
+    uint8_t       fetchAt = 0;          /* where the last packet began in the chip's buffer */
     uint32_t      slowed = 0;           /* transfer errors that made us leave the fast clock */
 
     /* wait until the chip takes commands */
@@ -115,6 +116,69 @@ public:
         return false;
     }
     void release(void) { close(); }
+
+    /* Reset the receiver's gain control: it can stick at a low gain, and only sleep
+     * clears that (found by Meshtastic). Warm sleep, full calibration, then put back
+     * the registers that sleep or calibration may have cleared: current limit, receive
+     * gain, PA clamping, IQ, sensitivity patch. Call it with step 0, 1, 2 ... from
+     * standby or receive; returns the us to wait before the next step, 0 = done. The
+     * chip is then in crystal standby and must be tuned again. */
+    uint32_t nap(int step)
+    {
+        static const uint16_t R[5] = { RADIOLIB_SX126X_REG_OCP_CONFIGURATION, RADIOLIB_SX126X_REG_RX_GAIN,
+                                       RADIOLIB_SX126X_REG_TX_CLAMP_CONFIG, RADIOLIB_SX126X_REG_IQ_CONFIG, 0x08B5 };
+        uint32_t wait = 0;
+        SPI.beginTransaction(SPISettings(LZ_SPI_SLOW, MSBFIRST, SPI_MODE0));    /* these settings must be right */
+        switch(step) {
+            case 0:
+                for(int i = 0; i < 5; i++) _keep[i] = peek(R[i]);
+                put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_RC);
+                put(RADIOLIB_SX126X_CMD_SET_SLEEP, RADIOLIB_SX126X_SLEEP_START_WARM);
+                wait = 1000;                            /* 500 us to save its settings */
+                break;
+            case 1:
+                raw()[0] = RADIOLIB_SX126X_CMD_GET_STATUS; raw()[1] = 0;
+                digitalWrite(getMod()->getCs(), LOW);   /* wakes it; BUSY is high while asleep */
+                SPI.transferBytes(raw(), raw(), 2);
+                digitalWrite(getMod()->getCs(), HIGH);
+                delayMicroseconds(1);
+                put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_RC);
+                put(RADIOLIB_SX126X_CMD_CALIBRATE, RADIOLIB_SX126X_CALIBRATE_ALL);
+                wait = 10000;                           /* 3.5 ms + crystal */
+                break;
+            case 2:
+                put(RADIOLIB_SX126X_CMD_CALIBRATE_IMAGE, RADIOLIB_SX126X_CAL_IMG_902_MHZ_1, RADIOLIB_SX126X_CAL_IMG_902_MHZ_2);
+                wait = 6000;
+                break;
+            case 3:
+                for(int i = 0; i < 5; i++) {
+                    uint8_t d[3] = { (uint8_t)(R[i] >> 8), (uint8_t)R[i], _keep[i] };
+                    put(RADIOLIB_SX126X_CMD_WRITE_REGISTER, d, 3);
+                }
+                napOk = true;
+                for(int i = 0; i < 5; i++) if(peek(R[i]) != _keep[i]) napOk = false;
+                put(RADIOLIB_SX126X_CMD_SET_DIO2_AS_RF_SWITCH_CTRL, RADIOLIB_SX126X_DIO2_AS_RF_SWITCH);
+                put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_XOSC);
+                wait = LZ_WARM_US;
+                break;
+            default: break;
+        }
+        close();
+        return dead ? 0 : wait;
+    }
+    bool napOk = false;                 /* the registers are back */
+
+    /* the chip's whole packet buffer as it is now (test: `rf peek`) */
+    void peekBuffer(uint8_t *dst)
+    {
+        open();
+        uint8_t *b = raw();
+        b[0] = RADIOLIB_SX126X_CMD_READ_BUFFER; b[1] = 0;
+        memset(b + 2, 0, 257);
+        xfer(259);
+        memcpy(dst, b + 3, 256);
+        close();
+    }
 
     /* Tune to a profile and listen until told otherwise; every reported event also
      * raises DIO1. Both channels are inside the 902-928 MHz band that begin()
@@ -218,6 +282,7 @@ public:
             open();
             uint8_t *b = ask(RADIOLIB_SX126X_CMD_GET_RX_BUFFER_STATUS, 2);      /* length, start in the chip's buffer */
             int m = b[2], at = b[3];
+            fetchAt = (uint8_t)at;
             if(m && m <= cap) {
                 b[0] = RADIOLIB_SX126X_CMD_READ_BUFFER; b[1] = (uint8_t)at;
                 memset(b + 2, 0, m + 1);
@@ -310,6 +375,7 @@ public:
     }
 
 private:
+    uint8_t  _keep[5];
     uint32_t _w[66];                    /* one command with its data; the SPI driver works in words */
     uint8_t *raw(void) { return (uint8_t *)_w; }
     static uint8_t pattern(int k, int i) { return k & 1 ? (uint8_t)(i * 37 + k * 91) : (i & 1 ? 0xAA : 0x55); }

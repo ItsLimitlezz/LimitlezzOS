@@ -46,6 +46,7 @@
 #define CHIP_FAULTS       3        /* faults in a row before the chip gets a hardware reset */
 #define HOP_RETRY_MS      300000u  /* try hopping again after this long on slots */
 #define HOP_MIN_CATCH     55       /* %: below this, blind slots are as good */
+#define AGC_QUIET_MS      60000u   /* no packet for this long: reset the gain control, then once per this */
 #define HOP_FOREVER       0xFFFFFFFFu
 #define HOP_TASK_STACK    3072
 #define HOP_TASK_PRIO     10       /* loopTask is 1; both on core 1 */
@@ -225,6 +226,26 @@ typedef struct {
 } hop_stats_t;
 static hop_stats_t g_hs;
 
+/* Gain control reset. A gain that sticks low looks just like a quiet network. */
+static volatile bool g_agc_on = true;               /* `rf agc` */
+static struct { uint32_t n, ms; int step; float before[2]; } g_agc;
+static void agc_done(void)
+{
+    g_agc.n++;
+    g_agc.ms = millis();
+    for(int i = 0; i < 2; i++) { if(g_floor[i] < 0) g_agc.before[i] = g_floor[i]; g_floor[i] = 0; }   /* measure it again */
+}
+
+/* Test (`rf peek`): can bytes of a packet be read while the rest is still coming in?
+ * Compares the chip's buffer at the header and 15 symbols later with the packet. */
+#define PEEK_N 8
+static struct {
+    volatile int left;                              /* packets still to test */
+    uint8_t *at_hdr, *later;                        /* 256 bytes each */
+    uint32_t due; bool wait, have;
+    volatile int n; struct { uint8_t prof, len, hdr, later; } res[PEEK_N];
+} g_peek;
+
 /* ---- packets on their way to the main loop (task writes head, loop writes tail) ---- */
 typedef struct { uint8_t prof; uint16_t len; int16_t rssi; float snr; uint8_t data[256]; } rxq_t;
 static rxq_t   *g_rxq;
@@ -256,7 +277,8 @@ static volatile uint32_t g_dio_us;         /* last rise of DIO1 */
 extern "C" { volatile bool lz_radio_shares_bus; }
 
 enum { HS_OFF, HS_START, HS_LISTEN, HS_PRE, HS_PKT, HS_TX,
-       HS_CAD, HS_WARM };                      /* before a transmit: channel check, crystal starting */
+       HS_CAD, HS_WARM,                         /* before a transmit: channel check, crystal starting */
+       HS_NAP };                                /* gain control reset */
 enum { HW_NORMAL, HW_REPAY, HW_REPLY };
 static struct {
     uint8_t  st, prof, next, kind;
@@ -483,7 +505,7 @@ static bool hop_stay(float dbm)
     if(!loud) H.deaf_to[p] = false;
     else if(stayed) H.deaf_to[p] = true;
     if(H.stay_n[p] >= HOP_STAY_TRIES) {
-        if(H.stay_ok[p] < HOP_STAY_TRIES / 8) H.stay_off[p] = millis() | 1u;
+        if(H.stay_ok[p] < HOP_STAY_TRIES / 8) H.stay_off[p] = (millis() - 1) | 1u;
         H.stay_n[p] = H.stay_ok[p] = 0;
     }
     if(H.stay_off[p] && millis() - H.stay_off[p] > HOP_STAY_OFF_MS) H.stay_off[p] = 0;
@@ -493,6 +515,15 @@ static bool hop_stay(float dbm)
     g_hs.stays[p]++;
     H.due = micros() + (uint32_t)(hop_ndet(p) * prof_tsym_ms(&g_prof[p]) * 1000.0f);
     return true;
+}
+
+/* one of the networks has been silent for a while, and nothing is going on */
+static bool hop_agc_due(void)
+{
+    uint32_t ms = millis();
+    if(!g_agc_on || ms - g_agc.ms < AGC_QUIET_MS || H.kind != HW_NORMAL || H.reply_prof >= 0 || g_hop_stop) return false;
+    if(hand_state(&g_hand[0]) != HAND_EMPTY || hand_state(&g_hand[1]) != HAND_EMPTY) return false;
+    return ms - H.heard_ms[0] >= AGC_QUIET_MS || ms - H.heard_ms[1] >= AGC_QUIET_MS;
 }
 
 /* The chip stopped listening by itself, or a transmit never ended: set it up again.
@@ -531,12 +562,20 @@ static void hop_read(uint16_t irq)
         q->prof = (uint8_t)p;
         int len = radio.fetch(q->data, sizeof q->data - 1, &q->snr, &q->rssi);
         if(len > 0) {
+            if(g_peek.have && g_peek.n < PEEK_N) {
+                int a = 0, b = 0;
+                while(a < len && g_peek.at_hdr[(radio.fetchAt + a) & 255] == q->data[a]) a++;
+                while(b < len && g_peek.later[(radio.fetchAt + b) & 255] == q->data[b]) b++;
+                g_peek.res[g_peek.n] = { (uint8_t)p, (uint8_t)len, (uint8_t)a, (uint8_t)b };
+                g_peek.n = g_peek.n + 1; g_peek.left = g_peek.left - 1;
+            }
             q->len = (uint16_t)len;
             g_hs.rx[p]++;
             H.heard_ms[p] = millis();
             __atomic_store_n(&g_rxq_head, head + 1, __ATOMIC_RELEASE);
         } else g_hs.fetch_err++;
     }
+    g_peek.have = g_peek.wait = false;
     radio.irqClear(irq);                            /* only what we saw: the next packet may be on its way */
 }
 
@@ -594,6 +633,12 @@ static void hop_irq(uint16_t irq)
         } else H.hold_t0 = seen;
         H.st = HS_PKT;
         H.limit = now + f->pkt_us;
+        g_peek.have = false;
+        g_peek.wait = g_peek.left > 0;
+        if(g_peek.wait) {
+            radio.peekBuffer(g_peek.at_hdr);
+            g_peek.due = micros() + (uint32_t)(15000.0f * prof_tsym_ms(&g_prof[p]));
+        }
     } else if(irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED) {
         radio.irqClear(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
         if(H.st == HS_LISTEN) {
@@ -703,6 +748,7 @@ static uint32_t hop_sleep(void)
         if(!us_reached(t, q)) t = q;
         if(!us_reached(t, until)) until = t;
     }
+    if(H.st == HS_PKT && g_peek.wait && us_reached(until, g_peek.due)) until = g_peek.due;
     int32_t left = (int32_t)(until - now);
     return left <= 0 ? 1 : (uint32_t)left / 1000u + 1;
 }
@@ -734,6 +780,13 @@ static uint32_t hop_step(void)
         else { H.next = H.prof; hop_next(true); }           /* busy: perhaps the packet has only just begun */
         return hop_sleep();
     }
+    if(H.st == HS_NAP && !radio.dead) {
+        if(!us_reached(micros(), H.limit)) return hop_sleep();
+        uint32_t w = radio.nap(g_agc.step++);
+        if(w) { H.limit = micros() + w; return hop_sleep(); }
+        if(!radio.dead && radio.napOk && radio.isLora()) { agc_done(); radio.enterHop(); hop_next(true); return hop_sleep(); }
+        g_chip_lost = true;                                 /* it did not survive: full setup */
+    }
     if(g_hop_stop || g_chip_lost || radio.dead) {
         if(radio.dead) g_chip_lost = true;
         if(H.st >= HS_LISTEN && H.st <= HS_PKT) hop_leave(micros());     /* a frame not sent yet stays in the queue */
@@ -747,6 +800,11 @@ static uint32_t hop_step(void)
     if(digitalRead(PIN_LORA_DIO1) == HIGH) hop_irq(radio.irqs());
     uint32_t now = micros();
 
+    if(H.st == HS_PKT && g_peek.wait && us_reached(now, g_peek.due)) {
+        radio.peekBuffer(g_peek.later);
+        g_peek.wait = false;
+        g_peek.have = true;
+    }
     if((H.st == HS_PRE || H.st == HS_PKT) && us_reached(now, H.limit)) {
         uint16_t irq = radio.irqs();                        /* the bus may have kept us waiting */
         if(irq & HOP_IRQ_EVENTS) hop_irq(irq);
@@ -784,6 +842,13 @@ static uint32_t hop_step(void)
         }
         if(hop_stay(radio.rssiHeld())) { radio.release(); return hop_sleep(); }
         hop_leave(micros());
+        if(hop_agc_due()) {
+            radio.release();
+            g_agc.step = 0;
+            H.st = HS_NAP;
+            H.limit = micros();
+            return 1;
+        }
         if(hop_next(false)) H.bad_rx = 0;
         else {
             hop_fault(&H.bad_rx);

@@ -31,6 +31,8 @@ extern "C" void lz_backend_rf_ndet(float sym)             __attribute__((weak));
 extern "C" void lz_backend_rf_relearn(void)               __attribute__((weak));
 extern "C" void lz_backend_rf_crash(void)                 __attribute__((weak));
 extern "C" void lz_backend_rf_cad(bool on)                __attribute__((weak));
+extern "C" void lz_backend_rf_agc(bool on)                __attribute__((weak));
+extern "C" int  lz_backend_rf_peek(char *buf, int n)      __attribute__((weak));
 extern "C" void lz_backend_rf_reset(void)                 __attribute__((weak));
 extern "C" void lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync) __attribute__((weak));
 extern "C" int  lz_backend_mc_id(char *buf, int n)        __attribute__((weak));
@@ -79,6 +81,8 @@ static void cmd_help(void)
         "  rf hop | rf slots    both networks on: hop fast (default) or fixed 500 ms slots\n"
         "  rf repay <0-100>     time given back to the other network after a packet (25)\n"
         "  rf cad on|off        look for LoRa signals before sending (on)\n"
+        "  rf agc on|off        reset the receiver's gain after a minute without packets (on)\n"
+        "  rf peek              test: read packets from the chip while they come in\n"
         "  rf crash             test: reset the radio chip and see it recover\n"
         "  rf ndet <4-10>|auto|relearn  preamble symbols the hop windows allow for (auto)\n"
         "  rf reset             zero the radio counters\n"
@@ -223,6 +227,8 @@ static void cmd_rf(char *args)
         else if(strcmp(args, "crash") == 0 && lz_backend_rf_crash) { lz_backend_rf_crash(); Serial.println("[ok] radio chip reset; it should be back within seconds"); }
         else if(strcmp(args, "ndet auto") == 0) { lz_backend_rf_ndet(0); Serial.println("[ok] preamble symbols as learned"); }
         else if(strcmp(args, "ndet relearn") == 0 && lz_backend_rf_relearn) { lz_backend_rf_ndet(0); lz_backend_rf_relearn(); Serial.println("[ok] learning again, with slots"); }
+        else if((strcmp(args, "agc on") == 0 || strcmp(args, "agc off") == 0) && lz_backend_rf_agc) { lz_backend_rf_agc(args[5] == 'n'); Serial.printf("[ok] gain control reset on a quiet network: %s\n", args + 4); }
+        else if(strcmp(args, "peek") == 0 && lz_backend_rf_peek) { char b[700]; lz_backend_rf_peek(b, sizeof b); Serial.println(b); return; }
         else if((strcmp(args, "cad on") == 0 || strcmp(args, "cad off") == 0) && lz_backend_rf_cad) { lz_backend_rf_cad(args[5] == 'n'); Serial.printf("[ok] LoRa check before sending: %s\n", args + 4); }
         else if(sscanf(args, "ndet %f", &sym) == 1) { lz_backend_rf_ndet(sym); Serial.println("[ok] preamble symbols set (4 to 10)"); }
         else if(sscanf(args, "repay %d", &pct) == 1) { lz_backend_rf_repay(pct); Serial.println("[ok] repayment set"); }
