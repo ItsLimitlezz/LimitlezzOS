@@ -224,7 +224,11 @@ static lv_obj_t *settings_row(lv_obj_t *card, int f)
         case 11: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
                        TZ[S.settings.tz_idx].name, lz_svc_tz_abbrev());
                    value_chevron(row, zb); break; }
-        case 12: { char tb[12]; value_chevron(row, lz_fmt_now(tb, sizeof tb)); break; }
+        case 12: { char tb[12];
+                   lz_fmt_now(tb, sizeof tb);
+                   if(lz_svc_time_source()) snprintf(bval, sizeof bval, "%s \xC2\xB7 %s", tb, lz_svc_time_source_name());
+                   else                     snprintf(bval, sizeof bval, "%s", tb);
+                   value_chevron(row, bval); break; }
         case 13: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
         case 14: lq_row_toggle(row, S.settings.save, false); break;
         case 15: {
@@ -588,10 +592,12 @@ void lz_scr_settime(lv_obj_t *root)
         if(focused) lq_lens_target(cell, LQ_R_CAPSULE);
     }
 
-    lq_label(body, "Or turn on Set from Wi-Fi to set it automatically", LQ_F_META, LQ_INK_MUTED);
+    lq_label(body, "Or connect to Wi-Fi to set it automatically", LQ_F_META, LQ_INK_MUTED);
 
     /* header last so it draws over the body */
-    lq_header(root, "Set time", "Manual", true);
+    static const char *const FROM[] = { "Not set yet", "From the mesh, not verified", "From Wi-Fi",
+                                        "From the phone", "Set by hand" };
+    lq_header(root, "Set time", FROM[lz_svc_time_source()], true);
 
     /* hint bar on top of everything, created last */
     static const lq_hint_t HINTS[3] = {

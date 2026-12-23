@@ -1,4 +1,5 @@
 #include "timekeep.h"
+#include <string.h>
 
 extern uint32_t lz_tick_ms(void);
 
@@ -6,6 +7,9 @@ extern uint32_t lz_tick_ms(void);
 #define FIRST_EPOCH   1718200980u     /* June 2024: the trusted clock of a device that never knew the time */
 #define LAST_EPOCH    4102444800u     /* 2100 */
 #define DAY_S         86400u
+#define VOTE_AGREE_S  120u            /* two nodes agree: at most this far apart */
+#define VOTE_AHEAD_S  (366u * DAY_S)  /* a mesh time is at most this far after the earliest possible time */
+#define VOTES         8
 
 /* All bases are "epoch at uptime 0". */
 static uint32_t g_shown = FIRST_EPOCH;
@@ -15,9 +19,10 @@ static uint32_t g_hold;               /* a correction backwards by less than g_a
 static uint32_t g_at_start, g_saved_max = UINT32_MAX;
 static uint32_t g_save_up;            /* uptime of the last save */
 static bool     g_known;              /* g_trust comes from a real time, of this start or an earlier one */
-static bool     g_trusted;            /* ... of this start */
+static lz_time_src_t g_src;
 static bool     g_loaded;
 static uint32_t g_build;
+static struct { bool used; uint8_t net, id[8]; uint32_t said, base, up; } g_vote[VOTES];
 
 #ifdef LZ_TARGET_SIM
 uint32_t lz_tk_test_skip_s;
@@ -90,7 +95,7 @@ void lz_tk_start(uint32_t newest)
 {
     if(!g_build) g_build = build_date();
     uint32_t up = up_s(), t, ahead;
-    if(!g_loaded && !g_trusted && load(&t, &ahead)) {
+    if(!g_loaded && !lz_tk_trusted() && load(&t, &ahead)) {
         /* The switch cuts the power without warning, so up to one interval is
          * missing. Add it, and remember that the clock may be ahead by that much. */
         if(ahead + SAVE_EVERY_S <= 0xFFFF) { t += SAVE_EVERY_S; ahead += SAVE_EVERY_S; }
@@ -101,29 +106,76 @@ void lz_tk_start(uint32_t newest)
         g_known = true;
     }
     g_loaded = true;
-    if(g_trusted) return;
+    if(g_src != LZ_TIME_UNSET) return;
     /* new messages must sort above the old ones, whatever clock those had */
     uint32_t floor = lz_tk_floor(), now = g_trust + up;
     if(now < floor) now = floor;
-    if(newest >= now && newest < floor + 366 * DAY_S) now = newest + 1;
+    if(newest >= now && newest < floor + VOTE_AHEAD_S) now = newest + 1;
     g_shown = now - up;
     g_at_start = now;
 }
 
-void lz_tk_set(uint32_t epoch)
+void lz_tk_set(uint32_t epoch, lz_time_src_t src)
 {
     uint32_t up = up_s(), was = lz_tk_epoch();
-    bool first = !g_trusted;
+    bool first = !lz_tk_trusted();
     g_hold = first && was > epoch && was - epoch <= g_ahead ? was : 0;
     g_trust = g_shown = epoch - up;
     g_ahead = 0;
-    g_known = g_trusted = true;
+    g_known = true;
+    g_src = src;
     lz_tk_save();
 }
 
-bool lz_tk_trusted(void) { return g_trusted; }
+/* ---- the mesh ---- */
+
+static int voters(uint32_t latest)    /* nodes whose clock is this one or up to VOTE_AGREE_S behind */
+{
+    int n = 0;
+    for(int i = 0; i < VOTES; i++) n += g_vote[i].used && latest - g_vote[i].base <= VOTE_AGREE_S;
+    return n;
+}
+
+bool lz_tk_vote(lz_net_t net, const uint8_t id[8], uint32_t epoch)
+{
+    if(lz_tk_trusted()) return false;
+    uint32_t up = up_s(), floor = lz_tk_floor();
+    if(epoch < floor || epoch - floor > VOTE_AHEAD_S) return false;
+
+    int s = 0;                        /* this node's entry, or a free one, or the oldest */
+    for(int i = 0; i < VOTES; i++) {
+        if(g_vote[i].used && g_vote[i].net == net && !memcmp(g_vote[i].id, id, 8)) {
+            if(epoch <= g_vote[i].said) return false;       /* the same packet again, or an older one */
+            s = i;
+            break;
+        }
+        if(g_vote[s].used && (!g_vote[i].used || up - g_vote[i].up > up - g_vote[s].up)) s = i;
+    }
+    g_vote[s].used = true;
+    g_vote[s].net = (uint8_t)net;
+    memcpy(g_vote[s].id, id, 8);
+    g_vote[s].said = epoch;
+    g_vote[s].base = epoch - up;
+    g_vote[s].up = up;
+
+    /* packets only ever arrive late, so the latest of those who agree is nearest */
+    int best = 0, most = 0;
+    for(int i = 0; i < VOTES; i++) {
+        int n = g_vote[i].used ? voters(g_vote[i].base) : 0;
+        if(n > most) { most = n; best = i; }
+    }
+    if(most < 2) return false;
+    /* already set by the mesh: only more nodes than those who still agree with it change it */
+    if(g_src == LZ_TIME_MESH && most <= voters(g_shown)) return false;
+    g_shown = g_vote[best].base;
+    g_src = LZ_TIME_MESH;
+    return true;
+}
+
+lz_time_src_t lz_tk_source(void) { return g_src; }
+bool lz_tk_trusted(void) { return g_src >= LZ_TIME_WIFI; }
 uint32_t lz_tk_now(void) { return g_shown + up_s(); }
-uint32_t lz_tk_start_time(void) { return g_trusted ? 0 : g_at_start; }
+uint32_t lz_tk_start_time(void) { return g_src != LZ_TIME_UNSET ? 0 : g_at_start; }
 uint32_t lz_tk_saved_max(void) { return g_saved_max; }
 
 uint32_t lz_tk_epoch(void)
@@ -146,7 +198,9 @@ void lz_tk_test_restart(uint32_t build)
     g_shown = g_trust = FIRST_EPOCH - up_s();
     g_ahead = g_hold = g_at_start = 0;
     g_saved_max = UINT32_MAX;
-    g_known = g_trusted = g_loaded = false;
+    g_known = g_loaded = false;
+    g_src = LZ_TIME_UNSET;
+    memset(g_vote, 0, sizeof g_vote);
     g_build = build;
 }
 #endif

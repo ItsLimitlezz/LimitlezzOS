@@ -5,13 +5,23 @@
  *  - the shown clock: for the screen and the times of stored messages.
  * After a start the trusted clock is behind by as long as the device was off, so
  * the screen says "Time not set" until the time is really known.
+ *
+ * Other nodes tell the time too: MeshCore adverts and Meshtastic positions carry
+ * it. That only ever sets the shown clock, see lz_tk_vote().
  */
 #pragma once
-#include <stdbool.h>
-#include <stdint.h>
+#include "mesh.h"
 
 void     lz_tk_start(uint32_t newest);     /* load the saved time; newest = latest stamp in the chats and nodes */
-void     lz_tk_set(uint32_t epoch);        /* the real time, UTC */
+void     lz_tk_set(uint32_t epoch, lz_time_src_t src);   /* the real time, UTC, from a trusted source */
+/* A node says it is `epoch` now. True if that set the shown clock: two different
+ * nodes have to agree. Nobody can prove that they are two or that they are honest
+ * (MeshCore keys are free, Meshtastic numbers can be made up, and an old packet
+ * can be sent again), so the damage is limited instead: only while no trusted
+ * source has set the time, not before the earliest possible time, at most a year
+ * after it, not into packets, not into flash. */
+bool     lz_tk_vote(lz_net_t net, const uint8_t id[8], uint32_t epoch);
+lz_time_src_t lz_tk_source(void);
 void     lz_tk_poll(void);                 /* saves now and then; call from the main loop */
 void     lz_tk_save(void);                 /* before a restart */
 bool     lz_tk_trusted(void);

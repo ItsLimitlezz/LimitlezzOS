@@ -442,10 +442,20 @@ const char *lz_store_appfs_root(void);
 bool lz_store_nodes_selftest(char *err, int err_cap);
 
 /* ---- time ---- */
-void lz_svc_set_time(uint32_t epoch);                     /* set UTC (e.g. NTP) */
-bool lz_svc_time_synced(void);
-uint32_t lz_svc_epoch(void);                              /* UTC for packets we send: never goes back, but is
-                                                             behind until the time is synced (services/timekeep.h) */
+typedef enum {
+    LZ_TIME_UNSET,
+    LZ_TIME_MESH,                                         /* two nodes said so: good enough to show, not to pass on */
+    LZ_TIME_WIFI, LZ_TIME_PHONE, LZ_TIME_MANUAL           /* trusted: the mesh cannot change it any more */
+} lz_time_src_t;
+void lz_svc_set_time(uint32_t epoch);                     /* set UTC from Wi-Fi (NTP) */
+void lz_svc_set_time_from(uint32_t epoch, lz_time_src_t src);   /* src: a trusted one */
+lz_time_src_t lz_svc_time_source(void);
+const char *lz_svc_time_source_name(void);                /* "Wi-Fi", "Mesh"...; "Not set" */
+bool lz_svc_time_synced(void);                            /* from a trusted source; false while only the mesh gave a time */
+/* a node said what time it is (services/timekeep.h). id: MeshCore key or Meshtastic number, 8 bytes */
+void lz_core_on_mesh_time(lz_net_t net, const uint8_t *id, uint32_t epoch);
+uint32_t lz_svc_epoch(void);                              /* UTC for packets we send: never goes back, never the
+                                                             mesh's word, but behind until synced (services/timekeep.h) */
 void lz_svc_set_tz(int offset_min);                       /* fixed offset, no DST (legacy) */
 int  lz_svc_tz(void);                                     /* effective offset incl. DST, min */
 /* DST-aware zones: a standard offset + a daylight rule. now_local() and the
@@ -458,7 +468,7 @@ void lz_svc_set_clock24(bool on);                         /* 24-hour vs 12-hour 
 bool lz_svc_clock24(void);
 void lz_svc_set_clock(int y, int mo, int d, int h, int mi);  /* manual set (local) */
 void lz_svc_get_clock(int *y, int *mo, int *d, int *h, int *mi);
-const char *lz_fmt_now(char *buf, size_t n);              /* current HH:MM, or "--:--" if unsynced */
+const char *lz_fmt_now(char *buf, size_t n);              /* current HH:MM, or "--:--" if not set */
 const char *lz_fmt_date(char *buf, size_t n);            /* "Friday, Jun 13", or "Time not set" */
 
 /* ---- live system info (real hardware values; the sim uses demo numbers) ---- */

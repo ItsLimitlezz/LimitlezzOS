@@ -991,15 +991,31 @@ static void time_changed(uint32_t was)
     mark_dirty();                                 /* the clock on screen */
 }
 
-void lz_svc_set_time(uint32_t epoch)              /* UTC (e.g. from NTP) */
+void lz_svc_set_time_from(uint32_t epoch, lz_time_src_t src)
 {
     uint32_t was = now_epoch();
-    lz_tk_set(epoch);
+    lz_tk_set(epoch, src);
     time_changed(was);
+}
+void lz_svc_set_time(uint32_t epoch) { lz_svc_set_time_from(epoch, LZ_TIME_WIFI); }
+
+void lz_core_on_mesh_time(lz_net_t net, const uint8_t *id, uint32_t epoch)
+{
+    uint32_t was = now_epoch();
+    if(!lz_tk_vote(net, id, epoch)) return;
+    time_changed(was);
+    lz_dbg_log(LZ_DBG_SYS, NULL, "time from the mesh: %lu", (unsigned long)now_epoch());
+}
+
+lz_time_src_t lz_svc_time_source(void) { return lz_tk_source(); }
+const char *lz_svc_time_source_name(void)
+{
+    static const char *const NAME[] = { "Not set", "Mesh", "Wi-Fi", "Phone", "By hand" };
+    return NAME[lz_tk_source()];
 }
 bool lz_svc_time_synced(void) { return lz_tk_trusted(); }
 #ifdef LZ_TARGET_SIM
-void lz_svc_forget_time(void) { lz_tk_test_restart(0); lz_tk_start(g_newest); }   /* as after a start without a time source */
+void lz_svc_forget_time(void) { lz_tk_test_restart(lz_tk_now() - 86400); lz_tk_start(g_newest); }   /* as after a start without a time source */
 #endif
 uint32_t lz_svc_epoch(void) { return lz_tk_epoch(); }
 
@@ -1024,7 +1040,7 @@ void lz_svc_set_clock(int y, int mo, int d, int h, int mi)
     uint32_t local = (uint32_t)(days_from_civil(y, mo, d) * 86400L + h * 3600 + mi * 60);
     uint32_t utc = local - g_tz_std_min * 60;
     if(dst_at(utc)) utc -= 3600;                 /* entered wall time was daylight */
-    lz_svc_set_time(utc);
+    lz_svc_set_time_from(utc, LZ_TIME_MANUAL);
 }
 void lz_svc_get_clock(int *y, int *mo, int *d, int *h, int *mi)
 {
@@ -1035,12 +1051,12 @@ void lz_svc_get_clock(int *y, int *mo, int *d, int *h, int *mi)
 }
 const char *lz_fmt_now(char *buf, size_t n)
 {
-    if(!lz_tk_trusted()) { snprintf(buf, n, "--:--"); return buf; }
+    if(!lz_tk_source()) { snprintf(buf, n, "--:--"); return buf; }
     return fmt_hm_local(now_local() % 86400, buf, n);
 }
 const char *lz_fmt_date(char *buf, size_t n)
 {
-    if(!lz_tk_trusted()) { snprintf(buf, n, "Time not set"); return buf; }
+    if(!lz_tk_source()) { snprintf(buf, n, "Time not set"); return buf; }
     time_t t = (time_t)now_local();
     struct tm tmv;
     lz_gmtime(&t, &tmv);
@@ -2368,6 +2384,11 @@ void lz_core_on_position(uint32_t from, int32_t lat_i, int32_t lon_i,
     if(precision_bits) {
         n->pos_flags |= LZ_NODE_POS_PREC;
         n->precision_bits = precision_bits;
+    }
+    if(pos_time && from != g_id.num) {
+        uint8_t id[8] = { 0 };
+        memcpy(id, &from, 4);
+        lz_core_on_mesh_time(LZ_NET_MT, id, pos_time);
     }
     n->pos_time = pos_time ? pos_time : n->last_heard;
     nodes_mark_dirty(LZ_NODES_LATER_MS);

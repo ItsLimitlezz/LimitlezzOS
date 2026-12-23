@@ -879,6 +879,13 @@ static int shots(const char *dir)
         S.view = LZ_V_HOME; S.home_page = 1; lz_rebuild(); HOME_SHOT("l-no-time");
         S.view = LZ_V_LOCK; lz_rebuild(); HOME_SHOT("m-lock-no-time");
         SHOT_CHECK(on_screen(lz_ui_root(), "--:--"), "lock: dashes while no time is set");
+        for(int n = 1; n <= 2; n++) lz_core_on_mesh_time(LZ_NET_MC, (const uint8_t[8]){ (uint8_t)n }, now);
+        pump(1500);
+        SHOT_CHECK(lz_svc_time_source() == LZ_TIME_MESH && !on_screen(lz_ui_root(), "--:--"), "lock: a time from the mesh shows by itself");
+        S.view = LZ_V_SETTIME; lz_settime_enter(); lz_rebuild(); HOME_SHOT("o-set-time-mesh");
+        S.view = LZ_V_SETTINGS; S.focus = 12; lz_rebuild(); pump(400); HOME_SHOT("p-settings-mesh");
+        lz_svc_forget_time();
+        S.view = LZ_V_LOCK; lz_rebuild(); pump(100);
         lz_svc_set_time(now);
         pump(1500);
         SHOT_CHECK(!on_screen(lz_ui_root(), "--:--") && !on_screen(lz_ui_root(), "Time not set"), "lock: the time shows once it is set");
