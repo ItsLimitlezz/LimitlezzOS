@@ -1506,17 +1506,17 @@ int lz_app_color_hue(const char *name)
     return -2;
 }
 
-/* 1 = fine, 0 = not a usable package, -1 = it cannot be read */
-static int load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
-                             char *reason, size_t reason_cap)
+#define MANIFEST_BUF 1537
+
+static int read_app_manifest(const char *pkg_dir, lz_local_app_t *app,
+                             char *reason, size_t reason_cap, char *json)
 {
     char manifest[136];
     path_join(manifest, sizeof manifest, pkg_dir, "manifest.json");
     FILE *f = fopen(manifest, "rb");
     if(!f && gone(manifest)) return manifest_fail(reason, reason_cap, "missing manifest");
 
-    char json[1537];
-    size_t n = f ? fread(json, 1, sizeof json - 1, f) : 0;
+    size_t n = f ? fread(json, 1, MANIFEST_BUF - 1, f) : 0;
     bool failed = !f || ferror(f);
     if(f) fclose(f);
     if(failed) {
@@ -1525,7 +1525,7 @@ static int load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
     }
     json[n] = 0;
     if(n == 0) return manifest_fail(reason, reason_cap, "empty manifest");
-    if(n >= sizeof json - 1) return manifest_fail(reason, reason_cap, "manifest too large");
+    if(n >= MANIFEST_BUF - 1) return manifest_fail(reason, reason_cap, "manifest too large");
 
     memset(app, 0, sizeof *app);
     app->hue = -1;
@@ -1578,6 +1578,21 @@ static int load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
 
     snprintf(app->path, sizeof app->path, "%s", pkg_dir);
     return 1;
+}
+
+/* 1 = fine, 0 = not a usable package, -1 = it cannot be read.
+ * The text is not on the stack: this runs deep in the main loop, which has 8 KB. */
+static int load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
+                             char *reason, size_t reason_cap)
+{
+    char *json = (char *)lz_cold_calloc(1, MANIFEST_BUF);
+    if(!json) {
+        manifest_fail(reason, reason_cap, "out of memory");
+        return -1;
+    }
+    int r = read_app_manifest(pkg_dir, app, reason, reason_cap, json);
+    free(json);
+    return r;
 }
 
 static bool app_install_paths(const char *id, char *apps, size_t apps_cap,
@@ -2157,6 +2172,20 @@ bool lz_store_delete_kept_data(const char *id, char *err, int err_cap)
     return ok;
 }
 
+/* No app that the scan could use, but data under its name? A function of its own, or
+ * these paths lay on the stack below the whole scan. */
+static __attribute__((noinline)) int data_owner(const char *id, lz_app_origin_t *from)
+{
+    char apps[128], live[160], staging[160], backup[160], root[160], kept[200], data[200];
+    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
+                          backup, sizeof backup, NULL, 0) ||
+       !app_retained_paths(id, root, sizeof root, kept, sizeof kept, NULL, 0)) return 0;
+    path_join(data, sizeof data, live, "data");
+    int noted = origin_read(apps, id, from), k = look(kept), d = look(data), b = look(backup), l = look(live);
+    if(noted < 0 || k < 0 || d < 0 || b < 0 || l < 0) return -1;
+    return k == LZ_AT_DIR || d == LZ_AT_DIR || b == LZ_AT_DIR || (noted && l == LZ_AT_DIR);
+}
+
 /* 1 = there is such an app, or data of one, and `from` says whose. 0 = neither. -1 = the
  * card does not say */
 int lz_store_app_owner(const char *id, lz_app_origin_t *from)
@@ -2170,15 +2199,7 @@ int lz_store_app_owner(const char *id, lz_app_origin_t *from)
     memset(from, 0, sizeof *from);
     from->source = LZ_APP_SOURCE_UNKNOWN;
     if(c && g_scan_io_err) return -1;               /* it may be the one that cannot be read */
-    /* no app the scan could use, but data under its name? */
-    char apps[128], live[160], staging[160], backup[160], root[160], kept[200], data[200];
-    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
-                          backup, sizeof backup, NULL, 0) ||
-       !app_retained_paths(id, root, sizeof root, kept, sizeof kept, NULL, 0)) return 0;
-    path_join(data, sizeof data, live, "data");
-    int noted = origin_read(apps, id, from), k = look(kept), d = look(data), b = look(backup), l = look(live);
-    if(noted < 0 || k < 0 || d < 0 || b < 0 || l < 0) return -1;
-    return k == LZ_AT_DIR || d == LZ_AT_DIR || b == LZ_AT_DIR || (noted && l == LZ_AT_DIR);
+    return data_owner(id, from);
 }
 
 bool lz_store_apps_known(bool appfs)

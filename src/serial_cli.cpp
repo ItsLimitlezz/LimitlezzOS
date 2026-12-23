@@ -79,7 +79,11 @@ static void ota_print_decision(const lz_ota_boot_signals_t *s);  /* defined belo
 
 static void prompt(void) { Serial.print("\nlz> "); }
 
-static void cmd_help(void)
+/* Each command in a function of its own. Built into dispatch(), the buffers of all of
+ * them lay below every single one: 1.7 KB of the 8 KB of stack that the main loop has. */
+#define COMMAND static __attribute__((noinline)) void
+
+COMMAND cmd_help(void)
 {
     Serial.println(F(
         "commands:\n"
@@ -173,7 +177,7 @@ static void cmd_help(void)
         "  reboot               restart the device"));
 }
 
-static void cmd_time(void)
+COMMAND cmd_time(void)
 {
     char d[40], t[16];
     lz_fmt_date(d, sizeof d);
@@ -185,7 +189,7 @@ static void cmd_time(void)
                   lz_svc_time_source_name(), lz_svc_time_kept() ? ", kept over the restart" : "");
 }
 
-static void cmd_settime(char *args)
+COMMAND cmd_settime(char *args)
 {
     int y, mo, d, h, mi;
     if(args && sscanf(args, "%d-%d-%d %d:%d", &y, &mo, &d, &h, &mi) == 5) {
@@ -197,7 +201,7 @@ static void cmd_settime(char *args)
     }
 }
 
-static void cmd_tz(char *args)
+COMMAND cmd_tz(char *args)
 {
     if(!args || !args[0]) {
         Serial.println("timezones:");
@@ -223,7 +227,7 @@ static void apply_networks(void)
     lz_rebuild();
 }
 
-static void cmd_net(char *args)
+COMMAND cmd_net(char *args)
 {
     char which[8] = {0}, state[8] = {0};
     if(args && sscanf(args, "%7s %7s", which, state) == 2) {
@@ -240,7 +244,7 @@ static void cmd_net(char *args)
                   S.net_mt ? "on" : "off", S.net_mc ? "on" : "off");
 }
 
-static void cmd_airtime(char *args)
+COMMAND cmd_airtime(char *args)
 {
     if(args && args[0]) {
         int mode = -1;
@@ -263,7 +267,7 @@ static void cmd_airtime(char *args)
                   lz_airtime_mode_label(S.settings.airtime), mt_pct, mc_pct);
 }
 
-static void cmd_rf(char *args)
+COMMAND cmd_rf(char *args)
 {
     if(args && lz_backend_rf_front && lz_backend_rf_dump) {
         int ocp = !strcmp(args, "ocp 60") ? 60 : !strcmp(args, "ocp 140") ? 140 : -1;
@@ -319,7 +323,7 @@ static void cmd_rf(char *args)
     }
 }
 
-static void cmd_mc(char *args)
+COMMAND cmd_mc(char *args)
 {
     if(args && (strncmp(args, "advert", 6) == 0 || strncmp(args, "announce", 8) == 0)) {
         bool flood = strstr(args, "local") == NULL;   /* "advert local" = zero-hop */
@@ -391,7 +395,7 @@ static void cmd_mc(char *args)
     }
 }
 
-static void cmd_dm(char *args)
+COMMAND cmd_dm(char *args)
 {
     if(args && strcmp(args, "test") == 0) {
         if(lz_mtpki_selftest) { char b[160]; lz_mtpki_selftest(b, sizeof b); Serial.println(b); }
@@ -427,7 +431,7 @@ static void cmd_dm(char *args)
     Serial.println("usage: dm status | dm test | dm req <shortcode> | dm send <shortcode> <text>");
 }
 
-static void cmd_touch(char *args)
+COMMAND cmd_touch(char *args)
 {
     if(args && strcmp(args, "cal") == 0) {
         S.cal_step = 0; lz_go(LZ_V_TOUCHCAL); lz_rebuild();
@@ -453,7 +457,7 @@ static void cmd_touch(char *args)
     else Serial.println("[--] touch not present");
 }
 
-static void cmd_emergency(char *args)
+COMMAND cmd_emergency(char *args)
 {
     uint32_t now = millis();
     if(args && strcmp(args, "arm") == 0) {
@@ -475,7 +479,7 @@ static void cmd_emergency(char *args)
     Serial.print(b);
 }
 
-static void cmd_companion(char *args)
+COMMAND cmd_companion(char *args)
 {
     if(args && strncmp(args, "mc", 2) == 0 && (args[2] == 0 || args[2] == ' ')) {
         char *sub = args + 2;
@@ -591,7 +595,7 @@ static void cmd_companion(char *args)
     if(lz_mtc_ble_status) { char b[240]; lz_mtc_ble_status(b, sizeof b); Serial.println(b); }
 }
 
-static void cmd_app(char *args)
+COMMAND cmd_app(char *args)
 {
     if(args && strcmp(args, "notify test") == 0) {
         lz_svc_feedback_notify("serial-app", "App notification", "SDK notify smoke");
@@ -620,7 +624,7 @@ static void cmd_app(char *args)
     Serial.println("usage: app notify test | app store [refresh|get <id>|cancel]");
 }
 
-static void cmd_nodes(char *args)
+COMMAND cmd_nodes(char *args)
 {
     if(args && strcmp(args, "test") == 0) {
         char err[64];
@@ -656,7 +660,7 @@ static void cmd_nodes(char *args)
     }
 }
 
-static void cmd_send(char *args)
+COMMAND cmd_send(char *args)
 {
     if(!args || !args[0]) { Serial.println("usage: send <text>"); return; }
     lz_thread_rt *t = lz_svc_channel_thread();
@@ -664,7 +668,7 @@ static void cmd_send(char *args)
     else Serial.println("[err] send failed");
 }
 
-static void cmd_stats(void)
+COMMAND cmd_stats(void)
 {
     lz_radio_stats_t st;
     lz_svc_radio_stats(&st);
@@ -672,7 +676,7 @@ static void cmd_stats(void)
                   (unsigned)st.tx_count, (unsigned)st.rx_count, st.util_pct);
 }
 
-static void cmd_ota(char *args)
+COMMAND cmd_ota(char *args)
 {
     if(args && strcmp(args, "boot-test") == 0) {
         char err[64];
@@ -728,7 +732,7 @@ static void cmd_ota(char *args)
         Serial.printf("firmware: %s\n", m.firmware_url);
     }
     }
-static void cmd_security(char *args)
+COMMAND cmd_security(char *args)
 {
     if(args && strcmp(args, "test") == 0) {
         char b[120];
@@ -780,7 +784,7 @@ static void print_wifi_text(const char *text)
     for(int i = 0; i < 32 && text[i]; i++) Serial.write((uint8_t)text[i]);
 }
 
-static void cmd_wifi(char *args)
+COMMAND cmd_wifi(char *args)
 {
     if(args && strcmp(args, "scan") == 0) { if(!lz_wifi_enabled()) lz_wifi_set_enabled(true); else lz_wifi_scan(); Serial.println("[ok] scanning"); return; }
     if(args && strcmp(args, "on") == 0)   { lz_wifi_set_enabled(true);  Serial.println("[ok] wifi on");  return; }
@@ -803,7 +807,7 @@ static void cmd_wifi(char *args)
     Serial.println(nn);
 }
 
-static void cmd_settings(char *args)
+COMMAND cmd_settings(char *args)
 {
     if(args && strcmp(args, "test") == 0) {
         char err[64];
@@ -827,7 +831,7 @@ static void cmd_settings(char *args)
                   S.settings.developer ? "on" : "off");
 }
 
-static void cmd_feedback(char *args)
+COMMAND cmd_feedback(char *args)
 {
     if(args && strcmp(args, "test") == 0) {
         char b[120];
@@ -843,7 +847,7 @@ static void cmd_feedback(char *args)
     Serial.print(b);
 }
 
-static void cmd_sys(void)
+COMMAND cmd_sys(void)
 {
     lz_sysinfo_t si;
     lz_svc_sysinfo(&si);
@@ -851,9 +855,11 @@ static void cmd_sys(void)
                   si.battery_pct, si.battery_v,
                   si.usb ? (si.charging ? " charging" : " USB") : "",
                   si.cpu_mhz, si.ram_used_kb, si.ram_total_kb, (unsigned)si.uptime_s);
+    Serial.printf("main loop: %u of %u bytes of stack never used\n",
+                  (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)getArduinoLoopTaskStackSize());
 }
 
-static void cmd_power(void)
+COMMAND cmd_power(void)
 {
     lz_sysinfo_t si;
     lz_svc_sysinfo(&si);
@@ -873,7 +879,7 @@ static void ota_print_decision(const lz_ota_boot_signals_t *s)
                   d.reason);
 }
 
-static void cmd_id(void)
+COMMAND cmd_id(void)
 {
     const lz_identity_t *id = lz_svc_identity();
     Serial.printf("identity: %s  \"%s\" (%s)  node !%08x\n",
@@ -882,7 +888,7 @@ static void cmd_id(void)
 
 static void pix_line(const char *l) { Serial.println(l); }
 
-static void cmd_pix(char *args)
+COMMAND cmd_pix(char *args)
 {
     if(!strcmp(args, "on")) lz_pix_set_mode(LZ_PIX_VECTOR);
     else if(!strcmp(args, "c")) lz_pix_set_mode(LZ_PIX_C);
@@ -892,6 +898,20 @@ static void cmd_pix(char *args)
     else if(!strncmp(args, "test", 4)) { int n = atoi(args + 4); lz_pix_selftest(n > 0 ? n : 500, pix_line); return; }
     static const char *const M[] = { "off (LVGL)", "plain C", "on (vector)" };
     Serial.printf("pixel routines: %s\n", M[lz_pix_mode()]);
+}
+
+COMMAND cmd_perf(char *args)
+{
+    if(!strncmp(args, "frame", 5)) lz_perf_frame(args + 5 + (args[5] == ' '), pix_line);
+    else if(!strncmp(args, "empty", 5)) { int n = atoi(args + 5); lz_perf_empty(n > 0 ? n : 50, pix_line); }
+    else if(lz_disp_perf) { char b[220]; lz_disp_perf(b, sizeof b); Serial.print(b); }
+    else Serial.println("[--] display perf not present");
+}
+
+COMMAND cmd_disp(char *args)
+{
+    if(lz_disp_cmd) { char b[960]; lz_disp_cmd(args, b, sizeof b); Serial.print(b); }
+    else Serial.println("[--] display modes not present");
 }
 
 static void dispatch(char *line)
@@ -907,16 +927,8 @@ static void dispatch(char *line)
     else if(!strcmp(line, "settime")) cmd_settime(args);
     else if(!strcmp(line, "tz"))      cmd_tz(args);
     else if(!strcmp(line, "net"))     cmd_net(args);
-    else if(!strcmp(line, "perf") && !strncmp(args, "frame", 5)) lz_perf_frame(args + 5 + (args[5] == ' '), pix_line);
-    else if(!strcmp(line, "perf") && !strncmp(args, "empty", 5)) { int n = atoi(args + 5); lz_perf_empty(n > 0 ? n : 50, pix_line); }
-    else if(!strcmp(line, "perf")) {
-        if(lz_disp_perf) { char b[220]; lz_disp_perf(b, sizeof b); Serial.print(b); }
-        else Serial.println("[--] display perf not present");
-    }
-    else if(!strcmp(line, "disp")) {
-        if(lz_disp_cmd) { char b[960]; lz_disp_cmd(args, b, sizeof b); Serial.print(b); }
-        else Serial.println("[--] display modes not present");
-    }
+    else if(!strcmp(line, "perf"))    cmd_perf(args);
+    else if(!strcmp(line, "disp"))    cmd_disp(args);
     else if(!strcmp(line, "scroll") || !strcmp(line, "scrolltest")) {
         char b[60];
         snprintf(b, sizeof b, "%s %s", line, args);

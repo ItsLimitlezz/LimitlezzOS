@@ -357,7 +357,7 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `dbg screen`       | Print what is currently on the screen.                  |
 | `dbg hud on\|off`  | Show or hide the on-screen debug overlay.               |
 | `dbg last`         | Print events saved from before the last reset or crash. |
-| `sys`              | System status (versions, uptime, reset reason).         |
+| `sys`              | Battery, memory, uptime, and the main loop's stack that was never used. |
 | `perf`             | Performance counters.                                   |
 | `scroll`           | The compositor for lists and Home's pages, the last flick and its longest gap; `scroll old\|new` switches it. |
 | `scrolltest`       | Scrolls the open list and measures it; `scrolltest [old\|new\|jump] [seconds] [pixels per frame]`. |
