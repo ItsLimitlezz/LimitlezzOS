@@ -4,9 +4,9 @@
  * real SX1262 driver both call the lz_core_on_* hooks below.
  */
 #include "mesh.h"
+#include "appstore.h"
 #include "debug_trace.h"
 #include "cold_mem.h"
-#include "app_catalog_fetch.h"
 #include "timekeep.h"
 #include "../ui/perf/lz_perf.h"
 #include <string.h>
@@ -38,15 +38,11 @@ bool lz_store_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t
 bool lz_store_clear_app_data(const lz_local_app_t *app, char *err, int err_cap);
 bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
                                   char *err, int err_cap);
-bool lz_store_save_app_catalog_cache(const char *json, int len, char *err, int err_cap);
-bool lz_store_load_app_catalog_cache(char *out, int cap, int *out_len, char *err, int err_cap);
-bool lz_store_clear_app_catalog_cache(char *err, int err_cap);
+int  lz_store_kept_data(lz_kept_data_t *out, int cap);
+bool lz_store_delete_kept_data(const char *id, char *err, int err_cap);
 bool lz_store_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out);
 bool lz_store_local_app_action(lz_local_app_session_t *session, int idx);
 void lz_store_stop_local_app(lz_local_app_session_t *session);
-bool lz_store_validate_app_catalog_json(const char *json, lz_app_catalog_report_t *out);
-int  lz_store_app_catalog_diag(char *buf, int n);
-int  lz_store_app_catalog_selftest(char *buf, int n);
 bool lz_store_ota_manifest_status(lz_ota_manifest_t *out);
 int  lz_store_ota_manifest_selftest(char *buf, int n);
 bool lz_store_security_status(lz_security_status_t *out);
@@ -60,9 +56,9 @@ bool lz_store_find_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *out);
 bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
                               uint32_t new_pkt_id, uint8_t status,
                               uint8_t retries, uint8_t fail_reason);
-void lz_store_save_threads(const lz_thread_rt *t, int n);
+bool lz_store_save_threads(const lz_thread_rt *t, int n);
 int  lz_store_load_threads(lz_thread_rt *out, int cap);
-void lz_store_save_nodes(const lz_node_rt *nodes, int n);
+bool lz_store_save_nodes(const lz_node_rt *nodes, int n);
 int  lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines);
 int  lz_store_load_nodes(lz_node_rt *out, int cap);
 void lz_store_save_identity(const char *longn, const char *shortn);
@@ -110,6 +106,7 @@ static uint8_t       g_mc_event_count;
 /* placeholder until onboarding sets the real name (and MAC sets the num) */
 static lz_identity_t g_id = { 0x7c3af1d0, "!7c3af1d0", "Node", "NODE" };
 static bool          g_have_identity;            /* false until onboarding done */
+static bool          g_id_new;                   /* set by the user in this session */
 static uint32_t      g_newest;                   /* latest stamp the chats and nodes had at the start */
 static int           g_tz_std_min;               /* standard-time offset, minutes */
 static int           g_dst_rule;                 /* LZ_DST_NONE / _US / _EU */
@@ -231,6 +228,7 @@ static bool local_app_expand_session(lz_local_app_session_t *s)
         lz_local_app_runtime_refresh(s);
         return true;
     }
+    if(s->scripted) return true;        /* no text to fill in; app_rt.c has its own limits */
     bool need_time = local_app_session_has_token(s, "{time}");
     bool need_battery = local_app_session_has_token(s, "{battery}");
     if(need_time && (s->permissions & LZ_APP_PERM_SYSTEM_TIME) == 0)
@@ -440,7 +438,8 @@ static uint32_t now_local(void) { return now_epoch() + eff_tz_min() * 60; }
 
 const lz_identity_t *lz_svc_identity(void) { return &g_id; }
 
-bool lz_svc_needs_onboarding(void) { return !g_have_identity; }
+/* a name that is there but cannot be read just now is no first start */
+bool lz_svc_needs_onboarding(void) { return !g_have_identity && !(lz_store_held() & LZ_FILE_IDENTITY); }
 
 void lz_svc_set_dirty_cb(void (*cb)(void)) { g_dirty = cb; }
 
@@ -575,8 +574,10 @@ int lz_svc_heard_selftest(char *buf, int n)
 
 static void nodes_save_now(void)
 {
-    lz_store_save_nodes(g_nodes, g_node_count);
-    g_nodes_dirty = g_nodes_writing = false;
+    bool ok = lz_store_save_nodes(g_nodes, g_node_count);
+    g_nodes_dirty = !ok;                 /* card trouble: try again later */
+    if(!ok) g_nodes_due = lz_tick_ms() + LZ_NODES_LATER_MS;
+    g_nodes_writing = false;
 }
 
 static void nodes_mark_dirty(uint32_t in_ms)
@@ -608,8 +609,9 @@ static void nodes_flush(void)
 
 static void threads_save_now(void)
 {
-    lz_store_save_threads(g_threads, g_thread_count);
-    g_threads_dirty = false;
+    bool ok = lz_store_save_threads(g_threads, g_thread_count);
+    g_threads_dirty = !ok;               /* card trouble: try again later */
+    if(!ok) g_threads_due = lz_tick_ms() + LZ_NODES_LATER_MS;
     g_threads_saved_n = g_thread_count;
 }
 
@@ -629,6 +631,7 @@ static void threads_flush(void)
 
 void lz_svc_flush(void)
 {
+    while(lz_store_save_unsaved()) {}
     if(g_threads_dirty) threads_save_now();
     if(g_nodes_dirty || g_nodes_writing) nodes_save_now();
     lz_tk_save();
@@ -683,46 +686,11 @@ bool lz_svc_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
 {
     return lz_store_uninstall_local_app(app, keep_data, err, err_cap);
     }
-bool lz_svc_save_app_catalog_cache(const char *json, int len, char *err, int err_cap)
+int lz_svc_kept_data(lz_kept_data_t *out, int cap) { return lz_store_kept_data(out, cap); }
+bool lz_svc_delete_kept_data(const char *id, char *err, int err_cap)
 {
-    return lz_store_save_app_catalog_cache(json, len, err, err_cap);
+    return lz_store_delete_kept_data(id, err, err_cap);
 }
-
-bool lz_svc_load_app_catalog_cache(char *out, int cap, int *out_len, char *err, int err_cap)
-{
-    return lz_store_load_app_catalog_cache(out, cap, out_len, err, err_cap);
-}
-
-bool lz_svc_clear_app_catalog_cache(char *err, int err_cap)
-{
-    return lz_store_clear_app_catalog_cache(err, err_cap);
-}
-
-bool lz_svc_fetch_app_catalog(const char *url, lz_app_catalog_report_t *out,
-                              char *err, int err_cap)
-{
-    if(out) memset(out, 0, sizeof *out);
-    if(err && err_cap > 0) err[0] = 0;
-    static char json[LZ_APP_CATALOG_FETCH_MAX + 1];
-    int len = 0;
-    if(!lz_app_catalog_fetch(url, json, sizeof json, &len, err, err_cap))
-        return false;
-
-    lz_app_catalog_report_t report;
-    if(!lz_store_validate_app_catalog_json(json, &report)) {
-        if(out) *out = report;
-        if(err && err_cap > 0)
-            snprintf(err, (size_t)err_cap, "%s", report.first_error[0] ? report.first_error : "invalid catalog");
-        return false;
-    }
-    if(!lz_store_save_app_catalog_cache(json, len, err, err_cap)) {
-        if(out) *out = report;
-        return false;
-    }
-    if(out) *out = report;
-    return true;
-}
-
 bool lz_svc_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out)
 {
     if(!lz_store_start_local_app(app, out)) return false;
@@ -762,21 +730,6 @@ bool lz_svc_local_app_action(lz_local_app_session_t *session, int idx)
 void lz_svc_stop_local_app(lz_local_app_session_t *session)
 {
     lz_store_stop_local_app(session);
-}
-
-bool lz_svc_validate_app_catalog_json(const char *json, lz_app_catalog_report_t *out)
-{
-    return lz_store_validate_app_catalog_json(json, out);
-}
-
-int lz_svc_app_catalog_diag(char *buf, int n)
-{
-    return lz_store_app_catalog_diag(buf, n);
-}
-
-int lz_svc_app_catalog_selftest(char *buf, int n)
-{
-    return lz_store_app_catalog_selftest(buf, n);
 }
 
 bool lz_svc_ota_manifest_status(lz_ota_manifest_t *out)
@@ -1147,7 +1100,7 @@ void lz_svc_set_identity(const char *long_name, const char *short_name)
         snprintf(g_id.long_name, sizeof g_id.long_name, "%s", long_name);
     if(short_name && short_name[0])
         snprintf(g_id.short_name, sizeof g_id.short_name, "%s", short_name);
-    g_have_identity = true;
+    g_have_identity = g_id_new = true;
     lz_store_save_identity(g_id.long_name, g_id.short_name);
 
     /* reflect the name onto our own node-table entry */
@@ -1243,13 +1196,42 @@ static void touch_thread_meta(lz_thread_rt *t, const char *text, uint32_t ts, bo
     if(inc_unread) t->unread++;
 }
 
+static bool delivery_waits(const char *addr)
+{
+    for(int i = 0; i < LZ_DELIVERY_PEND; i++)
+        if(g_delivery[i].used && strcmp(g_delivery[i].addr, addr) == 0) return true;
+    return false;
+}
+
+/* Room for one more chat. A full list gives up the one that has been quiet the longest,
+ * unless there is something in it to be seen, sent or answered. Its messages stay on the
+ * card: it is back with them when the next one arrives, or when it is opened from the
+ * contacts. NULL: all are needed. */
+static lz_thread_rt *thread_new(void)
+{
+    lz_thread_rt *t = g_thread_count < LZ_MAX_THREADS ? &g_threads[g_thread_count++] : NULL;
+    if(!t) {
+        for(int i = 0; i < g_thread_count; i++) {
+            lz_thread_rt *o = &g_threads[i];
+            if(o != g_open && !o->unread && !o->is_channel && !o->muted && !delivery_waits(o->addr) && (!t || o->last_ts < t->last_ts)) t = o;
+        }
+        if(!t) {
+            lz_dbg_log(LZ_DBG_ERR, NULL, "store: chats are full and none can go: no room for a new one");
+            return NULL;
+        }
+        lz_dbg_log(LZ_DBG_SYS, NULL, "store: chats are full, %s left the list. Its messages stay on the card", t->addr);
+        g_threads_saved_n = -1;          /* the new one is saved at once, as always */
+        mark_dirty_now();                /* the screen may point to the old one */
+    }
+    memset(t, 0, sizeof *t);
+    return t;
+}
+
 static lz_thread_rt *ensure_thread(lz_node_rt *n)
 {
     lz_thread_rt *t = find_thread(n->num);
     if(t) return t;
-    if(g_thread_count >= LZ_MAX_THREADS) return NULL;   /* full: do not clobber slot 0 */
-    t = &g_threads[g_thread_count++];
-    memset(t, 0, sizeof *t);
+    if(!(t = thread_new())) return NULL;
     t->node_num = n->num;
     t->net = n->net;
     snprintf(t->addr, sizeof t->addr, "%s", n->id);
@@ -1263,7 +1245,7 @@ static lz_thread_rt *ensure_thread(lz_node_rt *n)
 lz_thread_rt *lz_svc_thread_for_node(lz_node_rt *n)
 {
     lz_thread_rt *t = ensure_thread(n);
-    if(t && g_thread_count != g_threads_saved_n) threads_save_now();
+    if(t && g_thread_count != g_threads_saved_n) { reorder_threads(); threads_save_now(); }
     return t;
 }
 
@@ -1330,6 +1312,11 @@ void lz_svc_open_thread(lz_thread_rt *t)
     t->unread = 0;
     g_tail_count = lz_store_load_tail(t->addr, g_tail, LZ_TAIL_MAX);
     track_loaded_delivery(t);
+    if(!t->last_ts && g_tail_count) {    /* it had left a full list: its last line again, or a restart would count all as unread */
+        touch_thread_meta(t, g_tail[g_tail_count - 1].text, g_tail[g_tail_count - 1].ts, false);
+        reorder_threads();
+        was_unread = true;
+    }
     if(was_unread || g_thread_count != g_threads_saved_n) threads_changed();
     /* opening a Meshtastic DM without the peer's key -> request its NodeInfo so
      * we can PKI-encrypt (the reply carries the key, usually within a second) */
@@ -2691,6 +2678,277 @@ void lz_seed_demo(void);   /* in mesh_seed.c */
 
 /* Everything the UI needs to be usable. The device runs the rest (history,
  * radio) as later boot steps; lz_svc_init() does it all at once. */
+static bool load_identity(void)
+{
+    char ln[24], sn[6];
+    if(!lz_store_load_identity(ln, sizeof ln, sn, sizeof sn)) return false;
+    snprintf(g_id.long_name, sizeof g_id.long_name, "%s", ln);
+    snprintf(g_id.short_name, sizeof g_id.short_name, "%s", sn);
+    return g_have_identity = true;
+}
+
+/* ---- after a failed read ----
+ * The files are held (store.c) and the session goes on with what there is. Once
+ * the card answers again, a held file is read, merged with that, and saved. */
+
+static void merge_node(const lz_node_rt *f)
+{
+    lz_node_rt *n = find_node(f->num);
+    if(!n) {
+        n = ensure_node(f->num, f->id, f->net);     /* full: takes the place of the stalest */
+        if(n) *n = *f;
+        return;
+    }
+    lz_node_rt now = *n;
+    char blank[8];
+    snprintf(blank, sizeof blank, "%.4s", now.id + 1);       /* what ensure_node() gives */
+    *n = *f;
+    n->contact = f->contact || now.contact;
+    if(now.last_heard > f->last_heard) n->last_heard = now.last_heard;
+    if(strcmp(now.name, blank) != 0 || now.num == g_id.num) {
+        memcpy(n->name, now.name, sizeof n->name);
+        memcpy(n->shortcode, now.shortcode, sizeof n->shortcode);
+        memcpy(n->role, now.role, sizeof n->role);
+    }
+    if(!isnan(now.snr)) n->snr = now.snr;
+    if(now.batt >= 0) n->batt = now.batt;
+    if(now.hw[0]) memcpy(n->hw, now.hw, sizeof n->hw);
+    if(now.dist[0] && now.dist[0] != '-') memcpy(n->dist, now.dist, sizeof n->dist);
+    if(now.has_key) { n->has_key = true; memcpy(n->pubkey, now.pubkey, sizeof n->pubkey); }
+    if(now.pos_flags) {
+        n->pos_flags = now.pos_flags; n->lat_i = now.lat_i; n->lon_i = now.lon_i;
+        n->alt_m = now.alt_m; n->pos_time = now.pos_time; n->precision_bits = now.precision_bits;
+    }
+    if(now.telem_flags) {
+        n->telem_flags = now.telem_flags; n->voltage_mv = now.voltage_mv; n->temp_c10 = now.temp_c10;
+        n->humidity10 = now.humidity10; n->pressure10 = now.pressure10; n->uptime_s = now.uptime_s;
+    }
+}
+
+/* Saved entries turned up after the start. What came in meanwhile goes above them,
+ * as at a normal start, and no later change of the clock may move them. */
+static void newest_is(uint32_t newest)
+{
+    if(newest <= g_newest) return;
+    uint32_t was = now_epoch();
+    lz_tk_newest(newest);
+    time_changed(was);
+    g_newest = newest;
+}
+
+static void nodes_again(void)
+{
+    lz_node_rt *f = (lz_node_rt *)lz_cold_calloc(LZ_MAX_NODES, sizeof *f);
+    if(!f) return;
+    int n = lz_store_load_nodes(f, LZ_MAX_NODES);
+    if(!(lz_store_held() & LZ_FILE_NODES)) {
+        uint32_t newest = 0;
+        for(int i = 0; i < n; i++) if(f[i].last_heard > newest) newest = f[i].last_heard;
+        newest_is(newest);
+        /* contacts first, they never have to make room */
+        for(int i = 0; i < n; i++) if(f[i].contact) merge_node(&f[i]);
+        for(int i = 0; i < n; i++) if(!f[i].contact) merge_node(&f[i]);
+        g_nodes_writing = false;
+        nodes_mark_dirty(0);
+    }
+    free(f);
+}
+
+static bool in_list(const lz_thread_rt *l, int n, const char *addr)
+{
+    for(int i = 0; i < n; i++) if(strcmp(l[i].addr, addr) == 0) return true;
+    return false;
+}
+
+/* the oldest chat of this session that is not a saved one: it can make room */
+static lz_thread_rt *thread_to_drop(const lz_thread_rt *saved, int n)
+{
+    lz_thread_rt *old = NULL;
+    for(int i = 0; i < g_thread_count; i++) {
+        lz_thread_rt *t = &g_threads[i];
+        if(t != g_open && !in_list(saved, n, t->addr) && (!old || t->last_ts < old->last_ts)) old = t;
+    }
+    return old;
+}
+
+static bool g_wait_chat;                 /* the merge waits until the open chat is closed */
+
+/* The saved chats all come back. New ones stay as far as there is room. The screen
+ * holds pointers to chats, so those stay where they are. */
+static void threads_again(void)
+{
+    lz_thread_rt *f = (lz_thread_rt *)lz_cold_calloc(LZ_MAX_THREADS, sizeof *f);
+    if(!f) return;
+    int n = lz_store_load_threads(f, LZ_MAX_THREADS);
+    g_wait_chat = false;
+    if(lz_store_held() & LZ_FILE_THREADS) { free(f); return; }
+    if(n == LZ_MAX_THREADS && g_open && !in_list(f, n, g_open->addr)) {
+        lz_store_hold(LZ_FILE_THREADS, true, "threads.idx (full, and a new chat is open)");
+        g_wait_chat = true;
+        free(f);
+        return;
+    }
+    uint32_t newest = 0;
+    for(int i = 0; i < n; i++) if(f[i].last_ts > newest) newest = f[i].last_ts;
+    newest_is(newest);
+    for(int i = 0; i < n; i++) {
+        lz_thread_rt *t = find_thread_by_addr(f[i].addr);
+        if(t) {
+            snprintf(t->name, sizeof t->name, "%s", f[i].name);
+            if(f[i].last_ts > t->last_ts) touch_thread_meta(t, f[i].last_text, f[i].last_ts, false);
+            if(t != g_open && f[i].unread > t->unread) t->unread = f[i].unread;
+            continue;
+        }
+        if(g_thread_count < LZ_MAX_THREADS) t = &g_threads[g_thread_count++];
+        else if((t = thread_to_drop(f, n)) != NULL) {
+            lz_dbg_log(LZ_DBG_ERR, NULL, "store: chats are full, %s left the list. Its messages stay on the card", t->addr);
+            mark_dirty_now();            /* the screen may point to it */
+        } else continue;
+        *t = f[i];
+    }
+    reorder_threads();
+    threads_save_now();
+    free(f);
+}
+
+void lz_svc_chat_closed(void)
+{
+    g_open = NULL;
+    g_tail_count = 0;
+}
+
+static void (*g_storage_cb)(void);
+static uint32_t g_retry_at, g_retry_gap;
+static int g_card_state;
+
+void lz_svc_set_storage_cb(void (*cb)(void)) { g_storage_cb = cb; }
+
+#ifdef LZ_TARGET_SIM
+uint32_t lz_storage_first_ms = 10000, lz_storage_wait_ms = 60000;    /* the selftest does not wait that long */
+#else
+#define lz_storage_first_ms 10000
+#define lz_storage_wait_ms  60000
+#endif
+
+/* The card has to be started again, but an app runs or the store is at work. Their files
+ * would be lost, so they go first, but not for ever: after a minute an install is stopped,
+ * and for an app any moment without an open file is good enough. */
+static bool     g_waiting, g_asked;      /* asked: by the user */
+static bool     g_drill;                 /* no file is held, the console wants to see a restart */
+static bool     g_saving;                /* messages that waited for the card are being saved */
+static uint32_t g_wait_since;
+
+static bool may_restart(void)
+{
+    bool late = g_waiting && (uint32_t)(lz_tick_ms() - g_wait_since) >= lz_storage_wait_ms;
+    if(late) lz_as_card_stop();
+    return !(late ? lz_card_in_use() : lz_as_busy());
+}
+
+/* A restart leaves nothing mounted if it fails: not worth it for one bad file while
+ * the rest of the card works. */
+static lz_retry_t storage_retry(bool restart)
+{
+    unsigned held = lz_store_held();
+    if(!held && !g_drill && !lz_store_unsaved()) return LZ_RETRY_OK;
+    if(!lz_store_file_root()) return LZ_RETRY_FAILED;  /* there was no card at the start */
+    if(restart || !lz_store_card_works()) {
+        int r = may_restart() ? lz_store_card_again() : -1;
+        if(r < 0) {
+            if(!g_waiting) g_wait_since = lz_tick_ms();
+            g_waiting = true;
+            return LZ_RETRY_SOON;
+        }
+        g_waiting = false;
+        if(g_nodes_writing) { g_nodes_writing = false; nodes_mark_dirty(LZ_NODES_SOON_MS); }
+        if(!r) return LZ_RETRY_FAILED;
+    }
+    g_waiting = false;
+    g_saving = lz_store_unsaved() != 0;
+    if(held & LZ_FILE_NODES) nodes_again();
+    if(held & LZ_FILE_THREADS) threads_again();
+    if(held & LZ_FILE_IDENTITY) {
+        lz_identity_t mine = g_id;
+        load_identity();
+        if(!(lz_store_held() & LZ_FILE_IDENTITY)) {
+            if(g_id_new) lz_svc_set_identity(mine.long_name, mine.short_name);
+            else if(g_have_identity) lz_svc_set_identity(g_id.long_name, g_id.short_name);
+        }
+    }
+    if(held & (LZ_FILE_MC_KEY | LZ_FILE_MT_KEY)) lz_backend_keys_again();
+    if(g_storage_cb) g_storage_cb();
+    if(held && !lz_store_held()) lz_dbg_log(LZ_DBG_SYS, NULL, "store: all files read, saving again");
+    mark_dirty();
+    return lz_store_held() ? LZ_RETRY_FAILED : LZ_RETRY_OK;
+}
+
+/* This runs in the middle of a key press: it waits for nobody. */
+lz_retry_t lz_svc_storage_retry(void)
+{
+    if(lz_as_installing(NULL)) return storage_retry(false) == LZ_RETRY_OK ? LZ_RETRY_OK : LZ_RETRY_INSTALLING;
+    lz_as_cancel();                       /* a refresh of the list can wait */
+    lz_retry_t r = storage_retry(true);
+    g_asked = r == LZ_RETRY_SOON;
+    return r;
+}
+
+bool lz_svc_storage_asked(void) { return g_asked; }
+void lz_svc_card_drill(void) { g_drill = g_asked = true; }
+
+/* The user has decided: these start afresh, with what there is in memory. */
+bool lz_svc_storage_give_up(unsigned files)
+{
+    unsigned was = lz_store_held();
+    bool ok = lz_store_give_up(files);
+    unsigned gone = was & ~lz_store_held();
+    if(gone & LZ_FILE_NODES) { g_nodes_writing = false; nodes_mark_dirty(0); }
+    if(gone & LZ_FILE_THREADS) threads_save_now();
+    if((gone & LZ_FILE_IDENTITY) && g_have_identity) lz_svc_set_identity(g_id.long_name, g_id.short_name);
+    if(gone & (LZ_FILE_MC_KEY | LZ_FILE_MT_KEY)) lz_backend_keys_again();
+    mark_dirty_now();
+    return ok;
+}
+
+static void storage_poll(void)
+{
+    int st = lz_store_card_state();
+    if(st != g_card_state) { g_card_state = st; mark_dirty(); }     /* the note changes */
+    if(g_saving) {
+        if(lz_store_save_unsaved()) return;                         /* one message per pass */
+        g_saving = false;
+        if(g_threads_dirty) threads_save_now();                     /* it could not be saved either */
+        mark_dirty();
+    }
+    if(!(lz_store_held() || g_drill || lz_store_unsaved()) || !lz_store_file_root()) {
+        g_retry_gap = 0;
+        g_waiting = g_asked = g_drill = false;
+        return;
+    }
+    if(!g_retry_gap) { g_retry_gap = lz_storage_first_ms; g_retry_at = lz_tick_ms() + g_retry_gap; }
+    if(!g_asked && !save_due(g_retry_at)) return;
+    if(g_waiting && !may_restart()) return;
+    lz_retry_t r = storage_retry(g_asked);
+    if(r == LZ_RETRY_SOON) return;
+    if(g_asked) mark_dirty();             /* the screen says that it is still to come */
+    g_asked = false;
+    if(r == LZ_RETRY_OK) g_drill = false;
+    uint32_t most = lz_store_card_works() ? 600000 : 120000;
+    g_retry_gap = g_wait_chat ? lz_storage_first_ms : g_retry_gap * 2 < most ? g_retry_gap * 2 : most;
+    g_retry_at = lz_tick_ms() + g_retry_gap;
+}
+
+bool lz_svc_card_missing(void) { return lz_store_held() && !lz_store_file_root(); }
+
+const char *lz_svc_storage_note(void)
+{
+    if(lz_store_card_state() == LZ_CARD_OTHER) return "Different SD card. Restart to use it";
+    if(lz_svc_card_missing()) return "SD card missing. Insert it and restart";
+    if(lz_store_held()) return "SD card trouble. See the end of Settings";
+    if(lz_store_unsaved()) return "SD card trouble: new messages not saved";
+    if(lz_store_aside_note(false)) return "A damaged file was found and kept";
+    return NULL;
+}
+
 void lz_svc_init_core(const char *datadir, bool seed_demo)
 {
     /* Node DB (45 KB) lives in PSRAM on the T-Deck to keep internal DRAM free for
@@ -2709,16 +2967,16 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
     lz_store_init(datadir);
     g_nodes_dirty = g_nodes_writing = g_threads_dirty = false;
 
-    /* identity from a prior onboarding; absent -> UI shows onboarding first */
-    char ln[24], sn[6];
-    if(lz_store_load_identity(ln, sizeof ln, sn, sizeof sn)) {
-        snprintf(g_id.long_name, sizeof g_id.long_name, "%s", ln);
-        snprintf(g_id.short_name, sizeof g_id.short_name, "%s", sn);
-        g_have_identity = true;
+    g_have_identity = g_id_new = false;
+    g_retry_gap = 0;
+    g_wait_chat = g_waiting = g_asked = g_drill = g_saving = false;
+    for(int i = 0; i < 3; i++) {
+        if(i) lz_store_card_again();
+        load_identity();                  /* absent -> UI shows onboarding first */
+        g_node_count = lz_store_load_nodes(g_nodes, LZ_MAX_NODES);
+        g_thread_count = lz_store_load_threads(g_threads, LZ_MAX_THREADS);
+        if(!lz_store_held() || !lz_store_file_root()) break;
     }
-
-    g_node_count = lz_store_load_nodes(g_nodes, LZ_MAX_NODES);
-    g_thread_count = lz_store_load_threads(g_threads, LZ_MAX_THREADS);
     g_threads_saved_n = g_thread_count;
     g_newest = 0;
     for(int i = 0; i < g_thread_count; i++) if(g_threads[i].last_ts > g_newest) g_newest = g_threads[i].last_ts;
@@ -2732,7 +2990,7 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
         snprintf(me->shortcode, sizeof me->shortcode, "%s", g_id.short_name);
     }
 
-    if(seed_demo && g_thread_count == 0) lz_seed_demo();
+    if(seed_demo && g_thread_count == 0 && !lz_store_held()) lz_seed_demo();
     lz_svc_channel_thread();              /* LongFast always present, even on a clean device */
     if(LZ_MESHCORE_ENABLED) lz_svc_mc_channel_thread();   /* MeshCore Public always in Channels too */
     memset(g_delivery, 0, sizeof g_delivery);
@@ -2775,6 +3033,7 @@ void lz_svc_loop(void)
     nodes_flush();            /* a few lines of nodes.db per call */
     LZ_STAGE_END(CARD);
     lz_tk_poll();
+    storage_poll();
 }
 
 void lz_svc_radio_stats(lz_radio_stats_t *out) { lz_backend_stats(out); }

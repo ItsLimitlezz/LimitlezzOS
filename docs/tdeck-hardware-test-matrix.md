@@ -66,6 +66,7 @@ Cover these dimensions before declaring a firmware release complete:
 | H10 | OTA upgrade and rollback | Install a signed OTA candidate to the inactive slot, reboot, then force or simulate rollback. | OTA manifest, partition before/after, boot reason, rollback result. | Upgrade is atomic and rollback returns to the previous working firmware. |
 | H11 | T-Deck Plus parity | Repeat H01, H03, H04, and H08 on T-Deck Plus. | Same evidence as repeated rows, plus device revision/photo. | T-Deck Plus matches T-Deck behavior or differences are documented. |
 | H12 | Companion path | Run USB companion smoke and, when BLE is enabled for the build, official-app connect/reconnect/send/receive/disconnect. | `companion test`, BLE service UUID, app pairing notes. | USB companion passes; BLE behavior is either passing or listed as a known release blocker. |
+| H13 | App Store, SD present, Wi-Fi | With a laptop running `appstore.py serve --lan` and `appstore.txt` on the card: install, update an app that has data, cancel, stop the server halfway and try again, pull the power while downloading and during "Installing". Use the screen and receive a LoRa message meanwhile. | Log lines `appstore:` including stack left and heap low, app list before/after, data file after the update. | Every failure leaves the old version and its data; screen stays smooth; no reset; internal heap low above 20 KB. |
 
 ## Feature-Branch Subsets
 
@@ -75,7 +76,7 @@ Use a targeted subset for PR validation, then record skipped rows in the PR body
 | --- | --- |
 | Docs only | H01 serial smoke using the exact Actions artifact. |
 | UI-only simulator changes | H01 plus the native simulator checks and screenshot artifact. |
-| Storage, Files, App Store, or app runtime | H01, H02, H09. |
+| Storage, Files, App Store, or app runtime | H01, H02, H09, H13. |
 | Wi-Fi or credential storage | H01, H03. |
 | Meshtastic receive/send/routing | H01, H04, H05. |
 | MeshCore or split-airtime | H01, H06, H07. |

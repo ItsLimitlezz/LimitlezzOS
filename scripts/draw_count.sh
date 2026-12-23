@@ -7,7 +7,7 @@ B=.pio/build/drawcount; L=.pio/libdeps/native/lvgl
 mkdir -p $B
 # these LVGL functions get another name where they are defined; sim/draw_count.c
 # counts the calls and passes them on
-{ find $L/src -name '*.c'; find src sim -name '*.c'; } | while read -r f; do
+{ find $L/src -name '*.c'; find src sim lib -name '*.c'; } | while read -r f; do
     r=
     case $f in
         */lv_obj_style.c)  r=lv_obj_get_style_prop ;;
@@ -21,6 +21,6 @@ mkdir -p $B
 done > $B/list
 xargs -P 8 -L 1 sh -c 'f=$1 o=$2; shift 2
     cc -O1 -w -DLV_CONF_INCLUDE_SIMPLE -DLZ_TARGET_SIM -DLZ_MESHCORE_ENABLED=1 '"$*"' \
-       -Iinclude -Isrc -I'$L' -I'$L'/src $(sdl2-config --cflags) "$@" -c "$f" -o "$o"' _ < $B/list
+       -Iinclude -Isrc -Ilib/lua/src -Ilib/tlsf/src -I'$L' -I'$L'/src $(sdl2-config --cflags) "$@" -c "$f" -o "$o"' _ < $B/list
 cc $B/*.o $(sdl2-config --libs) -lm -o $B/program
 $B/program --drawcount 2>/dev/null | grep -v "^\["

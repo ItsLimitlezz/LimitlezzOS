@@ -59,6 +59,8 @@ bool lz_backend_mc_cli(const char *name, const char *command) { (void)name; (voi
 int  lz_backend_mc_cli_pop(char *buf, int n) { (void)buf; (void)n; return 0; }
 int  lz_backend_mc_sessions(char *buf, int n) { snprintf(buf, n, "no MeshCore logins (sim)\n"); return 0; }
 
+void lz_backend_keys_again(void) {}                      /* no keys in the sim */
+
 static bool g_sim_companion;
 bool lz_mtc_active(void) { return g_sim_companion; }     /* no real bridge in the sim */
 void lz_mtc_set_active(bool on) { g_sim_companion = on; }

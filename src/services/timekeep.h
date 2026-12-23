@@ -33,6 +33,7 @@ void     lz_tk_save(void);                 /* before a restart */
 bool     lz_tk_trusted(void);
 uint32_t lz_tk_epoch(void);                /* for one packet: the trusted clock, but later than all packets before, of earlier starts too */
 uint32_t lz_tk_now(void);                  /* shown clock */
+void lz_tk_newest(uint32_t newest);        /* saved chats turned up later: while nothing has set the clock, go above them */
 uint32_t lz_tk_start_time(void);           /* shown clock at the start, while nothing has set it */
 uint32_t lz_tk_saved_max(void);            /* no real time stamp from before this start is later than this */
 uint32_t lz_tk_floor(void);                /* the real time is not before this */

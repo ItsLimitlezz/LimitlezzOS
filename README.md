@@ -182,10 +182,7 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
   accepted apps in a safe SDK 0.1 foreground shell with bounded actions,
   permission-gated `{time}` / `{battery}` tokens, scoped storage, notification
   effects, rejected-package diagnostics, and a 704-byte resident runtime budget.
-  The network catalog path now validates the documented `index.json` schema and
-  can refresh a bounded metadata cache with `app catalog fetch`; script
-  execution, richer API injection, package downloads, installs, and updates are
-  still TODO.
+  Script execution and richer API injection are still TODO.
 - **App flash (`appfs`)** - T-Deck builds mount the FAT `appfs` partition at
   accepted apps in a safe SDK 0.1 foreground shell that reads bounded display
   metadata plus up to two bounded foreground actions from the entry file and
@@ -201,9 +198,7 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
   package diagnostics visible in Developer Mode. Apps that request `storage`
   get a scoped package `data/` directory prepared with a 64 KB launch-time quota
   guard, and the App Store detail screen can clear only that app's scoped data.
-  The future network catalog now has a bounded `index.json` schema validator and
-  serial `app catalog status|test` diagnostics. Script execution, richer API
-  injection, downloads, and updates are still TODO.
+  Script execution and richer API injection are still TODO.
 - **App flash (appfs)** - T-Deck builds mount the FAT `appfs` partition at
   `/appfs` without formatting, expose it beside SD/local storage in Files, and
   scan `/appfs/apps` even when the SD card is absent.
@@ -234,15 +229,17 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - [`docs/tdeck-release-checklist.md`](docs/tdeck-release-checklist.md) - slow-host Actions artifact and COM8 release evidence checklist.
 - [`docs/tdeck-troubleshooting.md`](docs/tdeck-troubleshooting.md) - build, flash, boot, radio, storage, Wi-Fi, and companion troubleshooting.
 - [`docs/tdeck-user-guide.md`](docs/tdeck-user-guide.md) - practical on-device user guide.
-- [`docs/tdeck-app-developer-guide.md`](docs/tdeck-app-developer-guide.md) - SDK 0.1 local app developer guide.
+- [`docs/tdeck-app-developer-guide.md`](docs/tdeck-app-developer-guide.md) - local app developer guide (Lua apps, API 0.2, and SDK 0.1).
+- [`docs/tdeck-app-runtime.md`](docs/tdeck-app-runtime.md) - how Lua apps run, limits, cost, and why Lua.
+- [`docs/tdeck-apps-device-test.md`](docs/tdeck-apps-device-test.md) - step-by-step device test of the App Store and Lua apps.
 - [`docs/tdeck-hardware-test-matrix.md`](docs/tdeck-hardware-test-matrix.md) - release-candidate hardware validation matrix.
 - [`docs/tdeck-upgrade-path.md`](docs/tdeck-upgrade-path.md) - current USB artifact upgrade and rollback path.
 - [`docs/tdeck-release-artifacts.md`](docs/tdeck-release-artifacts.md) - release binary attachment runbook.
 - [`docs/tdeck-release-bug-gate.md`](docs/tdeck-release-bug-gate.md) - release P0/P1 bug gate.
-- [`docs/tdeck-app-catalog-schema.md`](docs/tdeck-app-catalog-schema.md) - first Network App Store catalog schema.
+- [`docs/tdeck-app-catalog-schema.md`](docs/tdeck-app-catalog-schema.md) - App Store file formats.
 - [`docs/tdeck-ota-manifest.md`](docs/tdeck-ota-manifest.md) - cached OTA firmware manifest schema and serial diagnostics.
 - [`docs/tdeck-device-security.md`](docs/tdeck-device-security.md) - device PIN verifier contract and remaining encrypted-store work.
-- [`docs/tdeck-network-app-catalog.md`](docs/tdeck-network-app-catalog.md) - network App Store catalog schema.
+- [`docs/tdeck-network-app-catalog.md`](docs/tdeck-network-app-catalog.md) - how the App Store works and how to publish apps.
 
 ![screens](docs/screens.png)
 
@@ -442,24 +439,22 @@ for local apps and read-only inspection when present.
 - **Files** - read-only browser for mounted storage roots. When SD/local store
   and appfs are both available, it opens on a Storage root picker before
   browsing inside the selected root.
-- **App Store** - scans local app manifests, validates SDK/permission metadata,
+- **App Store** - shows a signed list of apps from a static web server,
+  downloads, checks, installs and updates them in the background, and keeps app
+  data across updates (simulator-tested; no public server configured yet). Also
+  scans local app manifests, validates SDK/permission metadata,
   shows rejected-package diagnostics in Developer Mode, prepares scoped app
   `data/` directories for storage-enabled local apps, reports quota usage,
   clears scoped app data on request, opens a manifest detail shell, and launches
   local apps into the SDK 0.1 foreground shell with bounded app-provided actions
   and scoped storage counters plus read-only `{time}` / `{battery}` tokens;
   Close/Esc terminates the foreground session instead of leaving it resident;
-  unsupported action effects launch-block instead of being ignored; the static
-  catalog remains a prototype (GET > "..." > OPEN).
+  unsupported action effects launch-block instead of being ignored.
 - **Local app sample pack** - `examples/local-apps/` contains copyable SDK 0.1
   packages for Calculator, Field Notes, Offline Maps, Weather Mesh, Mesh BBS,
   Signal Scope, LoRa Chess, and APRS Bridge; CI validates that each package
   stays inside the firmware's bounded manifest, permission, token, action, and
   scoped-storage rules.
-- **Network app catalog** - CI validates the documented HTTPS `index.json`
-  schema, and serial `app catalog fetch|status|clear|test` can refresh and
-  inspect a bounded metadata cache. Package download/install/update remains
-  future work, so the static catalog UI is still prototype-only.
 - **Contacts / detail** — unified directory with network dots; detail page
 - **Contacts / detail** - unified directory with network dots; detail page
   with Message (jumps into the bound conversation) and spec table.
@@ -523,7 +518,7 @@ split bar reflects the live schedule.
 
 Still ahead: ACK/routing interop tests, map/weather consumers for decoded
 position/telemetry, MeshCore encrypted-payload (DM/channel) decode, the Lua app
-sandbox, App Store networking, OTA, and the Feedback Manager (LED/buzzer/backlight).
+sandbox, OTA, and the Feedback Manager (LED/buzzer/backlight).
 
 ## Flashing & first hardware test
 

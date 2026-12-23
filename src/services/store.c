@@ -19,10 +19,12 @@
 #include "mesh.h"
 #include "mc_crypto.h"
 #include "debug_trace.h"
+#include "cold_mem.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -34,6 +36,14 @@
 #include <direct.h>
 #else
 #include <unistd.h>
+#endif
+#ifdef LZ_TARGET_SIM
+#define CF_REPLACE
+#include "../../sim/card_fault.h"      /* a card that fails on demand, for the selftest */
+#endif
+#ifdef _WIN32
+#define mkdir(p, m) _mkdir(p)
+#define rmdir(p)    _rmdir(p)
 #endif
 
 #if !defined(S_IFMT) && defined(_S_IFMT)
@@ -49,8 +59,7 @@
 static char g_dir[96];
 static char g_appfs_dir[96];
 static bool g_persist;
-static bool g_scan_valid;      /* cached app list matches the card */
-static bool g_scan_io_err;     /* the current walk hit a read error */
+static bool g_scan_io_err;     /* the last look for apps met something that cannot be read */
 static FILE *g_nodes_f;        /* nodes.db.tmp while a sliced save is running */
 static int   g_nodes_i;        /* next node to write */
 
@@ -62,9 +71,62 @@ static const char *dbg_base(const char *path)
 }
 
 static bool path_is_dir(const char *path);
+extern uint32_t lz_tick_ms(void);
 
-/* Forget the cached app list: call from everything that changes an apps folder. */
-void lz_store_apps_changed(void) { g_scan_valid = false; }
+/* the cached app list: look again; it matches the card; something could not be read */
+enum { SCAN_NONE, SCAN_GOOD, SCAN_PART };
+static int g_scan;
+
+/* Forget the cached app list: call from everything that changes an apps folder. Any task. */
+void lz_store_apps_changed(void) { __atomic_store_n(&g_scan, SCAN_NONE, __ATOMIC_RELAXED); }
+
+/* ---- files that could not be read ----
+ * A file that is there but was not read, or only in part, is held: nothing is
+ * saved over it until a later load got all of it. Whoever loads it then has to
+ * bring in what changed meanwhile, see lz_svc_storage_retry(). */
+static unsigned g_held, g_damaged;     /* LZ_FILE_* */
+static bool     g_aside;               /* a damaged file was found and is kept */
+
+unsigned lz_store_held(void) { return g_held; }
+
+/* Flash remembers that name and keys are on a card (LZ_FILE_*). Without one at the
+ * start they are held as well: a new key under the same node number would lock the
+ * user out of private messages with everyone who knows the old one. */
+#define ON_CARD (LZ_FILE_IDENTITY | LZ_FILE_MC_KEY | LZ_FILE_MT_KEY)
+static unsigned g_on_card;
+
+static void on_card(unsigned file)
+{
+    unsigned now = g_on_card | (file & ON_CARD);
+    if(now == g_on_card) return;
+    g_on_card = now;
+    lz_on_card_flash_save(now);
+}
+
+void lz_store_hold(unsigned file, bool on, const char *name)
+{
+    if(on && !(g_held & file)) lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s cannot be read, it will not be replaced", name);
+    if(!on && (g_held & file)) lz_dbg_log(LZ_DBG_SYS, NULL, "store: %s can be read again", name);
+    g_held = on ? g_held | file : g_held & ~file;
+}
+
+/* the next save keeps the file that is there now as <name>.bad */
+void lz_store_damaged(unsigned file, const char *name)
+{
+    if(!(g_damaged & file)) lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s is damaged", name);
+    g_damaged |= file;
+    g_aside = true;
+}
+
+bool lz_store_aside_note(bool clear)
+{
+    bool was = g_aside;
+    if(clear) g_aside = false;
+    return was;
+}
+
+/* after a failed open: really no such file? Without a card everything is missing. */
+static bool not_there(void) { return errno == ENOENT && lz_store_card_state() == LZ_CARD_OK; }
 
 static void nodes_write_abort(void)
 {
@@ -72,8 +134,125 @@ static void nodes_write_abort(void)
     g_nodes_f = NULL;
 }
 
+/* ---- files that stay open longer than one call ----
+ * Starting the card again frees all that FatFs has: a file that is open then leads into
+ * lost memory. What runs in loop() opens and closes its files within one call, and the
+ * restart runs there too. Two do not: the installer's task, and the file that an app reads
+ * or saves over several passes of loop(). They and the restart exclude each other here, in
+ * one step: a look first and the restart after it would leave a gap. */
+static int g_card_users;       /* -1 = the card is being started again */
+
+bool lz_card_use(void)
+{
+    int n = __atomic_load_n(&g_card_users, __ATOMIC_RELAXED);
+    while(n >= 0 && !__atomic_compare_exchange_n(&g_card_users, &n, n + 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {}
+    return n >= 0;
+}
+
+void lz_card_done(void) { __atomic_sub_fetch(&g_card_users, 1, __ATOMIC_RELEASE); }
+bool lz_card_in_use(void) { return __atomic_load_n(&g_card_users, __ATOMIC_RELAXED) != 0; }
+
+/* Slower if that is possible. Ends a save of nodes.db that is running. */
+int lz_store_card_again(void)
+{
+    int none = 0;
+    if(!__atomic_compare_exchange_n(&g_card_users, &none, -1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return -1;
+    nodes_write_abort();
+    bool ok = lz_store_card_restart();
+    if(ok) lz_store_apps_changed();
+    __atomic_store_n(&g_card_users, 0, __ATOMIC_RELEASE);
+    return ok;
+}
+
+/* <name>.bad, .bad1 ... .bad9: never over an earlier one. false = still in its place */
+static bool move_aside(const char *path)
+{
+    char bad[180];
+    struct stat st;
+    for(int i = 0; i < 10; i++) {
+        int n = snprintf(bad, sizeof bad, "%s.bad", path);
+        if(i) snprintf(bad + n, sizeof bad - n, "%d", i);
+        if(stat(bad, &st) == 0) continue;
+        if(!not_there() || rename(path, bad) != 0) return false;
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s kept as %s", dbg_base(path), dbg_base(bad));
+        return true;
+    }
+    return false;
+}
+
+static bool aside_full(const char *path)
+{
+    char bad[180];
+    struct stat st;
+    snprintf(bad, sizeof bad, "%s.bad9", path);
+    return stat(bad, &st) == 0;
+}
+
+/* a damaged file; an empty one is not worth keeping, nor is the eleventh */
+static void set_aside(const char *path)
+{
+    struct stat st;
+    g_aside = true;
+    if(stat(path, &st) != 0) return;
+    if(st.st_size == 0 || (!move_aside(path) && aside_full(path))) remove(path);
+}
+
+static const struct { unsigned file; const char *name; } FILES[] = {
+    { LZ_FILE_SETTINGS, "settings.cfg" }, { LZ_FILE_IDENTITY, "identity.txt" }, { LZ_FILE_MC_KEY, "mc_id.txt" },
+    { LZ_FILE_MT_KEY, "mt_pki.txt" }, { LZ_FILE_THREADS, "threads.idx" }, { LZ_FILE_NODES, "nodes.db" },
+    { LZ_FILE_HOME, "home.cfg" },
+};
+
+const char *lz_store_file_name(unsigned file)
+{
+    for(size_t i = 0; i < sizeof FILES / sizeof FILES[0]; i++) if(FILES[i].file == file) return FILES[i].name;
+    return "";
+}
+
+/* The user gives up on held files: they are renamed, nothing is deleted. */
+bool lz_store_give_up(unsigned files)
+{
+    files &= g_held;
+    if(!g_persist) {                     /* no card at the start: go on without what is on it */
+        g_on_card &= ~files;
+        lz_on_card_flash_save(g_on_card);
+        g_held &= ~files;
+        return true;
+    }
+    if(files & LZ_FILE_NODES) nodes_write_abort();
+    bool ok = true;
+    for(size_t i = 0; i < sizeof FILES / sizeof FILES[0]; i++) {
+        if(!(files & FILES[i].file)) continue;
+        bool moved = true;
+        for(int t = 0; t < 2 && moved; t++) {          /* its .tmp too: it would take the place again */
+            char path[140];
+            struct stat st;
+            snprintf(path, sizeof path, "%s/%s%s", g_dir, FILES[i].name, t ? ".tmp" : "");
+            moved = stat(path, &st) == 0 ? move_aside(path) : not_there();
+        }
+        if(moved) g_held &= ~FILES[i].file;
+        else {
+            ok = false;
+            lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s cannot be renamed", FILES[i].name);
+        }
+    }
+    return ok;
+}
+
+/* Before writing <path>.tmp: is that the only good copy? Then it goes into place
+ * first, or nothing is saved now. */
+static FILE *save_begin(const char *tmp, const char *path)
+{
+    struct stat st;
+    bool ok = stat(path, &st) == 0;
+    if(!ok && not_there()) ok = stat(tmp, &st) == 0 ? rename(tmp, path) == 0 : not_there();
+    FILE *f = ok ? fopen(tmp, "wb") : NULL;
+    if(!f) lz_dbg_log(LZ_DBG_ERR, NULL, ok ? "store: open failed %s" : "store: %s may be the only copy, not replaced", dbg_base(tmp));
+    return f;
+}
+
 /* Swap a finished .tmp in. A failed write (card full) keeps the old file. */
-static bool commit_tmp(FILE *f, const char *tmp, const char *path)
+static bool commit_tmp(FILE *f, const char *tmp, const char *path, unsigned file)
 {
     bool ok = !ferror(f);
     if(fclose(f) != 0) ok = false;
@@ -82,23 +261,160 @@ static bool commit_tmp(FILE *f, const char *tmp, const char *path)
         remove(tmp);
         return false;
     }
-    remove(path);
+    if(g_damaged & file) set_aside(path);
+    else remove(path);
     if(rename(tmp, path) != 0) {
         lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
         return false;
     }
+    g_damaged &= ~file;
     return true;
 }
 
-/* Power lost between that remove and rename leaves only a complete .tmp. */
-static FILE *open_or_tmp(const char *path)
+/* Power lost between that remove and rename leaves only a complete .tmp. Put it
+ * in place first: the next save starts by overwriting the .tmp. */
+static FILE *open_or_tmp(const char *path, bool *failed)      /* failed: NULL is not "no such file" */
 {
     FILE *f = fopen(path, "r");
-    if(f) return f;
-    char tmp[132];
+    *failed = !f && !not_there();
+    if(f || *failed) return f;                 /* a .tmp may be older than a file that is there */
+    char tmp[180];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    return fopen(tmp, "r");
+    f = fopen(tmp, "r");
+    *failed = !f && !not_there();
+    if(!f) return NULL;
+    fclose(f);
+    f = fopen(rename(tmp, path) == 0 ? path : tmp, "r");
+    *failed = !f;
+    return f;
 }
+
+/* ---- one-line files: settings, identity, keys, PIN verifier ----
+ * At any moment at least one good copy is on the card, as the file or as its
+ * .tmp. A damaged one is kept as <name>.bad. */
+#define LZ_LINE_MAX 180
+typedef bool (*lz_line_fn)(const char *line, void *out);   /* parse; out may be NULL */
+/* ERROR = there, but the card fails. ODD = of no use, but an older version may have
+ * written it like that: not damaged */
+enum { LINE_NONE, LINE_BAD, LINE_ODD, LINE_GOOD, LINE_ERROR };
+static bool identity_parse(const char *line, void *out);
+
+#ifndef LZ_TARGET_TDECK
+int lz_store_test_cut;         /* selftest: "power fails" at the n-th step of a save, 0 = never */
+static bool power_cut(void) { return lz_store_test_cut > 0 && --lz_store_test_cut == 0; }
+#else
+static inline bool power_cut(void) { return false; }
+#endif
+
+static int line_read(const char *path, bool is_tmp, lz_line_fn parse, void *out)
+{
+    FILE *f = fopen(path, "r");
+    if(!f) return not_there() ? LINE_NONE : LINE_ERROR;
+    char line[LZ_LINE_MAX];
+    bool ok = fgets(line, sizeof line, f) != NULL, failed = ferror(f) != 0;
+    fclose(f);
+    if(failed) return LINE_ERROR;                      /* also with half a line in hand */
+    if(!ok) return LINE_BAD;
+    size_t n = strcspn(line, "\r\n");
+    bool whole = line[n] != 0;
+    if(is_tmp && !whole) return LINE_BAD;              /* cut off while it was written */
+    line[n] = 0;
+    if(parse(line, out)) return LINE_GOOD;
+    return whole && parse == identity_parse ? LINE_ODD : LINE_BAD;    /* a name with a line break, or none */
+}
+
+/* Read <name>; if it is missing or damaged but its .tmp is whole, a save was
+ * interrupted: finish it. */
+static int line_load(const char *name, lz_line_fn parse, void *out)
+{
+    if(!g_persist) return LINE_NONE;
+    char path[128], tmp[132];
+    snprintf(path, sizeof path, "%s/%s", g_dir, name);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    int st = line_read(path, false, parse, out);
+    if(st == LINE_GOOD || st == LINE_ERROR) return st;
+    int st2 = line_read(tmp, true, parse, out);
+    if(st2 == LINE_ERROR) return LINE_ERROR;           /* it may be the only good copy */
+    if(st2 != LINE_GOOD) return st;
+    if(st == LINE_BAD) set_aside(path);
+    if(st == LINE_ODD) remove(path);
+    if(rename(tmp, path) != 0) lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
+    else                       lz_dbg_log(LZ_DBG_SYS, NULL, "store: finished an interrupted save of %s", name);
+    return LINE_GOOD;
+}
+
+static bool line_get(unsigned file, const char *name, lz_line_fn parse, void *out)
+{
+    if(!g_persist) return false;
+    int st = line_load(name, parse, out);
+    lz_store_hold(file, st == LINE_ERROR, name);
+    if(st == LINE_GOOD) on_card(file);
+    if(st == LINE_BAD) g_aside = true;                 /* line_save() keeps it */
+    return st == LINE_GOOD;
+}
+
+/* `text` ends with a newline. The old file goes only after the new one was
+ * written, closed and read back. */
+static bool line_save(unsigned file, const char *name, const char *text, lz_line_fn parse)
+{
+    if(!g_persist || (g_held & file)) return false;
+    char path[128], tmp[132], back[LZ_LINE_MAX];
+    snprintf(path, sizeof path, "%s/%s", g_dir, name);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    /* finish an interrupted save first: its .tmp may be the only good copy. And a
+     * file that cannot be read right now may be fine: leave it alone */
+    if(line_load(name, parse, NULL) == LINE_ERROR) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s cannot be read, not replaced", name);
+        return false;
+    }
+    if(line_read(path, false, parse, NULL) != LINE_GOOD && line_read(tmp, true, parse, NULL) == LINE_GOOD) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s is the only copy, not replaced", dbg_base(tmp));
+        return false;
+    }
+
+    FILE *f = fopen(tmp, "w");
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
+        return false;
+    }
+    if(power_cut()) { fclose(f); return false; }
+    size_t len = strlen(text), half = len / 2;
+    bool ok = fwrite(text, 1, half, f) == half;
+    if(power_cut()) { fclose(f); return false; }
+    ok = fwrite(text + half, 1, len - half, f) == len - half && ok;
+    ok = !ferror(f) && ok;
+    if(fclose(f) != 0) ok = false;
+    if(power_cut()) return false;
+    f = ok ? fopen(tmp, "r") : NULL;
+    ok = f && fgets(back, sizeof back, f) && strcmp(back, text) == 0;
+    if(f) fclose(f);
+    if(!ok) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: write failed %s", dbg_base(tmp));
+        remove(tmp);
+        return false;
+    }
+    if(line_read(path, false, parse, NULL) == LINE_BAD) set_aside(path);
+    else remove(path);
+    if(power_cut()) return false;
+    if(rename(tmp, path) != 0) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
+        return false;                                  /* the .tmp is good: the next load uses it */
+    }
+    on_card(file);
+    return true;
+}
+
+/* ---- messages that the card has not taken ----
+ * It is out, dead or full: they wait here, in the order they came, until it works again.
+ * Nothing overtakes a message of the same chat, but one bad log holds up no other chat. */
+#define UNSAVED_MAX 200                     /* 48 KB */
+typedef struct {
+    char addr[16];
+    long was;                               /* length of the log before the try that failed, -1 = unknown */
+    lz_msg_rt m;
+} unsaved_t;
+static unsaved_t *g_unsaved;
+static int g_unsaved_n, g_unsaved_i;        /* i: the next one to try */
 
 /* ---- where to start reading a chat log ----
  * Logs only ever grow, so an offset that was a record boundary stays one. These
@@ -149,10 +465,24 @@ void lz_store_init(const char *datadir)
     lz_store_apps_changed();
     nodes_write_abort();
     log_hints_reset();
+    g_held = g_damaged = 0;
+    g_unsaved_n = g_unsaved_i = 0;
+    g_aside = false;
     g_persist = datadir && datadir[0];
+    g_on_card = lz_on_card_flash_load() & ON_CARD;
     if(g_persist) {
         snprintf(g_dir, sizeof g_dir, "%s", datadir);
+    } else if(g_on_card) {
+        g_held = g_on_card;
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: no card, but name or keys are on one: no new ones are made");
     }
+}
+
+/* as a whole; single files may still be unreadable */
+bool lz_store_card_works(void)
+{
+    struct stat st;
+    return g_persist && lz_store_card_state() == LZ_CARD_OK && stat(g_dir, &st) == 0;
 }
 
 const char *lz_store_file_root(void)
@@ -201,36 +531,53 @@ static void path_join(char *out, size_t n, const char *base, const char *name)
     snprintf(out, n, "%s%s%s", base, (bl && base[bl - 1] == '/') ? "" : "/", name);
 }
 
-static bool path_is_dir(const char *path)
+static bool on_flash(const char *path)
 {
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    size_t n = strlen(g_appfs_dir);
+    return n && strncmp(path, g_appfs_dir, n) == 0 && (path[n] == '/' || !path[n]);
 }
 
-static bool path_is_file(const char *path)
+/* After a failed call: is there really nothing at `path`? Without the card everything
+ * on it is missing. */
+static bool gone(const char *path)
 {
-    struct stat st;
-    return stat(path, &st) == 0 && !S_ISDIR(st.st_mode);
+    return (errno == ENOENT || errno == ENOTDIR) && (on_flash(path) || lz_store_card_state() == LZ_CARD_OK);
 }
 
+int lz_store_look(const char *path, uint32_t *size)
+{
+    struct stat st;
+    if(size) *size = 0;
+    if(stat(path, &st) != 0) return gone(path) ? LZ_AT_NOTHING : LZ_AT_ERROR;
+    if(S_ISDIR(st.st_mode)) return LZ_AT_DIR;
+    if(size && st.st_size > 0) *size = (unsigned long long)st.st_size > UINT32_MAX ? UINT32_MAX : (uint32_t)st.st_size;
+    return LZ_AT_FILE;
+}
+
+static int  look(const char *path)         { return lz_store_look(path, NULL); }
+static bool path_is_dir(const char *path)  { return look(path) == LZ_AT_DIR; }
+static bool path_is_file(const char *path) { return look(path) == LZ_AT_FILE; }
+
+/* true = it is there now */
 static bool path_mkdir(const char *path)
 {
-    if(path_is_dir(path)) return true;
-#ifdef _WIN32
-    return _mkdir(path) == 0 || path_is_dir(path);
-#else
-    return mkdir(path, 0775) == 0 || errno == EEXIST || path_is_dir(path);
-#endif
+    return path_is_dir(path) || mkdir(path, 0775) == 0 || path_is_dir(path);
 }
 
-static bool path_rmdir(const char *path)
+static bool path_rmdir(const char *path) { return rmdir(path) == 0 || look(path) == LZ_AT_NOTHING; }
+
+/* The next name in a folder. NULL = that was all, or it cannot be read (*failed) */
+static struct dirent *next_name(DIR *d, bool *failed)
 {
-#ifdef _WIN32
-    return _rmdir(path) == 0 || !path_is_dir(path);
-#else
-    return rmdir(path) == 0 || !path_is_dir(path);
-#endif
+    for(;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if(!e) { *failed = errno != 0; return NULL; }
+        if(strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) return e;
+    }
 }
+
+static const char CARD_ERR[] = "the SD card cannot be read";
 
 #define LZ_APP_DATA_MAX_ENTRIES 96
 #define LZ_APP_DATA_MAX_DEPTH 3
@@ -297,7 +644,7 @@ bool lz_store_file_sha256(const char *path, char *out_hex, int out_cap,
 
     FILE *f = fopen(path, "rb");
     if(!f) {
-        set_err(err, err_cap, "package missing");
+        set_err(err, err_cap, gone(path) ? "package missing" : CARD_ERR);
         return false;
     }
 
@@ -347,14 +694,9 @@ static bool app_data_usage_walk(const char *dir, int depth, int *entries,
         return false;
     }
     DIR *d = opendir(dir);
-    if(!d) {
-        set_err(err, err_cap, "data scan failed");
-        return false;
-    }
-
+    bool failed = !d;
     struct dirent *e;
-    while((e = readdir(d)) != NULL) {
-        if(strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    while(d && (e = next_name(d, &failed)) != NULL) {
         if(++(*entries) > LZ_APP_DATA_MAX_ENTRIES) {
             closedir(d);
             set_err(err, err_cap, "data too many files");
@@ -362,30 +704,19 @@ static bool app_data_usage_walk(const char *dir, int depth, int *entries,
         }
 
         char path[160];
+        uint32_t sz;
         path_join(path, sizeof path, dir, e->d_name);
-        struct stat st;
-        if(stat(path, &st) != 0) {
+        int at = lz_store_look(path, &sz);
+        if(at <= LZ_AT_NOTHING) { failed = true; break; }
+        if(at == LZ_AT_DIR && !app_data_usage_walk(path, depth + 1, entries, used, err, err_cap)) {
             closedir(d);
-            set_err(err, err_cap, "data scan failed");
             return false;
         }
-        if(S_ISDIR(st.st_mode)) {
-            if(!app_data_usage_walk(path, depth + 1, entries, used, err, err_cap)) {
-                closedir(d);
-                return false;
-            }
-        } else {
-            uint32_t sz = 0;
-            if(st.st_size > 0) {
-                unsigned long long raw_size = (unsigned long long)st.st_size;
-                sz = raw_size > UINT32_MAX ? UINT32_MAX : (uint32_t)raw_size;
-            }
-            if(UINT32_MAX - *used < sz) *used = UINT32_MAX;
-            else *used += sz;
-        }
+        *used = UINT32_MAX - *used < sz ? UINT32_MAX : *used + sz;
     }
-    closedir(d);
-    return true;
+    if(d) closedir(d);
+    if(failed) set_err(err, err_cap, "data scan failed");
+    return !failed;
 }
 
 static bool app_data_clear_walk(const char *dir, int depth, int *entries,
@@ -396,14 +727,9 @@ static bool app_data_clear_walk(const char *dir, int depth, int *entries,
         return false;
     }
     DIR *d = opendir(dir);
-    if(!d) {
-        set_err(err, err_cap, "data scan failed");
-        return false;
-    }
-
+    bool failed = !d;
     struct dirent *e;
-    while((e = readdir(d)) != NULL) {
-        if(strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    while(d && (e = next_name(d, &failed)) != NULL) {
         if(++(*entries) > LZ_APP_DATA_MAX_ENTRIES) {
             closedir(d);
             set_err(err, err_cap, "data too many files");
@@ -412,217 +738,79 @@ static bool app_data_clear_walk(const char *dir, int depth, int *entries,
 
         char path[160];
         path_join(path, sizeof path, dir, e->d_name);
-        struct stat st;
-        if(stat(path, &st) != 0) {
+        int at = look(path);
+        if(at <= LZ_AT_NOTHING) { failed = true; break; }
+        if(at == LZ_AT_DIR && !app_data_clear_walk(path, depth + 1, entries, err, err_cap)) {
             closedir(d);
-            set_err(err, err_cap, "data scan failed");
             return false;
         }
-        if(S_ISDIR(st.st_mode)) {
-            if(!app_data_clear_walk(path, depth + 1, entries, err, err_cap)) {
-                closedir(d);
-                return false;
-            }
-            if(!path_rmdir(path)) {
-                closedir(d);
-                set_err(err, err_cap, "data clear failed");
-                return false;
-            }
-        } else if(remove(path) != 0) {
+        if(at == LZ_AT_DIR ? !path_rmdir(path) : remove(path) != 0) {
             closedir(d);
             set_err(err, err_cap, "data clear failed");
             return false;
         }
     }
-    closedir(d);
-    return true;
+    if(d) closedir(d);
+    if(failed) set_err(err, err_cap, "data scan failed");
+    return !failed;
 }
 
-#define LZ_APP_REMOVE_MAX_ENTRIES 128
+/* a package (64 files, 16 folders at most) plus its data (96) */
+#define LZ_APP_REMOVE_MAX_ENTRIES 256
 #define LZ_APP_REMOVE_MAX_DEPTH 4
+
+/* Called between two changes on the card. The installer runs in the background
+ * and hands the shared SPI bus to the display and the radio here. */
+static void (*g_breathe)(void);
+void lz_store_set_breathe(void (*fn)(void)) { g_breathe = fn; }
+static void breathe(void) { if(g_breathe) g_breathe(); }
 
 static bool remove_tree_walk(const char *dir, int depth, int *entries,
                              char *err, int err_cap)
 {
+    breathe();
     if(depth > LZ_APP_REMOVE_MAX_DEPTH) {
         set_err(err, err_cap, "remove too deep");
         return false;
     }
     DIR *d = opendir(dir);
-    if(!d) {
-        set_err(err, err_cap, "remove scan failed");
-        return false;
-    }
-
+    bool failed = !d;
     struct dirent *e;
-    while((e = readdir(d)) != NULL) {
-        if(strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    while(d && (e = next_name(d, &failed)) != NULL) {
         if(++(*entries) > LZ_APP_REMOVE_MAX_ENTRIES) {
             closedir(d);
             set_err(err, err_cap, "remove too many files");
             return false;
         }
+        breathe();
 
         char path[160];
         path_join(path, sizeof path, dir, e->d_name);
-        struct stat st;
-        if(stat(path, &st) != 0) {
+        int at = look(path);
+        if(at <= LZ_AT_NOTHING) { failed = true; break; }
+        if(at == LZ_AT_DIR && !remove_tree_walk(path, depth + 1, entries, err, err_cap)) {
             closedir(d);
-            set_err(err, err_cap, "remove scan failed");
             return false;
         }
-        if(S_ISDIR(st.st_mode)) {
-            if(!remove_tree_walk(path, depth + 1, entries, err, err_cap)) {
-                closedir(d);
-                return false;
-            }
-            if(!path_rmdir(path)) {
-                closedir(d);
-                set_err(err, err_cap, "remove failed");
-                return false;
-            }
-        } else if(remove(path) != 0) {
+        if(at == LZ_AT_DIR ? !path_rmdir(path) : remove(path) != 0) {
             closedir(d);
             set_err(err, err_cap, "remove failed");
             return false;
         }
     }
-    closedir(d);
-    return true;
+    if(d) closedir(d);
+    if(failed) set_err(err, err_cap, "remove scan failed");
+    return !failed;
 }
 
 static bool remove_tree(const char *path, char *err, int err_cap)
 {
-    if(!path || !path[0]) {
-        set_err(err, err_cap, "remove failed");
-        return false;
-    }
-    struct stat st;
-    if(stat(path, &st) != 0) return true;
-    if(!S_ISDIR(st.st_mode)) {
-        if(remove(path) == 0) return true;
-        set_err(err, err_cap, "remove failed");
-        return false;
-    }
-    int entries = 0;
-    if(!remove_tree_walk(path, 0, &entries, err, err_cap)) return false;
-    if(!path_rmdir(path)) {
-        set_err(err, err_cap, "remove failed");
-        return false;
-    }
-    return true;
-}
-
-bool lz_store_save_app_catalog_cache(const char *json, int len, char *err, int err_cap)
-{
-    set_err(err, err_cap, "");
-    if(!g_persist) {
-        set_err(err, err_cap, "storage unavailable");
-        return false;
-    }
-    if(!json || len <= 0) {
-        set_err(err, err_cap, "catalog empty");
-        return false;
-    }
-    if(len > LZ_APP_CATALOG_CACHE_MAX) {
-        set_err(err, err_cap, "catalog too large");
-        return false;
-    }
-
-    char path[128], tmp[132];
-    path_for(path, sizeof path, "app_catalog.json");
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-        set_err(err, err_cap, "catalog write failed");
-        return false;
-    }
-    bool ok = fwrite(json, 1, (size_t)len, f) == (size_t)len;
-    if(fclose(f) != 0) ok = false;
-    if(!ok) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: write failed %s", dbg_base(tmp));
-        remove(tmp);
-        set_err(err, err_cap, "catalog write failed");
-        return false;
-    }
-    remove(path);
-    if(rename(tmp, path) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
-        remove(tmp);
-        set_err(err, err_cap, "catalog commit failed");
-        return false;
-    }
-    return true;
-}
-
-bool lz_store_load_app_catalog_cache(char *out, int cap, int *out_len,
-                                     char *err, int err_cap)
-{
-    if(out && cap > 0) out[0] = 0;
-    if(out_len) *out_len = 0;
-    set_err(err, err_cap, "");
-    if(!g_persist) {
-        set_err(err, err_cap, "storage unavailable");
-        return false;
-    }
-    if(!out || cap <= 1) {
-        set_err(err, err_cap, "catalog buffer small");
-        return false;
-    }
-
-    char path[128];
-    path_for(path, sizeof path, "app_catalog.json");
-    FILE *f = fopen(path, "rb");
-    if(!f) {
-        set_err(err, err_cap, "catalog missing");
-        return false;
-    }
-    if(fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        set_err(err, err_cap, "catalog read failed");
-        return false;
-    }
-    long raw_len = ftell(f);
-    if(raw_len < 0 || fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        set_err(err, err_cap, "catalog read failed");
-        return false;
-    }
-    if(raw_len > LZ_APP_CATALOG_CACHE_MAX) {
-        fclose(f);
-        set_err(err, err_cap, "catalog too large");
-        return false;
-    }
-    if(raw_len >= cap) {
-        fclose(f);
-        set_err(err, err_cap, "catalog buffer small");
-        return false;
-    }
-    size_t n = fread(out, 1, (size_t)raw_len, f);
-    bool ok = n == (size_t)raw_len && ferror(f) == 0;
-    fclose(f);
-    if(!ok) {
-        out[0] = 0;
-        set_err(err, err_cap, "catalog read failed");
-        return false;
-    }
-    out[raw_len] = 0;
-    if(out_len) *out_len = (int)raw_len;
-    return true;
-}
-
-bool lz_store_clear_app_catalog_cache(char *err, int err_cap)
-{
-    set_err(err, err_cap, "");
-    if(!g_persist) {
-        set_err(err, err_cap, "storage unavailable");
-        return false;
-    }
-    char path[128];
-    path_for(path, sizeof path, "app_catalog.json");
-    remove(path);
-    return true;
+    int at = path && path[0] ? look(path) : LZ_AT_ERROR, entries = 0;
+    if(at == LZ_AT_NOTHING) return true;
+    if(at == LZ_AT_DIR && !remove_tree_walk(path, 0, &entries, err, err_cap)) return false;
+    if(at != LZ_AT_ERROR && (at == LZ_AT_DIR ? path_rmdir(path) : remove(path) == 0)) return true;
+    set_err(err, err_cap, "remove failed");
+    return false;
 }
 
 /* ---- local app manifests ----
@@ -633,9 +821,10 @@ bool lz_store_clear_app_catalog_cache(char *err, int err_cap)
  *   apps/<id>/manifest.json
  *   apps/<id>/<entry>
  *
- * The manifest parser intentionally accepts a tiny top-level JSON subset so it
- * stays deterministic on ESP32: string fields, integer hue, and a bounded
- * permissions string array; no allocation, no recursion, and bounded file size.
+ * The manifest parser intentionally accepts a tiny JSON subset so it stays
+ * deterministic on ESP32: string fields, integer hue, and a bounded permissions
+ * string array of the outermost object; no allocation, no recursion, and bounded
+ * file size.
  */
 
 static const char *skip_ws(const char *p)
@@ -644,16 +833,31 @@ static const char *skip_ws(const char *p)
     return p;
 }
 
+/* A key of the outermost object. Keys further inside and text that looks like one
+ * don't count; of two equal keys the last wins, as in every other JSON reader.
+ * NULL = not there, or the object has no end. */
 static const char *json_value_for(const char *json, const char *key)
 {
-    char needle[36];
-    snprintf(needle, sizeof needle, "\"%s\"", key);
-    const char *p = json;
-    size_t nl = strlen(needle);
-    while((p = strstr(p, needle)) != NULL) {
-        const char *q = skip_ws(p + nl);
-        if(*q == ':') return skip_ws(q + 1);
-        p = q;
+    const char *p = strncmp(json, "\xEF\xBB\xBF", 3) == 0 ? json + 3 : json;     /* Windows Notepad */
+    const char *found = NULL;
+    size_t kl = strlen(key);
+    int depth = 0;
+    bool at_key = false;
+    if(*(p = skip_ws(p)) != '{') return NULL;
+    for(; *p; p++) {
+        if(*p == '"') {
+            const char *s = ++p;
+            while(*p && *p != '"') p += *p == '\\' && p[1] ? 2 : 1;
+            if(!*p) return NULL;
+            if(at_key && (size_t)(p - s) == kl && memcmp(s, key, kl) == 0) {
+                const char *q = skip_ws(p + 1);
+                if(*q == ':') found = skip_ws(q + 1);
+            }
+            at_key = false;
+        }
+        else if(*p == '{' || *p == '[') at_key = ++depth == 1;
+        else if(*p == ',') at_key = depth == 1;
+        else if((*p == '}' || *p == ']') && --depth == 0) return found;
     }
     return NULL;
 }
@@ -674,7 +878,7 @@ static bool json_get_string(const char *json, const char *key, char *out, size_t
             else if(e == 't') c = '\t';
             else c = e;
         }
-        if(j + 1 < n && c >= 32) out[j++] = c;
+        if(j + 1 < n && (unsigned char)c >= 32) out[j++] = c;
     }
     if(*p != '"') return false;
     out[j] = 0;
@@ -698,7 +902,7 @@ static bool json_get_string_bounded(const char *json, const char *key, char *out
             else if(e == 't') c = '\t';
             else c = e;
         }
-        if(c < 32) continue;
+        if((unsigned char)c < 32) continue;
         if(j + 1 < n) out[j++] = c;
         else too_long = true;
     }
@@ -777,20 +981,29 @@ static bool json_parse_permissions_value(const char *p, uint16_t *out)
     }
 }
 
-static bool api_version_supported(const char *v)
+/* 0.1 shows a few lines of text, 0.2 runs its entry file as a program */
+static bool api_version_scripted(const char *v)
 {
-    return strcmp(v, "0.1") == 0 || strcmp(v, "0.1.0") == 0;
+    return strcmp(v, "0.2") == 0 || strcmp(v, "0.2.0") == 0;
 }
 
+static bool api_version_supported(const char *v)
+{
+    return strcmp(v, "0.1") == 0 || strcmp(v, "0.1.0") == 0 || api_version_scripted(v);
+}
+
+/* The id is a folder name. Lower case only: "Chess" and "chess" are one folder on
+ * FAT, so the second app would take over the first one's data. FAT also drops a dot
+ * at the end, and one at the start is ours. ".tmp" at the end is ours as well: half
+ * written files are called that. */
 static bool safe_id(const char *s)
 {
-    if(!s || !s[0]) return false;
-    if(strcmp(s, ".") == 0) return false;   /* lone current-dir token */
-    if(strstr(s, "..")) return false;       /* parent-dir traversal: id is a path segment */
+    if(!s || !s[0] || s[0] == '.' || s[strlen(s) - 1] == '.') return false;
+    if(strstr(s, "..")) return false;
+    if(strlen(s) >= 4 && strcmp(s + strlen(s) - 4, ".tmp") == 0) return false;
     for(int i = 0; s[i]; i++) {
         char c = s[i];
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                  (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+        bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
         if(!ok) return false;
     }
     return true;
@@ -807,442 +1020,99 @@ static bool safe_entry(const char *s)
     return true;
 }
 
-#define LZ_APP_CATALOG_PACKAGE_MAX_BYTES (2u * 1024u * 1024u)
-#define LZ_APP_CATALOG_SCREENSHOT_MAX 4
-
-static bool catalog_fail(lz_app_catalog_report_t *r, const char *id, const char *msg)
-{
-    if(r) {
-        r->ok = false;
-        r->rejected_count++;
-        if(!r->first_error[0]) {
-            snprintf(r->first_error, sizeof r->first_error, "%s", msg ? msg : "invalid catalog");
-            if(id && id[0]) snprintf(r->first_id, sizeof r->first_id, "%s", id);
-        }
-    }
-    return false;
-}
-
-static bool catalog_url_ok(const char *url)
-{
-    if(!url || !url[0]) return false;
-    if(strncmp(url, "https://", 8) != 0) return false;
-    for(int i = 0; url[i]; i++) {
-        char c = url[i];
-        if(c <= 32 || c == '"' || c == '<' || c == '>') return false;
-    }
-    return true;
-}
-
-static bool catalog_sha256_ok(const char *s)
-{
-    if(!s) return false;
-    for(int i = 0; i < 64; i++) {
-        char c = s[i];
-        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-        if(!hex) return false;
-    }
-    return s[64] == 0;
-}
-
-static const char *json_array_for(const char *json, const char *key)
-{
-    const char *p = json_value_for(json, key);
-    if(!p || *p != '[') return NULL;
-    return p;
-}
-
-static bool catalog_string_array_contains(const char *p, const char *needle)
-{
-    if(!p || *p != '[' || !needle || !needle[0]) return false;
-    p = skip_ws(p + 1);
-    if(*p == ']') return false;
-    for(;;) {
-        if(*p != '"') return false;
-        p++;
-        char item[32];
-        size_t j = 0;
-        bool too_long = false;
-        while(*p && *p != '"') {
-            char c = *p++;
-            if(c == '\\' && *p) c = *p++;
-            if(c < 32) continue;
-            if(j + 1 < sizeof item) item[j++] = c;
-            else too_long = true;
-        }
-        if(*p != '"' || too_long) return false;
-        item[j] = 0;
-        if(strcmp(item, needle) == 0) return true;
-        p = skip_ws(p + 1);
-        if(*p == ',') { p = skip_ws(p + 1); continue; }
-        if(*p == ']') return false;
-        return false;
-    }
-}
-
-static const char *catalog_next_object(const char *p, char *out, size_t cap,
-                                       bool *done, bool *too_big)
-{
-    if(done) *done = false;
-    if(too_big) *too_big = false;
-    if(!p || !out || cap == 0) return NULL;
-    p = skip_ws(p);
-    if(*p == ',') p = skip_ws(p + 1);
-    if(*p == ']') {
-        if(done) *done = true;
-        return p + 1;
-    }
-    if(*p != '{') return NULL;
-
-    int depth = 0;
-    bool in_str = false;
-    bool esc = false;
-    size_t j = 0;
-    for(; *p; p++) {
-        char c = *p;
-        if(j + 1 < cap) out[j++] = c;
-        else if(too_big) *too_big = true;
-
-        if(in_str) {
-            if(esc) esc = false;
-            else if(c == '\\') esc = true;
-            else if(c == '"') in_str = false;
-        } else {
-            if(c == '"') in_str = true;
-            else if(c == '{') depth++;
-            else if(c == '}') {
-                depth--;
-                if(depth == 0) {
-                    out[j] = 0;
-                    return p + 1;
-                }
-            }
-        }
-    }
-    return NULL;
-}
-
-static bool catalog_compat_ok(const char *obj, const char *api)
-{
-    const char *p = json_value_for(obj, "compatibility");
-    if(!p) return false;
-    if(*p == '"') {
-        char compat[32];
-        if(!json_get_string_bounded(obj, "compatibility", compat, sizeof compat)) return false;
-#ifdef LZ_TARGET_TDECK
-        return strcmp(compat, "tdeck") == 0;
-#else
-        return strcmp(compat, "tdeck") == 0 || strcmp(compat, "sim") == 0;
-#endif
-    }
-    if(*p != '{') return false;
-
-    char compat_obj[384];
-    bool done = false, too_big = false;
-    const char *end = catalog_next_object(p, compat_obj, sizeof compat_obj, &done, &too_big);
-    if(!end || done || too_big) return false;
-
-    const char *apis = json_array_for(compat_obj, "api_versions");
-    const char *targets = json_array_for(compat_obj, "targets");
-    if(!catalog_string_array_contains(apis, api)) return false;
-#ifdef LZ_TARGET_TDECK
-    return catalog_string_array_contains(targets, "tdeck");
-#else
-    return catalog_string_array_contains(targets, "tdeck") ||
-           catalog_string_array_contains(targets, "sim");
-#endif
-}
-
-static bool catalog_screenshots_ok(const char *p)
-{
-    if(!p || *p != '[') return false;
-    p = skip_ws(p + 1);
-    int count = 0;
-    if(*p == ']') return true;
-    for(;;) {
-        if(++count > LZ_APP_CATALOG_SCREENSHOT_MAX) return false;
-        if(*p == '"') {
-            p++;
-            char url[128];
-            size_t j = 0;
-            bool too_long = false;
-            while(*p && *p != '"') {
-                char c = *p++;
-                if(c == '\\' && *p) c = *p++;
-                if(c < 32) continue;
-                if(j + 1 < sizeof url) url[j++] = c;
-                else too_long = true;
-            }
-            if(*p != '"' || too_long) return false;
-            url[j] = 0;
-            if(!catalog_url_ok(url)) return false;
-            p = skip_ws(p + 1);
-        } else if(*p == '{') {
-            char shot[512];
-            bool done = false, too_big = false;
-            const char *end = catalog_next_object(p, shot, sizeof shot, &done, &too_big);
-            if(!end || done || too_big) return false;
-            char url[128], sha[65];
-            if(!json_get_string_bounded(shot, "url", url, sizeof url) || !catalog_url_ok(url))
-                return false;
-            if(json_get_string_bounded(shot, "sha256", sha, sizeof sha) && !catalog_sha256_ok(sha))
-                return false;
-            p = skip_ws(end);
-        } else {
-            return false;
-        }
-        if(*p == ',') { p = skip_ws(p + 1); continue; }
-        if(*p == ']') return true;
-        return false;
-    }
-}
-
-static bool catalog_validate_app(const char *obj, lz_app_catalog_report_t *r)
-{
-    char id[24], name[32], version[16], author[28], desc[96], icon[20];
-    char api[12], url[128], sha[65];
-    uint32_t size = 0;
-    int hue = -1;
-
-    if(!json_get_string_bounded(obj, "id", id, sizeof id))
-        return catalog_fail(r, NULL, "missing id");
-    if(!safe_id(id)) return catalog_fail(r, id, "unsafe id");
-    if(!json_get_string_bounded(obj, "name", name, sizeof name))
-        return catalog_fail(r, id, "missing name");
-    if(!json_get_string_bounded(obj, "version", version, sizeof version))
-        return catalog_fail(r, id, "missing version");
-    if(!json_get_string_bounded(obj, "author", author, sizeof author))
-        return catalog_fail(r, id, "missing author");
-    if(!json_get_string_bounded(obj, "description", desc, sizeof desc))
-        return catalog_fail(r, id, "missing description");
-    if(!json_get_string_bounded(obj, "icon", icon, sizeof icon))
-        return catalog_fail(r, id, "missing icon");
-    if(!json_get_string_bounded(obj, "api_version", api, sizeof api))
-        return catalog_fail(r, id, "missing api_version");
-    if(!api_version_supported(api)) return catalog_fail(r, id, "unsupported SDK");
-    if(!catalog_compat_ok(obj, api))
-        return catalog_fail(r, id, "bad compatibility");
-    bool current_package = json_get_string_bounded(obj, "package_url", url, sizeof url);
-    if(!current_package && !json_get_string_bounded(obj, "download_url", url, sizeof url))
-        return catalog_fail(r, id, "missing download_url");
-    if(!catalog_url_ok(url)) return catalog_fail(r, id, "bad download_url");
-    if(current_package) {
-        if(!json_get_string_bounded(obj, "package_sha256", sha, sizeof sha))
-            return catalog_fail(r, id, "missing sha256");
-    } else if(!json_get_string_bounded(obj, "sha256", sha, sizeof sha)) {
-        return catalog_fail(r, id, "missing sha256");
-    }
-    if(!catalog_sha256_ok(sha)) return catalog_fail(r, id, "bad sha256");
-    if(current_package) {
-        if(!json_get_u32(obj, "package_bytes", &size))
-            return catalog_fail(r, id, "missing size");
-    } else if(!json_get_u32(obj, "size", &size)) {
-        return catalog_fail(r, id, "missing size");
-    }
-    if(size == 0 || size > LZ_APP_CATALOG_PACKAGE_MAX_BYTES)
-        return catalog_fail(r, id, "bad size");
-    if(json_get_int(obj, "hue", &hue) && (hue < -1 || hue > 359))
-        return catalog_fail(r, id, "bad hue");
-
-    uint16_t perms = 0;
-    const char *p = json_value_for(obj, "permissions");
-    if(!p || !json_parse_permissions_value(p, &perms))
-        return catalog_fail(r, id, "bad permissions");
-
-    const char *shots = json_value_for(obj, "screenshots");
-    if(shots && !catalog_screenshots_ok(shots))
-        return catalog_fail(r, id, "bad screenshots");
-
-    if(r) r->app_count++;
-    return true;
-}
-
-bool lz_store_validate_app_catalog_json(const char *json, lz_app_catalog_report_t *out)
-{
-    lz_app_catalog_report_t r;
-    memset(&r, 0, sizeof r);
-    r.ok = false;
-    if(!json || !json[0]) {
-        catalog_fail(&r, NULL, "empty catalog");
-        if(out) *out = r;
-        return false;
-    }
-    if(strlen(json) > LZ_APP_CATALOG_JSON_MAX) {
-        catalog_fail(&r, NULL, "catalog too large");
-        if(out) *out = r;
-        return false;
-    }
-
-    char schema[32];
-    if(!json_get_string_bounded(json, "schema", schema, sizeof schema) ||
-       (strcmp(schema, "limitlezz.app.catalog.v1") != 0 &&
-        strcmp(schema, "limitlezz.app_catalog.v1") != 0)) {
-        catalog_fail(&r, NULL, "bad schema");
-        if(out) *out = r;
-        return false;
-    }
-
-    const char *apps = json_array_for(json, "apps");
-    if(!apps) {
-        catalog_fail(&r, NULL, "missing apps");
-        if(out) *out = r;
-        return false;
-    }
-
-    const char *p = skip_ws(apps + 1);
-    if(*p == ']') {
-        catalog_fail(&r, NULL, "empty apps");
-        if(out) *out = r;
-        return false;
-    }
-
-    char obj[1536];
-    for(;;) {
-        bool done = false, too_big = false;
-        p = catalog_next_object(p, obj, sizeof obj, &done, &too_big);
-        if(done) break;
-        if(!p) {
-            catalog_fail(&r, NULL, "bad apps array");
-            if(out) *out = r;
-            return false;
-        }
-        if(too_big) {
-            catalog_fail(&r, NULL, "app entry too large");
-            if(out) *out = r;
-            return false;
-        }
-        if(r.app_count + r.rejected_count >= LZ_APP_CATALOG_MAX_APPS) {
-            catalog_fail(&r, NULL, "too many apps");
-            if(out) *out = r;
-            return false;
-        }
-        if(!catalog_validate_app(obj, &r)) {
-            if(out) *out = r;
-            return false;
-        }
-    }
-
-    r.ok = r.app_count > 0 && r.rejected_count == 0;
-    if(!r.ok && !r.first_error[0]) snprintf(r.first_error, sizeof r.first_error, "invalid catalog");
-    if(out) *out = r;
-    return r.ok;
-}
-
-static int catalog_report_line(char *buf, int n, const char *prefix,
-                               const lz_app_catalog_report_t *r)
-{
-    if(!buf || n <= 0 || !r) return 0;
-    if(r->ok)
-        return snprintf(buf, (size_t)n, "%s: ready apps=%d rejected=0\n",
-                        prefix, r->app_count);
-    if(r->first_id[0])
-        return snprintf(buf, (size_t)n, "%s: invalid apps=%d rejected=%d first=%s error=\"%s\"\n",
-                        prefix, r->app_count, r->rejected_count, r->first_id, r->first_error);
-    return snprintf(buf, (size_t)n, "%s: invalid apps=%d rejected=%d error=\"%s\"\n",
-                    prefix, r->app_count, r->rejected_count, r->first_error);
-}
-
-static bool catalog_read_file(const char *path, lz_app_catalog_report_t *r)
-{
-    FILE *f = fopen(path, "rb");
-    if(!f) return false;
-    char json[LZ_APP_CATALOG_JSON_MAX + 2];
-    size_t n = fread(json, 1, sizeof json - 1, f);
-    fclose(f);
-    json[n] = 0;
-    if(n >= sizeof json - 1) {
-        lz_app_catalog_report_t tmp;
-        memset(&tmp, 0, sizeof tmp);
-        tmp.ok = false;
-        catalog_fail(&tmp, NULL, "catalog too large");
-        if(r) *r = tmp;
-        return true;
-    }
-    lz_store_validate_app_catalog_json(json, r);
-    return true;
-}
-
-int lz_store_app_catalog_diag(char *buf, int n)
-{
-    if(!buf || n <= 0) return 0;
-    char path[160];
-    if(g_persist) {
-        path_for(path, sizeof path, "app_catalog.json");
-        lz_app_catalog_report_t cached;
-        if(catalog_read_file(path, &cached))
-            return catalog_report_line(buf, n, "app catalog cache", &cached);
-        path_join(path, sizeof path, g_dir, "catalog/index.json");
-        lz_app_catalog_report_t r;
-        if(catalog_read_file(path, &r))
-            return catalog_report_line(buf, n, "app catalog", &r);
-    }
-    if(g_appfs_dir[0]) {
-        path_join(path, sizeof path, g_appfs_dir, "catalog/index.json");
-        lz_app_catalog_report_t r;
-        if(catalog_read_file(path, &r))
-            return catalog_report_line(buf, n, "app catalog", &r);
-    }
-    return snprintf(buf, (size_t)n, "app catalog: no cached index\n");
-}
-
-int lz_store_app_catalog_selftest(char *buf, int n)
-{
-    static const char valid[] =
-        "{\"schema\":\"limitlezz.app.catalog.v1\",\"generated_at\":\"2026-06-18T00:00:00Z\","
-        "\"apps\":["
-        "{\"id\":\"weather.mesh\",\"name\":\"Weather Mesh\",\"version\":\"0.1.0\","
-        "\"author\":\"Limitless\",\"description\":\"Local weather reports\","
-        "\"icon\":\"weather\",\"hue\":48,\"api_version\":\"0.1\","
-        "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\",\"sim\"]},"
-        "\"permissions\":[\"display\",\"network_wifi\"],"
-        "\"package_url\":\"https://apps.example.invalid/weather.mesh.zip\","
-        "\"package_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
-        "\"package_bytes\":32768,"
-        "\"screenshots\":[{\"url\":\"https://apps.example.invalid/weather.bmp\","
-        "\"width\":320,\"height\":240,"
-        "\"sha256\":\"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\"}]},"
-        "{\"id\":\"notes.local\",\"name\":\"Field Notes\",\"version\":\"0.1.0\","
-        "\"author\":\"Limitless\",\"description\":\"Simple local notes\","
-        "\"icon\":\"notes\",\"api_version\":\"0.1\","
-        "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\"]},"
-        "\"permissions\":[\"display\",\"input\",\"storage\"],"
-        "\"package_url\":\"https://apps.example.invalid/notes.local.zip\","
-        "\"package_sha256\":\"abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd\","
-        "\"package_bytes\":49152}]}";
-    static const char invalid[] =
-        "{\"schema\":\"limitlezz.app.catalog.v1\",\"apps\":["
-        "{\"id\":\"bad.local\",\"name\":\"Bad\",\"version\":\"0.1.0\","
-        "\"author\":\"Limitless\",\"description\":\"Bad checksum\",\"icon\":\"bug\","
-        "\"api_version\":\"0.1\","
-        "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\"]},"
-        "\"permissions\":[\"display\"],\"package_url\":\"https://apps.example.invalid/bad.zip\","
-        "\"package_sha256\":\"not-a-sha\",\"package_bytes\":1024}]}";
-
-    lz_app_catalog_report_t ok, bad;
-    bool valid_ok = lz_store_validate_app_catalog_json(valid, &ok);
-    bool invalid_ok = lz_store_validate_app_catalog_json(invalid, &bad);
-    const char *result = (valid_ok && ok.app_count == 2 && !invalid_ok &&
-                          strcmp(bad.first_error, "bad sha256") == 0) ? "PASS" : "FAIL";
-    return snprintf(buf, (size_t)n,
-                    "App catalog selftest: %s valid=%d invalid_error=\"%s\"\n",
-                    result, ok.app_count, bad.first_error);
-    }
 #define LZ_APP_INSTALL_ID_MAX 23
 #define LZ_APP_STAGING_PREFIX ".install-"
 #define LZ_APP_BACKUP_PREFIX ".previous-"
 
-static bool app_install_temp_name(const char *name)
+#define LZ_APP_RETAINED_PREFIX ".retained-"
+#define LZ_APP_ORIGIN_PREFIX ".from-"
+#define LZ_APP_ORIGIN_NEW_PREFIX ".note-"
+
+/* Files in apps/ named after an app are always a prefix of their own and then the id,
+ * with nothing behind it. An ending would make one app's file another one's:
+ * ".from-a" + ".tmp" is the note of an app called "a.tmp". */
+
+/* ---- who an app came from: apps/.from-<id>, one line "<source> <key in hex>" ----
+ * It stays as long as the app or its kept data does. Without data and without an app
+ * it means nothing. While it is written it is called .note-<id>. */
+static void origin_path(char *out, size_t cap, const char *apps, const char *prefix, const char *id)
 {
-    return name &&
-           (strncmp(name, LZ_APP_STAGING_PREFIX, strlen(LZ_APP_STAGING_PREFIX)) == 0 ||
-            strncmp(name, LZ_APP_BACKUP_PREFIX, strlen(LZ_APP_BACKUP_PREFIX)) == 0);
+    char name[40];
+    snprintf(name, sizeof name, "%s%s", prefix, id);
+    path_join(out, cap, apps, name);
 }
 
-#define LZ_APP_RETAINED_PREFIX ".retained-"
-
-static bool app_retained_name(const char *name)
+/* 1 = noted. 0 = no note, or none that makes sense: copied by hand. -1 = it cannot be read */
+static int origin_read(const char *apps, const char *id, lz_app_origin_t *o)
 {
-    return name && strncmp(name, LZ_APP_RETAINED_PREFIX, strlen(LZ_APP_RETAINED_PREFIX)) == 0;
+    char path[160], line[48] = "";
+    memset(o, 0, sizeof *o);
+    o->source = LZ_APP_SOURCE_UNKNOWN;
+    origin_path(path, sizeof path, apps, LZ_APP_ORIGIN_PREFIX, id);
+    FILE *f = fopen(path, "r");
+    bool none = !f && gone(path);
+    if(none) {                              /* cut between the two steps of origin_write() */
+        origin_path(path, sizeof path, apps, LZ_APP_ORIGIN_NEW_PREFIX, id);
+        f = fopen(path, "r");
+        none = !f && gone(path);
+    }
+    if(!f && !none) return -1;
+    if(f) {
+        if(!fgets(line, sizeof line, f)) line[0] = 0;
+        bool failed = ferror(f) != 0;
+        fclose(f);
+        if(failed) return -1;
+    }
+    o->source = LZ_APP_SOURCE_LOCAL_ONLY;
+    lz_app_origin_t r;
+    if((line[0] != '0' && line[0] != '1') || line[1] != ' ') return 0;
+    r.source = (uint8_t)(line[0] - '0');
+    for(int i = 0; i < 16; i++) {
+        unsigned v;
+        char hex[3] = { line[2 + i * 2], line[2 + i * 2] ? line[3 + i * 2] : 0, 0 };
+        if(sscanf(hex, "%2x", &v) != 1 || !hex[1]) return 0;
+        r.key[i] = (uint8_t)v;
+    }
+    *o = r;
+    return 1;
+}
+
+static bool origin_forget(const char *apps, const char *id)
+{
+    char path[160];
+    origin_path(path, sizeof path, apps, LZ_APP_ORIGIN_NEW_PREFIX, id);
+    if(remove(path) != 0 && !gone(path)) return false;      /* first: alone it would count again */
+    breathe();
+    origin_path(path, sizeof path, apps, LZ_APP_ORIGIN_PREFIX, id);
+    return remove(path) == 0 || gone(path);
+}
+
+static bool origin_write(const char *apps, const char *id, const lz_app_origin_t *o)
+{
+    lz_app_origin_t have;
+    char path[160], tmp[160];
+    origin_path(path, sizeof path, apps, LZ_APP_ORIGIN_PREFIX, id);
+    origin_path(tmp, sizeof tmp, apps, LZ_APP_ORIGIN_NEW_PREFIX, id);
+    int noted = origin_read(apps, id, &have);
+    if(noted < 0) return false;
+    if(noted && memcmp(&have, o, sizeof have) == 0 && path_is_file(path)) {
+        remove(tmp);                        /* a half written one, from before a power cut */
+        return true;
+    }
+    breathe();
+    FILE *f = fopen(tmp, "w");
+    if(!f) return false;
+    fprintf(f, "%u ", o->source);
+    for(int i = 0; i < 16; i++) fprintf(f, "%02x", o->key[i]);
+    bool ok = fputc('\n', f) != EOF;
+    ok = fclose(f) == 0 && ok;
+    breathe();
+    if(!ok) { remove(tmp); return false; }
+    remove(path);
+    breathe();
+    ok = rename(tmp, path) == 0;            /* cut before this: .note- is read instead */
+    breathe();
+    return ok;
 }
 
 static bool app_retained_paths(const char *id, char *root, size_t root_cap,
@@ -1268,6 +1138,47 @@ static bool app_retained_paths(const char *id, char *root, size_t root_cap,
     path_join(apps, sizeof apps, g_dir, "apps");
     path_join(root, root_cap, apps, retained_name);
     path_join(data, data_cap, root, "data");
+    return true;
+}
+
+/* The app's name goes with its data: the page that deletes it must say whose it is. */
+static void kept_name_path(char *out, size_t cap, const char *root) { path_join(out, cap, root, "name"); }
+
+static void kept_name_write(const char *root, const char *name)
+{
+    char path[176];
+    kept_name_path(path, sizeof path, root);
+    FILE *f = fopen(path, "w");
+    if(!f) return;                          /* then the id has to do */
+    fputs(name, f);
+    fclose(f);
+    breathe();
+}
+
+/* Only for the look for apps. `folder`: a name in apps/. false = not kept data */
+static bool kept_read(const char *apps, const char *folder, lz_kept_data_t *k)
+{
+    const size_t pl = strlen(LZ_APP_RETAINED_PREFIX);
+    if(strncmp(folder, LZ_APP_RETAINED_PREFIX, pl) != 0 || !safe_id(folder + pl) ||
+       strlen(folder + pl) >= sizeof k->id) return false;
+    char root[160], path[176];
+    path_join(root, sizeof root, apps, folder);
+    path_join(path, sizeof path, root, "data");
+    int at = look(path);
+    if(at == LZ_AT_ERROR) g_scan_io_err = true;
+    if(at != LZ_AT_DIR) return false;
+    snprintf(k->id, sizeof k->id, "%s", folder + pl);
+    k->name[0] = 0;
+    kept_name_path(path, sizeof path, root);
+    FILE *f = fopen(path, "r");
+    if(!f && !gone(path)) g_scan_io_err = true;
+    if(f) {
+        if(!fgets(k->name, sizeof k->name, f)) k->name[0] = 0;
+        if(ferror(f)) g_scan_io_err = true;
+        fclose(f);
+        k->name[strcspn(k->name, "\r\n")] = 0;
+    }
+    if(!k->name[0]) snprintf(k->name, sizeof k->name, "%s", k->id);
     return true;
 }
 
@@ -1465,24 +1376,30 @@ static bool counter_read_write(const char *data_path, const char *key, uint32_t 
     path_join(path, sizeof path, data_path, name);
 
     uint32_t count = 0;
-    FILE *r = fopen(path, "rb");
+    bool failed;
+    FILE *r = open_or_tmp(path, &failed);
     if(r) {
-        char buf[24];
+        char buf[24], *end;
         size_t n = fread(buf, 1, sizeof buf - 1, r);
+        failed = ferror(r) != 0;
         fclose(r);
         buf[n] = 0;
-        unsigned long raw = strtoul(buf, NULL, 10);
+        unsigned long raw = strtoul(buf, &end, 10);
         count = raw > UINT32_MAX ? UINT32_MAX : (uint32_t)raw;
+        if(!failed && end == buf) set_aside(path);     /* no number in it */
+    }
+    if(failed) {                                       /* do not start again from 0 */
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s cannot be read, not changed", dbg_base(path));
+        return false;
     }
     if(count < UINT32_MAX) count++;
 
-    FILE *w = fopen(path, "wb");
-    if(!w) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
-        return false;
-    }
+    char tmp[180];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *w = save_begin(tmp, path);
+    if(!w) return false;
     fprintf(w, "%lu\n", (unsigned long)count);
-    fclose(w);
+    if(!commit_tmp(w, tmp, path, 0)) return false;
     if(value) *value = count;
     return true;
 }
@@ -1589,20 +1506,23 @@ int lz_app_color_hue(const char *name)
     return -2;
 }
 
-static bool load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
-                              char *reason, size_t reason_cap)
+/* 1 = fine, 0 = not a usable package, -1 = it cannot be read */
+static int load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
+                             char *reason, size_t reason_cap)
 {
     char manifest[136];
     path_join(manifest, sizeof manifest, pkg_dir, "manifest.json");
-    errno = 0;
     FILE *f = fopen(manifest, "rb");
-    if(!f && errno != ENOENT) g_scan_io_err = true;
-    if(!f) return manifest_fail(reason, reason_cap, "missing manifest");
+    if(!f && gone(manifest)) return manifest_fail(reason, reason_cap, "missing manifest");
 
     char json[1537];
-    size_t n = fread(json, 1, sizeof json - 1, f);
-    if(ferror(f)) g_scan_io_err = true;
-    fclose(f);
+    size_t n = f ? fread(json, 1, sizeof json - 1, f) : 0;
+    bool failed = !f || ferror(f);
+    if(f) fclose(f);
+    if(failed) {
+        manifest_fail(reason, reason_cap, CARD_ERR);
+        return -1;
+    }
     json[n] = 0;
     if(n == 0) return manifest_fail(reason, reason_cap, "empty manifest");
     if(n >= sizeof json - 1) return manifest_fail(reason, reason_cap, "manifest too large");
@@ -1614,6 +1534,7 @@ static bool load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
     snprintf(app->api_version, sizeof app->api_version, "0.1");
     snprintf(app->icon, sizeof app->icon, "description");
     app->permissions = LZ_APP_PERM_DISPLAY | LZ_APP_PERM_INPUT;
+    app->from.source = LZ_APP_SOURCE_LOCAL_ONLY;
 
     if(!json_get_string(json, "id", app->id, sizeof app->id))
         return manifest_fail(reason, reason_cap, "missing id");
@@ -1649,11 +1570,14 @@ static bool load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
 
     char entry_path[160];
     path_join(entry_path, sizeof entry_path, pkg_dir, app->entry);
-    if(!path_is_file(entry_path))
-        return manifest_fail(reason, reason_cap, "missing entry file");
+    int at = look(entry_path);
+    if(at != LZ_AT_FILE) {
+        manifest_fail(reason, reason_cap, at == LZ_AT_ERROR ? CARD_ERR : "missing entry file");
+        return at == LZ_AT_ERROR ? -1 : 0;
+    }
 
     snprintf(app->path, sizeof app->path, "%s", pkg_dir);
-    return true;
+    return 1;
 }
 
 static bool app_install_paths(const char *id, char *apps, size_t apps_cap,
@@ -1687,6 +1611,156 @@ static bool app_install_paths(const char *id, char *apps, size_t apps_cap,
     return true;
 }
 
+/* ---- finishing an update that power loss interrupted ----
+ *
+ * An update moves folders in this order, data included:
+ *     1  <id>               -> .previous-<id>
+ *     2  .install-<id>      -> <id>
+ *     3  .previous-<id>/data -> <id>/data
+ *     4  delete .previous-<id>
+ * So .previous-<id> exists only during an update. If it is there later, the
+ * update never finished: without <id> the old version goes back (1 undone), with
+ * it steps 3 and 4 are done now.
+ *
+ * FAT has no atomic rename: it writes the new name, then removes the old one. A
+ * cut in between leaves two names for one folder, and deleting either would free
+ * the clusters of both. same_dir() finds that case; such a leftover name is
+ * parked under .dup- and never deleted. A write that fails can leave the same.
+ *
+ * Nothing is deleted or replaced because it could not be read: then everything stays
+ * as it is until the next look.
+ *
+ * And what the user copied to the card is not ours to delete: such a version ends up as
+ * .old0-<id>, .old1-<id>... instead of 4. The file .by-hand in it says so. It is written
+ * before anything moves and moves along, so a cut does not forget it. */
+#define LZ_APP_DUP_PREFIX ".dup-"
+#define LZ_APP_BY_HAND ".by-hand"
+
+/* One install, removal or recovery at a time: the installer is another task. And no
+ * restart of the card meanwhile. */
+static bool g_apps_busy;
+static bool apps_lock(void)
+{
+    if(!lz_card_use()) return false;
+    if(!__atomic_test_and_set(&g_apps_busy, __ATOMIC_ACQUIRE)) return true;
+    lz_card_done();
+    return false;
+}
+static void apps_unlock(void)
+{
+    __atomic_clear(&g_apps_busy, __ATOMIC_RELEASE);
+    lz_card_done();
+}
+
+/* 1 = two names for one folder, 0 = two folders, -1 = cannot tell (card full or broken) */
+static int same_dir(const char *a, const char *b)
+{
+    char pa[200], pb[200];
+    path_join(pa, sizeof pa, a, ".same");
+    path_join(pb, sizeof pb, b, ".same");
+    if(remove(pb) != 0 && !gone(pb)) return -1;         /* one from before would be a wrong answer */
+    FILE *f = fopen(pa, "wb");
+    if(!f) return -1;
+    int at = fclose(f) == 0 ? look(pb) : LZ_AT_ERROR;
+    remove(pa);
+    return at == LZ_AT_ERROR ? -1 : at == LZ_AT_FILE;
+}
+
+static bool park_as(const char *apps, const char *path, const char *id)     /* id = NULL: .dup- */
+{
+    char to[160];
+    for(int i = 0; i < 100; i++) {
+        if(id) snprintf(to, sizeof to, "%s/.old%d-%s", apps, i, id);
+        else snprintf(to, sizeof to, "%s/%s%d", apps, LZ_APP_DUP_PREFIX, i);
+        int at = look(to);
+        if(at == LZ_AT_ERROR) return false;
+        if(at == LZ_AT_NOTHING) return rename(path, to) == 0;
+    }
+    return false;
+}
+
+static bool park_dir(const char *apps, const char *path) { return park_as(apps, path, NULL); }
+
+static bool mark_by_hand(const char *dir)
+{
+    char path[200];
+    path_join(path, sizeof path, dir, LZ_APP_BY_HAND);
+    FILE *f = fopen(path, "wb");
+    return f && fclose(f) == 0;
+}
+
+/* Takes the user's data out of `old` and puts it where `live` has it. Only when this is
+ * true, nothing of it is in `old` any more, and that may be deleted. */
+static bool data_over(const char *apps, const char *old, const char *live)
+{
+    char from[200], to[200];
+    path_join(from, sizeof from, old, "data");
+    path_join(to, sizeof to, live, "data");
+    int f = look(from), l = look(live), t = look(to);
+    if(f < 0 || l < 0 || t < 0) return false;
+    if(f != LZ_AT_DIR) return true;
+    bool park = l != LZ_AT_DIR || t == LZ_AT_FILE;
+    if(t == LZ_AT_DIR) {
+        int same = same_dir(from, to);
+        if(same < 0) return false;
+        breathe();
+        if(same) park = true;
+        else if(rmdir(to) != 0) {           /* not empty: the app has new data already */
+            if(errno != ENOTEMPTY && errno != EEXIST && errno != EACCES) return false;
+            park = true;
+        }
+    }
+    breathe();
+    return park ? park_dir(apps, from) : rename(from, to) == 0;
+}
+
+/* 3 and 4 above. False = the data could not be moved; nothing is deleted then. */
+static bool app_finish_update(const char *id, const char *apps, const char *live, const char *backup)
+{
+    char err[32], mark[200];
+    if(!data_over(apps, backup, live)) return false;
+    breathe();
+    path_join(mark, sizeof mark, backup, LZ_APP_BY_HAND);
+    int by_hand = look(mark);              /* a leftover of either is retried by the next scan */
+    if(by_hand == LZ_AT_NOTHING) remove_tree(backup, err, sizeof err);
+    else if(by_hand > 0) park_as(apps, backup, id);
+    return true;
+}
+
+/* A cut inside the last rename of a first install leaves the staging name on the
+ * installed app: removing it would empty the app and its data. And a package has no
+ * data: if there is some, an update was undone half way, and it is the user's.
+ * True = what is still called `staging` may be deleted. */
+static bool staging_free(const char *apps, const char *live, const char *staging)
+{
+    int s = look(staging), l = look(live);
+    if(s < 0 || l < 0) return false;
+    if(s != LZ_AT_DIR) return true;
+    if(l == LZ_AT_DIR) {
+        int same = same_dir(live, staging);
+        if(same) return same > 0 && park_dir(apps, staging);
+    }
+    return data_over(apps, staging, live);
+}
+
+/* 1 = finished or undone an update, 0 = there is nothing (more) to do, -1 = the card fails */
+static int app_recover_locked(const char *id)
+{
+    char apps[128], live[160], staging[160], backup[160], data[200];
+    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
+                          backup, sizeof backup, NULL, 0)) return 0;
+    path_join(data, sizeof data, staging, "data");
+    int b = look(backup), l = look(live), d = look(data);
+    if(b < 0 || l < 0 || d < 0) return -1;
+    if(b != LZ_AT_DIR && d != LZ_AT_DIR) return 0;
+    if(b != LZ_AT_DIR) return staging_free(apps, live, staging) ? 1 : -1;
+    if(l != LZ_AT_DIR) return rename(backup, live) == 0 ? 1 : -1;
+    int same = same_dir(live, backup);
+    if(same) return same > 0 && park_dir(apps, backup) ? 1 : -1;
+    if(!staging_free(apps, live, staging) || !app_finish_update(id, apps, live, backup)) return -1;
+    return look(backup) == LZ_AT_NOTHING;
+}
+
 static bool copy_install_path(char *out, int out_cap, const char *path,
                               char *err, int err_cap)
 {
@@ -1698,6 +1772,13 @@ static bool copy_install_path(char *out, int out_cap, const char *path,
         return false;
     }
     return true;
+}
+
+static bool drop_staging(const char *apps, const char *live, const char *staging, char *err, int err_cap)
+{
+    if(staging_free(apps, live, staging)) return remove_tree(staging, err, err_cap);
+    set_err(err, err_cap, "remove failed");
+    return false;
 }
 
 bool lz_store_prepare_app_install(const char *id, char *staging_path, int staging_cap,
@@ -1714,12 +1795,12 @@ bool lz_store_prepare_app_install(const char *id, char *staging_path, int stagin
                           staging, sizeof staging, backup, sizeof backup,
                           err, err_cap))
         return false;
-    if(!path_mkdir(apps) || !path_is_dir(apps)) {
+    if(!path_mkdir(apps)) {
         set_err(err, err_cap, "apps mkdir failed");
         return false;
     }
-    if(!remove_tree(staging, err, err_cap)) return false;
-    if(!path_mkdir(staging) || !path_is_dir(staging)) {
+    if(!drop_staging(apps, live, staging, err, err_cap)) return false;
+    if(!path_mkdir(staging)) {
         set_err(err, err_cap, "staging mkdir failed");
         return false;
     }
@@ -1737,91 +1818,209 @@ bool lz_store_discard_app_install(const char *id, char *err, int err_cap)
                           staging, sizeof staging, backup, sizeof backup,
                           err, err_cap))
         return false;
-    return remove_tree(staging, err, err_cap);
+    return drop_staging(apps, live, staging, err, err_cap);
 }
 
-bool lz_store_promote_app_install(const char *id, char *err, int err_cap)
+/* the folder downloads and staging live in. 1 = it is there, 0 = no card since the start,
+ * -1 = the card fails */
+int lz_store_apps_dir(char *out, int cap)
 {
-    lz_store_apps_changed();
-    set_err(err, err_cap, "");
-    char apps[128], live[160], staging[160], backup[160];
-    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live,
-                          staging, sizeof staging, backup, sizeof backup,
-                          err, err_cap))
-        return false;
-    if(!path_is_dir(staging)) {
-        set_err(err, err_cap, "staging missing");
-        return false;
-    }
+    if(!g_persist || cap <= 0) return 0;
+    path_join(out, (size_t)cap, g_dir, "apps");
+    return path_mkdir(out) ? 1 : -1;
+}
 
-    lz_local_app_t app;
-    char reason[48] = "invalid manifest";
-    if(!load_app_manifest(staging, &app, reason, sizeof reason)) {
-        set_err(err, err_cap, reason);
-        return false;
-    }
-    if(strcmp(app.id, id) != 0) {
-        set_err(err, err_cap, "id mismatch");
-        return false;
-    }
-    if(!path_mkdir(apps) || !path_is_dir(apps)) {
-        set_err(err, err_cap, "apps mkdir failed");
-        return false;
-    }
-    if(path_is_file(live)) {
-        set_err(err, err_cap, "live not dir");
-        return false;
-    }
-    if(!remove_tree(backup, err, err_cap)) return false;
+/* a file next to the settings; false = no card */
+bool lz_store_data_file(const char *name, char *out, int cap)
+{
+    if(!g_persist || cap <= 0) return false;
+    path_join(out, (size_t)cap, g_dir, name);
+    return true;
+}
 
-    bool had_live = path_is_dir(live);
-    if(had_live && rename(live, backup) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(live));
-        set_err(err, err_cap, "backup failed");
-        return false;
-    }
-    if(rename(staging, live) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(staging));
-        if(had_live) rename(backup, live);
-        set_err(err, err_cap, "promote failed");
-        return false;
-    }
-    if(had_live) {
-        char cleanup_err[32];
-        remove_tree(backup, cleanup_err, sizeof cleanup_err);
+/* the manifest of an unpacked but not yet installed package. 0 = not usable, -1 = it cannot be read */
+int lz_store_staged_app(const char *id, lz_local_app_t *app, char *err, int err_cap)
+{
+    char apps[128], live[160], staging[160], backup[160], reason[48] = "invalid manifest";
+    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
+                          backup, sizeof backup, err, err_cap)) return 0;
+    int r = load_app_manifest(staging, app, reason, sizeof reason);
+    if(r <= 0) set_err(err, err_cap, reason);
+    return r;
+}
+
+bool lz_store_api_supported(const char *v) { return api_version_supported(v); }
+uint16_t lz_store_permission_bit(const char *name) { return app_permission_bit(name); }
+bool lz_store_safe_app_id(const char *id) { return safe_id(id) && strlen(id) <= LZ_APP_INSTALL_ID_MAX; }
+
+/* Copied by hand, an app may sit in a folder with another name or in /sd/apps.
+ * The scanner shows one app per id, so an update has to replace that one. False = it is
+ * not known whether there is one, or it cannot be moved. */
+static bool adopt_live(const char *id, const char *live)
+{
+    char dirs[2][128];
+    int n = 0;
+    path_join(dirs[n++], sizeof dirs[0], g_dir, "apps");
+    const char *root = lz_store_file_root();
+    if(root && strcmp(root, g_dir) != 0) path_join(dirs[n++], sizeof dirs[0], root, "apps");
+    for(int i = 0; i < n; i++) {
+        DIR *d = opendir(dirs[i]);
+        if(!d && gone(dirs[i])) continue;
+        bool failed = !d;
+        char found[160] = "";
+        struct dirent *e;
+        while(d && !found[0] && !failed && (e = next_name(d, &failed)) != NULL) {
+            char pkg[128], why[8];
+            lz_local_app_t app;
+            if(e->d_name[0] == '.') continue;
+            breathe();
+            path_join(pkg, sizeof pkg, dirs[i], e->d_name);
+            int at = look(pkg), r = at == LZ_AT_DIR ? load_app_manifest(pkg, &app, why, sizeof why) : 0;
+            if(at < 0 || r < 0) failed = true;
+            else if(r && strcmp(app.id, id) == 0) snprintf(found, sizeof found, "%s", pkg);
+        }
+        if(d) closedir(d);
+        if(failed) return false;
+        if(found[0]) return mark_by_hand(found) && rename(found, live) == 0;
     }
     return true;
 }
 
-/* One walk of an apps folder: good packages go to `apps`, rejected ones to `iss`. */
+/* Runs on the installer's task: no lz_dbg_log here, the UI task logs `err`. */
+static bool promote_locked(const char *id, const lz_app_origin_t *from, char *err, int err_cap)
+{
+    char apps[128], live[160], staging[160], backup[160], reason[48] = "invalid manifest";
+    lz_local_app_t app;
+    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live,
+                          staging, sizeof staging, backup, sizeof backup,
+                          err, err_cap))
+        return false;
+    int s = look(staging), usable = s == LZ_AT_DIR ? load_app_manifest(staging, &app, reason, sizeof reason) : 0;
+    if(s != LZ_AT_DIR || usable <= 0 || strcmp(app.id, id) != 0) {
+        set_err(err, err_cap, s < 0 ? CARD_ERR : s != LZ_AT_DIR ? "staging missing" : usable <= 0 ? reason : "id mismatch");
+        return false;
+    }
+
+    int l = look(live);
+    if(l == LZ_AT_FILE) {
+        set_err(err, err_cap, "live not dir");
+        return false;
+    }
+    /* an old .previous- may hold the user's data. Without it, but impossible to delete,
+     * it only has to be out of the way */
+    if(l < 0 || app_recover_locked(id) < 0 || (look(backup) != LZ_AT_NOTHING && !park_dir(apps, backup))) {
+        set_err(err, err_cap, "old version cannot be read");
+        return false;
+    }
+    l = look(live);
+    if(l == LZ_AT_NOTHING) l = adopt_live(id, live) ? look(live) : LZ_AT_ERROR;
+    else if(l == LZ_AT_DIR) {                          /* was it installed, or copied by hand? */
+        lz_app_origin_t was;
+        int noted = origin_read(apps, id, &was), good = noted > 0 ? load_app_manifest(live, &app, reason, sizeof reason) : 0;
+        bool ours = good > 0 && strcmp(app.id, id) == 0;
+        if(noted < 0 || good < 0 || (!ours && !mark_by_hand(live))) l = LZ_AT_ERROR;
+    }
+    if(l < 0) {
+        set_err(err, err_cap, "the other apps cannot be read or kept");
+        return false;
+    }
+    if(from && !origin_write(apps, id, from)) {        /* before the swap: no app without its note */
+        set_err(err, err_cap, "origin not written");
+        return false;
+    }
+
+    bool had_live = l == LZ_AT_DIR;
+    breathe();
+    if(had_live && rename(live, backup) != 0) {
+        set_err(err, err_cap, "backup failed");
+        return false;
+    }
+    breathe();
+    if(rename(staging, live) != 0) {
+        if(had_live) rename(backup, live);
+        set_err(err, err_cap, "promote failed");
+        return false;
+    }
+    breathe();
+    if(had_live && !app_finish_update(id, apps, live, backup)) {
+        /* undone, with the data, however far it got */
+        if(rename(live, staging) == 0 && rename(backup, live) == 0) data_over(apps, staging, live);
+        set_err(err, err_cap, "data move failed");
+        return false;
+    }
+    return true;
+}
+
+bool lz_store_promote_app_install(const char *id, const lz_app_origin_t *from, char *err, int err_cap)
+{
+    set_err(err, err_cap, "");
+    if(!apps_lock()) {
+        set_err(err, err_cap, "busy");
+        return false;
+    }
+    lz_store_apps_changed();
+    bool ok = promote_locked(id, from, err, err_cap);
+    apps_unlock();
+    return ok;
+}
+
+/* One walk of an apps folder: good packages go to `apps`, rejected ones to `iss`, the
+ * data of removed ones to `kept`. */
 typedef struct {
     lz_local_app_t       *apps; int app_cap, app_n;
     lz_local_app_issue_t *iss;  int iss_cap, iss_n;
+    lz_kept_data_t       *kept; int kept_cap, kept_n;
 } app_scan_t;
 
-static void scan_app_root(const char *apps_dir, app_scan_t *s)
+/* returns true when it met the leftover of an interrupted update (its id in `cut`) */
+static bool scan_app_root(const char *apps_dir, app_scan_t *s, char cut[LZ_APP_INSTALL_ID_MAX + 1])
 {
-    errno = 0;
+    char mine[128];
+    path_join(mine, sizeof mine, g_dir, "apps");
+    bool own = g_persist && strcmp(apps_dir, mine) == 0;    /* data is only kept on the card we write to */
+    bool found = false, failed = false;
     DIR *d = opendir(apps_dir);
     if(!d) {
-        if(errno != ENOENT) g_scan_io_err = true;   /* card trouble, not "no apps" */
-        return;
+        if(!gone(apps_dir)) g_scan_io_err = true;           /* card trouble, not "no apps" */
+        return false;
     }
 
     struct dirent *e;
-    while((s->app_n < s->app_cap || s->iss_n < s->iss_cap) && (e = readdir(d)) != NULL) {
-        if(strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        if(app_install_temp_name(e->d_name)) continue;
-        if(app_retained_name(e->d_name)) continue;
+    while((s->app_n < s->app_cap || s->iss_n < s->iss_cap || s->kept_n < s->kept_cap) && (e = next_name(d, &failed)) != NULL) {
+        const size_t pl = strlen(LZ_APP_BACKUP_PREFIX);
+        if(strncmp(e->d_name, LZ_APP_BACKUP_PREFIX, pl) == 0 && strlen(e->d_name + pl) <= LZ_APP_INSTALL_ID_MAX) {
+            snprintf(cut, LZ_APP_INSTALL_ID_MAX + 1, "%s", e->d_name + pl);
+            found = true;
+        }
+        const size_t sl = strlen(LZ_APP_STAGING_PREFIX);
+        if(strncmp(e->d_name, LZ_APP_STAGING_PREFIX, sl) == 0 && strlen(e->d_name + sl) <= LZ_APP_INSTALL_ID_MAX) {
+            char data[176];                         /* the user's: see staging_free() */
+            snprintf(data, sizeof data, "%s/%s/data", apps_dir, e->d_name);
+            int at = look(data);
+            if(at < 0) g_scan_io_err = true;
+            if(at == LZ_AT_DIR) {
+                snprintf(cut, LZ_APP_INSTALL_ID_MAX + 1, "%s", e->d_name + sl);
+                found = true;
+            }
+        }
+        if(own && s->kept_n < s->kept_cap && kept_read(apps_dir, e->d_name, &s->kept[s->kept_n])) s->kept_n++;
+        if(e->d_name[0] == '.') continue;           /* staging, backup, retained data, parked */
         char pkg[128];
         path_join(pkg, sizeof pkg, apps_dir, e->d_name);
-        if(!path_is_dir(pkg)) continue;
+        int at = look(pkg);
+        if(at == LZ_AT_FILE || at == LZ_AT_NOTHING) continue;
 
         lz_local_app_t app;
-        char reason[48] = "invalid manifest";
-        if(load_app_manifest(pkg, &app, reason, sizeof reason)) {
-            if(s->app_n < s->app_cap && !local_app_seen(s->apps, s->app_n, app.id))
-                s->apps[s->app_n++] = app;
+        char reason[48];
+        snprintf(reason, sizeof reason, "%s", at < 0 ? CARD_ERR : "invalid manifest");
+        int r = at < 0 ? -1 : load_app_manifest(pkg, &app, reason, sizeof reason);
+        if(r > 0 && strcasecmp(e->d_name, app.id) == 0 && origin_read(apps_dir, app.id, &app.from) < 0) g_scan_io_err = true;
+        if(r < 0) g_scan_io_err = true;
+        if(r > 0) {
+            int k = 0;                              /* one app per id: the one in its own folder, or the first */
+            while(k < s->app_n && strcmp(s->apps[k].id, app.id) != 0) k++;
+            if(k < s->app_n ? own && strcasecmp(e->d_name, app.id) == 0 : k < s->app_cap) s->apps[k] = app;
+            if(k == s->app_n && k < s->app_cap) s->app_n++;
         } else if(s->iss_n < s->iss_cap) {
             lz_local_app_issue_t *issue = &s->iss[s->iss_n++];
             memset(issue, 0, sizeof *issue);
@@ -1831,35 +2030,50 @@ static void scan_app_root(const char *apps_dir, app_scan_t *s)
         }
     }
     closedir(d);
+    if(failed) g_scan_io_err = true;
+    return found;
 }
 
 static void scan_app_roots(app_scan_t *s)
 {
-    char dir[128];
+    char dir[128], cut[LZ_APP_INSTALL_ID_MAX + 1];
     if(g_persist) {
         path_join(dir, sizeof dir, g_dir, "apps");
-        scan_app_root(dir, s);
+        int an = s->app_n, in = s->iss_n, kn = s->kept_n;
+        for(int i = 0; scan_app_root(dir, s, cut); i++) {
+            if(!apps_lock()) break;                 /* an update is running right now: all is well */
+            int fixed = i < 4 ? app_recover_locked(cut) : -1;
+            apps_unlock();
+            if(fixed < 0) g_scan_io_err = true;     /* an app may be missing from the list */
+            if(fixed <= 0) break;
+            lz_dbg_log(LZ_DBG_SYS, NULL, "store: finished the interrupted update of %s", cut);
+            s->app_n = an; s->iss_n = in; s->kept_n = kn;       /* look again */
+        }
 
         const char *root = lz_store_file_root();
         if(root && strcmp(root, g_dir) != 0) {
             path_join(dir, sizeof dir, root, "apps");
-            scan_app_root(dir, s);
+            scan_app_root(dir, s, cut);
         }
     }
     if(g_appfs_dir[0]) {
         path_join(dir, sizeof dir, g_appfs_dir, "apps");
-        scan_app_root(dir, s);
+        scan_app_root(dir, s, cut);
     }
 }
+
+#define SCAN_AGAIN_MS 10000
 
 /* The walk costs ~58 ms on the device and Home asks on every build, so the
  * result stays in RAM until lz_store_apps_changed(). NULL = out of memory. */
 static const app_scan_t *app_scan_cached(void)
 {
     static app_scan_t c;
+    static uint32_t part_ms;
     if(!c.apps) {
         size_t sz = LZ_MAX_LOCAL_APPS * sizeof(lz_local_app_t) +
-                    LZ_MAX_LOCAL_APP_ISSUES * sizeof(lz_local_app_issue_t);
+                    LZ_MAX_LOCAL_APP_ISSUES * sizeof(lz_local_app_issue_t) +
+                    LZ_MAX_LOCAL_APPS * sizeof(lz_kept_data_t);
 #ifdef LZ_TARGET_TDECK
         c.apps = (lz_local_app_t *)heap_caps_malloc(sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #endif
@@ -1868,12 +2082,20 @@ static const app_scan_t *app_scan_cached(void)
         c.app_cap = LZ_MAX_LOCAL_APPS;
         c.iss = (lz_local_app_issue_t *)(c.apps + LZ_MAX_LOCAL_APPS);
         c.iss_cap = LZ_MAX_LOCAL_APP_ISSUES;
+        c.kept = (lz_kept_data_t *)(c.iss + LZ_MAX_LOCAL_APP_ISSUES);
+        c.kept_cap = LZ_MAX_LOCAL_APPS;
     }
-    if(!g_scan_valid) {
-        c.app_n = c.iss_n = 0;
+    /* A failed look is never remembered for good, but not repeated at once either: a
+     * screen asks several times, and a card that does not answer takes its time. */
+    int have = __atomic_load_n(&g_scan, __ATOMIC_RELAXED);
+    if(have == SCAN_NONE || (have == SCAN_PART && lz_tick_ms() - part_ms >= SCAN_AGAIN_MS)) {
+        int good = SCAN_GOOD;
+        __atomic_store_n(&g_scan, good, __ATOMIC_RELAXED);      /* first: a change from here on counts */
+        c.app_n = c.iss_n = c.kept_n = 0;
         g_scan_io_err = false;
         scan_app_roots(&c);
-        g_scan_valid = !g_scan_io_err;      /* never remember a failed read */
+        part_ms = lz_tick_ms();
+        if(g_scan_io_err) __atomic_compare_exchange_n(&g_scan, &good, SCAN_PART, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
     }
     return &c;
 }
@@ -1902,9 +2124,66 @@ int lz_store_scan_app_issues(lz_local_app_issue_t *out, int cap)
     return n;
 }
 
+int lz_store_kept_data(lz_kept_data_t *out, int cap)
+{
+    const app_scan_t *c = app_scan_cached();
+    int n = 0;
+    /* Data of an app that is here is its own again as soon as it opens. With an app that
+     * cannot be read there may be one: nothing is offered for deletion then. */
+    for(int i = 0; c && !g_scan_io_err && i < c->kept_n && n < cap; i++)
+        if(!local_app_seen(c->apps, c->app_n, c->kept[i].id)) out[n++] = c->kept[i];
+    return n;
+}
+
+bool lz_store_delete_kept_data(const char *id, char *err, int err_cap)
+{
+    char apps[128], root[160], data[200], live[160];
+    if(!app_retained_paths(id, root, sizeof root, data, sizeof data, err, err_cap)) return false;
+    if(!apps_lock()) {
+        set_err(err, err_cap, "an install is running");
+        return false;
+    }
+    lz_store_apps_changed();
+    path_join(apps, sizeof apps, g_dir, "apps");
+    path_join(live, sizeof live, apps, id);
+    /* data first: cut in between, it is still known whose the rest is */
+    bool ok = remove_tree(data, err, err_cap) && remove_tree(root, err, err_cap);
+    int l = ok ? look(live) : LZ_AT_DIR;
+    if(l < 0 || (l == LZ_AT_NOTHING && !origin_forget(apps, id))) {
+        set_err(err, err_cap, "remove failed");
+        ok = false;
+    }
+    apps_unlock();
+    return ok;
+}
+
+/* 1 = there is such an app, or data of one, and `from` says whose. 0 = neither. -1 = the
+ * card does not say */
+int lz_store_app_owner(const char *id, lz_app_origin_t *from)
+{
+    const app_scan_t *c = app_scan_cached();
+    for(int i = 0; c && i < c->app_n; i++)
+        if(strcmp(c->apps[i].id, id) == 0) {
+            *from = c->apps[i].from;
+            return from->source == LZ_APP_SOURCE_UNKNOWN ? -1 : 1;
+        }
+    memset(from, 0, sizeof *from);
+    from->source = LZ_APP_SOURCE_UNKNOWN;
+    if(c && g_scan_io_err) return -1;               /* it may be the one that cannot be read */
+    /* no app the scan could use, but data under its name? */
+    char apps[128], live[160], staging[160], backup[160], root[160], kept[200], data[200];
+    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
+                          backup, sizeof backup, NULL, 0) ||
+       !app_retained_paths(id, root, sizeof root, kept, sizeof kept, NULL, 0)) return 0;
+    path_join(data, sizeof data, live, "data");
+    int noted = origin_read(apps, id, from), k = look(kept), d = look(data), b = look(backup), l = look(live);
+    if(noted < 0 || k < 0 || d < 0 || b < 0 || l < 0) return -1;
+    return k == LZ_AT_DIR || d == LZ_AT_DIR || b == LZ_AT_DIR || (noted && l == LZ_AT_DIR);
+}
+
 bool lz_store_apps_known(bool appfs)
 {
-    return g_scan_valid && (appfs ? g_appfs_dir[0] != 0 : g_persist);
+    return __atomic_load_n(&g_scan, __ATOMIC_RELAXED) == SCAN_GOOD && (appfs ? g_appfs_dir[0] != 0 : g_persist);
 }
 
 /* ---- OTA firmware manifest diagnostics ---- */
@@ -1996,18 +2275,24 @@ static bool parse_ota_manifest_json(const char *json, lz_ota_manifest_t *out)
     return true;
 }
 
+/* false = there is none here */
 static bool load_ota_manifest_path(const char *path, lz_ota_manifest_t *out)
 {
-    if(!path || !out || !path_is_file(path)) return false;
+    int at = path && out ? look(path) : LZ_AT_NOTHING;
+    if(at == LZ_AT_NOTHING || at == LZ_AT_DIR) return false;
     memset(out, 0, sizeof *out);
     out->found = true;
     snprintf(out->source, sizeof out->source, "%s", path);
 
-    FILE *f = fopen(path, "rb");
-    if(!f) return ota_fail(out, "manifest unreadable");
+    FILE *f = at == LZ_AT_FILE ? fopen(path, "rb") : NULL;
     char json[2049];
-    size_t n = fread(json, 1, sizeof json - 1, f);
-    fclose(f);
+    size_t n = f ? fread(json, 1, sizeof json - 1, f) : 0;
+    bool failed = !f || ferror(f);
+    if(f) fclose(f);
+    if(failed) {
+        ota_fail(out, "manifest unreadable");
+        return true;
+    }
     json[n] = 0;
     if(n == 0) return ota_fail(out, "empty manifest");
     if(n >= sizeof json - 1) return ota_fail(out, "manifest too large");
@@ -2085,48 +2370,67 @@ int lz_store_ota_manifest_selftest(char *buf, int n)
                     sha_error[0] ? sha_error : "-");
 }
 
+static bool package_there(const lz_local_app_t *app, char *err, int err_cap)
+{
+    int at = app && app->path[0] ? look(app->path) : LZ_AT_NOTHING;
+    if(at != LZ_AT_DIR) set_err(err, err_cap, at < 0 ? CARD_ERR : "package missing");
+    return at == LZ_AT_DIR;
+}
+
 bool lz_store_prepare_app_data(const lz_local_app_t *app, char *path_out, int path_cap,
                                char *err, int err_cap)
 {
     if(path_out && path_cap > 0) path_out[0] = 0;
-    if(err && err_cap > 0) err[0] = 0;
+    set_err(err, err_cap, "");
     if(!g_persist) {
-        if(err && err_cap > 0) snprintf(err, (size_t)err_cap, "storage unavailable");
+        set_err(err, err_cap, "storage unavailable");
         return false;
     }
-    if(!app || !app->path[0] || !path_is_dir(app->path)) {
-        if(err && err_cap > 0) snprintf(err, (size_t)err_cap, "package missing");
-        return false;
-    }
-    char data[128];
+    if(!package_there(app, err, err_cap)) return false;
+    char data[128], retained[128], retained_data[160];
     path_join(data, sizeof data, app->path, "data");
-    if(!path_is_dir(data)) {
-        char retained[128], retained_data[160];
-        char restore_err[32];
-        restore_err[0] = 0;
-        if(app_retained_paths(app->id, retained, sizeof retained,
-                              retained_data, sizeof retained_data,
-                              restore_err, sizeof restore_err) &&
-           path_is_dir(retained_data)) {
-            lz_store_apps_changed();
-            if(rename(retained_data, data) != 0) {
-                lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(data));
-                if(err && err_cap > 0) snprintf(err, (size_t)err_cap, "data restore failed");
-                return false;
-            }
-            path_rmdir(retained);
-        }
+    int d = look(data), k = LZ_AT_NOTHING;
+    if(d == LZ_AT_NOTHING && !on_flash(app->path) &&
+       app_retained_paths(app->id, retained, sizeof retained, retained_data, sizeof retained_data, NULL, 0))
+        k = look(retained_data);
+    if(d < 0 || k < 0) {                    /* an empty new folder would take the place of what is there */
+        set_err(err, err_cap, CARD_ERR);
+        return false;
     }
-    if(!path_mkdir(data) || !path_is_dir(data)) {
-        if(err && err_cap > 0) snprintf(err, (size_t)err_cap, "data mkdir failed");
+    if(k == LZ_AT_DIR) {
+        lz_store_apps_changed();
+        if(rename(retained_data, data) != 0) {
+            lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(data));
+            set_err(err, err_cap, "data restore failed");
+            return false;
+        }
+        kept_name_path(retained_data, sizeof retained_data, retained);
+        remove(retained_data);
+        path_rmdir(retained);
+    }
+    if(!path_mkdir(data)) {
+        set_err(err, err_cap, "data mkdir failed");
         return false;
     }
     if(path_out && path_cap > 0) snprintf(path_out, (size_t)path_cap, "%s", data);
     return true;
 }
 
+static bool uninstall_locked(const lz_local_app_t *app, bool keep_data, char *err, int err_cap);
+
 bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
                                   char *err, int err_cap)
+{
+    if(!apps_lock()) {
+        set_err(err, err_cap, "an install is running");
+        return false;
+    }
+    bool ok = uninstall_locked(app, keep_data, err, err_cap);
+    apps_unlock();
+    return ok;
+}
+
+static bool uninstall_locked(const lz_local_app_t *app, bool keep_data, char *err, int err_cap)
 {
     lz_store_apps_changed();
     set_err(err, err_cap, "");
@@ -2134,8 +2438,14 @@ bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
         set_err(err, err_cap, "storage unavailable");
         return false;
     }
-    if(!app || !app->id[0] || !app->path[0] || !path_is_dir(app->path)) {
-        set_err(err, err_cap, "package missing");
+    char apps[128], data[128], retained[128], retained_data[160];
+    lz_app_origin_t from;
+    int at = app && app->id[0] && app->path[0] ? look(app->path) : LZ_AT_NOTHING;
+    path_join(apps, sizeof apps, g_dir, "apps");
+    /* gone, but not the note about it: the last try stopped there */
+    bool rest = at == LZ_AT_NOTHING && app && safe_id(app->id) && origin_read(apps, app->id, &from) > 0;
+    if(at != LZ_AT_DIR && !rest) {
+        set_err(err, err_cap, at < 0 ? CARD_ERR : "package missing");
         return false;
     }
     if(!safe_id(app->id) || !app_path_in_primary_apps(app->path)) {
@@ -2143,19 +2453,31 @@ bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
         return false;
     }
 
-    char data[128];
     path_join(data, sizeof data, app->path, "data");
-    if(keep_data && path_is_dir(data)) {
-        char retained[128], retained_data[160];
-        if(!app_retained_paths(app->id, retained, sizeof retained,
-                               retained_data, sizeof retained_data,
-                               err, err_cap))
+    if(!app_retained_paths(app->id, retained, sizeof retained,
+                           retained_data, sizeof retained_data,
+                           err, err_cap))
+        return false;
+    int d = look(data), k = look(retained_data);
+    if(d < 0 || k < 0) {                    /* the user decided about data, not about "cannot be read" */
+        set_err(err, err_cap, CARD_ERR);
+        return false;
+    }
+    /* data first: after a power cut the app is still there and can be removed again */
+    if(!keep_data && (!remove_tree(data, err, err_cap) || !remove_tree(retained, err, err_cap))) return false;
+    if(keep_data && d == LZ_AT_DIR) {
+        /* an earlier try, or bringing it back, stopped half way: one folder with both names */
+        int same = k == LZ_AT_DIR ? same_dir(data, retained_data) : 0;
+        if(same < 0 || (same && !park_dir(apps, retained_data))) {
+            set_err(err, err_cap, "retain failed");
             return false;
+        }
         if(!remove_tree(retained, err, err_cap)) return false;
-        if(!path_mkdir(retained) || !path_is_dir(retained)) {
+        if(!path_mkdir(retained)) {
             set_err(err, err_cap, "retain mkdir failed");
             return false;
         }
+        kept_name_write(retained, app->name);
         if(rename(data, retained_data) != 0) {
             lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(data));
             set_err(err, err_cap, "retain failed");
@@ -2163,7 +2485,11 @@ bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
         }
     }
 
-    return remove_tree(app->path, err, err_cap);
+    if(!remove_tree(app->path, err, err_cap)) return false;
+    k = look(retained_data);                /* the note stays with the data */
+    if(k == LZ_AT_DIR || (k >= 0 && origin_forget(apps, app->id))) return true;
+    set_err(err, err_cap, "remove failed");
+    return false;
 }
 
 bool lz_store_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t *quota,
@@ -2171,14 +2497,13 @@ bool lz_store_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t
 {
     if(used) *used = 0;
     if(quota) *quota = LZ_LOCAL_APP_DATA_QUOTA_BYTES;
-    if(err && err_cap > 0) err[0] = 0;
-    if(!app || !app->path[0] || !path_is_dir(app->path)) {
-        set_err(err, err_cap, "package missing");
-        return false;
-    }
+    set_err(err, err_cap, "");
+    if(!package_there(app, err, err_cap)) return false;
     char data[128];
     path_join(data, sizeof data, app->path, "data");
-    if(!path_is_dir(data)) return true;
+    int at = look(data);
+    if(at < 0) set_err(err, err_cap, CARD_ERR);
+    if(at != LZ_AT_DIR) return at >= 0;
     int entries = 0;
     uint32_t total = 0;
     if(!app_data_usage_walk(data, 0, &entries, &total, err, err_cap)) return false;
@@ -2186,37 +2511,37 @@ bool lz_store_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t
     return true;
 }
 
-bool lz_store_clear_app_data(const lz_local_app_t *app, char *err, int err_cap)
+static bool clear_app_data(const lz_local_app_t *app, char *err, int err_cap)
 {
-    lz_store_apps_changed();
-    if(err && err_cap > 0) err[0] = 0;
-    if(!app || !app->path[0] || !path_is_dir(app->path)) {
-        set_err(err, err_cap, "package missing");
-        return false;
-    }
+    if(!package_there(app, err, err_cap)) return false;
     if((app->permissions & LZ_APP_PERM_STORAGE) == 0) {
         set_err(err, err_cap, "storage not requested");
         return false;
     }
 
     char data[128];
-    if(!lz_store_prepare_app_data(app, data, sizeof data, err, err_cap))
-        return false;
     int entries = 0;
-    if(!app_data_clear_walk(data, 0, &entries, err, err_cap))
-        return false;
-    if(!path_mkdir(data) || !path_is_dir(data)) {
-        set_err(err, err_cap, "data mkdir failed");
+    return lz_store_prepare_app_data(app, data, sizeof data, err, err_cap) &&
+           app_data_clear_walk(data, 0, &entries, err, err_cap);
+}
+
+bool lz_store_clear_app_data(const lz_local_app_t *app, char *err, int err_cap)
+{
+    lz_store_apps_changed();
+    set_err(err, err_cap, "");
+    if(!lz_card_use()) {
+        set_err(err, err_cap, CARD_ERR);
         return false;
     }
-    return true;
+    bool ok = clear_app_data(app, err, err_cap);
+    lz_card_done();
+    return ok;
 }
 
 /* SDK 0.1 launch shell: load bounded display metadata from the app entry file
  * without executing script code or granting hardware access. */
-bool lz_store_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out)
+static bool start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out)
 {
-    if(!out) return false;
     memset(out, 0, sizeof *out);
     out->runtime_budget_bytes = LZ_LOCAL_APP_RUNTIME_BUDGET_BYTES;
     if(!app || !app->id[0]) return app_session_fail(out, app, "missing app");
@@ -2227,13 +2552,12 @@ bool lz_store_start_local_app(const lz_local_app_t *app, lz_local_app_session_t 
 
     if((app->permissions & LZ_APP_PERM_DISPLAY) == 0)
         return app_session_fail(out, app, "display permission missing");
-    if(!app->path[0] || !path_is_dir(app->path))
-        return app_session_fail(out, app, "package missing");
+    char err[48];
+    if(!package_there(app, err, sizeof err)) return app_session_fail(out, app, err);
     if(!safe_entry(app->entry))
         return app_session_fail(out, app, "unsafe entry");
 
     if(app->permissions & LZ_APP_PERM_STORAGE) {
-        char err[48];
         if(!lz_store_prepare_app_data(app, out->data_path, sizeof out->data_path,
                                       err, sizeof err))
             return app_session_fail(out, app, err[0] ? err : "storage unavailable");
@@ -2247,18 +2571,24 @@ bool lz_store_start_local_app(const lz_local_app_t *app, lz_local_app_session_t 
 
     char entry_path[160];
     path_join(entry_path, sizeof entry_path, app->path, app->entry);
-    struct stat st;
-    if(stat(entry_path, &st) != 0 || S_ISDIR(st.st_mode))
-        return app_session_fail(out, app, "missing entry file");
-    if(st.st_size < 0 || (unsigned long long)st.st_size > LZ_LOCAL_APP_ENTRY_MAX)
+    uint32_t size;
+    int at = lz_store_look(entry_path, &size);
+    if(at != LZ_AT_FILE)
+        return app_session_fail(out, app, at < 0 ? CARD_ERR : "missing entry file");
+    if(api_version_scripted(app->api_version)) {         /* app_rt.c takes it from here */
+        out->scripted = true;
+        out->entry_source_bytes = size;
+        return true;
+    }
+    if(size > LZ_LOCAL_APP_ENTRY_MAX)
         return app_session_fail(out, app, "entry too large");
 
     FILE *f = fopen(entry_path, "rb");
-    if(!f) return app_session_fail(out, app, "missing entry file");
-
     char raw[LZ_LOCAL_APP_ENTRY_MAX + 1];
-    size_t n = fread(raw, 1, sizeof raw - 1, f);
-    fclose(f);
+    size_t n = f ? fread(raw, 1, sizeof raw - 1, f) : 0;
+    bool failed = !f || ferror(f);
+    if(f) fclose(f);
+    if(failed) return app_session_fail(out, app, CARD_ERR);
     raw[n] = 0;
     if(n == 0) return app_session_fail(out, app, "empty entry");
     out->entry_source_bytes = (uint32_t)n;
@@ -2309,6 +2639,18 @@ bool lz_store_start_local_app(const lz_local_app_t *app, lz_local_app_session_t 
     if(action_needs_notifications(out) && (out->permissions & LZ_APP_PERM_NOTIFICATIONS) == 0)
         return app_session_fail(out, app, "notifications permission missing");
     return true;
+}
+
+bool lz_store_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out)
+{
+    if(!out) return false;
+    if(!lz_card_use()) {
+        memset(out, 0, sizeof *out);
+        return app_session_fail(out, app, CARD_ERR);
+    }
+    bool ok = start_local_app(app, out);
+    lz_card_done();
+    return ok;
 }
 
 bool lz_store_local_app_action(lz_local_app_session_t *session, int idx)
@@ -2385,17 +2727,12 @@ static void log_name(char *out, size_t n, const char *addr)
 #define LZ_LOG_DELIVERY_META 0x4000u
 #define LZ_LOG_LEN_MASK 0x3FFFu
 
-void lz_store_append(const char *addr, const lz_msg_rt *m)
+/* `was`: see unsaved_t. In: from an earlier try. Out: from this one */
+static bool log_append(const char *addr, const lz_msg_rt *m, long *was)
 {
-    if(!g_persist) return;
     char name[24], path[128];
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
-    FILE *f = fopen(path, "ab");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
-        return;
-    }
 
     /* Pack the whole record [u8 self][u32 ts][u16 len][text] and write it in a
      * single fwrite: a short write then leaves at most a clean truncation at
@@ -2421,11 +2758,96 @@ void lz_store_append(const char *addr, const lz_msg_rt *m)
         }
     }
     memcpy(rec + n, m->text, len); n += len;
-    if(extended && fseek(f, 0, SEEK_END) == 0) sent_hint_put(name, m->pkt_id, ftell(f));
-    bool ok = fwrite(rec, 1, n, f) == (size_t)n;   /* one record, one write */
-    if(fclose(f) != 0) ok = false;
+
+    bool ok = false;
+    struct stat st;
+    bool known = stat(path, &st) == 0;
+    long start = known ? (long)st.st_size : 0;
+    known = known || not_there();
+    if(known && *was >= 0 && start > *was && start - *was <= (long)n) {
+        if(truncate(path, *was) != 0) return false;      /* the card said no, but took some or all of it */
+        start = *was;
+    }
+    if(known) *was = start;
+    for(int tries = 0; tries < 2 && !ok; tries++) {
+        FILE *f = fopen(path, "ab");
+        if(!f) continue;
+        ok = fwrite(rec, 1, n, f) == (size_t)n;   /* one record, one write */
+        if(fclose(f) != 0) ok = false;
+        if(ok) break;
+        /* Take off what a failed try left of this record, or everything after it
+         * would be misread. Never more than that: the rest is history. */
+        if(!known || stat(path, &st) != 0) break;
+        long left = (long)st.st_size - start;
+        if(left < 0 || left > (long)n || (left && truncate(path, start) != 0)) break;
+    }
+    if(ok && extended) sent_hint_put(name, m->pkt_id, start);
     lz_dbg_log(ok ? LZ_DBG_SYS : LZ_DBG_ERR, NULL,
                ok ? "store: msg saved %s" : "store: write failed %s", name);
+    return ok;
+}
+
+static bool unsaved_in(const char *addr, int n)      /* one of this chat among the first n? */
+{
+    while(n-- > 0) if(strcmp(g_unsaved[n].addr, addr) == 0) return true;
+    return false;
+}
+
+static lz_msg_rt *unsaved_find(const char *addr, uint32_t pkt_id)
+{
+    for(int i = 0; i < g_unsaved_n; i++)
+        if(g_unsaved[i].m.self && g_unsaved[i].m.pkt_id == pkt_id && strcmp(g_unsaved[i].addr, addr) == 0) return &g_unsaved[i].m;
+    return NULL;
+}
+
+static void unsaved_del(int i)
+{
+    g_unsaved_n--;
+    memmove(&g_unsaved[i], &g_unsaved[i + 1], (size_t)(g_unsaved_n - i) * sizeof *g_unsaved);
+    if(g_unsaved_i > i) g_unsaved_i--;
+}
+
+static void unsaved_add(const char *addr, const lz_msg_rt *m, long was)
+{
+    if(!g_unsaved && !(g_unsaved = (unsaved_t *)lz_cold_calloc(UNSAVED_MAX, sizeof *g_unsaved))) return;
+    if(g_unsaved_n == UNSAVED_MAX) {        /* the oldest of the busiest chat: no channel pushes out a private message */
+        int drop = 0, most = 0;
+        for(int i = 0; i < g_unsaved_n; i++) {
+            int n = 0;
+            for(int k = i; k < g_unsaved_n; k++) n += strcmp(g_unsaved[k].addr, g_unsaved[i].addr) == 0;
+            if(n > most) { most = n; drop = i; }
+        }
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: too many messages wait, the oldest of %s is lost", g_unsaved[drop].addr);
+        unsaved_del(drop);
+    }
+    unsaved_t *u = &g_unsaved[g_unsaved_n++];
+    snprintf(u->addr, sizeof u->addr, "%s", addr);
+    u->was = was;
+    u->m = *m;
+    u->m.sent_ms = 0;                       /* as if it had been read from the card */
+}
+
+void lz_store_append(const char *addr, const lz_msg_rt *m)
+{
+    if(!g_persist) return;
+    long was = -1;
+    if(unsaved_in(addr, g_unsaved_n) || !log_append(addr, m, &was)) unsaved_add(addr, m, was);
+}
+
+int lz_store_unsaved(void) { return g_unsaved_n; }
+
+bool lz_store_save_unsaved(void)
+{
+    while(g_unsaved_i < g_unsaved_n) {
+        unsaved_t *u = &g_unsaved[g_unsaved_i];
+        if(unsaved_in(u->addr, g_unsaved_i)) { g_unsaved_i++; continue; }    /* the one before it was refused */
+        if(log_append(u->addr, &u->m, &u->was)) { unsaved_del(g_unsaved_i); return true; }
+        if(!lz_store_card_works()) break;                                    /* no use to try the others */
+        g_unsaved_i++;
+        return true;
+    }
+    g_unsaved_i = 0;
+    return false;
 }
 
 static void msgs_reverse(lz_msg_rt *m, int from, int to)
@@ -2435,13 +2857,14 @@ static void msgs_reverse(lz_msg_rt *m, int from, int to)
 
 /* stream the log once, keep the last `cap` records in the caller's ring;
  * returns count stored (ring is in arrival order) */
-int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
+static int log_tail(const char *addr, lz_msg_rt *ring, int cap)
 {
     if(!g_persist) return 0;
     char name[24], path[128];
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
     FILE *f = fopen(path, "rb");
+    if(!f && !not_there()) lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s cannot be read, the chat looks empty", name);
     if(!f) return 0;
     setvbuf(f, NULL, _IOFBF, 4096);      /* the first load reads the whole log; the default is 128 bytes */
 
@@ -2492,6 +2915,7 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
         slot->text[rd] = 0;
         if(rd < len) fseek(f, len - rd, SEEK_CUR);   /* oversized record: skip rest */
     }
+    if(ferror(f)) lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s can only be read in part", name);
     fclose(f);
     if(hint && count == cap) *hint = offs[head];
 
@@ -2505,9 +2929,22 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
     return count;
 }
 
+int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
+{
+    int n = log_tail(addr, ring, cap);
+    for(int i = 0; i < g_unsaved_n; i++) {
+        if(strcmp(g_unsaved[i].addr, addr) != 0) continue;
+        if(n == cap) memmove(ring, ring + 1, (size_t)--n * sizeof *ring);
+        ring[n++] = g_unsaved[i].m;
+    }
+    return n;
+}
+
 bool lz_store_find_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *out)
 {
     if(!g_persist || !pkt_id || !out) return false;
+    lz_msg_rt *u = unsaved_find(addr, pkt_id);
+    if(u) { *out = *u; return true; }
     char name[24], path[128];
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
@@ -2568,18 +3005,19 @@ bool lz_store_find_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *out)
     return ok;
 }
 
-bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
-                              uint32_t new_pkt_id, uint8_t status,
-                              uint8_t retries, uint8_t fail_reason)
+/* 1 = updated, 0 = no such message, -1 = the card refused */
+static int update_delivery_once(const char *addr, uint32_t old_pkt_id,
+                                uint32_t new_pkt_id, uint8_t status,
+                                uint8_t retries, uint8_t fail_reason)
 {
-    if(!g_persist || !old_pkt_id) return false;
     char name[24], path[128];
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
     FILE *f = fopen(path, "r+b");
-    if(!f) return false;        /* no history saved for this chat: normal */
+    if(!f) return not_there() ? 0 : -1;     /* no history saved for this chat: normal */
 
-    bool ok = false;
+    bool ok = false, wrote = false;
+    long at = 0;
     long hint = sent_hint(name, old_pkt_id);
     bool hinted = hint >= 0;
     if(hinted) fseek(f, hint, SEEK_SET);
@@ -2602,13 +3040,9 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
             if(fread(&rec_pkt_id, 4, 1, f) != 1) break;
             if(self && rec_pkt_id == old_pkt_id) {
                 fseek(f, status_pos, SEEK_SET);
-                fwrite(&status, 1, 1, f);
-                fwrite(&new_pkt_id, 4, 1, f);
-                if(meta) {
-                    fwrite(&retries, 1, 1, f);
-                    fwrite(&fail_reason, 1, 1, f);
-                }
-                sent_hint_put(name, new_pkt_id, status_pos - 7);
+                wrote = fwrite(&status, 1, 1, f) == 1 && fwrite(&new_pkt_id, 4, 1, f) == 1;
+                if(meta) wrote = wrote && fwrite(&retries, 1, 1, f) == 1 && fwrite(&fail_reason, 1, 1, f) == 1;
+                at = status_pos - 7;
                 ok = true;
                 break;
             }
@@ -2623,30 +3057,59 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
          * or the scan desyncs and every later record is misread. */
         if(fseek(f, len + (extended && meta ? 2 : 0), SEEK_CUR) != 0) break;
     }
-    fclose(f);
+    bool failed = ferror(f) != 0;
+    if(fclose(f) != 0) wrote = false;
+    if(ok ? !wrote : failed) return -1;
+    if(ok) sent_hint_put(name, new_pkt_id, at);
     return ok;
+}
+
+bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
+                              uint32_t new_pkt_id, uint8_t status,
+                              uint8_t retries, uint8_t fail_reason)
+{
+    if(!g_persist || !old_pkt_id) return false;
+    lz_msg_rt *u = unsaved_find(addr, old_pkt_id);
+    if(u) { u->pkt_id = new_pkt_id; u->status = status; u->retries = retries; u->fail_reason = fail_reason; return true; }
+    int r = update_delivery_once(addr, old_pkt_id, new_pkt_id, status, retries, fail_reason);
+    if(r < 0) r = update_delivery_once(addr, old_pkt_id, new_pkt_id, status, retries, fail_reason);
+    if(r < 0) lz_dbg_log(LZ_DBG_ERR, NULL, "store: delivery state not saved");
+    return r > 0;
 }
 
 /* ---- thread index ---- */
 
-void lz_store_save_threads(const lz_thread_rt *t, int n)
+/* Names come from the mesh with anything in them, and the files have one line per
+ * entry with | between the fields. */
+static const char *one_line(char *out, size_t cap, const char *in, bool field)
 {
-    if(!g_persist) return;
+    snprintf(out, cap, "%s", in);
+    for(char *p = out; *p; p++) {
+        if((unsigned char)*p < 32) *p = ' ';
+        else if(field && *p == '|') *p = '/';
+    }
+    return out;
+}
+
+bool lz_store_save_threads(const lz_thread_rt *t, int n)
+{
+    if(!g_persist) return true;
+    if(g_held & LZ_FILE_THREADS) return false;
     char path[128], tmp[132];
     path_for(path, sizeof path, "threads.idx");
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-        return;
-    }
+    FILE *f = save_begin(tmp, path);
+    if(!f) return false;
     for(int i = 0; i < n; i++) {
+        char text[sizeof t[i].last_text], name[sizeof t[i].name];
+        one_line(text, sizeof text, t[i].last_text, false);
+        one_line(name, sizeof name, t[i].name, true);
         fprintf(f, "%s|%d|%u|%u|%d|%d|%s|%s|%s\n",
                 t[i].addr, (int)t[i].net, (unsigned)t[i].node_num,
                 (unsigned)t[i].last_ts, t[i].unread, t[i].messageable ? 1 : 0,
-                t[i].path, t[i].name, t[i].last_text);
+                t[i].path, name, text);
     }
-    commit_tmp(f, tmp, path);
+    return commit_tmp(f, tmp, path, LZ_FILE_THREADS);
 }
 
 static char *field(char **cur)
@@ -2778,6 +3241,32 @@ static void security_pin_kdf(const char *pin, const char *salt, uint32_t rounds,
     hex32(out_hex, digest);
 }
 
+typedef struct { char salt[17], verifier[65]; uint32_t rounds; } pin_rec_t;
+
+static bool security_parse(const char *text, void *out)
+{
+    char line[LZ_LINE_MAX];
+    snprintf(line, sizeof line, "%s", text);
+    char *cur = line;
+    char *ver = field(&cur), *kind = field(&cur), *roundf = field(&cur),
+         *saltf = field(&cur), *hashf = cur;
+    char *rend = NULL;
+    unsigned long r = roundf ? strtoul(roundf, &rend, 10) : 0;
+    bool ok = ver && strcmp(ver, "1") == 0 &&
+              kind && strcmp(kind, "pin-sha256") == 0 &&
+              roundf && saltf && hashf &&
+              is_hex_n(saltf, 16) && is_hex_n(hashf, 64) &&
+              rend && *rend == 0 &&
+              r >= 1 && r <= 65536u;
+    if(ok && out) {
+        pin_rec_t *p = (pin_rec_t *)out;
+        snprintf(p->salt, sizeof p->salt, "%s", saltf);
+        snprintf(p->verifier, sizeof p->verifier, "%s", hashf);
+        p->rounds = (uint32_t)r;
+    }
+    return ok;
+}
+
 static bool security_load(char salt[17], char verifier[65], uint32_t *rounds,
                           lz_security_status_t *status)
 {
@@ -2790,50 +3279,30 @@ static bool security_load(char salt[17], char verifier[65], uint32_t *rounds,
         if(status) snprintf(status->error, sizeof status->error, "storage unavailable");
         return false;
     }
-
-    char path[128];
-    path_for(path, sizeof path, "security.cfg");
-    FILE *f = fopen(path, "r");
-    if(!f) return false;
-    char line[180];
-    bool have_line = fgets(line, sizeof line, f) != NULL;
-    fclose(f);
-    if(!have_line) {
+    pin_rec_t rec;
+    int got = line_load("security.cfg", security_parse, &rec);
+    if(got == LINE_NONE) return false;
+    if(got != LINE_GOOD) {
         if(status) {
+            char path[128];
+            struct stat st;
+            path_for(path, sizeof path, "security.cfg");
             status->configured = true;
             status->valid = false;
-            snprintf(status->error, sizeof status->error, "empty verifier");
+            snprintf(status->error, sizeof status->error, "%s",
+                     got == LINE_ERROR ? "verifier cannot be read" :
+                     stat(path, &st) == 0 && st.st_size == 0 ? "empty verifier" : "corrupt verifier");
         }
         return false;
     }
-    line[strcspn(line, "\r\n")] = 0;
-    char *cur = line;
-    char *ver = field(&cur), *kind = field(&cur), *roundf = field(&cur),
-         *saltf = field(&cur), *hashf = cur;
-    char *rend = NULL;
-    unsigned long r = roundf ? strtoul(roundf, &rend, 10) : 0;
-    bool ok = ver && strcmp(ver, "1") == 0 &&
-              kind && strcmp(kind, "pin-sha256") == 0 &&
-              roundf && saltf && hashf &&
-              is_hex_n(saltf, 16) && is_hex_n(hashf, 64) &&
-              rend && *rend == 0 &&
-              r >= 1 && r <= 65536u;
-    if(!ok) {
-        if(status) {
-            status->configured = true;
-            status->valid = false;
-            snprintf(status->error, sizeof status->error, "corrupt verifier");
-        }
-        return false;
-    }
-    if(salt) snprintf(salt, 17, "%s", saltf);
-    if(verifier) snprintf(verifier, 65, "%s", hashf);
-    if(rounds) *rounds = (uint32_t)r;
+    if(salt) snprintf(salt, 17, "%s", rec.salt);
+    if(verifier) snprintf(verifier, 65, "%s", rec.verifier);
+    if(rounds) *rounds = rec.rounds;
     if(status) {
         status->configured = true;
         status->valid = true;
-        status->rounds = (uint32_t)r;
-        snprintf(status->salt, sizeof status->salt, "%s", saltf);
+        status->rounds = rec.rounds;
+        snprintf(status->salt, sizeof status->salt, "%s", rec.salt);
         snprintf(status->error, sizeof status->error, "ok");
     }
     return true;
@@ -2855,22 +3324,10 @@ bool lz_store_security_set_pin(const char *pin, char *err, int err_cap)
     security_make_salt(salt);
     security_pin_kdf(pin, salt, LZ_SECURITY_KDF_ROUNDS, verifier);
 
-    char path[128], tmp[132];
-    path_for(path, sizeof path, "security.cfg");
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-        set_security_err(err, err_cap, "verifier write failed");
-        return false;
-    }
-    fprintf(f, "1|pin-sha256|%u|%s|%s\n",
-            (unsigned)LZ_SECURITY_KDF_ROUNDS, salt, verifier);
-    fclose(f);
-    remove(path);
-    if(rename(tmp, path) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
-        remove(tmp);
+    char line[LZ_LINE_MAX];
+    snprintf(line, sizeof line, "1|pin-sha256|%u|%s|%s\n",
+             (unsigned)LZ_SECURITY_KDF_ROUNDS, salt, verifier);
+    if(!line_save(0, "security.cfg", line, security_parse)) {
         set_security_err(err, err_cap, "verifier save failed");
         return false;
     }
@@ -2906,8 +3363,10 @@ bool lz_store_security_clear_pin(const char *pin, char *err, int err_cap)
         set_security_err(err, err_cap, "PIN rejected");
         return false;
     }
-    char path[128];
+    char path[128], tmp[132];
     path_for(path, sizeof path, "security.cfg");
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    remove(tmp);                         /* first, or it would bring the PIN back */
     remove(path);
     set_security_err(err, err_cap, "ok");
     return true;
@@ -2929,23 +3388,43 @@ int lz_store_security_selftest(char *buf, int n)
                     LZ_SECURITY_PIN_MAX, (unsigned)LZ_SECURITY_KDF_ROUNDS);
 }
 
+/* Damage only shows in what no version ever wrote: zeros inside a line (they hide
+ * the rest of it), or an erased sector, longer than any name or text. A line that
+ * just makes no sense can be the rest of a name with a line break in it, which older
+ * versions wrote as it was. */
+static bool line_damaged(const char *line, int cap, FILE *f)
+{
+    int n = (int)strlen(line), run = 0;
+    if(n < cap - 1 && (!n || line[n - 1] != '\n') && !feof(f)) return true;
+    for(int i = 0; i < n; i++) {
+        run = (unsigned char)line[i] == 0xFF ? run + 1 : 0;
+        if(run >= 128) return true;
+    }
+    return false;
+}
+
+/* What could be read is returned in any case; lz_store_held() tells if that is all. */
 int lz_store_load_threads(lz_thread_rt *out, int cap)
 {
     if(!g_persist) return 0;
     char path[128];
     path_for(path, sizeof path, "threads.idx");
-    FILE *f = open_or_tmp(path);
+    bool failed, bad = false;
+    FILE *f = open_or_tmp(path, &failed);
+    lz_store_hold(LZ_FILE_THREADS, failed, "threads.idx");
     if(!f) return 0;
     char line[256];
     int n = 0;
-    while(n < cap && fgets(line, sizeof line, f)) {
+    while(n < cap && fgets(line, sizeof line, f) && !ferror(f)) {
+        bool blank = line[0] == '\n' || line[0] == '\r';
+        bad = bad || line_damaged(line, sizeof line, f);
         line[strcspn(line, "\r\n")] = 0;
+        if(blank) continue;
         char *cur = line;
         char *addr = field(&cur), *net = field(&cur), *num = field(&cur),
              *ts = field(&cur), *unread = field(&cur), *msgable = field(&cur),
              *pathf = field(&cur), *name = field(&cur), *text = cur;
-        if(!addr || !net || !num || !ts || !unread || !msgable || !pathf || !name || !text)
-            continue;
+        if(!addr || !net || !num || !ts || !unread || !msgable || !pathf || !name || !text) continue;
         lz_thread_rt *t = &out[n++];
         memset(t, 0, sizeof *t);
         snprintf(t->addr, sizeof t->addr, "%s", addr);
@@ -2959,63 +3438,55 @@ int lz_store_load_threads(lz_thread_rt *out, int cap)
         snprintf(t->name, sizeof t->name, "%s", name);
         snprintf(t->last_text, sizeof t->last_text, "%s", text);
     }
+    lz_store_hold(LZ_FILE_THREADS, ferror(f) != 0, "threads.idx");
     fclose(f);
+    if(bad) lz_store_damaged(LZ_FILE_THREADS, "threads.idx");
     return n;
 }
 
 /* ---- identity (set once during onboarding) ---- */
 
+typedef struct { char *longn, *shortn; int ln, sn; } identity_out_t;
+
+static bool identity_parse(const char *line, void *out)
+{
+    const char *bar = strchr(line, '|');
+    if(!bar || bar == line) return false;
+    if(out) {
+        identity_out_t *o = (identity_out_t *)out;
+        snprintf(o->longn, (size_t)o->ln, "%.*s", (int)(bar - line), line);
+        snprintf(o->shortn, (size_t)o->sn, "%s", bar + 1);
+    }
+    return true;
+}
+
 void lz_store_save_identity(const char *longn, const char *shortn)
 {
-    if(!g_persist) return;
-    char path[128];
-    path_for(path, sizeof path, "identity.txt");
-    FILE *f = fopen(path, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
-        return;
-    }
-    fprintf(f, "%s|%s\n", longn, shortn);
-    fclose(f);
+    char line[LZ_LINE_MAX], ln[64], sn[32];
+    snprintf(line, sizeof line, "%s|%s\n", one_line(ln, sizeof ln, longn, true), one_line(sn, sizeof sn, shortn, true));
+    line_save(LZ_FILE_IDENTITY, "identity.txt", line, identity_parse);
 }
 
 bool lz_store_load_identity(char *longn, int ln, char *shortn, int sn)
 {
-    if(!g_persist) return false;
-    char path[128];
-    path_for(path, sizeof path, "identity.txt");
-    FILE *f = fopen(path, "r");
-    if(!f) return false;
-    char line[96];
-    bool ok = false;
-    if(fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\r\n")] = 0;
-        char *bar = strchr(line, '|');
-        if(bar) {
-            *bar = 0;
-            snprintf(longn, ln, "%s", line);
-            snprintf(shortn, sn, "%s", bar + 1);
-            ok = longn[0] != 0;
-        }
-    }
-    fclose(f);
-    return ok;
+    identity_out_t o = { longn, shortn, ln, sn };
+    return line_get(LZ_FILE_IDENTITY, "identity.txt", identity_parse, &o);
 }
 
 /* ---- user settings ---- */
 
+static bool settings_parse_line(const char *line, lz_user_settings_t *s);
+static bool settings_parse(const char *line, void *out)
+{
+    lz_user_settings_t scratch;
+    return settings_parse_line(line, out ? (lz_user_settings_t *)out : &scratch);
+}
+
 void lz_store_save_settings(const lz_user_settings_t *s)
 {
     if(!g_persist || !s) return;
-    char path[128], tmp[132];
-    path_for(path, sizeof path, "settings.cfg");
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-        return;
-    }
-    fprintf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+    char line[LZ_LINE_MAX];
+    snprintf(line, sizeof line, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
             LZ_SETTINGS_SCHEMA_VERSION,
             s->net_mt ? 1 : 0, s->net_mc ? 1 : 0, lz_airtime_mode_clamp(s->airtime),
             s->tx, s->gps ? 1 : 0,
@@ -3023,27 +3494,21 @@ void lz_store_save_settings(const lz_user_settings_t *s)
             s->clock24 ? 1 : 0, s->save ? 1 : 0, s->developer ? 1 : 0,
             lz_app_source_clamp(s->app_source),
             (s->look >= 0 && s->look <= 2) ? s->look : 0);
-    fclose(f);
-    remove(path);
-    if(rename(tmp, path) != 0)
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
+    line_save(LZ_FILE_SETTINGS, "settings.cfg", line, settings_parse);
 }
 
 /* ---- small text files next to the settings ---- */
 
 bool lz_store_save_file(const char *name, const char *buf, int len)
 {
-    if(!g_persist) return false;
+    if(!g_persist || (g_held & LZ_FILE_HOME)) return false;
     char path[128], tmp[132];
     path_for(path, sizeof path, name);
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-        return false;
-    }
+    FILE *f = save_begin(tmp, path);
+    if(!f) return false;
     fwrite(buf, 1, (size_t)len, f);
-    return commit_tmp(f, tmp, path);
+    return commit_tmp(f, tmp, path, LZ_FILE_HOME);
 }
 
 int lz_store_load_file(const char *name, char *buf, int cap)
@@ -3051,12 +3516,15 @@ int lz_store_load_file(const char *name, char *buf, int cap)
     if(!g_persist) return LZ_STORE_UNREADABLE;
     char path[128];
     path_for(path, sizeof path, name);
-    errno = 0;
-    FILE *f = open_or_tmp(path);
-    if(!f) return errno == ENOENT ? LZ_STORE_NO_FILE : LZ_STORE_UNREADABLE;
-    int n = (int)fread(buf, 1, (size_t)cap, f);
-    if(ferror(f)) n = LZ_STORE_UNREADABLE;
-    fclose(f);
+    bool failed;
+    FILE *f = open_or_tmp(path, &failed);
+    int n = failed ? LZ_STORE_UNREADABLE : LZ_STORE_NO_FILE;
+    if(f) {
+        n = (int)fread(buf, 1, (size_t)cap, f);
+        if(ferror(f)) n = LZ_STORE_UNREADABLE;
+        fclose(f);
+    }
+    lz_store_hold(LZ_FILE_HOME, n == LZ_STORE_UNREADABLE, name);
     return n;
 }
 
@@ -3109,16 +3577,7 @@ static bool settings_parse_line(const char *line, lz_user_settings_t *s)
 
 bool lz_store_load_settings(lz_user_settings_t *s)
 {
-    if(!g_persist || !s) return false;
-    char path[128];
-    path_for(path, sizeof path, "settings.cfg");
-    FILE *f = fopen(path, "r");
-    if(!f) return false;
-    char line[160];
-    bool have_line = fgets(line, sizeof line, f) != NULL;
-    fclose(f);
-    if(!have_line) return false;
-    return settings_parse_line(line, s);
+    return s && line_get(LZ_FILE_SETTINGS, "settings.cfg", settings_parse, s);
 }
 
 static bool settings_test_check(bool ok, char *err, int err_cap, const char *msg)
@@ -3227,7 +3686,7 @@ bool lz_store_load_wifi(char *ssid, int sn, char *pass, int pn, int *autoconnect
     if(!f) return false;
     char line[160];
     bool ok = false;
-    if(fgets(line, sizeof line, f)) {
+    if(fgets(line, sizeof line, f) && !ferror(f)) {     /* half a line would lose the password for good */
         line[strcspn(line, "\r\n")] = 0;
         char *cur = line;
         char *s = field(&cur), *p = field(&cur), *ac = cur;
@@ -3245,81 +3704,41 @@ bool lz_store_load_wifi(char *ssid, int sn, char *pass, int pn, int *autoconnect
     return ok;
 }
 
-/* ---- MeshCore Ed25519 identity (32-byte private seed, hex) ---- */
+/* ---- private keys: MeshCore Ed25519 seed, Meshtastic X25519 key (32 bytes, hex) ---- */
 
-void lz_store_save_mc_key(const uint8_t *prv32)
+static bool key_parse(const char *hex, void *out)
 {
-    if(!g_persist) return;
-    char path[128];
-    path_for(path, sizeof path, "mc_id.txt");
-    FILE *f = fopen(path, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
+    if(strlen(hex) < 64) return false;
+    uint8_t key[32];
+    for(int i = 0; i < 32; i++) {
+        unsigned b;
+        if(sscanf(hex + i * 2, "%02x", &b) != 1) return false;
+        key[i] = (uint8_t)b;
+    }
+    if(out) memcpy(out, key, sizeof key);
+    return true;
+}
+
+/* A new key is only made when none could be read. If a good one turns up after
+ * all (the card stumbled for a moment), it stays: it is who the user is. */
+static void key_save(unsigned file, const char *name, const uint8_t *prv32)
+{
+    if(!g_persist || (g_held & file)) return;
+    if(line_load(name, key_parse, NULL) == LINE_GOOD) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: %s already holds a key, kept it", name);
         return;
     }
-    for(int i = 0; i < 32; i++) fprintf(f, "%02x", prv32[i]);
-    fputc('\n', f);
-    fclose(f);
+    char line[66];
+    for(int i = 0; i < 32; i++) snprintf(line + i * 2, 3, "%02x", prv32[i]);
+    line[64] = '\n';
+    line[65] = 0;
+    line_save(file, name, line, key_parse);
 }
 
-bool lz_store_load_mc_key(uint8_t *prv32)
-{
-    if(!g_persist) return false;
-    char path[128];
-    path_for(path, sizeof path, "mc_id.txt");
-    FILE *f = fopen(path, "r");
-    if(!f) return false;
-    char hex[80];
-    bool ok = false;
-    if(fgets(hex, sizeof hex, f) && strlen(hex) >= 64) {
-        ok = true;
-        for(int i = 0; i < 32; i++) {
-            unsigned b;
-            if(sscanf(hex + i * 2, "%02x", &b) != 1) { ok = false; break; }
-            prv32[i] = (uint8_t)b;
-        }
-    }
-    fclose(f);
-    return ok;
-}
-
-/* ---- Meshtastic PKI X25519 identity (32-byte private key, hex) ---- */
-
-void lz_store_save_mt_key(const uint8_t *prv32)
-{
-    if(!g_persist) return;
-    char path[128];
-    path_for(path, sizeof path, "mt_pki.txt");
-    FILE *f = fopen(path, "w");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
-        return;
-    }
-    for(int i = 0; i < 32; i++) fprintf(f, "%02x", prv32[i]);
-    fputc('\n', f);
-    fclose(f);
-}
-
-bool lz_store_load_mt_key(uint8_t *prv32)
-{
-    if(!g_persist) return false;
-    char path[128];
-    path_for(path, sizeof path, "mt_pki.txt");
-    FILE *f = fopen(path, "r");
-    if(!f) return false;
-    char hex[80];
-    bool ok = false;
-    if(fgets(hex, sizeof hex, f) && strlen(hex) >= 64) {
-        ok = true;
-        for(int i = 0; i < 32; i++) {
-            unsigned b;
-            if(sscanf(hex + i * 2, "%02x", &b) != 1) { ok = false; break; }
-            prv32[i] = (uint8_t)b;
-        }
-    }
-    fclose(f);
-    return ok;
-}
+void lz_store_save_mc_key(const uint8_t *prv32) { key_save(LZ_FILE_MC_KEY, "mc_id.txt", prv32); }
+void lz_store_save_mt_key(const uint8_t *prv32) { key_save(LZ_FILE_MT_KEY, "mt_pki.txt", prv32); }
+bool lz_store_load_mc_key(uint8_t *prv32) { return line_get(LZ_FILE_MC_KEY, "mc_id.txt", key_parse, prv32); }
+bool lz_store_load_mt_key(uint8_t *prv32) { return line_get(LZ_FILE_MT_KEY, "mt_pki.txt", key_parse, prv32); }
 
 /* ---- touch calibration transform (swap/invx/invy) ---- */
 
@@ -3355,6 +3774,9 @@ bool lz_store_load_touch(int *swap, int *invx, int *invy)
 
 static void node_write_line(FILE *f, const lz_node_rt *nd)
 {
+    char name[sizeof nd->name], sc[sizeof nd->shortcode];
+    one_line(name, sizeof name, nd->name, true);
+    one_line(sc, sizeof sc, nd->shortcode, true);
     char pk[66];                         /* X25519 pubkey hex, or "-" */
     if(nd->has_key) { for(int j = 0; j < 32; j++) sprintf(pk + j * 2, "%02x", nd->pubkey[j]); }
     else { pk[0] = '-'; pk[1] = 0; }
@@ -3363,7 +3785,7 @@ static void node_write_line(FILE *f, const lz_node_rt *nd)
             nd->role, nd->hw, nd->batt,
             nd->contact ? 1 : 0, (unsigned)nd->last_heard,
             (double)nd->snr, nd->dist,
-            nd->shortcode, nd->name, pk,
+            sc, name, pk,
             (unsigned)nd->pos_flags, (long)nd->lat_i,
             (long)nd->lon_i, (long)nd->alt_m,
             (unsigned)nd->pos_time, (unsigned)nd->precision_bits,
@@ -3378,15 +3800,13 @@ static void node_write_line(FILE *f, const lz_node_rt *nd)
 int lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines)
 {
     if(!g_persist) return 1;
+    if(g_held & LZ_FILE_NODES) { nodes_write_abort(); return -1; }
     char path[128], tmp[132];
     path_for(path, sizeof path, "nodes.db");
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     if(!g_nodes_f) {
-        g_nodes_f = fopen(tmp, "w");
-        if(!g_nodes_f) {
-            lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-            return -1;
-        }
+        g_nodes_f = save_begin(tmp, path);
+        if(!g_nodes_f) return -1;
         g_nodes_i = 0;
     }
     if(g_nodes_i < n) {
@@ -3395,13 +3815,15 @@ int lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines)
     }
     FILE *f = g_nodes_f;
     g_nodes_f = NULL;
-    return commit_tmp(f, tmp, path) ? 1 : -1;
+    return commit_tmp(f, tmp, path, LZ_FILE_NODES) ? 1 : -1;
 }
 
-void lz_store_save_nodes(const lz_node_rt *nodes, int n)
+bool lz_store_save_nodes(const lz_node_rt *nodes, int n)
 {
+    int r;
     nodes_write_abort();
-    while(lz_store_save_nodes_step(nodes, n, n) == 0) { }
+    while((r = lz_store_save_nodes_step(nodes, n, n)) == 0) { }
+    return r > 0;
 }
 
 static bool node_parse_line(char *line, lz_node_rt *nd)
@@ -3465,15 +3887,22 @@ int lz_store_load_nodes(lz_node_rt *out, int cap)
     if(!g_persist) return 0;
     char path[128];
     path_for(path, sizeof path, "nodes.db");
-    FILE *f = open_or_tmp(path);
+    bool failed, bad = false;
+    FILE *f = open_or_tmp(path, &failed);
+    lz_store_hold(LZ_FILE_NODES, failed, "nodes.db");
     if(!f) return 0;
-    char line[560];     /* room for pubkey plus optional position/telemetry fields */
+    char line[560];                /* room for pubkey plus optional position/telemetry fields */
     int n = 0;
-    while(n < cap && fgets(line, sizeof line, f)) {
+    while(n < cap && fgets(line, sizeof line, f) && !ferror(f)) {
+        bool blank = line[0] == '\n' || line[0] == '\r' || line[0] == '#';
+        bad = bad || line_damaged(line, sizeof line, f);
         line[strcspn(line, "\r\n")] = 0;
+        if(blank) continue;
         if(node_parse_line(line, &out[n])) n++;
     }
+    lz_store_hold(LZ_FILE_NODES, ferror(f) != 0, "nodes.db");
     fclose(f);
+    if(bad) lz_store_damaged(LZ_FILE_NODES, "nodes.db");
     return n;
 }
 

@@ -1,0 +1,7 @@
+{
+  "name": "lua",
+  "version": "5.4.9",
+  "description": "Lua 5.4.9 with small limits for running untrusted apps, see PATCHES.md",
+  "license": "MIT",
+  "homepage": "https://www.lua.org"
+}

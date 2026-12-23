@@ -215,28 +215,26 @@ static void settings_sanitize(void)
     S.settings.look = clamp_i(S.settings.look, LQ_LOOK_GLASS, LQ_LOOK_OUTDOOR);
 }
 
-static void settings_load(void)
+static void settings_put(const lz_user_settings_t *p)
 {
-    lz_user_settings_t p;
-    if(!lz_store_load_settings(&p)) return;
-    S.net_mt = p.net_mt;
-    S.net_mc = p.net_mc;
-    S.settings.airtime = p.airtime;
-    S.settings.tx = p.tx;
-    S.settings.gps = p.gps;
-    S.settings.bright = p.bright;
-    S.settings.timeout = p.timeout;
-    S.settings.kb_light = p.kb_light;
-    S.settings.tz_idx = p.tz_idx;
-    S.settings.clock24 = p.clock24;
-    S.settings.save = p.save;
-    S.settings.developer = p.developer;
-    S.settings.app_source = p.app_source;
-    S.settings.look = p.look;
+    S.net_mt = p->net_mt;
+    S.net_mc = p->net_mc;
+    S.settings.airtime = p->airtime;
+    S.settings.tx = p->tx;
+    S.settings.gps = p->gps;
+    S.settings.bright = p->bright;
+    S.settings.timeout = p->timeout;
+    S.settings.kb_light = p->kb_light;
+    S.settings.tz_idx = p->tz_idx;
+    S.settings.clock24 = p->clock24;
+    S.settings.save = p->save;
+    S.settings.developer = p->developer;
+    S.settings.app_source = p->app_source;
+    S.settings.look = p->look;
     settings_sanitize();
 }
 
-void lz_settings_save(void)
+static lz_user_settings_t settings_get(void)
 {
     settings_sanitize();
     lz_user_settings_t p = {
@@ -245,9 +243,29 @@ void lz_settings_save(void)
         S.settings.tz_idx, S.settings.clock24, S.settings.save,
         S.settings.developer, S.settings.app_source, S.settings.look,
     };
+    return p;
+}
+
+static lz_user_settings_t g_unread_base;     /* what the session began with while settings.cfg was unreadable */
+
+static void settings_load(void)
+{
+    lz_user_settings_t p;
+    for(int i = 0; i < 3; i++) {
+        if(i) lz_store_card_again();
+        if(lz_store_load_settings(&p)) { settings_put(&p); return; }
+        if(!(lz_store_held() & LZ_FILE_SETTINGS)) return;
+    }
+    g_unread_base = settings_get();
+}
+
+void lz_settings_save(void)
+{
+    lz_user_settings_t p = settings_get();
     lz_store_save_settings(&p);
     g_bright_dirty = false;      /* any full save also commits brightness */
-    lz_dbg_log(LZ_DBG_SYS, NULL, "settings saved: mt %d mc %d airtime %d tx %d bright %d",
+    lz_dbg_log(LZ_DBG_SYS, NULL, "settings %s: mt %d mc %d airtime %d tx %d bright %d",
+               lz_store_held() & LZ_FILE_SETTINGS ? "kept in memory" : "saved",
                (int)S.net_mt, (int)S.net_mc, S.settings.airtime, S.settings.tx, S.settings.bright);
 }
 
@@ -339,9 +357,59 @@ static void live_cb(lv_timer_t *t)
     if(!unseen() && !lz_sc_busy() && (S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS)) live();
 }
 
+static void onboard_if_needed(void)
+{
+    if(!lz_svc_needs_onboarding() || S.view == LZ_V_ONBOARD) return;
+    S.view = LZ_V_ONBOARD;
+    S.nav_depth = S.focus = S.ob_step = 0;
+    S.draft[0] = 0;
+}
+
+/* The card answers again: the saved settings, with what the user changed since. */
+static void storage_again(void)
+{
+    if(lz_store_held() & LZ_FILE_SETTINGS) {
+        lz_user_settings_t p, mine = settings_get();
+        const lz_user_settings_t *b = &g_unread_base;
+        bool got = lz_store_load_settings(&p);
+        if(!(lz_store_held() & LZ_FILE_SETTINGS)) {
+            if(!got) p = mine;                       /* missing or damaged after all */
+            #define KEEP(f) if(mine.f != b->f) p.f = mine.f
+            KEEP(net_mt); KEEP(net_mc); KEEP(airtime); KEEP(tx); KEEP(gps); KEEP(bright); KEEP(timeout);
+            KEEP(kb_light); KEEP(tz_idx); KEEP(clock24); KEEP(save); KEEP(developer); KEEP(app_source); KEEP(look);
+            #undef KEEP
+            settings_put(&p);
+            settings_apply_runtime();
+            lz_apply_brightness();
+            lz_settings_save();
+        }
+    }
+    lz_home_storage_again();
+    /* the saved chats may need the place of the one that was open last */
+    if(lz_store_held() & LZ_FILE_THREADS) {
+        bool open = S.view == LZ_V_CONVO;
+        for(int i = 0; i < S.nav_depth; i++) open = open || S.nav_stack[i] == LZ_V_CONVO;
+        if(!open) { S.convo = NULL; lz_svc_chat_closed(); }
+    }
+    onboard_if_needed();
+}
+
+/* The user gives up on files that cannot be read: they start afresh. */
+bool lz_storage_give_up(unsigned files)
+{
+    unsigned was = lz_store_held();
+    bool ok = lz_svc_storage_give_up(files);
+    unsigned gone = was & ~lz_store_held();
+    if(gone & LZ_FILE_SETTINGS) lz_settings_save();
+    if(gone & LZ_FILE_HOME) lz_home_storage_fresh();
+    onboard_if_needed();
+    return ok;
+}
+
 /* storage is up: real settings, names and chats replace the first frame's defaults */
 void lz_ui_ready(void)
 {
+    lz_svc_set_storage_cb(storage_again);
     settings_load();
     settings_apply_runtime();
     lz_home_storage_ready();
@@ -646,6 +714,7 @@ static void build_screen(void)
 {
     g_rebuilt = true;
     uint32_t t0 = lz_tick_ms();
+    if(lz_app_run_keep()) { lz_svc_ui_drawn(); return; }
     lz_svc_ui_drawn();       /* this build shows everything pending */
     g_stale = 0;
     convo_scroll_capture();
@@ -679,6 +748,7 @@ static void build_screen(void)
         case LZ_V_MESHTASTIC: lz_scr_meshtastic(g_root); break;
         case LZ_V_MESHCORE:   lz_scr_meshcore(g_root); break;
         case LZ_V_APPSTORE:   lz_scr_appstore(g_root); break;
+        case LZ_V_STOREAPP:   lz_scr_store_app(g_root); break;
         case LZ_V_LOCALAPP:   lz_scr_local_app(g_root); break;
         case LZ_V_LOCALAPP_RUN: lz_scr_local_app_run(g_root); break;
         case LZ_V_CONTACTS:   lz_scr_contacts(g_root); break;
@@ -693,6 +763,7 @@ static void build_screen(void)
         case LZ_V_TOUCHCAL:   lz_scr_touchcal(g_root); break;
         case LZ_V_CONTROL:    lz_scr_control(g_root); break;
         case LZ_V_SEARCH:     lz_scr_search(g_root); break;
+        case LZ_V_STORAGE:    lz_scr_storage(g_root); break;
         default: break;
     }
     lq_build_lay(g_root);
@@ -789,6 +860,7 @@ void lz_back(void)
 
 static void unlock(void)
 {
+    lz_store_aside_note(true);           /* it was on the lock screen */
     lz_settings_flush();
     lz_dbg_log(LZ_DBG_UI, NULL, "unlock -> Home");
     S.nav_depth = 0;
@@ -1006,6 +1078,7 @@ void lz_ui_key(lz_key_t k, char c)
         lz_lock();
         return;
     }
+    if(S.view == LZ_V_LOCALAPP_RUN && lz_app_run_key(k, c)) return;
     /* '?' toggles keyboard shortcut hint badges (except where it's typed) */
     if(k == LZ_K_CHAR && c == '?' && S.view != LZ_V_CONVO && S.view != LZ_V_ONBOARD &&
        S.view != LZ_V_TERMINAL && S.view != LZ_V_SEARCH && S.view != LZ_V_SETTIME &&

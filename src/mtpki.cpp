@@ -62,6 +62,9 @@ static void build_nonce(uint32_t from, uint32_t id, uint32_t extra, uint8_t nonc
 void lz_mtpki_init(void)
 {
     if(!lz_store_load_mt_key(g_mt_prv)) {
+        /* there is a key, the card just fails: rather none for now than a stranger's.
+         * lz_backend_keys_again() tries once more */
+        if(lz_store_held() & LZ_FILE_MT_KEY) return;
         for(int i = 0; i < 32; i++) g_mt_prv[i] = (uint8_t)(esp_random() & 0xFF);
         g_mt_prv[0]  &= 0xF8;                  /* clamp (RFC 7748) */
         g_mt_prv[31]  = (g_mt_prv[31] & 0x7F) | 0x40;

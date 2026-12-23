@@ -205,6 +205,7 @@ lv_obj_t *lq_row(lv_obj_t *group, const char *title, const char *subtitle, bool 
     if (subtitle) {
         lv_obj_t *sl = lq_label(col, subtitle, LQ_F_META, LQ_INK_MUTED);
         lv_obj_set_style_width(sl, lv_pct(100), 0);
+        lv_obj_set_style_height(sl, lv_font_get_line_height(LQ_F_META), 0);     /* one line: longer text ends in dots */
         lq_label_dots(sl);
     }
 

@@ -39,6 +39,7 @@ static void date_text(char *out, size_t cap)
 {
     lz_fmt_date(out, cap);
     if(!lz_svc_time_source()) snprintf(out, cap, "Time not set. Join Wi-Fi or use Settings");
+    if(lz_svc_storage_note()) snprintf(out, cap, "%s", lz_svc_storage_note());
 }
 static uint32_t card_look(void)                      /* the notification and what is behind it */
 {

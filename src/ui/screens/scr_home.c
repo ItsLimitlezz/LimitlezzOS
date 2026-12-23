@@ -200,6 +200,17 @@ void lz_home_storage_ready(void)
     if(H.l) H.l->custom = false;
 }
 
+/* a card that failed may answer again. A layout cannot be merged: the saved one wins */
+void lz_home_storage_again(void) { if(H.l && !H.loaded && !H.edit) load(); }
+
+/* the saved one was given up: this one is saved instead */
+void lz_home_storage_fresh(void)
+{
+    if(!H.l || H.loaded) return;
+    if(H.dirty) { H.loaded = true; hl_save(H.l); }
+    else if(!H.edit) load();
+}
+
 static void changed(void) { H.l->custom = H.dirty = true; H.save_failed = false; }
 
 /* ===== drawing ===== */
@@ -444,7 +455,7 @@ static void build_bar(void)
     }
     const char *title = "Edit Home", *sub = "Drag, or Enter to pick up \xC2\xB7 X removes";
     if(H.save_failed)   { title = "Not saved"; sub = "The SD card failed. Done leaves anyway"; }
-    else if(!H.loaded)  sub = "No SD card: kept until you restart";
+    else if(!H.loaded)  sub = lz_store_held() & LZ_FILE_HOME ? "SD card trouble: kept until it can be read" : "No SD card: kept until you restart";
     lv_obj_t *t = lq_label(H.bar, title, LQ_F_HEAD, H.save_failed ? LQ_INK_DANGER : LQ_INK_PRIMARY);
     lv_obj_set_pos(t, 10, 1);
     t = lq_label(H.bar, sub, LQ_F_META, LQ_INK_MUTED);

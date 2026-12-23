@@ -51,9 +51,6 @@ jobs:
         run: |
           python -m py_compile scripts/validate_local_app_samples.py
           python scripts/validate_local_app_samples.py
-      - name: Validate app catalog schema
-        run: python scripts/validate_app_catalog.py docs/examples/app-catalog-index.json
-
       - name: Build native simulator
         run: pio run -e native
 
@@ -64,6 +61,12 @@ jobs:
 
       - name: Run native protocol selftest
         run: .pio/build/native/program --selftest
+
+      - name: Test the App Store against a local server
+        run: python tests/test_appstore.py
+
+      - name: Test the loop watchdog on a model of ESP-IDF's
+        run: python tests/test_loop_watchdog.py
 
       - name: Test debug tools (monitor, screen mirror)
         run: |

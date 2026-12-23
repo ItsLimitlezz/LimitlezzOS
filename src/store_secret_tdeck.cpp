@@ -78,4 +78,22 @@ extern "C" lz_clock_kept_t *lz_clock_kept(void) { return &g_clock_kept; }
 extern "C" uint64_t lz_clock_rtc(void) { return rtc_time_get(); }
 extern "C" uint64_t lz_clock_rtc_ms(uint64_t ticks) { return rtc_time_slowclk_to_us(ticks, esp_clk_slowclk_cal_get()) / 1000; }
 
+/* services/store.c: which of name and keys are on a card. Written once per file. */
+extern "C" unsigned lz_on_card_flash_load(void)
+{
+    Preferences p;
+    if(!p.begin("lz_card", true)) return 0;
+    unsigned v = p.getUInt("has", 0);
+    p.end();
+    return v;
+}
+
+extern "C" void lz_on_card_flash_save(unsigned files)
+{
+    Preferences p;
+    if(!p.begin("lz_card", false)) return;
+    p.putUInt("has", files);
+    p.end();
+}
+
 #endif /* LZ_TARGET_TDECK */

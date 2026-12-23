@@ -1280,6 +1280,8 @@ static char     g_nodeinfo_name[32];                    /* names it carried */
 
 static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id, uint32_t delay_ms)
 {
+    /* without our name or key on hand this would tell others we changed */
+    if(lz_store_held() & (LZ_FILE_IDENTITY | LZ_FILE_MT_KEY)) return false;
     const lz_identity_t *id = lz_svc_identity();
     uint8_t user[112];
     int n = 0;
@@ -1467,6 +1469,7 @@ static void mc_adv_sent(const txq_t *e)
 static void mc_identity_init(void)
 {
     if(!lz_store_load_mc_key(g_mc_prv)) {
+        if(lz_store_held() & LZ_FILE_MC_KEY) return;      /* as in lz_mtpki_init() */
         do {
             for(int i = 0; i < 32; i++) g_mc_prv[i] = (uint8_t)(esp_random() & 0xFF);
             Ed25519::derivePublicKey(g_mc_pub, g_mc_prv);
@@ -1479,6 +1482,12 @@ static void mc_identity_init(void)
     }
     g_mc_id_ok = true;
     mc_adv_load();
+}
+
+extern "C" void lz_backend_keys_again(void)
+{
+    if(!g_mc_id_ok) mc_identity_init();
+    if(!lz_mtpki_ready()) lz_mtpki_init();
 }
 
 /* assemble an ADVERT, not signed yet, into `frame`. flood=true -> ROUTE_TYPE_FLOOD (propagates
@@ -1783,7 +1792,7 @@ static void handle_mc_response(const mc_pkt_t *p)
  * as a Terminal line via lz_backend_mc_cli_pop. */
 extern "C" bool lz_backend_mc_login(const char *name, const char *password)
 {
-    if(!g_ok || !g_net_mc || !name || !name[0] || !password) return false;
+    if(!g_ok || !g_mc_id_ok || !g_net_mc || !name || !name[0] || !password) return false;
     uint8_t ppub[32]; char pname[24]; bool room = false;
     if(!mc_find_peer(name, ppub, pname, sizeof pname, &room)) return false;
 
@@ -1897,7 +1906,7 @@ static void keys_service(void)
 /* send a direct message to a known MeshCore peer (matched by node-name substring). */
 extern "C" bool lz_backend_mc_dm(const char *name, const char *text)
 {
-    if(!g_ok || !g_net_mc || !name || !text || !text[0]) return false;
+    if(!g_ok || !g_mc_id_ok || !g_net_mc || !name || !text || !text[0]) return false;
     const lz_node_rt *nodes; int nn = lz_svc_nodes(&nodes);
     uint8_t ppub[32]; char pname[24]; bool found = false;
     for(int i = 0; i < nn; i++)
@@ -2304,6 +2313,8 @@ bool lz_backend_send(lz_mt_packet_t *p)
      * Otherwise (broadcast/channel, or no key yet) -> legacy PSK channel crypt. */
     uint8_t peer_pub[32];
     bool is_dm = p->to != MT_BROADCAST && p->to != p->from && mt_port_uses_pki(p->portnum);
+    /* our own key is on a card that fails: a DM must not go out readable for all */
+    if(is_dm && !lz_mtpki_ready()) return false;
     bool pki = is_dm && lz_mtpki_ready() && lz_svc_node_pubkey(p->to, peer_pub);
     pk_job_t j;
     if(pki) j = pk_secret(PK_MT, peer_pub);

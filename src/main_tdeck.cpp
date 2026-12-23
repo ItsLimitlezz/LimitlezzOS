@@ -29,9 +29,12 @@
 #ifndef LZ_DISP_SPI_HZ
 #define LZ_DISP_SPI_HZ (LZ_DISP_FAST ? 80000000 : 40000000)
 #endif
+#include <errno.h>
+#include <sys/stat.h>
 #include <SD.h>
 #include <FFat.h>
 #include <Preferences.h>
+#include "loop_watchdog.h"
 #include <esp_ota_ops.h>
 #include <esp_timer.h>
 #include <driver/gpio.h>
@@ -54,6 +57,8 @@
 #include "services/disp_phase.h"
 #include "input_tdeck.h"
 #include "sd_bus.h"
+
+extern "C" volatile bool lz_radio_shares_bus;    /* radio_hop.h: both networks are on */
 
 /* device debug hooks (debug_device_tdeck.cpp) */
 extern "C" void lz_dbg_device_begin(void);
@@ -1221,10 +1226,43 @@ static void touch_poll(lv_indev_data_t *data)
 }
 
 /* display backlight via LEDC PWM (Arduino-ESP32 core 2.x API) */
+static bool g_bl_pulsed;                 /* the test below has the pin */
 static void backlight_set(int pct)
 {
+    if(g_bl_pulsed) {                    /* slider, sleep or wake: back to normal */
+        g_bl_pulsed = false;
+        ledcAttachPin(BOARD_BL_PIN, BL_LEDC_CH);
+    }
     if(pct < 0) pct = 0; if(pct > 100) pct = 100;
     ledcWrite(BL_LEDC_CH, (pct * 255) / 100);
+}
+
+/* `bl <1..16>`: drive the AW9364 the way its data sheet says, to compare with the
+ * slider by eye. It starts at full, and every short low pulse is one of its 16
+ * steps down; a low of more than 2.5 ms turns it off. */
+extern "C" bool lz_backlight_test(int level)
+{
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    if(level == 0) { backlight_set(0); lz_apply_brightness(); return true; }
+    if(level < 1 || level > 16) return false;
+    if(!g_bl_pulsed) {
+        g_bl_pulsed = true;
+        ledcDetachPin(BOARD_BL_PIN);
+        pinMode(BOARD_BL_PIN, OUTPUT);
+    }
+    digitalWrite(BOARD_BL_PIN, LOW);
+    delay(4);
+    portENTER_CRITICAL(&mux);            /* under 0.2 ms; an interrupt in a pulse could switch it off */
+    digitalWrite(BOARD_BL_PIN, HIGH);
+    delayMicroseconds(40);
+    for(int i = level; i < 16; i++) {
+        digitalWrite(BOARD_BL_PIN, LOW);
+        delayMicroseconds(3);
+        digitalWrite(BOARD_BL_PIN, HIGH);
+        delayMicroseconds(3);
+    }
+    portEXIT_CRITICAL(&mux);
+    return true;
 }
 
 /* real system info for the System screen + status bar (no fake 87%) */
@@ -1304,6 +1342,7 @@ static void boot_look_save(void)         /* cheap to call often: writes only on 
 {
     static int look = -1, bright = -1;
     if(look == S.settings.look && bright == S.settings.bright) return;
+    if(lz_store_held() & LZ_FILE_SETTINGS) return;      /* these are only the defaults */
     look = S.settings.look; bright = S.settings.bright;
     Preferences p;
     if(!p.begin("lzboot", false)) return;
@@ -1451,6 +1490,7 @@ void setup()
     lz_set_backlight_cb(backlight_set);
     lz_apply_brightness();
     lz_dbg_log(LZ_DBG_SYS, NULL, "boot: screen on");
+    lz_wdt_start();
 }
 
 /* ---- staged boot ----
@@ -1468,16 +1508,19 @@ static void boot_core(void)
      * ("/sd/limitlezz/..."). Getting this wrong = writes silently fail and
      * messages vanish on reopen. RAM-only if the card is absent. */
     digitalWrite(RADIO_CS, HIGH);
-    /* a card can still be powering up this early, and giving up on it would
-     * show onboarding and hide the user's messages for the whole session */
-    bool card = false;
-    for(int i = 0; i < 4 && !card; i++) {
-        if(i) { SD.end(); delay(100); }
-        card = lz_sd_begin(SDCARD_CS, 4000000U);
-    }
+    /* it tries more than once: giving up on a slow card would show onboarding
+     * and hide the user's messages for the whole session */
+    bool card = lz_sd_start(SDCARD_CS);
     if(card) {
-        if(SD.exists("/limitlezz") || SD.mkdir("/limitlezz")) g_datadir = "/sd/limitlezz";
-        else g_datadir = "/sd";                 /* fall back to the card root */
+        g_datadir = "/sd/limitlezz";
+        struct stat st;
+        for(int i = 0; i < 3 && stat(g_datadir, &st) != 0; i++) {
+            if(errno == ENOENT && lz_store_card_state() == LZ_CARD_OK) {      /* really not there */
+                if(!SD.mkdir("/limitlezz")) g_datadir = "/sd";     /* fall back to the card root */
+                break;
+            }
+            lz_store_card_restart();     /* cannot be read: no reason to start over elsewhere */
+        }
     }
     Serial.printf("[%s] microSD %s\n", g_datadir ? "ok" : "--",
                   g_datadir ? g_datadir : "absent (RAM-only this session)");
@@ -1648,12 +1691,14 @@ void loop()
        (g_boot_stage == BOOT_CORE || (boot_gap > 30 && (boot_gap > 1500 || !ui_touch_busy())))) {
         int stage = g_boot_stage;
         uint32_t b0 = millis();
+        lz_wdt_at("boot step");
         boot_step();
         boot_gap_ms = millis();
         if(boot_gap_ms - b0 > 30)
             lz_dbg_log(LZ_DBG_PERF, NULL, "boot step %d took %u ms", stage, (unsigned)(boot_gap_ms - b0));
     }
     uint32_t t0 = millis();
+    lz_wdt_at("input");
     LZ_STAGE(KEYS);
     bool input = false;
     for(int n = tb_take(&tb_up, STEP_V, 3); n > 0; n--)    { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
@@ -1682,16 +1727,19 @@ void loop()
     lz_input_loop();
     LZ_STAGE_END(KEYS);
 
+    lz_wdt_at("usb/ble");
     LZ_STAGE(SERVICES);
     lz_mtc_ble_poll();                   /* BLE advert/connection maintenance */
     if(lz_mcc_usb_active()) lz_mcc_usb_poll(); /* MeshCore companion mode: USB speaks MC0 text */
     else if(lz_mtc_active()) lz_mtc_poll();    /* Meshtastic companion mode: USB speaks Stream API */
     else lz_cli_poll();                        /* otherwise: the text command console */
     uint32_t t1 = millis();
+    lz_wdt_at("services");
     if(g_boot_stage > BOOT_RADIO) lz_svc_loop();
     uint32_t t2 = millis();
     static int last_wifi = -1;
     bool wifi_up = g_boot_stage > BOOT_WIFI;
+    lz_wdt_at("wifi");
     if(wifi_up) lz_wifi_loop();
     if(wifi_up && lz_wifi_status() != last_wifi) {
         int now = lz_wifi_status();
@@ -1733,12 +1781,15 @@ void loop()
     if(g_cal_pending) { g_cal_pending = false; touchcal_register(g_cal_px, g_cal_py); }
 
     ntp_poll();
+    lz_wdt_at("card/idle");
+    lz_sd_poll(g_datadir);
     static uint32_t look_ms;             /* keep the first frame's copy of the settings fresh */
     if(g_boot_stage == BOOT_DONE && millis() - look_ms > 5000) { look_ms = millis(); boot_look_save(); }
     lz_idle_tick();                      /* sleep-after: dim + lock when idle */
     redraw_poll();                       /* at most one redraw for everything above */
     LZ_STAGE_END(SERVICES);
     uint32_t t3 = millis();
+    lz_wdt_at("drawing");
     LZ_STAGE(TIMERS);
     /* LVGL refreshes before it moves its animations: move them first when a
      * refresh is due, or every frame shows the step before */
@@ -1749,6 +1800,7 @@ void loop()
     lz_sc_run();                         /* a list that moves; its last piece is still being sent below */
     LZ_STAGE_END(TIMERS);
     uint32_t t4 = millis();
+    lz_wdt_at("mirror");
     LZ_STAGE(MIRROR);
     lz_mirror_poll(t4 - t3 >= 5 ? 2 : 6); /* screen mirror: catches up between frames, so that
                                            * watching the screen does not slow it down */

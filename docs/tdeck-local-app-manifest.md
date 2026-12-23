@@ -1,8 +1,19 @@
 # Local App Manifest
 
-Local apps are the first V0.95 app-platform step. They are scanned from local
-storage only; there is no network catalog, download, or script runtime in this
-step.
+Local apps are scanned from local storage. `api_version` decides what the entry
+file is:
+
+- `0.1` (default): bounded text and actions, described on this page
+- `0.2`: a Lua program of up to 96 KB, see
+  [`tdeck-app-developer-guide.md`](tdeck-app-developer-guide.md#lua-apps-api-02)
+
+Manifest fields, package layout, permissions and safety rules are the same for both.
+The 1 KB entry limit and the 704-byte budget below apply to `0.1` only.
+Every app is a folder with a manifest on local storage, whether it was copied by
+hand or installed by the App Store
+([`tdeck-network-app-catalog.md`](tdeck-network-app-catalog.md)). There is no script
+runtime yet. Folders whose name starts with a dot belong to the installer and are
+not apps.
 
 ## Search Paths
 
@@ -57,8 +68,7 @@ charged against a 704-byte runtime budget covering the resident title, status,
 body, action labels, action text, effects, and storage path. Apps that exceed
 either budget are launch-blocked before future runtime code can run. It accepts
 optional `title:`, `status:`, `body:`, `text:`, and `action:` lines, including
-Lua-comment style lines such as `-- body: Local dashboard`. Script execution
-and richer API injection are still later runtime work.
+Lua-comment style lines such as `-- body: Local dashboard`.
 
 Action lines use pipe-separated fields:
 
@@ -118,7 +128,8 @@ Example:
 
 Required:
 
-- `id`: letters, numbers, `_`, `-`, or `.`
+- `id`: `a-z`, `0-9`, `_`, `-` or `.`, no dot at either end, no `..`, no `.tmp` at the end. Lower
+  case only: the id is a folder, and on the SD card `Chess` and `chess` are the same one
 - `name`: display name
 - `entry`: relative entry file path
 
@@ -126,7 +137,7 @@ Optional:
 
 - `version`: shown in App Store and app detail, defaults to `0.0.0`
 - `author`: shown in App Store and app detail, defaults to `local`
-- `api_version`: SDK compatibility gate, defaults to `0.1`; unsupported values
+- `api_version`: `0.1` or `0.2`, defaults to `0.1`; unsupported values
   are rejected
 - `permissions`: array of API namespace names, defaults to `["display",
   "input"]` for simple legacy manifests
@@ -158,7 +169,7 @@ The scanner rejects packages when:
 
 - `manifest.json` is missing, empty, or larger than the bounded parser accepts
 - required fields are missing
-- `id` contains path separators or unsafe characters
+- `id` contains capital letters, path separators or unsafe characters
 - `entry` is absolute, contains `..`, contains a Windows drive separator, or is
   missing on disk
 - `api_version` names an unsupported SDK version
@@ -169,13 +180,12 @@ The current firmware scans local app manifests and can open them in a safe
 foreground shell with bounded foreground actions, including a storage-scoped
 counter effect, a permission-gated `notify:` feedback request, and read-only
 `{time}` / `{battery}` value injection. Script execution, richer sandbox API
-injection, richer data APIs, and network catalog installs remain later
-app-platform work. Permission metadata is parsed and displayed now so packages
+injection and richer data APIs remain later app-platform work. Permission metadata is parsed and displayed now so packages
 can fail closed before richer runtime APIs are added, and apps that declare
 `storage` get a scoped `data/` directory prepared under their own package.
 counter effect, bounded launch/action fault snapshots, and read-only `{time}` /
 `{battery}` value injection. Script execution, richer sandbox API injection,
-richer data APIs, and network catalog installs remain later app-platform work.
+and richer data APIs remain later app-platform work.
 Permission metadata is parsed and displayed now so packages can fail closed
 before richer runtime APIs are added, and apps that declare `storage` get a
 scoped `data/` directory prepared under their own package.

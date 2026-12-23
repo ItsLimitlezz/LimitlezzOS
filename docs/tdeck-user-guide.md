@@ -116,6 +116,10 @@ Messages is the main inbox.
 - Unread conversations are highlighted.
 - The Home Messages tile shows a badge for unread conversations.
 - Long-press a conversation to mute or unmute it.
+- The list holds 48 conversations. When somebody new writes to a full list, the
+  one that has been quiet the longest leaves it: never a channel, a muted one or
+  one with something unread. Its messages stay on the SD card, and it is back
+  with them when that person writes again or when you open it from Contacts.
 
 Muted conversations keep history but do not contribute to the lock-screen or
 Home unread badges.
@@ -233,10 +237,17 @@ Files is a read-only browser for mounted storage roots.
 - If both are present, Files starts at a storage root picker.
 - Without SD, the OS can still run, but persistence tests should not be counted
   as passing.
+- Messages that arrive while the card is out, full or broken wait in memory (the
+  newest 200) and are saved when it works again. Until then the lock screen says
+  that new messages are not saved; switching off loses them.
 
 ## Local Apps
 
-Local apps can be copied to supported app directories such as SD or appfs app
+Open App Store, pick an app and press Get. It needs Wi-Fi and an SD card; you can
+leave the screen while it downloads. An update keeps the app's data. (The store
+stays empty until a source is set up.)
+
+Local apps can also be copied to supported app directories such as SD or appfs app
 roots. Accepted app manifests appear in Home and App Store views.
 
 Current local app support is intentionally limited:
@@ -247,7 +258,7 @@ Current local app support is intentionally limited:
 - unsupported actions fail closed
 - rejected packages can be inspected in Developer Mode diagnostics
 
-Network catalog install/update, richer script execution, and the full runtime
+Richer script execution and the full runtime
 API are still roadmap work.
 
 ## Companion Modes

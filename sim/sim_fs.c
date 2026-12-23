@@ -22,7 +22,7 @@ typedef struct stat sim_stat_t;
 #define SIM_MKDIR(path) mkdir(path, 0755)
 #define SIM_RMDIR(path) rmdir(path)
 #define SIM_UNLINK(path) unlink(path)
-#define SIM_STAT(path, st) stat(path, st)
+#define SIM_STAT(path, st) lstat(path, st)      /* a link is removed, not what it leads to */
 #define SIM_ISDIR(mode) S_ISDIR(mode)
 #endif
 

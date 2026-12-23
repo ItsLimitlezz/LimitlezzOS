@@ -1,0 +1,7 @@
+{
+  "name": "tlsf-app",
+  "version": "3.2.0",
+  "description": "TLSF allocator (Matt Conte), symbols renamed so it can live next to ESP-IDF's copy",
+  "license": "BSD-3-Clause",
+  "homepage": "https://github.com/mattconte/tlsf"
+}

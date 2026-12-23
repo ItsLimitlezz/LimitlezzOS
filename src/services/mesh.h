@@ -26,7 +26,7 @@ extern "C" {
 #define LZ_MAX_THREADS  48
 #define LZ_TAIL_MAX     32
 #define LZ_TEXT_MAX     200
-#define LZ_MAX_LOCAL_APPS 12
+#define LZ_MAX_LOCAL_APPS 32
 #define LZ_MAX_LOCAL_APP_ISSUES 8
 #define LZ_LOCAL_APP_BODY_MAX 360
 #define LZ_LOCAL_APP_ENTRY_MAX 1024u
@@ -38,8 +38,6 @@ extern "C" {
 #define LZ_FEEDBACK_SOURCE_MAX 24
 #define LZ_FEEDBACK_TITLE_MAX 32
 #define LZ_FEEDBACK_BODY_MAX 96
-#define LZ_APP_CATALOG_JSON_MAX 4096u
-#define LZ_APP_CATALOG_MAX_APPS 24
 #define LZ_OTA_MANIFEST_SCHEMA "limitlezz.ota_manifest.v1"
 #define LZ_OTA_BOARD_TDECK "tdeck"
 #define LZ_OTA_SLOT_MAX_BYTES 0x500000u
@@ -62,6 +60,7 @@ enum {
     LZ_APP_SOURCE_COMMUNITY = 1,
     LZ_APP_SOURCE_LOCAL_ONLY = 2,
     LZ_APP_SOURCE_COUNT = 3,
+    LZ_APP_SOURCE_UNKNOWN = 255,     /* of an installed app only: the note about it cannot be read */
 };
 
 static inline int lz_app_source_clamp(int source)
@@ -71,6 +70,7 @@ static inline int lz_app_source_clamp(int source)
 
 static inline const char *lz_app_source_label(int source)
 {
+    if(source == LZ_APP_SOURCE_UNKNOWN) return "Unknown";
     switch(lz_app_source_clamp(source)) {
         case LZ_APP_SOURCE_COMMUNITY: return "Community";
         case LZ_APP_SOURCE_LOCAL_ONLY: return "Local only";
@@ -210,6 +210,15 @@ typedef struct {
     uint32_t sent_ms;            /* lz_tick_ms() at send, for ack timeout */
 } lz_msg_rt;
 
+/* Who an app came from. Kept next to its folder, never inside, so a package can't
+ * claim to be somebody else's (store.c, apps/.from-<id>). */
+typedef struct {
+    uint8_t source;              /* LZ_APP_SOURCE_*; LOCAL_ONLY = copied by hand */
+    uint8_t key[16];             /* start of the SHA-256 of the key that signed it */
+} lz_app_origin_t;
+
+typedef struct { char id[24], name[32]; } lz_kept_data_t;       /* data of a removed app */
+
 typedef struct {
     char id[24];                 /* manifest id, safe filename token */
     char name[32];
@@ -222,6 +231,7 @@ typedef struct {
     char path[112];              /* package directory */
     uint16_t permissions;         /* LZ_APP_PERM_* declared by manifest */
     int  hue;                    /* tile hue, -1 = neutral */
+    lz_app_origin_t from;
 } lz_local_app_t;
 
 /* palette color name -> canonical hue for lq_tile_for_hue(); -1 = neutral (slate/glass), -2 = unknown name */
@@ -232,14 +242,6 @@ typedef struct {
     char reason[48];             /* short plain-language rejection reason */
     char path[112];              /* package directory */
 } lz_local_app_issue_t;
-
-typedef struct {
-    bool ok;
-    int  app_count;
-    int  rejected_count;
-    char first_id[24];
-    char first_error[64];
-} lz_app_catalog_report_t;
 
 typedef struct {
     char label[24];              /* app-provided foreground control label */
@@ -262,6 +264,7 @@ typedef struct {
     uint32_t runtime_budget_bytes;
     uint16_t permissions;         /* manifest permissions captured at launch */
     bool entry_loaded;
+    bool scripted;                /* API 0.2: the entry is a program, run by app_rt */
     bool storage_ready;
     uint8_t action_count;
     uint8_t action_last;         /* 1-based selected action, 0 = none */
@@ -290,7 +293,6 @@ typedef struct {
     char salt[17];               /* hex salt, diagnostics only */
     char error[48];              /* unset / corrupt reason */
 } lz_security_status_t;
-#define LZ_APP_CATALOG_CACHE_MAX 4096
 
 /* ---- lifecycle ---- */
 void lz_svc_init(const char *datadir, bool seed_demo);  /* datadir NULL = RAM only */
@@ -322,11 +324,8 @@ bool lz_svc_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t *
 bool lz_svc_clear_app_data(const lz_local_app_t *app, char *err, int err_cap);
 bool lz_svc_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
                                 char *err, int err_cap);
-bool lz_svc_save_app_catalog_cache(const char *json, int len, char *err, int err_cap);
-bool lz_svc_load_app_catalog_cache(char *out, int cap, int *out_len, char *err, int err_cap);
-bool lz_svc_clear_app_catalog_cache(char *err, int err_cap);
-bool lz_svc_fetch_app_catalog(const char *url, lz_app_catalog_report_t *out,
-                              char *err, int err_cap);
+int  lz_svc_kept_data(lz_kept_data_t *out, int cap);    /* what "remove, keep data" left (cached) */
+bool lz_svc_delete_kept_data(const char *id, char *err, int err_cap);
 bool lz_svc_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out);
 bool lz_svc_local_app_action(lz_local_app_session_t *session, int idx);
 void lz_svc_stop_local_app(lz_local_app_session_t *session);
@@ -349,9 +348,6 @@ bool lz_svc_feedback_notify(const char *source, const char *title, const char *b
 void lz_svc_feedback_status(lz_feedback_status_t *out);
 int  lz_svc_feedback_diag(char *buf, int n);
 int  lz_svc_feedback_selftest(char *buf, int n);
-bool lz_svc_validate_app_catalog_json(const char *json, lz_app_catalog_report_t *out);
-int  lz_svc_app_catalog_diag(char *buf, int n);
-int  lz_svc_app_catalog_selftest(char *buf, int n);
 bool lz_svc_ota_manifest_status(lz_ota_manifest_t *out);
 int  lz_svc_ota_manifest_selftest(char *buf, int n);
 bool lz_svc_security_status(lz_security_status_t *out);
@@ -441,6 +437,53 @@ typedef struct {
 void lz_store_save_settings(const lz_user_settings_t *s);
 bool lz_store_load_settings(lz_user_settings_t *s);
 bool lz_store_settings_selftest(char *err, int err_cap);
+/* Files that are saved as a whole. One that is there but could not be read is
+ * held: nothing is saved over it until it was read again. */
+enum { LZ_FILE_SETTINGS = 1, LZ_FILE_IDENTITY = 2, LZ_FILE_MC_KEY = 4, LZ_FILE_MT_KEY = 8,
+       LZ_FILE_THREADS = 16, LZ_FILE_NODES = 32, LZ_FILE_HOME = 64 };
+unsigned lz_store_held(void);
+void lz_store_hold(unsigned file, bool on, const char *name);
+void lz_store_damaged(unsigned file, const char *name);    /* the next save keeps it as <name>.bad */
+bool lz_store_aside_note(bool clear);                      /* a damaged file was found since the start */
+const char *lz_store_file_name(unsigned file);
+/* The user gives up on held files: renamed to <name>.bad, never deleted. Without a
+ * card at the start: new name and keys may be made. false = could not be renamed */
+bool lz_store_give_up(unsigned files);
+/* Start the card again. 1 = it works, 0 = it does not answer, -1 = files are open: nothing was done */
+int  lz_store_card_again(void);
+bool lz_store_card_works(void);
+/* Messages that the card has not taken wait in memory. How many? Save or try one more
+ * of them: false = each was tried, those that are left are still refused */
+int  lz_store_unsaved(void);
+bool lz_store_save_unsaved(void);
+/* Whoever keeps a file open longer than one call on the loop task: no restart of the
+ * card between these two. False = it is being started right now, open nothing. Any task. */
+bool lz_card_use(void);
+void lz_card_done(void);
+bool lz_card_in_use(void);                                 /* right now: it may be otherwise a moment later */
+/* What is at `path`? A card that fails is not "nothing": who deletes, replaces or starts
+ * afresh asks here. `size` of a file, may be NULL */
+enum { LZ_AT_ERROR = -1, LZ_AT_NOTHING, LZ_AT_FILE, LZ_AT_DIR };
+int  lz_store_look(const char *path, uint32_t *size);
+/* from the platform (sd_bus.cpp, or sim/card_fault.c) */
+enum { LZ_CARD_OK, LZ_CARD_GONE, LZ_CARD_OTHER /* not the one from the start: left alone */ };
+int  lz_store_card_state(void);
+bool lz_store_card_restart(void);
+unsigned lz_on_card_flash_load(void);                      /* which of name and keys are on a card, in flash */
+void lz_on_card_flash_save(unsigned files);
+/* "Try again": start the card again, read held files again, and bring in what changed
+ * meanwhile. SOON: an app or the store is at the card, it is done when that has ended.
+ * INSTALLING: an app is being installed, so the card was not started again. */
+typedef enum { LZ_RETRY_FAILED, LZ_RETRY_OK, LZ_RETRY_SOON, LZ_RETRY_INSTALLING } lz_retry_t;
+lz_retry_t lz_svc_storage_retry(void);
+bool lz_svc_storage_asked(void);                           /* that "soon" is still to come */
+void lz_svc_card_drill(void);                              /* the same although nothing is wrong, for tests */
+bool lz_svc_storage_give_up(unsigned files);               /* lz_store_give_up(), then start these afresh */
+bool lz_svc_card_missing(void);                            /* name and keys are on a card, and there is none */
+void lz_svc_chat_closed(void);                             /* no screen shows a chat, or leads back to one */
+void lz_svc_set_storage_cb(void (*cb)(void));              /* the UI's share of that */
+const char *lz_svc_storage_note(void);                     /* one line for the user, NULL = all well */
+void lz_backend_keys_again(void);                          /* the backend's: load held keys */
 /* a small file next to settings.cfg, replaced as a whole or not at all */
 enum { LZ_STORE_NO_FILE = -1, LZ_STORE_UNREADABLE = -2 /* no storage, or it failed */ };
 bool lz_store_save_file(const char *name, const char *buf, int len);
