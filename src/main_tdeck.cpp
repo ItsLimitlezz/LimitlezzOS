@@ -34,6 +34,9 @@
 #include <Preferences.h>
 #include <esp_ota_ops.h>
 #include <esp_timer.h>
+#include <driver/gpio.h>
+#include <soc/gpio_periph.h>
+#include <soc/io_mux_reg.h>
 #include <esp_image_format.h>
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
@@ -69,6 +72,7 @@ extern "C" void lz_dbg_describe_point(int x, int y, char *out, size_t cap) __att
 #define BOARD_SPI_MOSI     41
 #define BOARD_SPI_MISO     38
 #define BOARD_TFT_CS       12
+#define BOARD_TFT_DC       11
 #define SDCARD_CS          39
 #define RADIO_CS           9
 
@@ -166,7 +170,7 @@ public:
           c.pin_sclk    = 40;
           c.pin_mosi    = 41;
           c.pin_miso    = 38;
-          c.pin_dc      = 11;
+          c.pin_dc      = BOARD_TFT_DC;
           _bus.config(c);
           _panel.setBus(&_bus);
         }
@@ -417,25 +421,74 @@ static bool        g_by_columns;         /* how g_frame is laid out */
 static lz_phase_cal_t g_cal_phase;
 static uint32_t    g_send_us = 15700, g_wait_us, g_whole_n, g_phase_bad;
 
-static uint32_t gscan_raw(void)
+static uint32_t gscan_raw(uint32_t *us)      /* and about when */
 {
+    *us = micros();
     return __builtin_bswap32(lcd.getPanel()->readCommand(0x45, 0, 4));
 }
 
+/* A question to the panel on its own data line, all that many modules have: the answer comes
+ * back on MOSI. For 0.1 ms clock and data leave the SPI peripheral and are moved by hand, in
+ * the order of the datasheet (ST7789V3, 8.3.3). Our side lets go of the data line while the
+ * clock of the command's last bit is still high. The panel drives it from the falling edge
+ * on, until its select goes up. The bus is taken as for pixels, so the other two selects stay
+ * high. Only with the sender idle. Returns the 32 bits after the command, the first on top;
+ * *us: when the command was through. */
+static uint32_t panel_ask(uint8_t cmd, uint32_t *us)
+{
+    const uint32_t sck = 1u << (BOARD_SPI_SCK - 32), sda = 1u << (BOARD_SPI_MOSI - 32), cs = 1u << BOARD_TFT_CS, dc = 1u << BOARD_TFT_DC;
+    uint32_t v = 0;
+    snd_take();
+    const uint32_t sck_from = GPIO.func_out_sel_cfg[BOARD_SPI_SCK].val, sda_from = GPIO.func_out_sel_cfg[BOARD_SPI_MOSI].val;
+    GPIO.out_w1ts = cs;                      /* nobody listens while the pins change hands */
+    GPIO.out1_w1tc.val = sck | sda;
+    GPIO.enable1_w1ts.val = sck | sda;
+    GPIO.func_out_sel_cfg[BOARD_SPI_SCK].val = SIG_GPIO_OUT_IDX;
+    GPIO.func_out_sel_cfg[BOARD_SPI_MOSI].val = SIG_GPIO_OUT_IDX;
+    GPIO.out_w1tc = dc;
+    GPIO.out_w1tc = cs;
+    for(int i = 7; i >= 0; i--) {
+        if(cmd >> i & 1) GPIO.out1_w1ts.val = sda; else GPIO.out1_w1tc.val = sda;
+        delayMicroseconds(1);
+        GPIO.out1_w1ts.val = sck;            /* the panel takes the bit */
+        delayMicroseconds(1);
+        if(!i) GPIO.enable1_w1tc.val = sda;  /* the line is the panel's */
+        GPIO.out1_w1tc.val = sck;
+    }
+    *us = micros();
+    GPIO.out_w1ts = dc;
+    for(int i = 0; i < 32; i++) {
+        delayMicroseconds(1);
+        v = v << 1 | (GPIO.in1.val & sda ? 1 : 0);
+        GPIO.out1_w1ts.val = sck;
+        delayMicroseconds(1);
+        GPIO.out1_w1tc.val = sck;            /* the panel sends the next one */
+    }
+    GPIO.out_w1ts = cs;                      /* and lets go */
+    delayMicroseconds(1);
+    GPIO.enable1_w1ts.val = sda;
+    GPIO.func_out_sel_cfg[BOARD_SPI_SCK].val = sck_from;
+    GPIO.func_out_sel_cfg[BOARD_SPI_MOSI].val = sda_from;
+    snd_give();
+    return v;
+}
+static_assert(BOARD_SPI_SCK >= 32 && BOARD_SPI_MOSI >= 32 && BOARD_TFT_CS < 32 && BOARD_TFT_DC < 32, "panel_ask() has them in these registers");
+
 /* sample the refresh position over ~55 ms and see if it makes sense */
-static bool phase_calibrate(void)
+static bool phase_calibrate(uint32_t (*read)(uint32_t *us))
 {
     static const int N = 80;
     uint32_t *raw = (uint32_t *)malloc(2 * N * sizeof(uint32_t));
     if(!raw) return false;
     for(int i = 0; i < N; i++) {
-        raw[N + i] = micros();
-        raw[i] = gscan_raw();
+        raw[i] = read(&raw[N + i]);
         delayMicroseconds(690);
     }
     bool ok = lz_phase_calibrate(raw, raw + N, N, &g_cal_phase);
-    if(!ok) Serial.printf("[--] scanline readback unusable (raw %08x %08x %08x %08x)\n",
-                          (unsigned)raw[0], (unsigned)raw[1], (unsigned)raw[N / 2], (unsigned)raw[N - 1]);
+    uint32_t gap = 0;
+    for(int i = 1; i < N; i++) gap = LV_MAX(gap, raw[N + i] - raw[N + i - 1]);
+    if(!ok) Serial.printf("[--] scanline readback unusable (raw %08x %08x %08x %08x, asked every %u us or less)\n",
+                          (unsigned)raw[0], (unsigned)raw[1], (unsigned)raw[N / 2], (unsigned)raw[N - 1], (unsigned)gap);
     free(raw);
     return ok;
 }
@@ -510,7 +563,8 @@ static void send_frame(void)
     g_wait_us = 0;
     if(g_disp_mode == DM_SYNC && g_cal_phase.period_us) {
         if(g_send != DS_OLD) snd_idle();
-        int line = lz_phase_line(gscan_raw(), g_cal_phase.shift);
+        uint32_t us;
+        int line = lz_phase_line(gscan_raw(&us), g_cal_phase.shift);
         if(line < 0) g_phase_bad++;
         g_wait_us = lz_phase_wait_us(line, g_cal_phase.period_us, g_send_us);   /* 0..~2 ms */
         if(g_wait_us) delayMicroseconds(g_wait_us);       /* bus is free meanwhile */
@@ -695,6 +749,21 @@ static int tear_test(int mode, int secs, char *buf, int n)
                     (unsigned)frames, ms / 1000.0, frames * 1000.0 / (ms ? ms : 1), (unsigned)g_line_ns);
 }
 
+/* Does the panel answer on its data line? Nothing uses this yet. */
+static bool read_test(void)
+{
+    const int was = g_send;
+    send_mode(DS_PACED);                    /* the bus is only taken for each block, and the sender has none */
+    PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[BOARD_SPI_MOSI]);
+    gpio_pullup_en((gpio_num_t)BOARD_SPI_MOSI);      /* no answer reads as ones */
+    uint32_t us;
+    Serial.printf("panel id: %08x\n", (unsigned)panel_ask(0x04, &us));
+    const bool ok = phase_calibrate([](uint32_t *us) { return panel_ask(0x45, us); });
+    gpio_pullup_dis((gpio_num_t)BOARD_SPI_MOSI);
+    send_mode(was);
+    return ok;
+}
+
 /* Breaks the rule of the bus on purpose, all the time: pulls a select low without
  * having the bus, somewhere in a block, leaves it low for a while, then reads the
  * radio's settings the way its driver does. Black frames: zeros are no command for the
@@ -750,13 +819,13 @@ static int name_of(const char *s, const char *const *names, int n)
 extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
 {
     static const char USAGE[] = "usage: disp [send paced|fast|old] [mode direct|whole|scan|sync]\n"
-                                "            [swap cpu|panel] [line <ns>] [tear paced|fast [seconds]] [guard [seconds]]\n";
+                                "            [swap cpu|panel] [line <ns>] [tear paced|fast [seconds]] [guard [seconds]] [read]\n";
     if(!strncmp(args, "mode ", 5)) {
         int m = name_of(args + 5, DM_NAME, DM_COUNT);
         if(m == DM_COUNT) return snprintf(buf, n, USAGE);
         if(m != DM_DIRECT && !g_frame) return snprintf(buf, n, "[--] no PSRAM frame: direct only\n");
         if(m == DM_SYNC && g_send != DS_OLD) snd_idle();
-        if(m == DM_SYNC && !phase_calibrate()) {
+        if(m == DM_SYNC && !phase_calibrate(gscan_raw)) {
             g_disp_mode = DM_SCAN;
             return snprintf(buf, n, "[--] the panel's scan position cannot be read; using scan\n");
         }
@@ -781,6 +850,9 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
         int m = name_of(what, DS_NAME, DS_OLD);
         if(m == DS_OLD || secs < 1 || secs > 60) return snprintf(buf, n, USAGE);
         return tear_test(m, secs, buf, n);
+    } else if(!strcmp(args, "read")) {
+        if(!g_snd_task) return snprintf(buf, n, "[--] no display task\n");
+        if(!read_test()) return snprintf(buf, n, "[--] no scan position on the panel's data line\n");
     } else if(!strncmp(args, "guard", 5)) {
         int secs = args[5] ? atoi(args + 5) : 10;
         return secs < 1 || secs > 600 ? snprintf(buf, n, USAGE) : guard_test(secs, buf, n);
@@ -801,8 +873,8 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
         (unsigned)g_snd_sel.before[0], (unsigned)g_snd_sel.during[0], (unsigned)g_snd_sel.before[1], (unsigned)g_snd_sel.during[1],
         (unsigned)g_snd_sel.missed, g_snd_sel.wait_max / 1000.0, (unsigned)g_snd_sel.raised, (unsigned)g_snd_sel.ns);
     if(g_cal_phase.period_us && k < n)
-        k += snprintf(buf + k, n - k, "panel refresh measured: %.2f ms (%.1f Hz), %u bad position reads\n",
-                      g_cal_phase.period_us / 1000.0, 1e6 / g_cal_phase.period_us, (unsigned)g_phase_bad);
+        k += snprintf(buf + k, n - k, "panel refresh measured: %.2f ms (%.1f Hz), so a line takes %u ns; %u bad position reads\n",
+                      g_cal_phase.period_us / 1000.0, 1e6 / g_cal_phase.period_us, (unsigned)(g_cal_phase.period_us * 1000 / LZ_PHASE_LINES), (unsigned)g_phase_bad);
     g_hold_max = 0;
     g_snd_st.hold_max = g_snd_st.wait_max = g_snd_st.late = g_snd_st.late_max = g_snd_st.blocks = 0;
     g_snd_st.gap_min = UINT32_MAX;

@@ -112,14 +112,24 @@ enum { MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_INTERNAL = 2, MALLOC_CAP_8BIT = 4 };
 struct RegOut { int bank; bool pad; operator uint32_t() const; };          /* output bits, or the pins' real levels */
 struct RegSel { int pin; void operator=(uint32_t v); operator uint32_t() const; };
 struct RegSet { int bank; void operator=(uint32_t v); };                  /* sets output bits */
+struct RegClr { int bank; void operator=(uint32_t v); };                  /* clears them */
+struct RegOen { int bank; bool on; void operator=(uint32_t v); };         /* turns outputs on or off */
 struct GpioDev {
     RegSet out_w1ts{ 0 }; struct { RegSet val; } out1_w1ts{ { 1 } };
+    RegClr out_w1tc{ 0 }; struct { RegClr val; } out1_w1tc{ { 1 } };
+    struct { RegOen val; } enable1_w1ts{ { 1, true } }, enable1_w1tc{ { 1, false } };
     RegOut out; struct { RegOut val; } out1;
     RegOut in;  struct { RegOut val; } in1;
     struct { RegSel val; } func_out_sel_cfg[54];
     GpioDev();
 };
 extern GpioDev GPIO;
+typedef int gpio_num_t;
+struct PinMux { int operator[](int p) const { return p; } };
+inline constexpr PinMux GPIO_PIN_MUX_REG;
+void PIN_INPUT_ENABLE(int pin);
+void gpio_pullup_en(gpio_num_t pin);
+void gpio_pullup_dis(gpio_num_t pin);
 enum { SIG_IN_FUNC208_IDX = 208, SIG_GPIO_OUT_IDX = 256, GPIO_MATRIX_CONST_ONE_INPUT = 0x38, GPIO_MATRIX_CONST_ZERO_INPUT = 0x3C };
 void esp_rom_gpio_connect_in_signal(uint32_t gpio, uint32_t sig, bool inv);
 void esp_rom_gpio_connect_out_signal(uint32_t gpio, uint32_t sig, bool inv, bool oen_inv);
@@ -145,7 +155,7 @@ extern int g_sim_errors;
 extern uint32_t g_flash_ns, g_wake_ns;       /* what fetching code from flash adds to a window of the display, and to waking up */
 
 /* what must never happen on the bus, and what happens on the way there */
-enum { F_TWO, F_FOREIGN, F_NOLOCK, F_OVERLAP, F_CUT, F_DEAD, F_BYTES_N,     /* bytes went where they must not */
+enum { F_TWO, F_FOREIGN, F_NOLOCK, F_OVERLAP, F_CUT, F_DEAD, F_FIGHT, F_BYTES_N,     /* bytes went where they must not */
        F_EARLY = F_BYTES_N, F_LEFT, F_N };
 struct Fault { const char *what; uint32_t n; uint64_t bytes, first; std::string how; };
 extern Fault g_fault[F_N];
@@ -169,5 +179,6 @@ void card_init(uint32_t sectors);
 void card_fail(int percent);                 /* so many answers are damaged */
 bool card_same(uint32_t sector, const uint8_t *data);
 bool panel_dark(void);                       /* its clock or data pin is not connected */
+void panel_answers(int bits, uint32_t line_ns);      /* a read on its data line: so many bits before the number (-1: never); it refreshes this fast */
 extern uint16_t g_panel[320][240];           /* what it shows, [x][y], as RGB565 */
 extern std::function<void(int x, int y, uint64_t ns)> g_on_px;       /* called for every pixel, with the time it came */

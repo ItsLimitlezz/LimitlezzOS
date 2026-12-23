@@ -84,6 +84,7 @@ static void cmd_help(void)
         "  disp guard [s]       test: selects radio and SD at the wrong moment; pixels must not reach them\n"
         "  disp swap cpu|panel  who swaps the two bytes of a pixel; wrong colours = the panel does not\n"
         "  disp line <ns>       time the panel takes per line, 49000 by default\n"
+        "  disp read            test: asks the panel for its scan position, on its own data line\n"
         "  disp mode direct|whole|scan|sync  how a screen change is sent (until reboot)\n"
         "  pix [on|c|off]       fast pixel routines: vector, plain C, or LVGL's own\n"
         "  pix stats            time per kind of drawing since the last call\n"

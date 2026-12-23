@@ -16,6 +16,7 @@
 #define LZ_PHASE_TOP     10      /* the porch before visible line 0; GSCAN counts from vsync */
 #define LZ_PHASE_LINE_NS 49000   /* FRCTRL2 0Fh: (250 + 16 x 15) clocks at 10 MHz; the oscillator has a tolerance */
 #define LZ_PHASE_MARGIN  10      /* lines kept free on each side of a crossing */
+#define LZ_PHASE_PASS_MIN 7000   /* us; a shorter pass is not believed */
 
 typedef struct {
     int      shift;              /* dummy bits before the 16-bit answer */
@@ -32,12 +33,14 @@ static inline int lz_phase_line(uint32_t raw, int shift)
 /* Find the dummy-bit count (the datasheet shows one dummy byte; serial reads of
  * this chip family skip it or shorten it to one clock) for which the samples are
  * a sawtooth of the right height, and measure its period. Samples must be less
- * than half a pass apart. */
+ * than half a pass apart, or a pass in between goes unnoticed: if somebody else had
+ * the bus for so long, nothing is measured. */
 static inline bool lz_phase_calibrate(const uint32_t *raw, const uint32_t *us, int n,
                                       lz_phase_cal_t *out)
 {
     static const int8_t shifts[] = { 0, 1, 8, 9 };
     out->period_us = 0;
+    for(int i = 1; i < n; i++) if(us[i] - us[i - 1] > LZ_PHASE_PASS_MIN / 2) return false;
     for(unsigned s = 0; s < sizeof shifts; s++) {
         int sh = shifts[s], steps = 0, good = 0, wraps = 0;
         uint32_t sum_dv = 0, sum_dt = 0;
@@ -65,7 +68,7 @@ static inline bool lz_phase_calibrate(const uint32_t *raw, const uint32_t *us, i
         }
         if(wraps < 2 || good * 10 < steps * 9) continue;
         float period = (last - first) / (float)(wraps - 1), lines = period * rate;
-        if(period < 7000 || period > 30000) continue;
+        if(period < LZ_PHASE_PASS_MIN || period > 30000) continue;
         if(lines < LZ_PHASE_LINES - 20 || lines > LZ_PHASE_LINES + 20) continue;
         out->shift = sh;
         out->period_us = (uint32_t)period;

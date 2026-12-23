@@ -25,6 +25,9 @@ extern "C" {
 #define RADIO_CS 9
 #define SDCARD_CS 39
 #define BOARD_TFT_CS 12
+#define BOARD_TFT_DC 11
+#define BOARD_SPI_SCK 40
+#define BOARD_SPI_MOSI 41
 #ifndef LZ_DISP_TASK
 #define LZ_DISP_TASK 1
 #endif
@@ -705,6 +708,59 @@ static void rogues(int secs)
     guard_print();
 }
 #endif
+#if HAS_ASK
+/* `disp read` in every way of sending, with a display that puts so many bits before the number,
+ * or never answers. Then again while the card is written on the other core, and while a task
+ * that never heard of the lock pulls the selects low. The picture after it must be right. */
+static void ask(void)
+{
+    static const struct { int bits; uint32_t line_ns; } P[] = { { 1, 49000 }, { 0, 48500 }, { 8, 49800 }, { 9, 47000 }, { -1, 49000 } };
+    static const char *const WITH[] = { "", ", card busy", ", with a rogue" };
+    static volatile bool card, idle;
+    char b[1200];
+    start(DS_PACED);
+    radio_air(true, RF_FREQ_MHZ, RF_SF);
+    faults_clear();
+    xTaskCreatePinnedToCore([](void *) { for(;;) { idle = !card; if(card) card_round(2000); delay(1 + rnd(20)); } }, "appstore", 0, nullptr, 1, nullptr, 0);
+    for(int k = 0; k < 3; k++) {
+        card = k == 1;
+        while(!card && !idle) delay(1);
+        if(k == 2) { g_rogue = true; G = { 2, false, false, false, 0 }; xTaskCreatePinnedToCore(rogue, "rogue", 0, nullptr, 12, nullptr, 1); }
+        for(auto &p : P) for(int m : { DS_PACED, DS_FAST, DS_OLD }) {
+            if(k == 2 && m == DS_OLD) continue;              /* has no guard */
+            send_mode(m);
+            panel_answers(p.bits, p.line_ns);
+            lvgl_frame(true);
+            for(int i = 0; i < 3; i++) { scroll_frame(25); lz_disp_release(); }
+            const double want = p.bits < 0 ? 0 : p.line_ns * LZ_PHASE_LINES / 1000.0;
+            double is = 0;
+            bool ok = true;
+            for(int i = k ? 6 : 1; ok && i; i--) {
+                g_cal_phase = {};
+                lz_disp_cmd("read", b, sizeof b);
+                is = g_cal_phase.period_us;
+                /* with others on the bus the questions can be too far apart: right, or not measured */
+                ok = (k || p.bits < 0) && !is ? !!strstr(b, "[--]") : fabs(is - want) < want / 300 && g_cal_phase.shift == p.bits && !strstr(b, "[--]");
+            }
+            scroll_frame(25);
+            lz_disp_release();
+            check("the frame after the question");
+            lvgl_frame(false);
+            check("LVGL after the question");
+            printf("%-5s%s, %2d bits first, line %u ns: %.0f us a refresh%s\n", MODE[m], WITH[k], p.bits, p.line_ns, is, ok ? "" : ", WRONG");
+            if(!ok) g_fail = true;
+        }
+    }
+    G.stop = true;
+    while(!G.done) delay(1);
+    snd_idle();
+    digitalWrite(RADIO_CS, HIGH);
+    digitalWrite(SDCARD_CS, HIGH);
+    if(!G.n) g_fail = true;
+    faults_print("  ");
+    guard_print();
+}
+#endif
 /* no radio chip answers: does the start of the radio leave the display and the card alone? */
 static void nochip(void)
 {
@@ -725,7 +781,7 @@ static int usage(void)
 {
     puts("bus_test run <paced|fast|old|mix> <seconds> <one|two> <ms between messages> [installer]\n"
          "         list <paced|fast|old> [screen] [ms composing] [ms beside it] [px per frame] [us per new row]\n"
-         "         sweep <paced|fast|old> | guard <seconds> [broken] | rogue <seconds> | nochip <paced|old>");
+         "         sweep <paced|fast|old> | guard <seconds> [broken] | rogue <seconds> | nochip <paced|old> | ask");
     return 2;
 }
 int main(int argc, char **argv)
@@ -748,6 +804,9 @@ int main(int argc, char **argv)
 #if HAS_GUARD
         else if(w == "guard") guard(atoi(arg(2, "5").c_str()), arg(3, "") == "broken");
         else if(w == "rogue") rogues(atoi(arg(2, "5").c_str()));
+#endif
+#if HAS_ASK
+        else if(w == "ask") ask();
 #endif
 #if HAS_SENDER
         else if(w == "sweep") sweep(mode(arg(2, "paced")));
