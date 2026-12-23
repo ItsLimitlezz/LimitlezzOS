@@ -45,6 +45,7 @@ extern "C" int  lz_mtpki_selftest(char *buf, int n)       __attribute__((weak));
 extern "C" void lz_backend_set_rxlog(bool on)             __attribute__((weak));
 extern "C" bool lz_backend_rxlog_enabled(void)            __attribute__((weak));
 extern "C" int  lz_disp_perf(char *buf, int n)            __attribute__((weak));
+extern "C" int  lz_disp_cmd(const char *args, char *buf, int n) __attribute__((weak));
 
 static char    g_line[160];
 static uint8_t g_len;
@@ -66,6 +67,8 @@ static void cmd_help(void)
         "  tz <name|abbr|idx>   set timezone (e.g. tz Eastern, tz PST, tz 3)\n"
         "  net                  show network enable state\n"
         "  perf                 display refresh rate + render/flush time (resets)\n"
+        "  disp                 full-screen change mode, timing, longest bus hold\n"
+        "  disp mode direct|whole|scan|sync  how a screen change is sent (until reboot)\n"
         "  net mt|mc on|off     enable/disable a network (drives TDM)\n"
         "  airtime [mt|balanced|mc]  show/set split preference\n"
         "  rf                   show radio profile + TDM schedule\n"
@@ -824,6 +827,10 @@ static void dispatch(char *line)
     else if(!strcmp(line, "perf")) {
         if(lz_disp_perf) { char b[220]; lz_disp_perf(b, sizeof b); Serial.print(b); }
         else Serial.println("[--] display perf not present");
+    }
+    else if(!strcmp(line, "disp")) {
+        if(lz_disp_cmd) { char b[320]; lz_disp_cmd(args, b, sizeof b); Serial.print(b); }
+        else Serial.println("[--] display modes not present");
     }
     else if(!strcmp(line, "airtime")) cmd_airtime(args);
     else if(!strcmp(line, "rf"))      cmd_rf(args);

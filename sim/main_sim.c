@@ -46,6 +46,8 @@
 #include "services/ota_boot.h"
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
+#include "services/disp_phase.h"
+#include <math.h>
 #include "services/mtproto.h"
 #include "services/mcproto.h"
 #include "services/mc_x25519.h"
@@ -797,6 +799,54 @@ static int shots(const char *dir)
  * which they are sourced to. Returns 0 on success. */
 static int g_redraws;
 static void count_redraw(void) { g_redraws++; }
+
+/* a model of the panel: does a frame written by columns from t = 0, taking W us,
+ * cross the refresh (period P) that is at GSCAN line g when the write starts? */
+static bool phase_tears(double g, double P, double W)
+{
+    double line = P / LZ_PHASE_LINES;
+    for(int pass = 0; pass < 3; pass++) {
+        double top = (pass * LZ_PHASE_LINES + LZ_PHASE_TOP - g) * line;   /* line 0 shown at */
+        int state = -1;
+        for(int c = 0; c < LZ_PHASE_VISIBLE; c++) {
+            double shown = top + c * line;
+            if(shown < 0) continue;                       /* before the write began */
+            int is_new = shown >= (c + 1) * W / LZ_PHASE_VISIBLE;
+            if(state >= 0 && is_new != state) return true;
+            state = is_new;
+        }
+    }
+    return false;
+}
+
+static int disp_phase_selftest(char *err, int cap)
+{
+    static const int P[] = { 15300, 16100, 16860, 17700, 18500 }, W[] = { 15400, 15700, 16500 };
+    static const int SH[] = { 0, 1, 8, 9 };
+    for(int p = 0; p < 5; p++) {
+        for(int w = 0; w < 3; w++) for(int g = 0; g < LZ_PHASE_LINES; g++) {
+            uint32_t wait = lz_phase_wait_us(g, P[p], W[w]);
+            double at = fmod(g + (double)wait * LZ_PHASE_LINES / P[p], LZ_PHASE_LINES);
+            if(wait > 6000 || phase_tears(at, P[p], W[w])) {
+                snprintf(err, cap, "P %d W %d line %d wait %u", P[p], W[w], g, (unsigned)wait); return 1; }
+        }
+        for(int s = 0; s < 4; s++) {
+            uint32_t raw[80], us[80]; lz_phase_cal_t c;
+            for(int i = 0; i < 80; i++) {
+                us[i] = 4294960000u + i * 710u + (i * 37 % 11);          /* micros() wraps too */
+                uint32_t v = (uint32_t)(fmod(100.0 + (us[i] - us[0]) * (double)LZ_PHASE_LINES / P[p], LZ_PHASE_LINES));
+                raw[i] = v << (16 - SH[s]);
+            }
+            if(!lz_phase_calibrate(raw, us, 80, &c) || c.shift != SH[s] || abs((int)c.period_us - P[p]) > P[p] / 100) {
+                snprintf(err, cap, "cal P %d shift %d -> %d, %u", P[p], SH[s], c.shift, (unsigned)c.period_us); return 2; }
+        }
+    }
+    uint32_t us[80], z[80], o[80], r[80]; lz_phase_cal_t c;
+    for(int i = 0; i < 80; i++) { us[i] = i * 710u; z[i] = 0; o[i] = 0xFFFFFFFFu; r[i] = (i * 2654435761u) & 0x00FF0000u; }
+    if(lz_phase_calibrate(z, us, 80, &c) || lz_phase_calibrate(o, us, 80, &c) || lz_phase_calibrate(r, us, 80, &c)) {
+        snprintf(err, cap, "accepted a dead line"); return 3; }
+    return 0;
+}
 
 static int codec_selftest(void)
 {
@@ -2654,6 +2704,9 @@ static int codec_selftest(void)
     { char derr[80] = ""; CHECK(lz_dbg_selftest(derr, sizeof derr) == 0, "debug: trace ring, mask and sink"); }
     { char merr[80] = ""; int mr = lz_mirror_selftest(merr, sizeof merr); if(mr) printf("  mirror: %s\n", merr);
       CHECK(mr == 0, "debug: screen mirror encoder, tiles, pointer, timeouts"); }
+
+    { char perr[80] = ""; CHECK(disp_phase_selftest(perr, sizeof perr) == 0, "display: tear-free start window");
+      if(perr[0]) printf("  phase: %s\n", perr); }
 
     CHECK(strcmp(lz_view_name(LZ_V_HOME), "Home") == 0 && strcmp(lz_key_name(LZ_K_ENTER), "enter") == 0,
           "debug: view and key names");
