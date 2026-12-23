@@ -328,9 +328,11 @@ static int read_test(const char *args, char *buf, int n)
     const int was = g_send;
     send_mode(DS_PACED);                     /* the bus is only taken for each block, and the sender has none */
     lock_stop();
-    static const panel_q_t ID = { 0x04, 40, 0, 0, 100, 0, 0, -1, -1 };
+    static const panel_q_t ID = { 0x04, 40, 0, 0, 100, 0, 0, -1, -1 }, POWER = { 0x0A, 40, 0, 0, 100, 0, 0, -1, -1 };
     uint32_t us;
-    Serial.printf("panel id: %08x. Bit 0 is the first after the command\n", (unsigned)(panel_ask(&ID, &us) >> 32));
+    const unsigned id = (unsigned)(panel_ask(&ID, &us) >> 32), power = (unsigned)(panel_ask(&POWER, &us) >> 32);
+    Serial.printf("panel id: %08x; power mode: %08x (9c or 4e first = awake and on). Bit 0 is the first after the command\n", id, power);
+    if((power >> 24 & 0x94) != 0x94 && (power >> 23 & 0x94) != 0x94) Serial.println("[!!] It says that it is asleep or off. Then it does not refresh, and the rest tells nothing");
     panel_q_t best = {};
     int bit = -1;
     bool counts = false, still = true;

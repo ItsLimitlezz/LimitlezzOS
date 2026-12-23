@@ -153,17 +153,11 @@ static void touchcal_register(int rx, int ry)
 
 /* ---- LovyanGFX config for the LilyGO T-Deck ST7789V (landscape 320x240) ----
  * ST7789 on the shared SPI bus (SCK40/MOSI41/MISO38), CS12/DC11, invert on,
- * bus_shared so it coexists with SD + LoRa. Matches Meshtastic's T-Deck LGFX. */
+ * bus_shared so it coexists with SD + LoRa. Matches Meshtastic's T-Deck LGFX.
+ * No software reset (01h) before the library's start list: with one, 130 ms ahead of it, the
+ * glass of the real board stayed black, at every start, while all else worked. */
 class LGFX : public lgfx::LGFX_Device {
-    /* The panel has no reset line, so a restart leaves it as it was, whatever that is, and the
-     * library's start list names only some of its registers. So a software reset comes first. */
-    struct Panel : lgfx::Panel_ST7789 {
-        const uint8_t *getInitCommands(uint8_t n) const override
-        {
-            static constexpr uint8_t RESET[] = { CMD_SWRESET, 0 + CMD_INIT_DELAY, 130, 0xFF, 0xFF };      /* 120 ms until it may leave sleep mode */
-            return n ? lgfx::Panel_ST7789::getInitCommands(n - 1) : RESET;
-        }
-    } _panel;
+    lgfx::Panel_ST7789 _panel;
     lgfx::Bus_SPI      _bus;
     enum { MAD_MX = 0x40, MAD_MV = 0x20, MAD_BGR = 0x08, MAD_MH = 0x04 };
     static uint32_t be(int v) { return (uint32_t)((v >> 8 & 255) | (v & 255) << 8); }

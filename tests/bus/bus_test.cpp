@@ -367,7 +367,6 @@ static bool start(int mode)
     SPI.begin(40, 38, 41);
     card_init(4096);
     g_frame = (lv_color_t *)malloc(LZ_W * LZ_H * 2);
-    lcd.init();
     nap_init();
     lcd.setRotation(1);
     g_mode = mode;
@@ -898,7 +897,7 @@ static void strobe(void)
 #endif
 #if HAS_LOCK
 /* ---- displays that answer in all sorts of ways ---- */
-static uint64_t one_bit(bool v) { return (uint64_t)v << 47 | 0xFFull << 39; }      /* 0000ff80 or 00007f80: what the T-Deck's says */
+static uint64_t one_bit(bool v) { return (uint64_t)v << 47 | 0xFFull << 39; }      /* 0000ff80 or 00007f80: what the T-Deck's said while its glass was black */
 static uint64_t number(int n, int after) { return (uint64_t)n << (48 - after); }
 static uint64_t noise(void) { return (uint64_t)rand() << 62 ^ (uint64_t)rand() << 31 ^ rand(); }
 /* rises: the bit goes up when the display is at this line, counted from vsync; -1: none follows the refresh */

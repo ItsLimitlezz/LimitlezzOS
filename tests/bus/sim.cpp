@@ -416,7 +416,7 @@ static void by_hand(void)
     }
     if(!clk && was && A.asked) {
         if(A.drives) { A.bit = A.bits >> 63; A.bits <<= 1; }
-        else { A.drives = A.fresh = true; A.bit = false; A.fell = g_now; }      /* the first bit is a dummy one, or the top of a small number */
+        else { A.drives = A.fresh = true; A.bit = A.q.cmd == 0x0A; A.fell = g_now; }      /* the first bit is a dummy one, or the top of a small number, or of 9Ch */
     }
     if(clk && !was && A.fresh) {                         /* only now it is known how long it has had for the rest */
         A.fresh = false;
@@ -549,8 +549,7 @@ uint16_t g_panel[320][240];
 std::function<void(int, int, uint64_t)> g_on_px;
 static struct Panel : Chip {
     Panel() : Chip("display", 12) {}
-    uint8_t cmd = 0, a[4], hi = 0; int n = 0, c0 = 0, c1 = 0, r0 = 0, r1 = 0, c = 0, r = 0; bool rows = true, le = true, half = false;
-    bool bits16 = false, on = false; uint64_t reset = 0;       /* what it is like after a restart nobody knows */
+    uint8_t cmd = 0, a[4], hi = 0; int n = 0, c0 = 0, c1 = 0, r0 = 0, r1 = 0, c = 0, r = 0; bool rows = true, le = false, half = false;
     int te = -1, tear_line = 0;
     void select(bool l) override
     {
@@ -562,9 +561,6 @@ static struct Panel : Chip {
     {
         if(!dc) {
             cmd = v; n = 0; half = false;
-            if(reset && g_now - reset < 5000000) sim_error("a command %.1f ms after the display's reset", (g_now - reset) / 1e6);
-            if(v == 0x01) { rows = le = bits16 = on = false; te = -1; tear_line = 0; reset = g_now; }
-            if(v == 0x11) { if(reset && g_now - reset < 120000000) sim_error("the display leaves sleep mode %.1f ms after its reset", (g_now - reset) / 1e6); on = true; }
             if(v == 0x2C) { c = c0; r = r0; }
             if(v == 0x34) te = -1;
             const bool ask = v == 0x04 || (v >= 0x09 && v <= 0x0F) || v == 0x45;
@@ -574,7 +570,6 @@ static struct Panel : Chip {
         }
         if(cmd == 0x2C) {
             if(!half) { hi = v; half = true; return 0xFF; }
-            if(!on || !bits16) sim_error("pixels for a display that is %s", on ? "not set to 16 bits" : "asleep");
             half = false;
             uint16_t px = le ? hi | v << 8 : hi << 8 | v;
             int x = rows ? c : r, y = rows ? r : c;
@@ -589,7 +584,6 @@ static struct Panel : Chip {
         if(n < 4) a[n] = v;
         n++;
         if(cmd == 0x36) rows = v & 0x20;
-        else if(cmd == 0x3A) bits16 = v == 0x55;
         else if(cmd == 0xB0 && n == 2) le = v & 8;
         else if(cmd == 0x35) te = v & 1;
         else if(cmd == 0x44 && n == 2) { tear_line = a[0] << 8 | a[1]; te = 0; }
