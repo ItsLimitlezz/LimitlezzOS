@@ -190,6 +190,7 @@ void lz_scr_meshtastic(lv_obj_t *root)
             lv_obj_set_pos(panel, 0, MT_HEADER_H);
             lv_obj_set_width(panel, lv_pct(100));
             lv_obj_set_height(panel, vis_count * MT_STRIDE + 4);
+            lv_obj_set_height(content, MT_HEADER_H + vis_count * MT_STRIDE + 4);   /* or it cuts off the rounded end */
             lv_obj_move_background(panel);
         }
 
