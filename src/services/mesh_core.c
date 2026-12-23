@@ -1074,6 +1074,8 @@ const char *lz_svc_time_source_name(void)
     return NAME[lz_tk_source()];
 }
 bool lz_svc_time_synced(void) { return lz_tk_trusted(); }
+bool lz_svc_time_kept(void) { return lz_tk_kept(); }
+bool lz_svc_time_wants_ntp(void) { return !lz_tk_trusted() || (lz_tk_kept() && lz_tk_source() != LZ_TIME_MANUAL); }
 #ifdef LZ_TARGET_SIM
 void lz_svc_forget_time(void) { lz_tk_test_restart(lz_tk_now() - 86400); lz_tk_start(g_newest); }   /* as after a start without a time source */
 #endif
@@ -1405,7 +1407,7 @@ static bool load_queued_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *o
 }
 
 /* A saved DM that was still waiting for its answer: go on with it, unless it is too
- * old or nobody knows how old (no clock yet, as after most restarts). To send it now
+ * old or nobody knows how old (no clock yet, as after switching it on). To send it now
  * would surprise both sides, so it has failed and the user can send it again. false =
  * failed; a late answer still counts. */
 static bool delivery_resume(const char *addr, const lz_msg_rt *m)

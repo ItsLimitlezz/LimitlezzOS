@@ -38,6 +38,7 @@
 #include <soc/gpio_periph.h>
 #include <soc/io_mux_reg.h>
 #include <esp_image_format.h>
+#include <esp_sntp.h>
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
 #include "lvgl.h"
@@ -1605,10 +1606,12 @@ static bool g_ntp_wait;
 static void ntp_poll(void)
 {
     if(!g_ntp_wait) return;
-    if(lz_svc_time_synced()) { g_ntp_wait = false; return; }   /* set by hand meanwhile */
-    time_t t = time(NULL);
-    if(t < 1700000000) return;                                 /* not answered yet */
+    if(!lz_svc_time_wants_ntp()) { g_ntp_wait = false; return; }   /* set by hand meanwhile */
+    /* time() alone does not tell: after a restart it goes on from the last answer at
+     * once, measured with a rough oscillator, and may be minutes off */
+    if(sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED) return;
     g_ntp_wait = false;
+    time_t t = time(NULL);
     lz_svc_set_time((uint32_t)t);
     struct tm tmv;
     gmtime_r(&t, &tmv);
@@ -1693,7 +1696,7 @@ void loop()
     if(wifi_up && lz_wifi_status() != last_wifi) {
         int now = lz_wifi_status();
         /* on first WiFi connect, auto-sync the clock from NTP (UTC) */
-        if(now == LZ_WIFI_CONNECTED && last_wifi != LZ_WIFI_CONNECTED && !lz_svc_time_synced()) {
+        if(now == LZ_WIFI_CONNECTED && last_wifi != LZ_WIFI_CONNECTED && lz_svc_time_wants_ntp()) {
             configTime(0, 0, "pool.ntp.org", "time.nist.gov");
             g_ntp_wait = true;
         }

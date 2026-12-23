@@ -1,9 +1,13 @@
 #include "timekeep.h"
+#include "debug_trace.h"
+#include <stddef.h>
 #include <string.h>
 
 extern uint32_t lz_tick_ms(void);
 
-#define SAVE_EVERY_S  (15u * 60u)
+#define SAVE_EVERY_S  (15u * 60u)     /* in flash */
+#define KEEP_EVERY_S  10u             /* in RTC memory */
+#define KEPT_MAX_S    (15u * 60u)     /* older than that: a deep sleep, or another firmware ran in between */
 #define FIRST_EPOCH   1718200980u     /* June 2024: the trusted clock of a device that never knew the time */
 #define LAST_EPOCH    4102444800u     /* 2100 */
 #define DAY_S         86400u
@@ -15,33 +19,36 @@ extern uint32_t lz_tick_ms(void);
 static uint32_t g_shown = FIRST_EPOCH;
 static uint32_t g_trust = FIRST_EPOCH;
 static uint32_t g_ahead;              /* how far g_trust may be ahead of the real time, see lz_tk_start */
-static uint32_t g_hold;               /* a correction backwards by less than g_ahead: last time given out */
+static uint32_t g_hold;               /* after a correction backwards by at most g_ahead: last time given out */
 static uint32_t g_at_start, g_saved_max = UINT32_MAX;
 static uint32_t g_save_up;            /* uptime of the last save */
 static bool     g_known;              /* g_trust comes from a real time, of this start or an earlier one */
 static lz_time_src_t g_src;
 static bool     g_loaded;
+static bool     g_kept;               /* the time came through the last restart */
+static uint32_t g_keep_up;            /* uptime of the last entry in RTC memory */
+static int64_t  g_ms;                 /* see up_ms() */
 static uint32_t g_build;
 static struct { bool used; uint8_t net, id[8]; uint32_t said, base, up; } g_vote[VOTES];
 
 #ifdef LZ_TARGET_SIM
-uint32_t lz_tk_test_skip_s;
+int64_t lz_tk_test_skip_ms;
 #endif
 
-/* seconds since the start; goes on when the 32 bit of milliseconds are used up (49 days) */
-static uint32_t up_s(void)
+/* since the start; goes on when the 32 bit of milliseconds are used up (49 days) */
+static int64_t up_ms(void)
 {
     static uint32_t last;
-    static int64_t ms;
     uint32_t t = lz_tick_ms();
-    ms += (int32_t)(t - last);
+    g_ms += (int32_t)(t - last);
     last = t;
-    uint32_t s = (uint32_t)(ms / 1000);
 #ifdef LZ_TARGET_SIM
-    s += lz_tk_test_skip_s;
+    return g_ms + lz_tk_test_skip_ms;
+#else
+    return g_ms;
 #endif
-    return s;
 }
+static uint32_t up_s(void) { return (uint32_t)(up_ms() / 1000); }
 
 /* the day before this file was compiled: it is never later than the real time */
 static uint32_t build_date(void)
@@ -74,19 +81,70 @@ static bool load(uint32_t *t, uint32_t *ahead)
     return (uint32_t)(v >> 48) == check16(*t, *ahead) && *t >= FIRST_EPOCH && *t < LAST_EPOCH;
 }
 
+/* ---- the kept time: both clocks in RTC memory, for a restart ----
+ * The RTC's oscillator is rough, so the clocks are written down every few seconds,
+ * and it only measures the time since then. */
+
+static uint32_t kept_check(const lz_clock_kept_t *k)
+{
+    uint32_t h = 2166136261u ^ sizeof *k;
+    for(size_t i = 0; i < offsetof(lz_clock_kept_t, check); i++) h = (h ^ ((const uint8_t *)k)[i]) * 16777619u;
+    return h;
+}
+
+static void keep(void)
+{
+    int64_t ms = up_ms();
+    uint32_t up = (uint32_t)(ms / 1000);
+    lz_clock_kept_t k = { .rtc = lz_clock_rtc(), .shown = g_shown + up, .trust = g_trust + up, .ms = (uint32_t)(ms % 1000),
+                          .ahead = g_ahead, .hold = g_hold, .known = g_known, .src = g_src, .unsaved = up - g_save_up };
+    k.check = kept_check(&k);
+    *lz_clock_kept() = k;
+    g_keep_up = up;
+}
+
+/* everything as it was before the restart; NULL, or why that is not possible */
+static const char *restore(void)
+{
+    const lz_clock_kept_t k = *lz_clock_kept();
+    uint64_t rtc = lz_clock_rtc();
+    if(k.check != kept_check(&k) || k.src > LZ_TIME_MANUAL) return "no entry";
+    if(rtc < k.rtc) return "the RTC started again";
+    uint64_t ms = k.ms + lz_clock_rtc_ms(rtc - k.rtc);
+    if(ms > KEPT_MAX_S * 1000u) return "too long ago";
+    int64_t now = up_ms();
+    g_ms += (ms % 1000 + 1000 - (uint64_t)now % 1000) % 1000;   /* a second begins when it did before */
+    uint32_t up = up_s(), gone = (uint32_t)(ms / 1000);
+    g_shown = k.shown + gone - up;
+    g_trust = k.trust + gone - up;
+    g_ahead = k.ahead + 1 + gone / 20;                          /* the RTC may be fast */
+    g_hold = k.hold;
+    g_known = k.known;
+    g_src = (lz_time_src_t)k.src;
+    g_save_up = up - gone - k.unsaved;
+    g_saved_max = k.shown + gone;
+    g_kept = g_src != LZ_TIME_UNSET;
+    lz_dbg_log(LZ_DBG_SYS, NULL, "clock: kept over the restart, %u ms after the last entry", (unsigned)(ms - k.ms));
+    return NULL;
+}
+
 void lz_tk_save(void)
 {
     uint32_t up = up_s(), t = g_trust + up, ahead = g_ahead;
-    if(!g_known || t >= LAST_EPOCH) return;
-    if(g_hold > t) { ahead += g_hold - t; t = g_hold; }
-    if(ahead > 0xFFFF) ahead = 0xFFFF;
-    lz_clock_flash_save((uint64_t)check16(t, ahead) << 48 | (uint64_t)ahead << 32 | t);
-    g_save_up = up;
+    if(g_known && t < LAST_EPOCH) {
+        if(g_hold > t) { ahead += g_hold - t; t = g_hold; }
+        if(ahead > 0xFFFF) ahead = 0xFFFF;
+        lz_clock_flash_save((uint64_t)check16(t, ahead) << 48 | (uint64_t)ahead << 32 | t);
+        g_save_up = up;
+    }
+    keep();
 }
 
 void lz_tk_poll(void)
 {
-    if(g_known && up_s() - g_save_up >= SAVE_EVERY_S) lz_tk_save();
+    uint32_t up = up_s();
+    if(g_known && up - g_save_up >= SAVE_EVERY_S) lz_tk_save();
+    else if(up - g_keep_up >= KEEP_EVERY_S) keep();
 }
 
 /* ---- start and set ---- */
@@ -94,8 +152,10 @@ void lz_tk_poll(void)
 void lz_tk_start(uint32_t newest)
 {
     if(!g_build) g_build = build_date();
+    const char *lost = g_loaded || lz_tk_trusted() ? NULL : restore();
     uint32_t up = up_s(), t, ahead;
-    if(!g_loaded && !lz_tk_trusted() && load(&t, &ahead)) {
+    if(lost) lz_dbg_log(LZ_DBG_SYS, NULL, "clock: not kept, %s", lost);
+    if(lost && load(&t, &ahead)) {
         /* The switch cuts the power without warning, so up to one interval is
          * missing. Add it, and remember that the clock may be ahead by that much. */
         if(ahead + SAVE_EVERY_S <= 0xFFFF) { t += SAVE_EVERY_S; ahead += SAVE_EVERY_S; }
@@ -106,24 +166,27 @@ void lz_tk_start(uint32_t newest)
         g_known = true;
     }
     g_loaded = true;
-    if(g_src != LZ_TIME_UNSET) return;
-    /* new messages must sort above the old ones, whatever clock those had */
-    uint32_t floor = lz_tk_floor(), now = g_trust + up;
-    if(now < floor) now = floor;
-    if(newest >= now && newest < floor + VOTE_AHEAD_S) now = newest + 1;
-    g_shown = now - up;
-    g_at_start = now;
+    if(g_src == LZ_TIME_UNSET) {
+        /* new messages must sort above the old ones, whatever clock those had */
+        uint32_t floor = lz_tk_floor(), now = g_trust + up;
+        if(now < g_shown + up) now = g_shown + up;
+        if(now < floor) now = floor;
+        if(newest >= now && newest < floor + VOTE_AHEAD_S) now = newest + 1;
+        g_shown = now - up;
+        g_at_start = now;
+    }
+    keep();                           /* in any case: an entry from before must not come back at the next restart */
 }
 
 void lz_tk_set(uint32_t epoch, lz_time_src_t src)
 {
     uint32_t up = up_s(), was = lz_tk_epoch();
-    bool first = !lz_tk_trusted();
-    g_hold = first && was > epoch && was - epoch <= g_ahead ? was : 0;
+    g_hold = was > epoch && g_trust + up <= epoch + g_ahead ? was : 0;   /* further back only if the clock was wrong */
     g_trust = g_shown = epoch - up;
     g_ahead = 0;
     g_known = true;
     g_src = src;
+    g_kept = false;
     lz_tk_save();
 }
 
@@ -169,10 +232,13 @@ bool lz_tk_vote(lz_net_t net, const uint8_t id[8], uint32_t epoch)
     if(g_src == LZ_TIME_MESH && most <= voters(g_shown)) return false;
     g_shown = g_vote[best].base;
     g_src = LZ_TIME_MESH;
+    g_kept = false;
+    keep();
     return true;
 }
 
 lz_time_src_t lz_tk_source(void) { return g_src; }
+bool lz_tk_kept(void) { return g_kept; }
 bool lz_tk_trusted(void) { return g_src >= LZ_TIME_WIFI; }
 uint32_t lz_tk_now(void) { return g_shown + up_s(); }
 uint32_t lz_tk_start_time(void) { return g_src != LZ_TIME_UNSET ? 0 : g_at_start; }
@@ -183,7 +249,9 @@ uint32_t lz_tk_epoch(void)
     uint32_t t = g_trust + up_s();
     if(!g_hold) return t;
     if(t > g_hold) { g_hold = 0; return t; }
-    return ++g_hold;                  /* peers ignore a packet that is not newer than the last */
+    g_hold++;                         /* peers ignore a packet that is not newer than the last */
+    keep();
+    return g_hold;
 }
 
 uint32_t lz_tk_floor(void)
@@ -195,10 +263,13 @@ uint32_t lz_tk_floor(void)
 #ifdef LZ_TARGET_SIM
 void lz_tk_test_restart(uint32_t build)
 {
-    g_shown = g_trust = FIRST_EPOCH - up_s();
-    g_ahead = g_hold = g_at_start = 0;
+    up_ms();
+    g_ms = -lz_tk_test_skip_ms;       /* the uptime starts at zero, as on the device */
+    memset(lz_clock_kept(), 0, sizeof(lz_clock_kept_t));
+    g_shown = g_trust = FIRST_EPOCH;
+    g_ahead = g_hold = g_at_start = g_save_up = g_keep_up = 0;
     g_saved_max = UINT32_MAX;
-    g_known = g_loaded = false;
+    g_known = g_loaded = g_kept = false;
     g_src = LZ_TIME_UNSET;
     memset(g_vote, 0, sizeof g_vote);
     g_build = build;

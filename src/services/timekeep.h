@@ -4,15 +4,19 @@
  *    known time, which is kept in flash, so it does not go back after a restart.
  *  - the shown clock: for the screen and the times of stored messages.
  * After a start the trusted clock is behind by as long as the device was off, so
- * the screen says "Time not set" until the time is really known.
+ * the screen says "Time not set" until the time is really known. A restart that is
+ * not a loss of power changes neither clock: the chip's RTC goes on through it.
  *
  * Other nodes tell the time too: MeshCore adverts and Meshtastic positions carry
  * it. That only ever sets the shown clock, see lz_tk_vote().
  */
 #pragma once
 #include "mesh.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-void     lz_tk_start(uint32_t newest);     /* load the saved time; newest = latest stamp in the chats and nodes */
+void     lz_tk_start(uint32_t newest);     /* load the kept or the saved time; newest = latest stamp in the chats and nodes */
 void     lz_tk_set(uint32_t epoch, lz_time_src_t src);   /* the real time, UTC, from a trusted source */
 /* A node says it is `epoch` now. True if that set the shown clock: two different
  * nodes have to agree. Nobody can prove that they are two or that they are honest
@@ -22,7 +26,8 @@ void     lz_tk_set(uint32_t epoch, lz_time_src_t src);   /* the real time, UTC, 
  * after it, not into packets, not into flash. */
 bool     lz_tk_vote(lz_net_t net, const uint8_t id[8], uint32_t epoch);
 lz_time_src_t lz_tk_source(void);
-void     lz_tk_poll(void);                 /* saves now and then; call from the main loop */
+bool     lz_tk_kept(void);                 /* the time came through the last restart, and nothing has set it since */
+void     lz_tk_poll(void);                 /* saves and keeps now and then; call from the main loop */
 void     lz_tk_save(void);                 /* before a restart */
 bool     lz_tk_trusted(void);
 uint32_t lz_tk_epoch(void);                /* trusted clock; strictly later than any earlier start */
@@ -35,7 +40,25 @@ uint32_t lz_tk_floor(void);                /* the real time is not before this *
 bool lz_clock_flash_load(uint64_t *v);
 void lz_clock_flash_save(uint64_t v);
 
+/* The clocks in RTC memory. It and the RTC's counter go on through a reboot, a crash
+ * and a new firmware. Without power the memory turns to noise and the counter starts
+ * at zero. */
+typedef struct {
+    uint64_t rtc;                          /* the counter when the clocks stood at ... */
+    uint32_t shown, trust, ms;             /* ... these seconds and 0-999 ms */
+    uint32_t ahead, hold, known, src;      /* as in timekeep.c */
+    uint32_t unsaved;                      /* seconds since the last save in flash */
+    uint32_t check;
+} lz_clock_kept_t;
+/* store_secret_tdeck.cpp, sim/clock_test.c */
+lz_clock_kept_t *lz_clock_kept(void);
+uint64_t lz_clock_rtc(void);               /* the counter */
+uint64_t lz_clock_rtc_ms(uint64_t ticks);  /* how long it takes to count that far; a few percent off */
+
 #ifdef LZ_TARGET_SIM
-void lz_tk_test_restart(uint32_t build_date);   /* forget all but the flash */
-extern uint32_t lz_tk_test_skip_s;               /* time that passed without waiting for it */
+void lz_tk_test_restart(uint32_t build_date);   /* power off and on: forget all but the flash */
+extern int64_t lz_tk_test_skip_ms;               /* time that passed without waiting for it */
+#endif
+#ifdef __cplusplus
+}
 #endif
