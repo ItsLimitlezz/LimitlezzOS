@@ -213,6 +213,7 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "it answers nonsense in the setup",   MESHTASTIC | ALL | NONSENSE, 25, { 1 } },
     /* it loses its settings at this command instead, while a frame of ours waits, for MeshCore if that is on */
     { "restart before a MeshCore frame",    MESHCORE | ALL | RESTART, 20, { 0xC5 } },     /* in the channel check */
+    { "restart before a Meshtastic frame",  MESHTASTIC | ALL | RESTART, 20, { 0xC5 } },   /* not sent: the channel may not be free */
     { "restart, both networks",             BOTH | HOP | ALL | RESTART, 20, { 0xC5 } },
     { "restart, 'rf cad off'",              MESHTASTIC | ALL | RESTART | NOCAD, 20, { 0x15 } },
     { "restart, both, 'rf cad off'",        BOTH | HOP | ALL | RESTART | NOCAD, 20, { 0x0E } },

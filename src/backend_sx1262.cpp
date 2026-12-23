@@ -1973,14 +1973,16 @@ static bool chip_service(uint32_t now)          /* true = the radio is not usabl
     return true;
 }
 
-/* one network on: is the chip still listening? (the hopper checks at every hop) */
+/* One network on: is the chip still listening, and for LoRa? One that lost its settings
+ * between two commands listens as well, but in FSK mode, and hears nothing. (The hopper
+ * asks the first at every hop and the second every 10 s.) */
 static void chip_check(uint32_t now)
 {
     static uint32_t last;
     static uint8_t bad;
     if(!g_listening || g_tx_cur >= 0 || now - last < 2000) return;
     last = now;
-    if(radio.receiving()) {
+    if(radio.receiving() && radio.isLora()) {
         bad = 0;
         if(!g_pre_ms && !(radio.irqs() & RADIOLIB_SX126X_IRQ_HEADER_VALID)) floor_add(g_active, radio.getRSSI(false));
         return;
