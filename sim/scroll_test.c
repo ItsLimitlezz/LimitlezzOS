@@ -199,7 +199,7 @@ static void finger_cb(lv_indev_drv_t *d, lv_indev_data_t *data)
     data->point.x = LZ_W / 2;
     data->point.y = (lv_coord_t)g_finger_y;
     data->state = g_finger_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-    lz_glide_step(g_finger, g_finger_down);
+    lz_glide_step(g_finger, g_finger_down, lv_tick_get());
 }
 static void loop_once(int other)
 {
