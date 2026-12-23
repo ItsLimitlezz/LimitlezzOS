@@ -3,6 +3,7 @@
 #include "../scroller.h"
 #include "../ui.h"
 #include "../lq/lq.h"
+#include "../../services/appstore.h"
 #include <stdio.h>
 
 static const char *TXPOW[]    = { "Low", "Medium", "High", "Max" };
@@ -116,7 +117,7 @@ static void settings_activate(int f)
         case 2: cycle(&S.settings.airtime, LZ_AIRTIME_COUNT); lz_backend_set_airtime(S.settings.airtime); break;
         case 3: cycle(&S.settings.tx, 4); lz_backend_set_tx_power(TXPOW_DBM[S.settings.tx]); break;
         case 4: lz_go(LZ_V_WIFI); return;          /* Wi-Fi setup */
-        case 5: cycle(&S.settings.app_source, LZ_APP_SOURCE_COUNT); break;
+        case 5: cycle(&S.settings.app_source, LZ_APP_SOURCE_COUNT); lz_as_select(S.settings.app_source); break;
         case 6: S.settings.gps = !S.settings.gps; break;
         case 7: return;                            /* slider: left/right adjusts */
         case 8: cycle(&S.settings.look, 3); lq_set_look((lq_look_t)S.settings.look); break;

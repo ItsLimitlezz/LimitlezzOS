@@ -8,7 +8,7 @@
 #include "scroller.h"
 #include "lq/lq.h"
 
-#define LAZY_MAX    64
+#define LAZY_MAX    104        /* App Store: 64 in the list, 32 on the card, the rest */
 #define LAZY_MARGIN 40         /* px above and below the viewport that are built too */
 
 static struct { lv_obj_t *ph; int idx; lz_lazy_cb cb; } g_wait[LAZY_MAX];

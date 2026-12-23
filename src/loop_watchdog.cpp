@@ -3,8 +3,8 @@
  * that never returns froze the device until someone pulled the power. Here
  * loop() is watched as well. The timeout is shared with the idle task.
  *
- * Not taken for a hang: a slow or failing SD card (sd_bus.cpp feeds), console
- * commands and downloads (paused).
+ * Not taken for a hang: a slow or failing SD card (sd_bus.cpp feeds) and console
+ * commands (paused). Downloads have a task of their own.
  */
 #ifdef LZ_TARGET_TDECK
 

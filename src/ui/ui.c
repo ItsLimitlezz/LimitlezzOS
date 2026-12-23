@@ -601,6 +601,7 @@ static void build_screen(void)
 {
     g_rebuilt = true;
     uint32_t t0 = lz_tick_ms();
+    if(lz_app_run_keep()) { lz_svc_ui_drawn(); return; }
     lz_svc_ui_drawn();       /* this build shows everything pending */
     convo_scroll_capture();
     place_capture();
@@ -632,6 +633,7 @@ static void build_screen(void)
         case LZ_V_MESHTASTIC: lz_scr_meshtastic(g_root); break;
         case LZ_V_MESHCORE:   lz_scr_meshcore(g_root); break;
         case LZ_V_APPSTORE:   lz_scr_appstore(g_root); break;
+        case LZ_V_STOREAPP:   lz_scr_store_app(g_root); break;
         case LZ_V_LOCALAPP:   lz_scr_local_app(g_root); break;
         case LZ_V_LOCALAPP_RUN: lz_scr_local_app_run(g_root); break;
         case LZ_V_CONTACTS:   lz_scr_contacts(g_root); break;
@@ -958,6 +960,7 @@ void lz_ui_key(lz_key_t k, char c)
         lz_lock();
         return;
     }
+    if(S.view == LZ_V_LOCALAPP_RUN && lz_app_run_key(k, c)) return;
     /* '?' toggles keyboard shortcut hint badges (except where it's typed) */
     if(k == LZ_K_CHAR && c == '?' && S.view != LZ_V_CONVO && S.view != LZ_V_ONBOARD &&
        S.view != LZ_V_TERMINAL && S.view != LZ_V_SEARCH && S.view != LZ_V_SETTIME &&
