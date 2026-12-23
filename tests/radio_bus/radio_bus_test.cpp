@@ -112,7 +112,7 @@ int  lz_mtpki_decrypt(const uint8_t *, uint32_t, uint32_t, const uint8_t *, int,
 
 /* ---- scenarios ---- */
 enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
-       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096 };
+       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096, SLOW = 8192 };
 static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
@@ -209,6 +209,7 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "the same, both networks",            BOTH | ALL,           30, { 0x83 } },
     { "it hangs as it starts to listen",    MESHTASTIC | ALL,     20, { 0x82 } },
     { "it hangs again in the setup",        MESHTASTIC | ALL,     20, { 1, 0x89 } },
+    { "it is slow as we send",              MESHTASTIC | ALL | SLOW, 20, { 0x8F } },
     { "it answers nonsense in the setup",   MESHTASTIC | ALL | NONSENSE, 25, { 1 } },
     /* it loses its settings at this command instead, while a frame of ours waits, for MeshCore if that is on */
     { "restart before a MeshCore frame",    MESHCORE | ALL | RESTART, 20, { 0xC5 } },     /* in the channel check */
@@ -323,6 +324,7 @@ static void loop_task(void *)
         if(*hang && t0 > MS(8000)) {
             if(hang[0] == 1) board_radio_hang();
             else if(what & RESTART) { send_one(); board_radio_restart_at(hang[0]); }
+            else if(what & SLOW) { send_one(); board_radio_slow(); }
             else { board_radio_hang_at(hang[0]); send_one(); }
             if(hang[1]) board_radio_hang_at(hang[1]);
             if(what & NONSENSE) board_radio_nonsense(1, 10);      /* after ours, all ten of begin() */

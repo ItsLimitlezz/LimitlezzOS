@@ -56,6 +56,8 @@ void board_radio_hang(void);                    /* as seen on the device: BUSY a
 void board_radio_hang_at(uint8_t op);           /* the same, but when this command comes next */
 void board_radio_restart_at(uint8_t op);        /* a brown-out: all settings are gone when this command comes next */
 bool board_radio_hung(void);
+void board_radio_slow(void);                    /* before the next transmit it is busy until it gets the frame, misses
+                                                   that, and is ready again */
 void board_radio_nonsense(int after, int n);    /* `after` more resets go well, n leave it answering "failed" to everything */
 void board_radio_absent(void);                  /* no radio on the board at all */
 bool board_radio_listens(void);                 /* for LoRa packets */

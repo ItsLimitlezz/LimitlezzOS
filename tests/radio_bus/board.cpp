@@ -330,9 +330,11 @@ static struct {
     size_t   gone;                              /* packets before this one are over */
     bool     fresh;                             /* its buffer was written since the last transmit */
     bool     nonsense;                          /* it takes no command, and says so */
+    bool     slow, missed;                      /* busy until a command has come, which is lost */
 } R;
 static uint8_t hang_op, restart_op;             /* 0 = none */
 static int nonsense_after, nonsense_n;
+static bool slow_next;
 static void (*dio1_isr)(void);
 void attachInterrupt(uint8_t, void (*fn)(void), int) { dio1_isr = fn; }
 
@@ -369,6 +371,7 @@ static void hang(ns_t t) { go(R_HUNG, t); board_radio.hangs++; dio_update(t); }
 void board_radio_hang(void)    { hang(board_now()); }
 void board_radio_hang_at(uint8_t op) { hang_op = op; }
 void board_radio_restart_at(uint8_t op) { restart_op = op; }
+void board_radio_slow(void) { slow_next = true; }
 void board_radio_nonsense(int after, int n) { nonsense_after = after; nonsense_n = n; }
 bool board_radio_sleeps(void)  { return R.mode == R_SLEEP; }
 bool board_radio_hung(void)    { return R.mode == R_HUNG; }
@@ -440,7 +443,7 @@ static void defaults(ns_t t)
     memcpy(R.regs + 0x0320, "SX1261 V2D 2D02", 16);
     R.regs[0x08E7] = 0x38; R.regs[0x08AC] = 0x94; R.regs[0x0889] = 4;
     R.type = 0; R.fallback = 0x20; R.tcxo = 0; R.mhz = R.khz = 0; R.sf = R.len = 0;
-    R.fresh = false;
+    R.fresh = R.slow = R.missed = false;
 }
 static void radio_reset(bool low, ns_t t)
 {
@@ -460,7 +463,7 @@ static void radio_reset(bool low, ns_t t)
 int digitalRead(uint8_t pin)
 {
     ns_t now = tick(100);
-    if(pin == PIN_BUSY) return !no_radio && (R.mode == R_OFF || R.mode == R_SLEEP || R.mode == R_HUNG || now < R.busy_to);
+    if(pin == PIN_BUSY) return !no_radio && (R.mode == R_OFF || R.mode == R_SLEEP || R.mode == R_HUNG || R.slow || now < R.busy_to);
     if(pin == PIN_DIO1) return R.dio1;
     return is_output[pin] ? level[pin] : HIGH;
 }
@@ -478,13 +481,14 @@ static void radio_select(ns_t t)
 static uint8_t radio_clock(uint8_t mosi, ns_t t)
 {
     if(R.mode == R_OFF || R.mode == R_HUNG || t < R.busy_to) { R.in.clear(); return 0xFF; }
+    static const uint8_t MODE[] = { 0, 0, 0x20, 0x30, 0x50, 0x60, 0x50, 0 };
+    uint8_t status = MODE[R.mode] | 2, a[4] = {};
     if(R.nonsense) return 0x2A;
+    if(R.slow) { R.missed = true; return status; }
     size_t k = R.in.size();
     R.in.push_back(mosi);
     if(restart_op && k == 0 && mosi == restart_op) { restart_op = 0; board_radio.restarts++; defaults(t); }
     const std::vector<uint8_t> &c = R.in;
-    static const uint8_t MODE[] = { 0, 0, 0x20, 0x30, 0x50, 0x60, 0x50, 0 };
-    uint8_t status = MODE[R.mode] | 2, a[4] = {};
     switch(c[0]) {
         case 0x1D: return k < 4 ? status : R.regs[(uint16_t)((c[1] << 8 | c[2]) + k - 4)];
         case 0x1E: return k < 3 ? status : R.ram[(uint8_t)(c[1] + k - 3)];
@@ -502,6 +506,7 @@ static void radio_deselect(ns_t t)              /* the command is complete */
 {
     std::vector<uint8_t> c;
     c.swap(R.in);
+    if(R.missed) R.slow = R.missed = false;
     if(c.empty()) return;
     size_t n = c.size();
     c.resize(std::max<size_t>(n, 16));
@@ -538,7 +543,10 @@ static void radio_deselect(ns_t t)              /* the command is complete */
             R.sf = c[1] < 13 ? c[1] : 12; R.khz = c[2] < 11 && KHZ[c[2]] ? KHZ[c[2]] : 125;
             break; }
         case 0x8C: R.preamble = c[1] << 8 | c[2]; R.len = c[R.type == 1 ? 4 : 7]; break;
-        case 0x8F: R.tx_base = c[1]; R.rx_base = c[2]; break;
+        case 0x8F:
+            R.tx_base = c[1]; R.rx_base = c[2];
+            if(slow_next && R.irq_mask & I_TX) { slow_next = false; R.slow = true; board_radio.hangs++; }
+            break;
         case 0x93: R.fallback = c[1]; break;
         case 0x08: R.irq_mask = c[1] << 8 | c[2]; R.dio_mask = c[3] << 8 | c[4]; dio_update(t); break;
         case 0x02: R.irq &= ~(c[1] << 8 | c[2]); dio_update(t); break;

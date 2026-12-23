@@ -12,7 +12,9 @@
  * It also ends RadioLib's waiting for a chip that hangs. Such a chip keeps BUSY high until
  * its next reset. RadioLib waits a second for that in every command, up to ten seconds in
  * begin(), and for ever after starting a transmit. Here the first wait that takes too long
- * sets `dead`, and from then on no wait takes any time. */
+ * sets `dead`, and from then on no wait takes any time. RadioLib still sends the rest of its
+ * commands then, so a dead chip is not selected: one that was only slow could miss the frame
+ * and take the command to send, with an old frame in its buffer. */
 #pragma once
 #include <RadioLib.h>
 #include <freertos/FreeRTOS.h>
@@ -68,6 +70,7 @@ public:
 
     void digitalWrite(uint32_t pin, uint32_t v) override
     {
+        if(pin == m_cs && v == LOW && dead) return;
         if(pin == m_cs && v == LOW && m_owner != xTaskGetCurrentTaskHandle()) {
             refused++;
             for(int i = 0; i < 5; i++, ::delayMicroseconds(1))    /* RadioLib needs that long to get a free bus */
