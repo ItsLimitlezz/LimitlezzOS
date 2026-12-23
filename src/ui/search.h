@@ -18,6 +18,7 @@ typedef enum {
     LZ_SR_NODE,      /* heard node / contact: ival = index into lz_svc_nodes() */
     LZ_SR_THREAD,    /* conversation (name or last message): ival = display index for lz_svc_thread_at() */
     LZ_SR_APP,       /* built-in app: ival = index into LZ_APPS */
+    LZ_SR_LOCAL,     /* installed app: ival = index into lz_app_lists()->apps */
     LZ_SR_SETTING    /* settings row or screen: ival = index into the static settings table */
 } lz_sr_kind_t;
 

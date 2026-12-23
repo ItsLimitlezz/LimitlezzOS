@@ -91,10 +91,10 @@ class TestNavigation(unittest.TestCase):
              (20, 214, 40, 12, "Settings")]
 
     def test_home_cell(self):
-        self.assertEqual(tb.home_cell(self.TEXTS, "App Store", 4), 1)
-        self.assertEqual(tb.home_cell(self.TEXTS, "Files", 4), 2)       # not the one in a widget
-        self.assertIsNone(tb.home_cell(self.TEXTS, "Settings", 4))      # in the dock
-        self.assertIsNone(tb.home_cell(self.TEXTS, "MeshCore", 4))
+        self.assertEqual(tb.home_cell(self.TEXTS, "App Store", 8), 5)
+        self.assertEqual(tb.home_cell(self.TEXTS, "Files", 8), 6)       # not the one in a widget
+        self.assertIsNone(tb.home_cell(self.TEXTS, "Settings", 8))      # in the dock
+        self.assertIsNone(tb.home_cell(self.TEXTS, "MeshCore", 8))
 
     def test_enter_only_where_it_opens_a_screen(self):
         self.assertTrue(tb.key_allowed("enter", {"view": "Home"}))

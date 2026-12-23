@@ -89,8 +89,12 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
 
     /* badge */
     if (badge > 0) {
+        char buf[12];
+        if (badge > 99) snprintf(buf, sizeof buf, "99+");
+        else            snprintf(buf, sizeof buf, "%d", badge);
+        lv_coord_t bw = lv_txt_get_width(buf, (uint32_t)strlen(buf), LQ_F_LABEL, 0, 0) + 6;
         lv_obj_t *b = lq_obj(tile);
-        lv_obj_set_size(b, 11, 11);
+        lv_obj_set_size(b, bw > 11 ? bw : 11, 11);         /* grows to the left */
         lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(b, LQ_C_BADGE, 0);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
@@ -99,8 +103,6 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
         lv_obj_set_style_border_opa(b, LV_OPA_COVER, 0);
         lv_obj_align(b, LV_ALIGN_TOP_RIGHT, 4, -4);
 
-        char buf[12];
-        snprintf(buf, sizeof buf, "%d", badge);
         lv_obj_t *bl = lq_label(b, buf, LQ_F_LABEL, LQ_INK_PRIMARY);
         lv_obj_set_style_text_color(bl, lv_color_white(), 0);   /* white on red in every look */
         lv_obj_center(bl);
