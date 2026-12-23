@@ -12,6 +12,7 @@
 #include "ui/ui_debug.h"
 #include "ui/scroller.h"
 #include <SDL.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,6 +77,24 @@ static diff_t diff(const lv_color_t *a, const lv_color_t *b)
     return d;
 }
 
+/* What the eye would see as a jump when LVGL's picture takes over: single pixels
+ * that round the other way are invisible, an area that gets lighter or darker is
+ * not. So: the largest average change of an 8 x 8 block, in 1/255. */
+static double block_jump(const lv_color_t *a, const lv_color_t *b, int *bx, int *by)
+{
+    double top = 0;
+    for(int y = 0; y < LZ_H; y += 8) for(int x = 0; x < LZ_W; x += 8) {
+        int s[3] = { 0 };
+        for(int i = 0; i < 64; i++) {
+            const lv_color_t p = a[(y + i / 8) * LZ_W + x + i % 8], q = b[(y + i / 8) * LZ_W + x + i % 8];
+            s[0] += (p.ch.red - q.ch.red) * 8; s[1] += (p.ch.green - q.ch.green) * 4; s[2] += (p.ch.blue - q.ch.blue) * 8;
+        }
+        double l = fabs(0.299 * s[0] + 0.587 * s[1] + 0.114 * s[2]) / 64;      /* brightness */
+        if(l > top) { top = l; *bx = x; *by = y; }
+    }
+    return top;
+}
+
 static void save(const char *dir, const char *name, int look, int i, const char *what, const lv_color_t *px)
 {
     char p[300];
@@ -133,6 +152,7 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
     for(int look = 0; look < 3; look++) {
         long all = 0, frames = 0;
         int worst = 0, lists = 0;
+        double jump = 0;
         for(int c = 0; ; c++) {
             lz_sc_enable(false);
             const char *name = focus_case_open(c, look);
@@ -169,6 +189,9 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
                 if(y != y0 && lz_sc_frames() == f && lz_rebuild_count() == rb) { if(!bad++) printf("  %s: step %d was not composed\n", name, i); }
                 diff_t d = diff(ref + (size_t)i * NPX, g_fb);
                 sum += d.px;
+                int bx = 0, by = 0;
+                double j = block_jump(ref + (size_t)i * NPX, g_fb, &bx, &by);
+                if(j > jump) { jump = j; if(getenv("LZ_SCROLL_JUMPS")) printf("  jump %.2f at %d,%d: %s step %d\n", j, bx, by, name, i); }
                 frames++;
                 if(d.max > top.max || (d.max == top.max && d.px > top.px)) { top = d; top_i = i; memcpy(snap, g_fb, NPX * sizeof *snap); }
             }
@@ -188,6 +211,8 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
             focus_case_close(c);
             if(bad) { fails++; printf("FAIL: scroll: %s, %s\n", LOOKS[look], name); }
         }
+        if(jump > 6.5) { fails++; printf("FAIL: scroll: %s, visible jump when the list comes to rest\n", LOOKS[look]); }
+        printf("info: scroll: %s, at rest no 8x8 block changes its brightness by more than %.2f of 255\n", LOOKS[look], jump);
         printf("%s: scroll: %s, %d lists, %ld frames: %.2f%% of the pixels differ from LVGL, by at most %d of 255\n", fails ? "info" : "ok  ",
                LOOKS[look], lists, frames, frames ? 100.0 * (double)all / (double)frames / NPX : 0.0, worst);
     }

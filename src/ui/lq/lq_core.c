@@ -632,6 +632,8 @@ static bool       g_lens_animate = true;
 
 void lq_lens_set_animate(bool on) { g_lens_animate = on; }
 static bool       g_lens_out;       /* its row was swiped out of the list: hidden until it is back */
+static lv_coord_t g_lens_top = LV_COORD_MIN;     /* it is not drawn above this line */
+lv_coord_t lq_lens_top(void) { return g_lens_top; }
 lv_obj_t *lq_lens_shown(void) { return g_lens_shown && !g_lens_out ? g_lens : NULL; }
 
 static void lens_target_del_cb(lv_event_t *e)
@@ -648,6 +650,25 @@ void lq_lens_target(lv_obj_t *obj, lv_coord_t radius)
 /* LVGL draws the glow under the whole lens and masks it away again, because the
  * fill is translucent. Draw it only where it shows: around the lens, and in the
  * four corner squares. */
+static void lens_glow_cb(lv_event_t *e);
+
+/* a row half under the header must not show its lens over it */
+static void lens_clip_cb(lv_event_t *e)
+{
+    static const lv_area_t *was;
+    static lv_area_t c;
+    lv_draw_ctx_t *dc = lv_event_get_draw_ctx(e);
+    if(lz_sc_capturing()) return;                 /* it keeps the whole lens and cuts it itself */
+    if(lv_event_get_code(e) == LV_EVENT_DRAW_MAIN_END) { if(was) dc->clip_area = was; was = NULL; return; }
+    was = NULL;
+    if(dc->clip_area->y1 >= g_lens_top) return;
+    was = dc->clip_area;
+    c = *was;
+    c.y1 = g_lens_top;
+    if(c.y1 > c.y2) lv_area_set(&c, -20, -20, -20, -20);      /* nothing of it */
+    dc->clip_area = &c;
+}
+
 static void lens_glow_cb(lv_event_t *e)
 {
     lv_obj_draw_part_dsc_t *part = lv_event_get_param(e);
@@ -747,11 +768,14 @@ static void lens_hide_out(void)
     lv_obj_t *list = lz_nav_scroll(), *o = g_lens_obj;
     while(o && o != list) o = lv_obj_get_parent(o);
     bool out = false;
+    g_lens_top = LV_COORD_MIN;
     if(list && o) {
         lv_area_t a, v;
         lv_obj_get_coords(g_lens_obj, &a);
         lv_obj_get_coords(list, &v);
-        out = a.y2 < v.y1 + lv_obj_get_style_pad_top(list, 0) || a.y1 > v.y2;
+        g_lens_top = v.y1;                      /* most lists lie under the header, too */
+        if(lv_obj_get_style_pad_top(list, 0) >= LQ_CONTENT_Y) g_lens_top = LV_MAX(v.y1, LQ_HEADER_Y + LQ_HEADER_H);
+        out = a.y2 < g_lens_top || a.y1 > v.y2;
     }
     if(out) {
         if(!lv_obj_has_flag(g_lens, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
@@ -789,6 +813,8 @@ void lq_lens_commit(void)
         lv_obj_clear_flag(g_lens, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_event_cb(g_lens, lens_glow_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
+        lv_obj_add_event_cb(g_lens, lens_clip_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+        lv_obj_add_event_cb(g_lens, lens_clip_cb, LV_EVENT_DRAW_MAIN_END, NULL);
     }
     lv_obj_update_layout(t);
     lv_area_t a;

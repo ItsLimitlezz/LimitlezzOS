@@ -27,6 +27,7 @@
 #include "ui.h"
 #include "ui_debug.h"
 #include "lq/lq.h"
+#include "perf/lz_perf.h"
 #include "src/draw/sw/lv_draw_sw.h"
 #include "../services/debug_trace.h"
 #include <stdarg.h>
@@ -100,11 +101,14 @@ bool lz_sc_moving(void)  { return g_moving || g_due; }
 unsigned lz_sc_frames(void) { return g_frames; }
 bool lz_sc_defers(void)  { return g_on && g_ready && g_elig == 1; }
 
+/* in internal RAM, and never inlined into a function that is not */
+#define SC_HOT LV_ATTRIBUTE_FAST_MEM __attribute__((noinline))
+
 /* ================= inner loops =================
  * Plain C on purpose: vector versions can take their place. dst advances by
  * `step` pixels, because a tile is stored by columns. */
 
-static void LV_ATTRIBUTE_FAST_MEM k_copy(lv_color_t *dst, int step, const lv_color_t *src, int n)
+static SC_HOT void k_copy(lv_color_t *dst, int step, const lv_color_t *src, int n)
 {
     for(; n >= 4; n -= 4, src += 4) {
         dst[0] = src[0]; dst[step] = src[1]; dst[2 * step] = src[2]; dst[3 * step] = src[3];
@@ -120,7 +124,7 @@ static inline uint16_t scale(uint32_t c, uint32_t w)      /* c * w / 32 */
 }
 
 /* dst = c + bg * w */
-static void LV_ATTRIBUTE_FAST_MEM k_over(lv_color_t *dst, int step, const lv_color_t *c, const uint8_t *w,
+static SC_HOT void k_over(lv_color_t *dst, int step, const lv_color_t *c, const uint8_t *w,
                                          const lv_color_t *bg, int n)
 {
     for(; n > 0; n--, dst += step, c++, bg++) {
@@ -130,7 +134,7 @@ static void LV_ATTRIBUTE_FAST_MEM k_over(lv_color_t *dst, int step, const lv_col
 }
 
 /* dst = c + dst * w */
-static void LV_ATTRIBUTE_FAST_MEM k_onto(lv_color_t *dst, int step, const lv_color_t *c, const uint8_t *w, int n)
+static SC_HOT void k_onto(lv_color_t *dst, int step, const lv_color_t *c, const uint8_t *w, int n)
 {
     for(; n > 0; n--, dst += step, c++) {
         uint32_t k = *w++;
@@ -141,7 +145,7 @@ static void LV_ATTRIBUTE_FAST_MEM k_onto(lv_color_t *dst, int step, const lv_col
 static inline uint32_t up16(uint32_t v) { return v + (v >> 3); }     /* 0..15 to 0..16 */
 
 /* the soft edge of a panel: two backgrounds at once */
-static void k_mix(lv_color_t *dst, int step, const lv_color_t *c, const uint8_t *w,
+static SC_HOT void k_mix(lv_color_t *dst, int step, const lv_color_t *c, const uint8_t *w,
                   const lv_color_t *a, const lv_color_t *b, int n)
 {
     for(; n > 0; n--, dst += step, c++, a++, b++) {
@@ -164,13 +168,27 @@ static int  g_mark = -1;
 bool lz_sc_capturing(void) { return g_capturing; }
 void lz_sc_mark(int bg)    { g_mark = bg; }
 
+/* Colour over an open pixel, rounded to the nearest value. LVGL rounds down
+ * once, after adding the background; here the background is added later, and
+ * that rounds down. Rounding down twice would make every panel a shade darker
+ * than LVGL's, seen as a flash when the list comes to rest. */
+static inline uint32_t open_mix(uint32_t col, uint32_t c, uint32_t o)      /* o: 0..32 */
+{
+    col = (col | col << 16) & 0x07E0F81Fu;
+    c = (c | c << 16) & 0x07E0F81Fu;
+    c = (col * o + c * (32 - o) + 0x02008010u) >> 5 & 0x07E0F81Fu;
+    return (c | c >> 16) & 0xFFFFu;
+}
+
 static inline uint32_t px_over(uint32_t d, lv_color_t col, uint32_t a)
 {
+    if(d >> 16 & 255) {
+        uint32_t o = (a + 4) >> 3;
+        return (d & 0xFF000000u) | ((d >> 16 & 255) * (32 - o) >> 5) << 16 | open_mix(col.full, d & 0xFFFFu, o);
+    }
     lv_color_t c = { .full = (uint16_t)d };
     c = lv_color_mix(col, c, (uint8_t)a);
-    uint32_t w = d >> 16 & 255;
-    if(w) w = w * (32 - ((a + 4) >> 3)) >> 5;
-    return (d & 0xFF000000u) | w << 16 | c.full;
+    return (d & 0xFF000000u) | c.full;
 }
 
 static uint32_t px_mark(uint32_t d, uint32_t a)
@@ -189,7 +207,7 @@ static uint32_t px_mark(uint32_t d, uint32_t a)
 }
 
 /* stands in for lv_draw_sw_blend_basic(), with the same arithmetic */
-static void LV_ATTRIBUTE_FAST_MEM sc_blend(lv_draw_ctx_t *dc, const lv_draw_sw_blend_dsc_t *d)
+static SC_HOT void sc_blend(lv_draw_ctx_t *dc, const lv_draw_sw_blend_dsc_t *d)
 {
     const lv_opa_t *mask = d->mask_buf;
     if(mask && d->mask_res == LV_DRAW_MASK_RES_TRANSP) return;
@@ -229,6 +247,7 @@ static void LV_ATTRIBUTE_FAST_MEM sc_blend(lv_draw_ctx_t *dc, const lv_draw_sw_b
                     was = dst[x];
                     lv_color_t c = { .full = (uint16_t)was };
                     c = lv_color_mix_premult(pm, c, inv);
+                    if(was >> 16 & 255) c.full = (uint16_t)open_mix(d->color.full, was & 0xFFFFu, o);
                     res = (was & 0xFF000000u) | ((was >> 16 & 255) * (32 - o) >> 5) << 16 | c.full;
                 }
                 dst[x] = res;
@@ -478,9 +497,10 @@ static bool lens_step(void)
 /* ================= a frame ================= */
 
 static struct { int view, v0, v1, y0, y1; bool lens;      /* v: the list, y: what is sent */
-    lv_area_t lens_at; const lv_color_t *bg[LZ_SC_BGS]; } F;
+    lv_area_t lens_at; int lens_y0;      /* where line 0 of the lens would be */
+    const lv_color_t *bg[LZ_SC_BGS]; } F;
 
-static void lay(lv_color_t *dst, int step, const layer_t *l, int idx, int off, int x0, int x1)
+static SC_HOT void lay(lv_color_t *dst, int step, const layer_t *l, int idx, int off, int x0, int x1)
 {
     const line_t *ln = l->ln + idx;
     const lv_color_t *c = l->c + idx * SW;
@@ -496,7 +516,7 @@ static void lay(lv_color_t *dst, int step, const layer_t *l, int idx, int off, i
     }
 }
 
-static void LV_ATTRIBUTE_FAST_MEM compose(lv_color_t *out, int x0, int x1, int y0, int y1)
+static SC_HOT void compose(lv_color_t *out, int x0, int x1, int y0, int y1)
 {
     int h = y1 - y0;
     for(int y = y0; y < y1; y++, out++) {
@@ -523,7 +543,7 @@ static void LV_ATTRIBUTE_FAST_MEM compose(lv_color_t *out, int x0, int x1, int y
         }
         if(g_over.ln[y].x1) lay(out, h, &g_over, y, 0, x0, x1);
         if(F.lens && y >= F.lens_at.y1 && y <= F.lens_at.y2)
-            lay(out, h, &g_lens, y - F.lens_at.y1, F.lens_at.x1, x0, x1);
+            lay(out, h, &g_lens, y - F.lens_y0, F.lens_at.x1, x0, x1);
         if(g_top.ln[y].x1) lay(out, h, &g_top, y, 0, x0, x1);
     }
 }
@@ -559,14 +579,17 @@ static void pump(uint32_t sent_at, uint32_t sent_px, bool wait)
 {
     uint32_t t0 = O->us(), spent = T.rows, t1;
     bool tried = false;
+    LZ_STAGE(WIRE);
     while(O->busy()) {
         int32_t left = (int32_t)(sent_px / 5) - (int32_t)(O->us() - sent_at);       /* 0.2 us per pixel */
         if(tried || left < (int32_t)g_slice_us / 2) { if(wait) continue; break; }
         t1 = O->us();
-        if(lz_vlist_pump() || lz_lazy_pump()) { T.rows += O->us() - t1; continue; }
-        int vh = F.v1 - F.v0;
-        tried = !ahead(F.view, vh);
+        LZ_STAGE(WALK);
+        if(lz_vlist_pump() || lz_lazy_pump()) T.rows += O->us() - t1;
+        else tried = !ahead(F.view, F.v1 - F.v0);
+        LZ_STAGE_END(WALK);
     }
+    LZ_STAGE_END(WIRE);
     T.wait += (O->us() - t0) - (T.rows - spent);
 }
 
@@ -619,6 +642,11 @@ static void frame(void)
     lv_obj_t *lens = lq_lens_shown();
     F.lens = lens_box(lens, &F.lens_at);
     if(F.lens && off && lq_reduce_motion()) lv_area_move(&F.lens_at, 0, (lv_coord_t)-off);   /* stays on its row */
+    F.lens_y0 = F.lens_at.y1;
+    if(F.lens && F.lens_at.y1 < lq_lens_top()) {
+        F.lens_at.y1 = lq_lens_top();
+        F.lens = F.lens_at.y1 <= F.lens_at.y2;
+    }
     for(int i = 0; i < LZ_SC_BGS; i++) F.bg[i] = lq_bg_pixels(i) ? lq_bg_pixels(i) : lq_bg_pixels(0);
 
     /* rows: the list, and wherever the lens is or was */
@@ -651,6 +679,7 @@ static void frame(void)
         lz_sc_rect_t r[LZ_SC_RECTS];
         int n = 0, used = 0;
         uint32_t t0 = O->us();
+        LZ_STAGE(BLEND);
         while(x < x1 && n + 3 <= LZ_SC_RECTS) {               /* strips with the same gaps */
             uint8_t h[4], q[4];
             holes_at(x, true, h);
@@ -686,8 +715,11 @@ static void frame(void)
             x += w;
         }
         T.compose += O->us() - t0;
+        LZ_STAGE_END(BLEND);
         if(sent_px) pump(sent_at, sent_px, true);
+        LZ_STAGE(SEND);
         O->send(r, n);
+        LZ_STAGE_END(SEND);
         sent_at = O->us();
         sent_px = (uint32_t)(r[n - 1].w * r[n - 1].h);
         px_all += (uint32_t)used;
@@ -706,6 +738,7 @@ static void frame(void)
     T.frames++;
     T.px += px_all;
     O->frame(end - t_frame, px_all);
+    lz_prof_frame(px_all);
 
     if(others_n) {                    /* something else changed as well: LVGL draws that part over it */
         O->finish();
@@ -906,8 +939,10 @@ void lz_sc_run(void)
     _lv_refr_set_disp_refreshing(g_disp);
     if(g_due) {
         g_due = false;
+        LZ_STAGE(WALK);
         if(eligible()) frame();
         else { g_bypass = true; lv_obj_invalidate(g_disp->act_scr); g_bypass = false; }
+        LZ_STAGE_END(WALK);
     } else if(lz_vlist_pump() || lz_lazy_pump()) {            /* rows that no frame had time for */
     } else if(g_on && g_disp->inv_p == 0 && !lz_is_dimmed()) {
         if(g_moving) {                /* back to LVGL's own picture, a band at a time so input never waits */

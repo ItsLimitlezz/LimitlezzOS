@@ -57,6 +57,7 @@ bool lz_sc_capturing(void);
 void lz_sc_mark(int bg);              /* fills until lz_sc_mark(-1) mean "this background shows here" */
 const lv_color_t *lq_bg_pixels(int bg);   /* 320x240, or NULL */
 lv_obj_t *lq_lens_shown(void);        /* the focus lens, or NULL */
+lv_coord_t lq_lens_top(void);         /* it is cut off above this line */
 
 /* ---- tests ---- */
 void lz_sc_enable(bool on);

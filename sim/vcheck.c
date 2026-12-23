@@ -292,6 +292,7 @@ static void end_check(void (*pump)(int), void (*shot)(const char *), const char 
         if(lv_obj_has_flag(lv_obj_get_child(root, (int32_t)i), LV_OBJ_FLAG_SCROLLABLE)) body = lv_obj_get_child(root, (int32_t)i);
     if(!body) return;
     for(int k = 0; k < 6; k++) { lv_obj_scroll_to_y(body, LV_COORD_MAX, LV_ANIM_OFF); pump(30); }
+    pump(400);                                   /* at rest: LVGL has drawn the whole list again */
     lv_obj_update_layout(root);
     span_t s = { 0 };
     for(uint32_t i = 0; i < lv_obj_get_child_cnt(body); i++) {
