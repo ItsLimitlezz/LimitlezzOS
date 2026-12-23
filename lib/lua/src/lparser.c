@@ -436,7 +436,9 @@ static void singlevaraux (FuncState *fs, TString *n, expdesc *var, int base) {
   if (fs == NULL)  /* no more levels? */
     init_exp(var, VVOID, 0);  /* default is global */
   else {
-    int v = searchvar(fs, n, var);  /* look up locals at current level */
+    int v;
+    LZ_TICK(1 + (fs->nactvar + fs->nups) / 4);  /* LimitlezzOS */
+    v = searchvar(fs, n, var);  /* look up locals at current level */
     if (v >= 0) {  /* found? */
       if (v == VLOCAL && !base)
         markupval(fs, var->u.var.vidx);  /* local will be used as an upval */

@@ -1294,6 +1294,7 @@ static int str_format (lua_State *L) {
       int maxitem = MAX_ITEM;  /* maximum length for the result */
       char *buff = luaL_prepbuffsize(&b, maxitem);  /* to put result */
       int nb = 0;  /* number of bytes in result */
+      LZ_TICK(8);  /* LimitlezzOS */
       if (++arg > top)
         return luaL_argerror(L, arg, "no value");
       strfrmt = getformat(L, strfrmt, form);

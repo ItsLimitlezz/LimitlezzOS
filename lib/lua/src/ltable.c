@@ -306,6 +306,7 @@ static const TValue *getgeneric (Table *t, const TValue *key, int deadok) {
       if (nx == 0)
         return &absentkey;  /* not found */
       n += nx;
+      LZ_TICK(1);  /* LimitlezzOS */
     }
   }
 }
@@ -512,6 +513,7 @@ static void reinsert (lua_State *L, Table *ot, Table *t) {
   int size = sizenode(ot);
   for (j = 0; j < size; j++) {
     Node *old = gnode(ot, j);
+    LZ_TICK(1);  /* LimitlezzOS */
     if (!isempty(gval(old))) {
       /* doesn't need barrier/invalidate cache, as entry was
          already present in the table */
@@ -565,6 +567,7 @@ void luaH_resize (lua_State *L, Table *t, unsigned int newasize,
     exchangehashpart(t, &newt);  /* and new hash */
     /* re-insert into the new hash the elements from vanishing slice */
     for (i = newasize; i < oldasize; i++) {
+      LZ_TICK(1);  /* LimitlezzOS */
       if (!isempty(&t->array[i]))
         luaH_setint(L, t, i + 1, &t->array[i]);
     }
@@ -649,6 +652,7 @@ static Node *getfreepos (Table *t) {
   if (!isdummy(t)) {
     while (t->lastfree > t->node) {
       t->lastfree--;
+      LZ_TICK(1);  /* LimitlezzOS */
       if (keyisnil(t->lastfree))
         return t->lastfree;
     }
@@ -697,8 +701,10 @@ static void luaH_newkey (lua_State *L, Table *t, const TValue *key,
     othern = mainpositionfromnode(t, mp);
     if (othern != mp) {  /* is colliding node out of its main position? */
       /* yes; move colliding node into free position */
-      while (othern + gnext(othern) != mp)  /* find previous */
+      while (othern + gnext(othern) != mp) {  /* find previous */
         othern += gnext(othern);
+        LZ_TICK(1);  /* LimitlezzOS */
+      }
       gnext(othern) = cast_int(f - othern);  /* rechain to point to 'f' */
       *f = *mp;  /* copy colliding node into free pos. (mp->next also goes) */
       if (gnext(mp) != 0) {
@@ -763,6 +769,7 @@ const TValue *luaH_getint (Table *t, lua_Integer key) {
         int nx = gnext(n);
         if (nx == 0) break;
         n += nx;
+        LZ_TICK(1);  /* LimitlezzOS */
       }
     }
     return &absentkey;
@@ -784,6 +791,7 @@ const TValue *luaH_getshortstr (Table *t, TString *key) {
       if (nx == 0)
         return &absentkey;  /* not found */
       n += nx;
+      LZ_TICK(1);  /* LimitlezzOS */
     }
   }
 }

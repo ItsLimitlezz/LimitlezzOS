@@ -308,7 +308,8 @@ static const char *l_str2int (const char *s, lua_Integer *result) {
 size_t luaO_str2num (const char *s, TValue *o) {
   lua_Integer i; lua_Number n;
   const char *e;
-  if (memchr(s, 0, LZ_NUMERAL_MAX + 1) == NULL) return 0;  /* LimitlezzOS */
+  if ((e = (const char *)memchr(s, 0, LZ_NUMERAL_MAX + 1)) == NULL) return 0;  /* LimitlezzOS */
+  LZ_TICK(e - s);  /* LimitlezzOS */
   if ((e = l_str2int(s, &i)) != NULL) {  /* try as an integer */
     setivalue(o, i);
   }
@@ -356,6 +357,7 @@ int luaO_utf8esc (char *buff, unsigned long x) {
 static int tostringbuff (TValue *obj, char *buff) {
   int len;
   lua_assert(ttisnumber(obj));
+  LZ_TICK(8);  /* LimitlezzOS */
   if (ttisinteger(obj))
     len = lua_integer2str(buff, MAXNUMBER2STR, ivalue(obj));
   else {

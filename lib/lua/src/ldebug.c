@@ -440,6 +440,7 @@ static int findsetreg (const Proto *p, int lastpc, int reg) {
   if (testMMMode(GET_OPCODE(p->code[lastpc])))
     lastpc--;  /* previous instruction was not actually executed */
   for (pc = 0; pc < lastpc; pc++) {
+    LZ_TICK(1);  /* LimitlezzOS */
     Instruction i = p->code[pc];
     OpCode op = GET_OPCODE(i);
     int a = GETARG_A(i);
