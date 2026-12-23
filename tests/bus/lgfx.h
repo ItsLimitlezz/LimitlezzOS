@@ -13,7 +13,8 @@ struct Bus_SPI {
     struct config_t { int spi_host, spi_mode; uint32_t freq_write, freq_read; bool spi_3wire, use_lock; int dma_channel, pin_sclk, pin_mosi, pin_miso, pin_dc; } cfg = {};
     config_t config(void) { return cfg; }
     void config(const config_t &c) { cfg = c; }
-    void writeCommand(uint32_t v, int bits) { spi_wait(); spend(150); spi_begin_wire(&v, bits / 8, nullptr, cfg.freq_write, false, false); }
+    /* the code of the library is in flash: composing has pushed it out of the cache */
+    void writeCommand(uint32_t v, int bits) { spi_wait(); spend(150 + (v == 0x2A ? g_flash_ns : 0)); spi_begin_wire(&v, bits / 8, nullptr, cfg.freq_write, false, false); }
     void writeData(uint32_t v, int bits)    { spi_wait(); spend(150); spi_begin_wire(&v, bits / 8, nullptr, cfg.freq_write, true, false); }
     void writeBytes(const uint8_t *p, uint32_t n, bool dc, bool dma) { spi_wait(); spend(1500); spi_begin_wire(p, n, nullptr, cfg.freq_write, dc, dma); }
 };

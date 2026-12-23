@@ -17,7 +17,12 @@ put("lgfx_device.inc", part(m, "class LGFX : public lgfx::LGFX_Device {", "stati
 send = part(m, "typedef uint32_t __attribute__((may_alias)) u32a;", "static void flush_cb(")
 put("display.inc", "#if 1\n" + send + part(m, "static void flush_cb(", "/* trackball edges counted in ISRs"))
 put("pump.inc", part(sc, "static void pump(", "\n}\n", True))
+put("strips.inc", part(sc, "static void holes_at(", "\n}\n", True) + "static void strips(int x0, int x1, int rows_all)\n{\n" + part(sc, "    O->begin();\n", ", false);", True) + "    O->frame(0, px_all);\n}\n")
+if '#include "disp_send.h"' in m:            # when the next frame begins, and what loop() does until then
+    put("loop.inc", part(sc, "#define FRAME_MS", "\n", True) + part(sc, "static void next_frame(", "\n}\n", True) +
+        "static void frame_over(uint32_t now) { next_frame(now%s); }\nstatic void loop_pause(uint32_t t0)\n{\n" % (", false" if "bool still)" in sc else "") +
+        part(m, "    uint32_t due = lvgl_due_ms();", "#else\n    delay(5);") + "}\n")
 put("scroller.inc", part(sh, "#define LZ_SC_TILE_PX", "} lz_sc_ops_t;", True))
 put("radio.inc", ('#include "lz_radio_hal.h"\n' if "lz_radio_hal.h" in r else "") + part(r, "#define PIN_LORA_NSS", "static volatile bool g_dio_flag;") +
     part(r, "typedef struct { float freq", "static bool     g_net_mt") + part(r, "static const uint32_t RX_SETTLE_MS", "/* tune to a profile and (re)start"))
-put("flags.h", "#define HAS_SENDER %d\n#define HAS_GUARD %d\n" % ('#include "disp_send.h"' in m, "g_snd_sel" in (read("disp_send.h") if os.path.exists(os.path.join(src, "disp_send.h")) else "")))
+put("flags.h", "#define HOLE_COLS %d\n#define HAS_SENDER %d\n#define HAS_GUARD %d\n" % (2 if "g_hole[x >> 1]" in sc else 1, '#include "disp_send.h"' in m, "g_snd_sel" in (read("disp_send.h") if os.path.exists(os.path.join(src, "disp_send.h")) else "")))

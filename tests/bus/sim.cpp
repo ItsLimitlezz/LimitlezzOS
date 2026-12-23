@@ -42,6 +42,7 @@ static std::multimap<uint64_t, std::function<void()>> g_ev;
 static uint64_t g_now;
 static bool g_in_event, g_yield;
 
+uint32_t g_flash_ns, g_wake_ns;
 uint64_t now_ns(void) { return g_now; }
 void at(uint64_t ns, std::function<void()> f) { g_ev.emplace(ns, std::move(f)); }
 
@@ -56,7 +57,7 @@ static Task *next_task(void)
                 bool first = b && t->prio == b->prio && (b == g_cur[c] && !g_yield ? false : t == g_cur[c] && !g_yield ? true : t->since < b->since);
                 if(!b || t->prio > b->prio || first) b = t;
             }
-            if(b != g_cur[c]) { g_cur[c] = b; if(b) b->left += SWITCH_NS; }
+            if(b != g_cur[c]) { g_cur[c] = b; if(b) b->left += SWITCH_NS + (b->prio > 1 ? g_wake_ns : 0); }
         }
         g_yield = false;
         for(int k = 0, c = rand() & 1; k < 2; k++, c ^= 1) if(g_cur[c] && !g_cur[c]->left) return g_cur[c];
@@ -232,7 +233,7 @@ esp_err_t esp_timer_start_once(esp_timer_handle_t t, uint64_t us)
 struct spi_struct_t { SemaphoreHandle_t lock; uint32_t hz; bool sck, mosi, miso; };
 static spi_t g_bus;
 bool bus_mine(void) { return g_bus.lock && g_bus.lock->own == me; }
-bool bus_free(void) { return !g_bus.lock || !g_bus.lock->own; }
+bool bus_free(void) { return !g_bus.lock || !g_bus.lock->own || !g_bus.lock->own->core; }      /* core 0 comes and goes: the installer */
 static Task *holder(void) { return g_bus.lock ? g_bus.lock->own : nullptr; }
 
 Fault g_fault[F_N] = {
@@ -285,6 +286,7 @@ static bool level(int p)
 static struct { bool on, dc, dma, mute; Task *by; const uint8_t *out; uint8_t *in, keep[8]; uint32_t n, hz; uint64_t t0, done; uint32_t told; } W;
 extern Chip *const CHIPS[3];
 
+static uint64_t g_bit_ns;                            /* when the byte came that a chip is handed */
 static uint64_t bits_now(void) { return std::min<uint64_t>(W.n * 8ull, (g_now - W.t0) * W.hz / 1000000000ull); }
 /* hand out the bits up to `to`; the selects have not changed since the last call */
 static void account(uint64_t to)
@@ -304,6 +306,7 @@ static void account(uint64_t to)
     for(Chip *c : CHIPS) if(c->low && !W.mute) {
         if(c->by != holder()) say(F_FOREIGN, "%s sends while %s is selected by %s, which does not hold the bus", W.by->name, c->name, c->by->name);
         for(uint64_t k = c->got; c->from + 8 * k + 8 <= to; k++) {
+            g_bit_ns = W.t0 + (c->from + 8 * k + 8) * 1000000000ull / W.hz;
             const uint64_t b = c->from + 8 * k;
             const int s = b & 7;
             uint8_t v = (uint8_t)(W.out[b / 8] << s);
@@ -476,6 +479,7 @@ void spiWritePixelsNL(spi_t *s, const void *p, uint32_t n) { spiTransferBytesNL(
 /* ================= the panel (ST7789) ================= */
 
 uint16_t g_panel[320][240];
+std::function<void(int, int, uint64_t)> g_on_px;
 static struct Panel : Chip {
     Panel() : Chip("display", 12) {}
     uint8_t cmd = 0, a[4], hi = 0; int n = 0, c0 = 0, c1 = 0, r0 = 0, r1 = 0, c = 0, r = 0; bool rows = true, le = false, half = false;
@@ -488,7 +492,10 @@ static struct Panel : Chip {
             uint16_t px = le ? hi | v << 8 : hi << 8 | v;
             int x = rows ? c : r, y = rows ? r : c;
             if(r > r1 || x < 0 || x > 319 || y < 0 || y > 239) sim_error("a pixel outside the display's window");
-            else g_panel[x][y] = px;
+            else {
+                g_panel[x][y] = px;
+                if(g_on_px) g_on_px(x, y, g_bit_ns);
+            }
             if(++c > c1) { c = c0; r++; }
             return 0xFF;
         }

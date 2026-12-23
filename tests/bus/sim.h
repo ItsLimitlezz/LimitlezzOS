@@ -142,6 +142,7 @@ bool bus_mine(void);                         /* this task holds the bus lock */
 bool bus_free(void);
 void sim_error(const char *fmt, ...) __attribute__((format(printf, 1, 2)));       /* a failure of the test itself */
 extern int g_sim_errors;
+extern uint32_t g_flash_ns, g_wake_ns;       /* what fetching code from flash adds to a window of the display, and to waking up */
 
 /* what must never happen on the bus, and what happens on the way there */
 enum { F_TWO, F_FOREIGN, F_NOLOCK, F_OVERLAP, F_CUT, F_DEAD, F_BYTES_N,     /* bytes went where they must not */
@@ -169,3 +170,4 @@ void card_fail(int percent);                 /* so many answers are damaged */
 bool card_same(uint32_t sector, const uint8_t *data);
 bool panel_dark(void);                       /* its clock or data pin is not connected */
 extern uint16_t g_panel[320][240];           /* what it shows, [x][y], as RGB565 */
+extern std::function<void(int x, int y, uint64_t ns)> g_on_px;       /* called for every pixel, with the time it came */
