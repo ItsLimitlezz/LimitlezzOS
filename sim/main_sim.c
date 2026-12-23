@@ -2708,6 +2708,8 @@ static int codec_selftest(void)
     { char perr[80] = ""; CHECK(disp_phase_selftest(perr, sizeof perr) == 0, "display: tear-free start window");
       if(perr[0]) printf("  phase: %s\n", perr); }
 
+    { extern int appstore_selftest(void); fails += appstore_selftest(); }
+
     CHECK(strcmp(lz_view_name(LZ_V_HOME), "Home") == 0 && strcmp(lz_key_name(LZ_K_ENTER), "enter") == 0,
           "debug: view and key names");
 

@@ -438,12 +438,20 @@ static bool app_data_clear_walk(const char *dir, int depth, int *entries,
     return true;
 }
 
-#define LZ_APP_REMOVE_MAX_ENTRIES 128
+/* a package (64 files, 16 folders at most) plus its data (96) */
+#define LZ_APP_REMOVE_MAX_ENTRIES 256
 #define LZ_APP_REMOVE_MAX_DEPTH 4
+
+/* Called between two changes on the card. The installer runs in the background
+ * and hands the shared SPI bus to the display and the radio here. */
+static void (*g_breathe)(void);
+void lz_store_set_breathe(void (*fn)(void)) { g_breathe = fn; }
+static void breathe(void) { if(g_breathe) g_breathe(); }
 
 static bool remove_tree_walk(const char *dir, int depth, int *entries,
                              char *err, int err_cap)
 {
+    breathe();
     if(depth > LZ_APP_REMOVE_MAX_DEPTH) {
         set_err(err, err_cap, "remove too deep");
         return false;
@@ -462,6 +470,7 @@ static bool remove_tree_walk(const char *dir, int depth, int *entries,
             set_err(err, err_cap, "remove too many files");
             return false;
         }
+        breathe();
 
         char path[160];
         path_join(path, sizeof path, dir, e->d_name);
@@ -1231,19 +1240,7 @@ int lz_store_app_catalog_selftest(char *buf, int n)
 #define LZ_APP_STAGING_PREFIX ".install-"
 #define LZ_APP_BACKUP_PREFIX ".previous-"
 
-static bool app_install_temp_name(const char *name)
-{
-    return name &&
-           (strncmp(name, LZ_APP_STAGING_PREFIX, strlen(LZ_APP_STAGING_PREFIX)) == 0 ||
-            strncmp(name, LZ_APP_BACKUP_PREFIX, strlen(LZ_APP_BACKUP_PREFIX)) == 0);
-}
-
 #define LZ_APP_RETAINED_PREFIX ".retained-"
-
-static bool app_retained_name(const char *name)
-{
-    return name && strncmp(name, LZ_APP_RETAINED_PREFIX, strlen(LZ_APP_RETAINED_PREFIX)) == 0;
-}
 
 static bool app_retained_paths(const char *id, char *root, size_t root_cap,
                                char *data, size_t data_cap,
@@ -1687,6 +1684,92 @@ static bool app_install_paths(const char *id, char *apps, size_t apps_cap,
     return true;
 }
 
+/* ---- finishing an update that power loss interrupted ----
+ *
+ * An update moves folders in this order, data included:
+ *     1  <id>               -> .previous-<id>
+ *     2  .install-<id>      -> <id>
+ *     3  .previous-<id>/data -> <id>/data
+ *     4  delete .previous-<id>
+ * So .previous-<id> exists only during an update. If it is there later, the
+ * update never finished: without <id> the old version goes back (1 undone), with
+ * it steps 3 and 4 are done now.
+ *
+ * FAT has no atomic rename: it writes the new name, then removes the old one. A
+ * cut in between leaves two names for one folder, and deleting either would free
+ * the clusters of both. same_dir() finds that case; such a leftover name is
+ * parked under .dup- and never deleted. */
+#define LZ_APP_DUP_PREFIX ".dup-"
+
+/* One install, removal or recovery at a time: the installer is another task. */
+static bool g_apps_busy;
+static bool apps_lock(void)   { return !__atomic_test_and_set(&g_apps_busy, __ATOMIC_ACQUIRE); }
+static void apps_unlock(void) { __atomic_clear(&g_apps_busy, __ATOMIC_RELEASE); }
+
+/* 1 = two names for one folder, 0 = two folders, -1 = cannot tell (card full or broken) */
+static int same_dir(const char *a, const char *b)
+{
+    char pa[200], pb[200];
+    path_join(pa, sizeof pa, a, ".same");
+    path_join(pb, sizeof pb, b, ".same");
+    remove(pa);
+    if(path_is_file(pb)) remove(pb);
+    FILE *f = fopen(pa, "wb");
+    if(!f) return -1;
+    fclose(f);
+    bool same = path_is_file(pb);
+    remove(pa);
+    return same;
+}
+
+static bool park_dir(const char *apps, const char *path)
+{
+    char to[160];
+    for(int i = 0; i < 16; i++) {
+        snprintf(to, sizeof to, "%s/%s%d", apps, LZ_APP_DUP_PREFIX, i);
+        struct stat st;
+        if(stat(to, &st) != 0) return rename(path, to) == 0;
+    }
+    return false;
+}
+
+/* 3 and 4 above. False = the data could not be moved; nothing is deleted then. */
+static bool app_finish_update(const char *apps, const char *live, const char *backup)
+{
+    char from[200], to[200], err[32];
+    path_join(from, sizeof from, backup, "data");
+    path_join(to, sizeof to, live, "data");
+    if(path_is_dir(from)) {
+        if(path_is_dir(to)) {
+            int same = same_dir(from, to);
+            if(same < 0 || (same && !park_dir(apps, from))) return false;
+            if(!same) path_rmdir(to);      /* only works when it is empty */
+        }
+        breathe();
+        if(path_is_dir(from) && (path_is_dir(to) ? !park_dir(apps, from) : rename(from, to) != 0)) return false;
+    }
+    breathe();
+    remove_tree(backup, err, sizeof err);  /* a leftover is retried by the next scan */
+    return true;
+}
+
+/* true when something was changed */
+static bool app_recover_locked(const char *id)
+{
+    char apps[128], live[160], staging[160], backup[160];
+    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
+                          backup, sizeof backup, NULL, 0) || !path_is_dir(backup)) return false;
+    lz_dbg_log(LZ_DBG_SYS, NULL, "store: finishing interrupted update of %s", id);
+    if(!path_is_dir(live)) return rename(backup, live) == 0;
+    int same = same_dir(live, backup);
+    if(same) return same > 0 && park_dir(apps, backup);
+    if(path_is_dir(staging)) {
+        same = same_dir(live, staging);
+        if(same < 0 || (same && !park_dir(apps, staging))) return false;
+    }
+    return app_finish_update(apps, live, backup);
+}
+
 static bool copy_install_path(char *out, int out_cap, const char *path,
                               char *err, int err_cap)
 {
@@ -1740,6 +1823,99 @@ bool lz_store_discard_app_install(const char *id, char *err, int err_cap)
     return remove_tree(staging, err, err_cap);
 }
 
+/* the folder downloads and staging live in; NULL root = no card */
+bool lz_store_apps_dir(char *out, int cap)
+{
+    if(!g_persist || cap <= 0) return false;
+    path_join(out, (size_t)cap, g_dir, "apps");
+    return path_mkdir(out) && path_is_dir(out);
+}
+
+/* the manifest of an unpacked but not yet installed package */
+bool lz_store_staged_app(const char *id, lz_local_app_t *app, char *err, int err_cap)
+{
+    char apps[128], live[160], staging[160], backup[160], reason[48] = "invalid manifest";
+    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
+                          backup, sizeof backup, err, err_cap)) return false;
+    if(load_app_manifest(staging, app, reason, sizeof reason)) return true;
+    set_err(err, err_cap, reason);
+    return false;
+}
+
+bool lz_store_api_supported(const char *v) { return api_version_supported(v); }
+uint16_t lz_store_permission_bit(const char *name) { return app_permission_bit(name); }
+bool lz_store_safe_app_id(const char *id) { return safe_id(id) && strlen(id) <= LZ_APP_INSTALL_ID_MAX; }
+
+/* Copied by hand, an app may sit in a folder with another name or in /sd/apps.
+ * The scanner shows one app per id, so an update has to replace that one. */
+static void adopt_live(const char *id, const char *live)
+{
+    char dirs[2][128];
+    int n = 0;
+    path_join(dirs[n++], sizeof dirs[0], g_dir, "apps");
+    const char *root = lz_store_file_root();
+    if(root && strcmp(root, g_dir) != 0) path_join(dirs[n++], sizeof dirs[0], root, "apps");
+    for(int i = 0; i < n && !path_is_dir(live); i++) {
+        DIR *d = opendir(dirs[i]);
+        if(!d) continue;
+        char found[160] = "";
+        struct dirent *e;
+        while(!found[0] && (e = readdir(d)) != NULL) {
+            char pkg[128], why[8];
+            lz_local_app_t app;
+            if(e->d_name[0] == '.') continue;
+            breathe();
+            path_join(pkg, sizeof pkg, dirs[i], e->d_name);
+            if(path_is_dir(pkg) && load_app_manifest(pkg, &app, why, sizeof why) && strcmp(app.id, id) == 0)
+                snprintf(found, sizeof found, "%s", pkg);
+        }
+        closedir(d);
+        if(found[0]) rename(found, live);
+    }
+}
+
+static bool promote_locked(const char *id, const char *apps, const char *live,
+                           const char *staging, const char *backup, char *err, int err_cap)
+{
+    if(!path_mkdir(apps) || !path_is_dir(apps)) {
+        set_err(err, err_cap, "apps mkdir failed");
+        return false;
+    }
+    if(path_is_file(live)) {
+        set_err(err, err_cap, "live not dir");
+        return false;
+    }
+    app_recover_locked(id);                /* an old .previous- may hold the user's data */
+    if(path_is_dir(backup)) {
+        set_err(err, err_cap, "backup failed");
+        return false;
+    }
+    if(!path_is_dir(live)) adopt_live(id, live);
+
+    bool had_live = path_is_dir(live);
+    breathe();
+    if(had_live && rename(live, backup) != 0) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(live));
+        set_err(err, err_cap, "backup failed");
+        return false;
+    }
+    breathe();
+    if(rename(staging, live) != 0) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(staging));
+        if(had_live) rename(backup, live);
+        set_err(err, err_cap, "promote failed");
+        return false;
+    }
+    breathe();
+    if(had_live && !app_finish_update(apps, live, backup)) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: data move failed %s", dbg_base(live));
+        if(rename(live, staging) == 0) rename(backup, live);
+        set_err(err, err_cap, "data move failed");
+        return false;
+    }
+    return true;
+}
+
 bool lz_store_promote_app_install(const char *id, char *err, int err_cap)
 {
     lz_store_apps_changed();
@@ -1764,33 +1940,13 @@ bool lz_store_promote_app_install(const char *id, char *err, int err_cap)
         set_err(err, err_cap, "id mismatch");
         return false;
     }
-    if(!path_mkdir(apps) || !path_is_dir(apps)) {
-        set_err(err, err_cap, "apps mkdir failed");
+    if(!apps_lock()) {
+        set_err(err, err_cap, "busy");
         return false;
     }
-    if(path_is_file(live)) {
-        set_err(err, err_cap, "live not dir");
-        return false;
-    }
-    if(!remove_tree(backup, err, err_cap)) return false;
-
-    bool had_live = path_is_dir(live);
-    if(had_live && rename(live, backup) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(live));
-        set_err(err, err_cap, "backup failed");
-        return false;
-    }
-    if(rename(staging, live) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(staging));
-        if(had_live) rename(backup, live);
-        set_err(err, err_cap, "promote failed");
-        return false;
-    }
-    if(had_live) {
-        char cleanup_err[32];
-        remove_tree(backup, cleanup_err, sizeof cleanup_err);
-    }
-    return true;
+    bool ok = promote_locked(id, apps, live, staging, backup, err, err_cap);
+    apps_unlock();
+    return ok;
 }
 
 /* One walk of an apps folder: good packages go to `apps`, rejected ones to `iss`. */
@@ -1799,20 +1955,26 @@ typedef struct {
     lz_local_app_issue_t *iss;  int iss_cap, iss_n;
 } app_scan_t;
 
-static void scan_app_root(const char *apps_dir, app_scan_t *s)
+/* returns true when it met the leftover of an interrupted update (its id in `cut`) */
+static bool scan_app_root(const char *apps_dir, app_scan_t *s, char cut[LZ_APP_INSTALL_ID_MAX + 1])
 {
+    bool found = false;
     errno = 0;
     DIR *d = opendir(apps_dir);
     if(!d) {
         if(errno != ENOENT) g_scan_io_err = true;   /* card trouble, not "no apps" */
-        return;
+        return false;
     }
 
     struct dirent *e;
     while((s->app_n < s->app_cap || s->iss_n < s->iss_cap) && (e = readdir(d)) != NULL) {
         if(strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        if(app_install_temp_name(e->d_name)) continue;
-        if(app_retained_name(e->d_name)) continue;
+        const size_t pl = strlen(LZ_APP_BACKUP_PREFIX);
+        if(strncmp(e->d_name, LZ_APP_BACKUP_PREFIX, pl) == 0 && strlen(e->d_name + pl) <= LZ_APP_INSTALL_ID_MAX) {
+            snprintf(cut, LZ_APP_INSTALL_ID_MAX + 1, "%s", e->d_name + pl);
+            found = true;
+        }
+        if(e->d_name[0] == '.') continue;           /* staging, backup, retained data, parked */
         char pkg[128];
         path_join(pkg, sizeof pkg, apps_dir, e->d_name);
         if(!path_is_dir(pkg)) continue;
@@ -1831,24 +1993,32 @@ static void scan_app_root(const char *apps_dir, app_scan_t *s)
         }
     }
     closedir(d);
+    return found;
 }
 
 static void scan_app_roots(app_scan_t *s)
 {
-    char dir[128];
+    char dir[128], cut[LZ_APP_INSTALL_ID_MAX + 1];
     if(g_persist) {
         path_join(dir, sizeof dir, g_dir, "apps");
-        scan_app_root(dir, s);
+        int an = s->app_n, in = s->iss_n;
+        for(int i = 0; i < 4 && scan_app_root(dir, s, cut); i++) {
+            if(!apps_lock()) break;                 /* an update is running right now: all is well */
+            bool fixed = app_recover_locked(cut);
+            apps_unlock();
+            if(!fixed) break;
+            s->app_n = an; s->iss_n = in;           /* look again */
+        }
 
         const char *root = lz_store_file_root();
         if(root && strcmp(root, g_dir) != 0) {
             path_join(dir, sizeof dir, root, "apps");
-            scan_app_root(dir, s);
+            scan_app_root(dir, s, cut);
         }
     }
     if(g_appfs_dir[0]) {
         path_join(dir, sizeof dir, g_appfs_dir, "apps");
-        scan_app_root(dir, s);
+        scan_app_root(dir, s, cut);
     }
 }
 
@@ -2120,8 +2290,21 @@ bool lz_store_prepare_app_data(const lz_local_app_t *app, char *path_out, int pa
     return true;
 }
 
+static bool uninstall_locked(const lz_local_app_t *app, bool keep_data, char *err, int err_cap);
+
 bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
                                   char *err, int err_cap)
+{
+    if(!apps_lock()) {
+        set_err(err, err_cap, "an install is running");
+        return false;
+    }
+    bool ok = uninstall_locked(app, keep_data, err, err_cap);
+    apps_unlock();
+    return ok;
+}
+
+static bool uninstall_locked(const lz_local_app_t *app, bool keep_data, char *err, int err_cap)
 {
     lz_store_apps_changed();
     set_err(err, err_cap, "");
