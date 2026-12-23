@@ -103,7 +103,9 @@ static int      g_pat_n;
 /* the wallpapers by columns, made when a list first shows them */
 static struct { const lv_color_t *of; lv_color_t *px; int done; } g_bg[LZ_SC_BGS];
 static uint8_t  g_bg_used;
-static uint8_t  g_hole[SW][4];        /* per column: two spans hidden by opaque parts above the list */
+/* two columns each: from line, to line of what opaque parts above the list hide,
+ * once in the upper and once in the lower half. The same all across a strip */
+static uint8_t  g_hole[SW / 2][4] __attribute__((aligned(4)));
 static bool     g_holes_ok;
 static uint32_t *g_cap;               /* SLICE lines being drawn */
 static unsigned g_frames, g_lens_frames;
@@ -753,22 +755,70 @@ static bool bg_step(void)
     return false;
 }
 
+#define HOLE(p) (*(const u32a *)g_hole[p])
+#define PIECE_PX 192                  /* a rectangle more costs as much time as sending so many pixels */
+
+/* lines that both leave out */
+static void both(uint8_t h[4], const uint8_t q[4])
+{
+    for(int k = 0; k < 4; k += 2) {
+        h[k] = LV_MAX(h[k], q[k]);
+        h[k + 1] = LV_MIN(h[k + 1], q[k + 1]);
+        if(h[k + 1] <= h[k]) h[k] = h[k + 1] = 0;
+    }
+}
+
 static void holes_find(void)
 {
+    /* the most lines in a row that are hidden, in each half */
+    uint8_t run[SW / 2];
     memset(g_hole, 0, sizeof g_hole);
     for(int y = 0; y < SH; y++) {
         const uint8_t *row = g_solid + (y >> 3) * SW, bit = (uint8_t)(1u << (y & 7));
-        for(int x = 0; x < SW; ) {
+        int p = 0;
+        if(y % (SH / 2) == 0) memset(run, 0, sizeof run);
+        for(int x = 0; x < SW; x++) {
             int end = x;
             while(end < SW && row[end] & bit) end++;
-            if(end - x >= 32)
-                for(; x < end; x++) {
-                    uint8_t *h = g_hole[x] + (y < SH / 2 ? 0 : 2);
-                    if(h[1] == y && h[1]) h[1]++;                    /* goes on */
-                    else if(!h[1]) { h[0] = (uint8_t)y; h[1] = (uint8_t)(y + 1); }
+            if(end - x >= 32) {
+                for(; p < (x + 1) / 2; p++) run[p] = 0;
+                for(; p < end / 2; p++) {
+                    uint8_t *h = g_hole[p] + (y < SH / 2 ? 0 : 2);
+                    if(++run[p] > h[1] - h[0]) { h[0] = (uint8_t)(y + 1 - run[p]); h[1] = (uint8_t)(y + 1); }
                 }
-            x = end + 1;
+            }
+            x = end;
         }
+        for(; p < SW / 2; p++) run[p] = 0;
+    }
+
+    /* Columns beside each other go out in one strip and leave out what all of them
+     * can. best: the least it takes for all columns before this one, as pixels;
+     * from: where the last strip of that begins. Round corners end up with the panel */
+    uint32_t best[SW / 2 + 1];
+    uint8_t from[SW / 2 + 1];
+    best[0] = 0;
+    for(int e = 1; e <= SW / 2; e++) {
+        if(e < SW / 2 && HOLE(e) == HOLE(e - 1)) continue;
+        uint8_t h[4] = { 0, SH / 2, SH / 2, SH };
+        best[e] = UINT32_MAX;
+        for(int b = e - 1; b >= 0; b--) {
+            if(b && HOLE(b) == HOLE(b - 1)) continue;
+            both(h, g_hole[b]);
+            uint32_t all = best[b] + PIECE_PX + (uint32_t)(e - b) * 2 * SH;
+            for(int k = 0; k < 4; k += 2) {
+                int less = (h[k + 1] - h[k]) * (e - b) * 2 - PIECE_PX;
+                if(less > 0) all -= (uint32_t)less;
+            }
+            if(all < best[e]) { best[e] = all; from[e] = (uint8_t)b; }
+        }
+    }
+    for(int e = SW / 2, b; e > 0; e = b) {
+        uint8_t h[4] = { 0, SH / 2, SH / 2, SH };
+        b = from[e];
+        for(int p = b; p < e; p++) both(h, g_hole[p]);
+        for(int k = 0; k < 4; k += 2) if((h[k + 1] - h[k]) * (e - b) * 2 <= PIECE_PX) h[k] = h[k + 1] = 0;
+        for(int p = b; p < e; p++) memcpy(g_hole[p], h, 4);
     }
     g_holes_ok = true;
 }
@@ -886,10 +936,7 @@ static SC_HOT void compose(lv_color_t *out, int x0, int x1, int y0, int y1)
 static void holes_at(int x, bool lens, uint8_t h[4])
 {
     for(int k = 0; k < 4; k += 2) {
-        const uint8_t *p = g_hole[x] + k, *q = g_hole[x + 1 < SW ? x + 1 : x] + k;
-        int a = p[0] > q[0] ? p[0] : q[0], b = p[1] < q[1] ? p[1] : q[1];
-        if(a < F.y0) a = F.y0;
-        if(b > F.y1) b = F.y1;
+        int a = LV_MAX(g_hole[x >> 1][k], F.y0), b = LV_MIN(g_hole[x >> 1][k + 1], F.y1);
         /* LVGL draws the lens over the header too */
         if(lens && b > a && ((F.lens && F.lens_at.y1 < b && F.lens_at.y2 >= a) ||
                              (g_lens_was.x2 >= g_lens_was.x1 && g_lens_was.y1 < b && g_lens_was.y2 >= a))) b = a;
@@ -903,8 +950,8 @@ static void holes_at(int x, bool lens, uint8_t h[4])
 static bool covered(const lv_area_t *a)
 {
     if(a->y1 < F.v0 || a->y2 >= F.v1) return false;
-    for(int x = a->x1; x <= a->x2; x++)
-        for(int k = 0; k < 4; k += 2) if(g_hole[x][k] <= a->y2 && g_hole[x][k + 1] > a->y1) return false;
+    for(int p = a->x1 >> 1; p <= a->x2 >> 1; p++)
+        for(int k = 0; k < 4; k += 2) if(g_hole[p][k] <= a->y2 && g_hole[p][k + 1] > a->y1) return false;
     return true;
 }
 
