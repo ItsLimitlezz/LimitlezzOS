@@ -27,6 +27,7 @@ typedef enum {
     LZ_V_TOUCHCAL,
     LZ_V_CONTROL,
     LZ_V_SEARCH,
+    LZ_V_STOREAPP,
     LZ_V_COUNT
 } lz_view_t;
 
@@ -183,9 +184,13 @@ typedef struct {
 } lz_app_lists_t;
 lz_app_lists_t *lz_app_lists(void);
 void lz_scr_appstore(lv_obj_t *root);
+void lz_scr_store_app(lv_obj_t *root);   /* one app of the store */
+void lz_store_open(const char *id);
+void lz_store_follow(void);              /* a store job was started: show how it goes */
 void lz_scr_local_app(lv_obj_t *root);
 void lz_scr_local_app_run(lv_obj_t *root);
 void lz_open_local_app(const lz_local_app_t *app);
+void lz_open_app_details(const lz_local_app_t *app);
 void lz_start_local_app(void);
 void lz_stop_local_app(void);
 void lz_scr_contacts(lv_obj_t *root);

@@ -50,7 +50,7 @@ bool lz_as_keys_ok(const char *keys)
 
 /* ---- JSON, read front to back ---- */
 
-typedef struct { const char *p, *end; bool bad; } js_t;
+typedef struct { const char *p, *end; bool bad, cut; } js_t;       /* cut: the last string did not fit */
 
 static char peek(js_t *j)
 {
@@ -107,6 +107,7 @@ static bool js_string(js_t *j, char *out, int cap)
     }
     if(!eat(j, '"')) { j->bad = true; return false; }
     if(cap) out[last] = 0;
+    j->cut = cap && n >= cap;
     return true;
 }
 
@@ -177,7 +178,7 @@ static bool js_app(js_t *j, lz_as_app_t *a)
     int color = -2;
     memset(a, 0, sizeof *a);
     a->hue = -1;
-    bool sha = false;
+    bool sha = false, cut = false;
     if(!eat(j, '{')) { j->bad = true; return false; }
     for(bool first = true; js_next(j, '}', &first); ) {
         if(!js_key(j, key, sizeof key)) return false;
@@ -208,11 +209,13 @@ static bool js_app(js_t *j, lz_as_app_t *a)
         else if(strcmp(key, "files") == 0) a->files = (int)js_number(j);
         else if(strcmp(key, "permissions") == 0) js_permissions(j, a);
         else js_skip(j);
+        /* a shortened text still reads well; a shortened id or address is a different one */
+        if(j->cut && (strcmp(key, "id") == 0 || strcmp(key, "version") == 0 || strcmp(key, "url") == 0)) cut = true;
     }
     if(glyph[0]) memcpy(a->icon, glyph, sizeof glyph);
     if(color != -2) a->hue = color;
     if(a->hue < -1 || a->hue > 359) a->hue = -1;
-    return !j->bad && sha && a->name[0] && a->version[0] && a->url[0] && lz_store_safe_app_id(a->id) &&
+    return !j->bad && sha && !cut && a->name[0] && a->version[0] && a->url[0] && lz_store_safe_app_id(a->id) &&
            a->id[0] != '.' && a->id[strlen(a->id) - 1] != '.' &&
            a->bytes >= 1024 && a->bytes <= LZPKG_MAX_BYTES && a->unpacked < a->bytes &&
            a->files > 0 && a->files <= LZPKG_MAX_FILES;
@@ -220,7 +223,7 @@ static bool js_app(js_t *j, lz_as_app_t *a)
 
 lz_as_catalog_t *lz_as_list_parse(const char *json, int len)
 {
-    js_t j = { json, json + len, false };
+    js_t j = { json, json + len, false, false };
     lz_as_catalog_t *c = calloc(1, sizeof *c + LZ_AS_MAX_APPS * sizeof(lz_as_app_t));
     if(!c) return NULL;
     char key[16], schema[32] = "";

@@ -537,6 +537,7 @@ static void build_screen(void)
         case LZ_V_MESHTASTIC: lz_scr_meshtastic(g_root); break;
         case LZ_V_MESHCORE:   lz_scr_meshcore(g_root); break;
         case LZ_V_APPSTORE:   lz_scr_appstore(g_root); break;
+        case LZ_V_STOREAPP:   lz_scr_store_app(g_root); break;
         case LZ_V_LOCALAPP:   lz_scr_local_app(g_root); break;
         case LZ_V_LOCALAPP_RUN: lz_scr_local_app_run(g_root); break;
         case LZ_V_CONTACTS:   lz_scr_contacts(g_root); break;

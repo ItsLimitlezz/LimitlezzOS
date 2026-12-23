@@ -239,7 +239,8 @@ class AppStoreTest(unittest.TestCase):
         self.site.publish(good_package("1.0"), {**m, "permissions": ["display", "teleport"]})
         self.assertIn("too-new", self.expect(0, "list"))
         self.expect(TOO_NEW, "get", "test.app")
-        for change in ({"id": "../x"}, {"id": ".x"}, {"sha256": "00"}, {"bytes": 10**9}, {"bytes": -5}, {"files": 65},
+        for change in ({"id": "../x"}, {"id": ".x"}, {"id": "a b"}, {"id": "a" * 24}, {"version": "1" * 16},
+                       {"url": "p" * 160}, {"sha256": "00"}, {"bytes": 10**9}, {"bytes": -5}, {"files": 65},
                        {"url": ""}, {"unpacked": 10**7}):
             self.site.publish(good_package("1.0"), m, **change)
             self.assertEqual(self.expect(0, "list").strip(), "ok", change)
@@ -501,6 +502,16 @@ class AppStoreTest(unittest.TestCase):
             if rc != CUT:
                 return
         self.fail("never finished")
+
+    # ---- with keys and screens
+
+    def test_screens(self):
+        raw = tar([("manifest.json", json.dumps(manifest()).encode()), ("main.lua", b"-- title: Test\n-- body: Hello\n")])
+        self.site.publish(raw, manifest())
+        env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "LZ_APPSTORE_URL": self.site.url, "LZ_APPSTORE_KEY": PUB}
+        r = subprocess.run([PROGRAM, "--storeui"], env=env, cwd=self.tmp, capture_output=True, text=True, timeout=100)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertGreaterEqual(r.stdout.count("ok  : store ui"), 10)
 
     # ---- the publisher's tool
 

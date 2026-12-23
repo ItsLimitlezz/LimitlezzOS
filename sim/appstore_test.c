@@ -264,3 +264,28 @@ int appstore_cli(int argc, char **argv)
     lz_as_err_t e = lz_as_app_error(id);
     return outcome(cancel && !e ? LZ_AS_E_CANCELLED : e);
 }
+
+/* ---- a made-up store for screenshots and focus tests: no network ---- */
+void sim_store_demo(void)
+{
+#define APP(id, name, ver, icon, hue, perms, sum) \
+    "{\"id\":\"" id "\",\"name\":\"" name "\",\"version\":\"" ver "\",\"author\":\"Limitless\",\"summary\":\"" sum \
+    "\",\"description\":\"" sum ". Works without a phone, a computer or the internet, and keeps your data on the SD card.\"," \
+    "\"icon\":\"" icon "\",\"hue\":" hue ",\"api_version\":\"0.1\",\"permissions\":[\"display\",\"input\"" perms "]," \
+    "\"url\":\"p\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"," \
+    "\"bytes\":148480,\"unpacked\":141000,\"files\":9}"
+    lz_as_sim_list("{\"schema\":\"limitlezz.app.catalog.v2\",\"serial\":1,\"apps\":["
+        APP("aprs.bridge", "APRS Bridge", "0.1.0", "satellite", "200", ",\"mesh_read\",\"mesh_send\",\"network_wifi\"", "Link the mesh to APRS") ","
+        APP("calc.local", "Calculator", "0.1.0", "calculate", "40", "", "Offline field calculator") ","
+        APP("tide.clock", "Tide Clock", "1.2.0", "clock", "210", ",\"system_time\"", "High and low water for your coast") ","
+        APP("notes.local", "Field Notes", "0.2.0", "notes", "95", ",\"storage\"", "Write things down") ","
+        APP("chess.mesh", "LoRa Chess", "0.1.0", "game", "18", ",\"mesh_send\",\"mesh_read\"", "Play over the mesh") ","
+        APP("bbs.mesh", "Mesh BBS", "0.3.0", "bbs", "280", ",\"storage\",\"mesh_read\",\"mesh_send\"", "A message board for your area") ","
+        APP("maps.local", "Offline Maps", "0.2.0", "map", "150", ",\"storage\"", "Maps from your SD card") ","
+        APP("scope.local", "Signal Scope", "0.2.0", "scope", "330", "", "See what is on the air") ","
+        APP("star.map", "Star Map", "1.0.0", "star", "250", ",\"system_time\"", "What is up tonight") ","
+        APP("trail.log", "Trail Log", "2.1.0", "route", "120", ",\"storage\",\"battery\"", "Record where you walked") ","
+        APP("weather.mesh", "Weather Mesh", "0.2.0", "weather", "48", ",\"storage\",\"notifications\",\"network_wifi\",\"mesh_read\"", "Weather reports from the mesh") ","
+        APP("morse.key", "Morse Trainer", "1.0.0", "campaign", "0", "", "Learn the code") "]}");
+#undef APP
+}

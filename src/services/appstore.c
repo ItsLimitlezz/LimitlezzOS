@@ -667,7 +667,7 @@ void lz_as_sim_list(const char *json)
 {
     free(g_list);
     g_list = json ? lz_as_list_parse(json, (int)strlen(json)) : NULL;
-    g_source = json ? -2 : -1;
+    g_source = json ? -2 : -1;              /* "" = an empty store that asks nobody */
     lz_as_sim_state(LZ_AS_IDLE, NULL, 0, LZ_AS_OK);
 }
 

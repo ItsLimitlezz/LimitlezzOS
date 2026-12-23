@@ -1,9 +1,10 @@
-/* App Store (install flow), Contacts directory, Contact detail,
+/* Installed apps (details, run), Contacts directory, Contact detail,
  * Terminal, Files */
 #include "../ui.h"
 #include "../vlist.h"
 #include "../lq/lq.h"
 #include "../../services/app_permissions.h"
+#include "../../services/appstore.h"
 #include "../../services/debug_trace.h"
 #include <dirent.h>
 #include <stdio.h>
@@ -46,10 +47,7 @@ static void fmt_telemetry(const lz_node_rt *n, char *out, size_t cap)
     }
 }
 
-/* ===== App Store ===== */
-
-#define STORE_LOCAL_MAX LZ_MAX_LOCAL_APPS   /* match Home; was 4 — hid local apps 5..12 */
-#define STORE_ISSUE_MAX LZ_MAX_LOCAL_APP_ISSUES
+/* ===== installed apps (the App Store itself: scr_store.c) ===== */
 
 lz_app_lists_t *lz_app_lists(void)
 {
@@ -59,8 +57,6 @@ lz_app_lists_t *lz_app_lists(void)
     return l;
 }
 
-static int store_local_n;
-static int store_issue_n;
 static char local_app_note_id[24];
 static char local_app_note[64];
 
@@ -83,295 +79,6 @@ static const char *local_app_note_for(const lz_local_app_t *app)
     return local_app_note[0] ? local_app_note : NULL;
 }
 
-static int app_version_part(const char **p)
-{
-    int v = 0;
-    while(**p >= '0' && **p <= '9') {
-        if(v < 1000) v = v * 10 + (**p - '0');
-        (*p)++;
-    }
-    if(**p == '.') (*p)++;
-    return v;
-}
-
-static int app_version_cmp(const char *a, const char *b)
-{
-    if(!a) a = "";
-    if(!b) b = "";
-    const char *pa = a, *pb = b;
-    for(int i = 0; i < 3; i++) {
-        int av = app_version_part(&pa);
-        int bv = app_version_part(&pb);
-        if(av != bv) return av > bv ? 1 : -1;
-    }
-    return 0;
-}
-
-static bool catalog_matches_local(const lz_store_app_t *cat, const lz_local_app_t *app)
-{
-    if(!cat || !app || !cat->id || !app->id[0]) return false;
-    char local_id[24];
-    size_t n = 0;
-    while(app->id[n] && app->id[n] != '.' && n + 1 < sizeof local_id) {
-        local_id[n] = app->id[n];
-        n++;
-    }
-    local_id[n] = 0;
-    return local_id[0] && strcmp(cat->id, local_id) == 0;
-}
-
-static const lz_store_app_t *local_app_update_for(const lz_local_app_t *app)
-{
-    for(int i = 0; i < 8; i++) {
-        if(catalog_matches_local(&LZ_STORE[i], app) &&
-           app_version_cmp(LZ_STORE[i].version, app->version) > 0)
-            return &LZ_STORE[i];
-    }
-    return NULL;
-}
-
-static void store_timer_cb(lv_timer_t *tm)
-{
-    int idx = (int)(intptr_t)tm->user_data;
-    LZ_STORE[idx].state = LZ_ST_OPEN;
-    if(S.view == LZ_V_APPSTORE) lz_rebuild();
-}
-
-static void store_activate(int idx)
-{
-    if(idx < 0) return;
-    bool show_catalog = S.settings.app_source != LZ_APP_SOURCE_LOCAL_ONLY;
-    if(idx < store_local_n) {
-        lz_local_app_t *local = lz_app_lists()->apps;
-        int n = lz_svc_scan_apps(local, STORE_LOCAL_MAX);
-        if(idx < n) {
-            S.local_app_sel = local[idx];
-            local_app_note_clear();
-            lz_go(LZ_V_LOCALAPP);
-        }
-        return;
-    }
-    idx -= store_local_n;
-    if(!show_catalog) return;
-    if(idx >= 8) return;
-    if(LZ_STORE[idx].state == LZ_ST_OPEN || LZ_STORE[idx].state == LZ_ST_INSTALLING) return;
-    LZ_STORE[idx].state = LZ_ST_INSTALLING;
-    lv_timer_t *tm = lv_timer_create(store_timer_cb, 1100, (void *)(intptr_t)idx);
-    lv_timer_set_repeat_count(tm, 1);
-    lz_rebuild();
-}
-
-void lz_scr_appstore(lv_obj_t *root)
-{
-    lz_local_app_t *local = lz_app_lists()->apps;
-    store_local_n = lz_svc_scan_apps(local, STORE_LOCAL_MAX);
-    lz_local_app_issue_t *issues = lz_app_lists()->issues;
-    store_issue_n = S.settings.developer ? lz_svc_scan_app_issues(issues, STORE_ISSUE_MAX) : 0;
-
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lv_obj_t *bar = lz_navbar(root, "App Store", NULL);
-    lv_obj_t *srch = lz_icon(bar, LZ_I_SEARCH, &lz_icons_14, LZ_TEXT_DIMLBL);
-    lv_obj_align(srch, LV_ALIGN_RIGHT_MID, -9, 0);
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 8, 0);
-    lv_obj_set_style_pad_hor(body, 8, 0);
-    lv_obj_set_style_pad_bottom(body, 10, 0);
-    lv_obj_set_style_pad_row(body, 3, 0);
-    lz_nav_set_scroll(body);
-
-    bool show_catalog = S.settings.app_source != LZ_APP_SOURCE_LOCAL_ONLY;
-    char source_line[48];
-    snprintf(source_line, sizeof source_line, "Source: %s", lz_app_source_label(S.settings.app_source));
-    lv_obj_t *src = lz_text(body, source_line, LZ_F_SMALL, LZ_TEXT_META);
-    lv_obj_set_style_pad_left(src, 4, 0);
-    lv_obj_set_style_pad_bottom(src, 3, 0);
-
-    if(show_catalog) {
-        /* featured card (flattened to solid fill per rendering constraints) */
-        lv_obj_t *feat = lz_box(body);
-        lv_obj_set_width(feat, lv_pct(100));
-        lv_obj_set_height(feat, LV_SIZE_CONTENT);
-        lv_obj_set_style_radius(feat, 13, 0);
-        lv_obj_set_style_bg_color(feat, LZ_FEATURED, 0);
-        lv_obj_set_style_bg_opa(feat, LV_OPA_COVER, 0);
-        lv_obj_set_style_pad_all(feat, 11, 0);
-        lv_obj_set_flex_flow(feat, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(feat, 7, 0);
-        lz_text(feat, "FEATURED", LZ_F_SMALL, lv_color_hex(0xC9CBE8));
-        lv_obj_t *frow = lz_box(feat);
-        lv_obj_set_width(frow, lv_pct(100));
-        lv_obj_set_height(frow, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(frow, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(frow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(frow, 10, 0);
-        lv_obj_t *ftile = lz_box(frow);
-        lv_obj_set_size(ftile, 42, 42);
-        lv_obj_set_style_radius(ftile, 11, 0);
-        lv_obj_set_style_bg_color(ftile, lz_tile_color(150), 0);
-        lv_obj_set_style_bg_opa(ftile, LV_OPA_COVER, 0);
-        lv_obj_t *fic = lz_icon(ftile, LZ_I_MAP, &lz_icons_24, lv_color_white());
-        lv_obj_center(fic);
-        lv_obj_t *fcol = lz_box(frow);
-        lv_obj_set_flex_grow(fcol, 1);
-        lv_obj_set_height(fcol, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(fcol, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(fcol, 1, 0);
-        lz_text(fcol, "Node Mapper", LZ_F_HEAD, lv_color_white());
-        lv_obj_t *fd = lz_text(fcol, "Live mesh topology & GPS positions on an offline map",
-                               LZ_F_SMALL, lv_color_hex(0xCFD0E4));
-        lv_label_set_long_mode(fd, LV_LABEL_LONG_WRAP);
-        lv_obj_set_width(fd, lv_pct(100));
-    }
-
-    if(store_local_n > 0) {
-        lv_obj_t *lh = lz_text(body, "Installed locally", LZ_F_BODY, lv_color_hex(0xCFD4DA));
-        lv_obj_set_style_pad_top(lh, 3, 0);
-        lv_obj_set_style_pad_bottom(lh, 3, 0);
-
-        for(int i = 0; i < store_local_n; i++) {
-            lz_local_app_t *a = &local[i];
-            const lz_store_app_t *update = local_app_update_for(a);
-            lv_obj_t *row = lz_row(body, i == S.focus);
-            lv_obj_set_style_radius(row, 11, 0);
-
-            lv_obj_t *tile = lz_box(row);
-            lv_obj_set_size(tile, 36, 36);
-            lv_obj_set_style_radius(tile, 10, 0);
-            lv_obj_set_style_bg_color(tile, lz_tile_color(a->hue), 0);
-            lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-            lv_obj_t *ic = lz_icon(tile, lz_app_icon_glyph(a->icon), &lz_icons_18, lv_color_white());
-            lv_obj_center(ic);
-
-            lv_obj_t *cl = lz_box(row);
-            lv_obj_set_flex_grow(cl, 1);
-            lv_obj_set_height(cl, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_style_pad_row(cl, 1, 0);
-            lv_obj_t *nm = lz_text(cl, a->name, LZ_F_BODY, LZ_TEXT);
-            lv_obj_set_width(nm, 156);
-            lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
-            lv_obj_t *meta = lz_box(cl);
-            lv_obj_set_size(meta, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(meta, LV_FLEX_FLOW_ROW);
-            lv_obj_set_flex_align(meta, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-            lv_obj_set_style_pad_column(meta, 4, 0);
-            lz_icon(meta, LZ_I_FOLDER, &lz_icons_14, LZ_TEXT_3);
-            char cs[56];
-            if(update) snprintf(cs, sizeof cs, "v%s -> %s - %s", a->version, update->version, a->author);
-            else snprintf(cs, sizeof cs, "v%s - %s", a->version, a->author);
-            lz_text(meta, cs, LZ_F_SMALL, LZ_TEXT_3);
-
-            lv_obj_t *btn = lz_box(row);
-            lv_obj_set_size(btn, LV_SIZE_CONTENT, 21);
-            lv_obj_set_style_min_width(btn, update ? 66 : 52, 0);
-            lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(btn, update ? LZ_STORE_BTN : lv_color_hex(0x222A33), 0);
-            lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-            if(!update) {
-                lv_obj_set_style_border_width(btn, 1, 0);
-                lv_obj_set_style_border_color(btn, lv_color_hex(0x3A414B), 0);
-            }
-            lv_obj_set_style_pad_hor(btn, 11, 0);
-            lv_obj_t *bl = lz_text(btn, update ? "UPDATE" : "INFO", LZ_F_SMALL,
-                                   update ? LZ_ON_MINT : lv_color_hex(0xCFD4DA));
-            lv_obj_center(bl);
-            lz_nav_track_lens(row, i, LQ_R_ROW);
-        }
-    }
-
-    if(store_issue_n > 0) {
-        lv_obj_t *ih = lz_text(body, "Rejected local apps", LZ_F_BODY, lv_color_hex(0xE9B05F));
-        lv_obj_set_style_pad_top(ih, 3, 0);
-        lv_obj_set_style_pad_bottom(ih, 3, 0);
-
-        for(int i = 0; i < store_issue_n; i++) {
-            lz_local_app_issue_t *it = &issues[i];
-            lv_obj_t *row = lz_row(body, false);
-            lv_obj_set_style_radius(row, 11, 0);
-            lv_obj_set_style_border_color(row, lv_color_hex(0x4B3320), 0);
-
-            lv_obj_t *tile = lz_box(row);
-            lv_obj_set_size(tile, 36, 36);
-            lv_obj_set_style_radius(tile, 10, 0);
-            lv_obj_set_style_bg_color(tile, lv_color_hex(0x4B3320), 0);
-            lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-            lv_obj_t *bang = lz_text(tile, "!", LZ_F_BODY, lv_color_hex(0xE9B05F));
-            lv_obj_center(bang);
-
-            lv_obj_t *cl = lz_box(row);
-            lv_obj_set_flex_grow(cl, 1);
-            lv_obj_set_height(cl, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_style_pad_row(cl, 1, 0);
-            lv_obj_t *pkg = lz_text(cl, it->package, LZ_F_BODY, LZ_TEXT);
-            lv_obj_set_width(pkg, 190);
-            lv_label_set_long_mode(pkg, LV_LABEL_LONG_DOT);
-            lv_obj_t *why = lz_text(cl, it->reason, LZ_F_SMALL, lv_color_hex(0xC98E54));
-            lv_obj_set_width(why, 190);
-            lv_label_set_long_mode(why, LV_LABEL_LONG_DOT);
-        }
-    }
-
-    if(show_catalog) {
-        lv_obj_t *hd = lz_text(body, store_local_n > 0 ? "Catalog examples" : "Apps & utilities",
-                               LZ_F_BODY, lv_color_hex(0xCFD4DA));
-        lv_obj_set_style_pad_bottom(hd, 3, 0);
-
-        for(int i = 0; i < 8; i++) {
-            int nav_idx = store_local_n + i;
-            lz_store_app_t *a = &LZ_STORE[i];
-            lv_obj_t *row = lz_row(body, nav_idx == S.focus);
-            lv_obj_set_style_radius(row, 11, 0);
-
-            lv_obj_t *tile = lz_box(row);
-            lv_obj_set_size(tile, 36, 36);
-            lv_obj_set_style_radius(tile, 10, 0);
-            lv_obj_set_style_bg_color(tile, lz_tile_color(a->hue), 0);
-            lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-            lv_obj_t *ic = lz_icon(tile, a->icon, &lz_icons_18, lv_color_white());
-            lv_obj_center(ic);
-
-            lv_obj_t *cl = lz_box(row);
-            lv_obj_set_flex_grow(cl, 1);
-            lv_obj_set_height(cl, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_style_pad_row(cl, 1, 0);
-            lz_text(cl, a->name, LZ_F_BODY, LZ_TEXT);
-            lv_obj_t *meta = lz_box(cl);
-            lv_obj_set_size(meta, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(meta, LV_FLEX_FLOW_ROW);
-            lv_obj_set_flex_align(meta, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-            lv_obj_set_style_pad_column(meta, 4, 0);
-            lz_icon(meta, LZ_I_STAR, &lz_icons_14, LZ_SNR_MID);
-            lz_text(meta, a->rating, LZ_F_SMALL, LZ_TEXT_VALUE);
-            char cs[44]; snprintf(cs, sizeof cs, "- v%s - %s - %s", a->version, a->cat, a->size);
-            lz_text(meta, cs, LZ_F_SMALL, LZ_TEXT_3);
-
-            const char *lbl = a->state == LZ_ST_INSTALLING ? "..."
-                            : a->state == LZ_ST_OPEN       ? "OPEN"
-                            : a->state == LZ_ST_UPDATE     ? "UPDATE" : "GET";
-            bool open = a->state == LZ_ST_OPEN;
-            lv_obj_t *btn = lz_box(row);
-            lv_obj_set_size(btn, LV_SIZE_CONTENT, 21);
-            lv_obj_set_style_min_width(btn, 52, 0);
-            lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(btn, open ? lv_color_hex(0x222A33) : LZ_STORE_BTN, 0);
-            lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-            if(open) {
-                lv_obj_set_style_border_width(btn, 1, 0);
-                lv_obj_set_style_border_color(btn, lv_color_hex(0x3A414B), 0);
-            }
-            lv_obj_set_style_pad_hor(btn, 11, 0);
-            lv_obj_t *bl = lz_text(btn, lbl, LZ_F_SMALL,
-                                   open ? lv_color_hex(0xCFD4DA) : LZ_ON_MINT);
-            lv_obj_center(bl);
-            lz_nav_track_lens(row, nav_idx, LQ_R_ROW);
-        }
-    }
-    lz_nav_set(1, store_local_n + (show_catalog ? 8 : 0), store_activate);
-}
-
 static void app_data_quota_label(uint32_t used, uint32_t quota, char *out, size_t cap)
 {
     if(!out || cap == 0) return;
@@ -385,8 +92,16 @@ static void app_data_quota_label(uint32_t used, uint32_t quota, char *out, size_
         snprintf(out, cap, "data/ ready");
 }
 
+void lz_open_app_details(const lz_local_app_t *app)
+{
+    S.local_app_sel = *app;
+    local_app_note_clear();
+    lz_go(LZ_V_LOCALAPP);
+}
+
 void lz_start_local_app(void)
 {
+    if(!lz_as_app_opened(S.local_app_sel.id)) return;    /* being updated this very moment */
     bool ok = lz_svc_start_local_app(&S.local_app_sel, &S.local_app_run);
     lz_dbg_log(ok ? LZ_DBG_UI : LZ_DBG_ERR, NULL,
                ok ? "app start %s" : "app failed %.40s",
@@ -399,6 +114,7 @@ void lz_stop_local_app(void)
     if(S.local_app_run.title[0])
         lz_dbg_log(LZ_DBG_UI, NULL, "app stop %s", S.local_app_run.title);
     lz_svc_stop_local_app(&S.local_app_run);
+    lz_as_app_closed();
 }
 
 void lz_open_local_app(const lz_local_app_t *app)
@@ -560,8 +276,8 @@ void lz_scr_local_app(lv_obj_t *root)
     snprintf(api, sizeof api, "SDK %s", a->api_version);
     lz_app_permissions_list(a->permissions, perms, sizeof perms);
     lz_app_permissions_summary(a->permissions, access, sizeof access);
-    const lz_store_app_t *update = local_app_update_for(a);
-    if(update) snprintf(status, sizeof status, "Update available: v%s", update->version);
+    const lz_as_app_t *update = lz_as_find(a->id);
+    if(update && lz_as_version_cmp(update->version, a->version) > 0) snprintf(status, sizeof status, "Update available: v%s", update->version);
     else snprintf(status, sizeof status, "Manifest ready");
     /* measuring walks the app's data folder on the card: once per visit, not
      * on every focus step (each one rebuilds this screen) */

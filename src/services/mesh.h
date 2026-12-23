@@ -38,8 +38,6 @@ extern "C" {
 #define LZ_FEEDBACK_SOURCE_MAX 24
 #define LZ_FEEDBACK_TITLE_MAX 32
 #define LZ_FEEDBACK_BODY_MAX 96
-#define LZ_APP_CATALOG_JSON_MAX 4096u
-#define LZ_APP_CATALOG_MAX_APPS 24
 #define LZ_OTA_MANIFEST_SCHEMA "limitlezz.ota_manifest.v1"
 #define LZ_OTA_BOARD_TDECK "tdeck"
 #define LZ_OTA_SLOT_MAX_BYTES 0x500000u
@@ -233,14 +231,6 @@ typedef struct {
 } lz_local_app_issue_t;
 
 typedef struct {
-    bool ok;
-    int  app_count;
-    int  rejected_count;
-    char first_id[24];
-    char first_error[64];
-} lz_app_catalog_report_t;
-
-typedef struct {
     char label[24];              /* app-provided foreground control label */
     char status[48];             /* bounded status shown after activation */
     char effect[LZ_LOCAL_APP_ACTION_EFFECT_MAX]; /* optional safe SDK effect */
@@ -289,7 +279,6 @@ typedef struct {
     char salt[17];               /* hex salt, diagnostics only */
     char error[48];              /* unset / corrupt reason */
 } lz_security_status_t;
-#define LZ_APP_CATALOG_CACHE_MAX 4096
 
 /* ---- lifecycle ---- */
 void lz_svc_init(const char *datadir, bool seed_demo);  /* datadir NULL = RAM only */
@@ -315,11 +304,6 @@ bool lz_svc_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t *
 bool lz_svc_clear_app_data(const lz_local_app_t *app, char *err, int err_cap);
 bool lz_svc_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
                                 char *err, int err_cap);
-bool lz_svc_save_app_catalog_cache(const char *json, int len, char *err, int err_cap);
-bool lz_svc_load_app_catalog_cache(char *out, int cap, int *out_len, char *err, int err_cap);
-bool lz_svc_clear_app_catalog_cache(char *err, int err_cap);
-bool lz_svc_fetch_app_catalog(const char *url, lz_app_catalog_report_t *out,
-                              char *err, int err_cap);
 bool lz_svc_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out);
 bool lz_svc_local_app_action(lz_local_app_session_t *session, int idx);
 void lz_svc_stop_local_app(lz_local_app_session_t *session);
@@ -342,9 +326,6 @@ bool lz_svc_feedback_notify(const char *source, const char *title, const char *b
 void lz_svc_feedback_status(lz_feedback_status_t *out);
 int  lz_svc_feedback_diag(char *buf, int n);
 int  lz_svc_feedback_selftest(char *buf, int n);
-bool lz_svc_validate_app_catalog_json(const char *json, lz_app_catalog_report_t *out);
-int  lz_svc_app_catalog_diag(char *buf, int n);
-int  lz_svc_app_catalog_selftest(char *buf, int n);
 bool lz_svc_ota_manifest_status(lz_ota_manifest_t *out);
 int  lz_svc_ota_manifest_selftest(char *buf, int n);
 bool lz_svc_security_status(lz_security_status_t *out);
