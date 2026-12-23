@@ -955,10 +955,11 @@ static bool covered(const lv_area_t *a)
     return true;
 }
 
-/* A frame takes about as long as the period of LVGL's timers. When it ends a
- * millisecond early, the loop goes round once more for nothing, and the glide
- * after a flick, which moves when the finger is read, misses every other turn.
- * After a full frame the next one is due: finger first, then the picture. */
+/* The finger is read and the picture drawn in the same turn of the loop, in that
+ * order: the glide after a flick moves when the finger is read. A frame takes
+ * about as long as the period of both timers. When it ends a millisecond early,
+ * the loop would go round once more for nothing: after a full frame the next one
+ * is due at once. */
 #define FRAME_MS 12
 static struct { uint32_t t0, t1, gap; int n; bool on; } G;   /* the last glide, for `scroll` */
 static char g_gap_text[80];           /* where its longest gap went, or that of scrolltest */
@@ -994,10 +995,10 @@ static uint32_t note_frame(void)
 
 static void next_frame(uint32_t began_ms)
 {
-    if(lv_tick_elaps(began_ms) < FRAME_MS) return;            /* a small one, such as only the lens */
+    lv_timer_t *pic = g_disp->refr_timer;
+    if(lv_tick_elaps(began_ms) >= FRAME_MS) lv_timer_ready(pic);       /* not a small one, such as only the lens */
     for(lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
-        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) lv_timer_ready(i->driver->read_timer);
-    lv_timer_ready(g_disp->refr_timer);
+        if(i->proc.state == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i)) i->driver->read_timer->last_run = pic->last_run;
 }
 
 /* the wire is busy: use the time. wait = false: return when there is nothing (more) to do */
