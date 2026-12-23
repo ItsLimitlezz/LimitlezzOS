@@ -432,6 +432,14 @@ typedef struct {
 void lz_store_save_settings(const lz_user_settings_t *s);
 bool lz_store_load_settings(lz_user_settings_t *s);
 bool lz_store_settings_selftest(char *err, int err_cap);
+/* a small file next to settings.cfg, replaced as a whole or not at all */
+enum { LZ_STORE_NO_FILE = -1, LZ_STORE_UNREADABLE = -2 /* no storage, or it failed */ };
+bool lz_store_save_file(const char *name, const char *buf, int len);
+int  lz_store_load_file(const char *name, char *buf, int cap);   /* bytes read, or LZ_STORE_* */
+/* the last app scan really read this storage (SD card, or appfs), so an app
+ * missing from it is gone and not just unmounted */
+bool lz_store_apps_known(bool appfs);
+const char *lz_store_appfs_root(void);
 bool lz_store_nodes_selftest(char *err, int err_cap);
 
 /* ---- time ---- */

@@ -38,6 +38,7 @@
 #include "lvgl.h"
 #include "ui/ui.h"
 #include "ui/lq/lq.h"
+#include "ui/perf/lz_perf.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
 #include "services/debug_trace.h"
@@ -207,7 +208,10 @@ static void monitor_cb(lv_disp_drv_t *drv, uint32_t time_ms, uint32_t px)
     (void)drv;
     /* The refresh is over. Free the bus now: the timers after it in the same
      * lv_timer_handler() call can send a message or read the card. */
+    LZ_STAGE(LAST);
     lz_disp_release();
+    LZ_STAGE_END(LAST);
+    lz_prof_frame(px);
     if(!g_perf_t0) g_perf_t0 = millis();
     g_perf_frames++;
     lz_dbg_frame_done();
@@ -327,14 +331,16 @@ static bool phase_calibrate(void)
     return ok;
 }
 
-/* before LVGL draws: does this refresh change (nearly) the whole screen? A list
- * under the 22-row status bar is 91 %, so scrolling stays on the direct path. */
+/* before LVGL draws: is this another screen? Scrolling also redraws everything
+ * (a list's body lies under the header too), but composing would cost it a third
+ * of its frame rate, so only a rebuild counts. */
 static void render_start_cb(lv_disp_drv_t *drv)
 {
     (void)drv;
     g_composing = false;
+    bool rebuilt = lz_ui_take_rebuilt();
     lv_disp_t *d = _lv_refr_get_disp_refreshing();
-    if(g_disp_mode == DM_DIRECT || !g_frame || !d) return;
+    if(!rebuilt || g_disp_mode == DM_DIRECT || !g_frame || !d) return;
     uint32_t px = 0;
     int last = -1;
     for(int i = 0; i < d->inv_p; i++)
@@ -434,11 +440,17 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
     uint32_t h = area->y2 - area->y1 + 1;
     /* before the swap: the mirror wants native pixels. In fast mode the other band
      * is still on the wire here, so the compare overlaps that transfer. */
+    LZ_STAGE(MIRROR);
     lz_mirror_flush(area->x1, area->y1, area->x2, area->y2, (const uint16_t *)px);
+    LZ_STAGE_END(MIRROR);
 #if LZ_DISP_FAST
     if(g_composing) {
+        LZ_STAGE(SWAP);
         compose_band(area->y1, h, px);
+        LZ_STAGE_END(SWAP);
+        LZ_STAGE(SEND);
         if(lv_disp_flush_is_last(drv)) { g_composing = false; send_frame(); }
+        LZ_STAGE_END(SEND);
         lv_disp_flush_ready(drv);
         return;
     }
@@ -446,10 +458,16 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
      * the other buffer meanwhile. The bus stays held until the next flush or
      * lz_disp_release(), so SD/LoRa never cut into a transfer. The pixels are
      * already in panel order, so LovyanGFX sends this buffer without a copy. */
+    LZ_STAGE(SWAP);
     swap_px(px, w * h);                     /* overlaps the other band's transfer */
+    LZ_STAGE_END(SWAP);
+    LZ_STAGE(WIRE);
     disp_bus_drop();                        /* the other buffer's transfer must be done */
+    LZ_STAGE_END(WIRE);
+    LZ_STAGE(SEND);
     disp_bus_take();
     lcd.pushImageDMA(area->x1, area->y1, w, h, (lgfx::swap565_t *)px);
+    LZ_STAGE_END(SEND);
 #else
     lcd.startWrite();
     lcd.setAddrWindow(area->x1, area->y1, w, h);
@@ -546,7 +564,9 @@ static void touch_poll(lv_indev_data_t *data);
 static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
     (void)drv;
+    LZ_STAGE(TOUCH);
     touch_poll(data);
+    LZ_STAGE_END(TOUCH);
     lz_glide_step(g_touch_indev, data->state == LV_INDEV_STATE_PRESSED);
 }
 
@@ -1064,6 +1084,7 @@ static void ntp_poll(void)
 
 void loop()
 {
+    LZ_STAGE_SET(LOOP);
     /* trackball roll: 2 pulses per focus step debounces jitter; a strong left
      * flick (many pulses at once) is a deliberate back gesture */
     /* vertical is responsive; horizontal has a bigger deadzone so left/right
@@ -1081,6 +1102,7 @@ void loop()
             lz_dbg_log(LZ_DBG_PERF, NULL, "boot step %d took %u ms", stage, (unsigned)(boot_gap_ms - b0));
     }
     uint32_t t0 = millis();
+    LZ_STAGE(KEYS);
     bool input = false;
     for(int n = tb_take(&tb_up, STEP_V, 3); n > 0; n--)    { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
     for(int n = tb_take(&tb_down, STEP_V, 3); n > 0; n--)  { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_DOWN, 0);  input = true; }
@@ -1106,7 +1128,9 @@ void loop()
     }
     if(input) g_last_input_ms = millis();
     kb_backlight_update();
+    LZ_STAGE_END(KEYS);
 
+    LZ_STAGE(SERVICES);
     lz_mtc_ble_poll();                   /* BLE advert/connection maintenance */
     if(lz_mcc_usb_active()) lz_mcc_usb_poll(); /* MeshCore companion mode: USB speaks MC0 text */
     else if(lz_mtc_active()) lz_mtc_poll();    /* Meshtastic companion mode: USB speaks Stream API */
@@ -1161,14 +1185,21 @@ void loop()
     if(g_boot_stage == BOOT_DONE && millis() - look_ms > 5000) { look_ms = millis(); boot_look_save(); }
     lz_idle_tick();                      /* sleep-after: dim + lock when idle */
     lz_svc_ui_poll(ui_touch_busy());     /* at most one redraw for everything above */
+    LZ_STAGE_END(SERVICES);
     uint32_t t3 = millis();
+    LZ_STAGE(TIMERS);
     lv_timer_handler();
+    LZ_STAGE_END(TIMERS);
     uint32_t t4 = millis();
+    LZ_STAGE(MIRROR);
     lz_disp_release();                   /* finish display DMA before radio/SD use the bus */
     lz_mirror_poll(t4 - t3 >= 5 ? 2 : 6); /* screen mirror: catches up between frames, so that
                                            * watching the screen does not slow it down */
+    LZ_STAGE_END(MIRROR);
     lz_dbg_device_tick(t4 - t0, t2 - t1, t4 - t3);
+    LZ_STAGE(DELAY);
     delay(LZ_DISP_FAST ? 1 : 5);
+    LZ_STAGE_END(DELAY);
 }
 
 #endif /* LZ_TARGET_TDECK */

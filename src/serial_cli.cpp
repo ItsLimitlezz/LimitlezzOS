@@ -19,12 +19,16 @@
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
 #include "ui/ui.h"
+#include "ui/pix/lz_pix.h"
+#include "ui/perf/lz_perf.h"
 
 /* TDM / radio-profile hooks (implemented in backend_sx1262.cpp). Declared weak
  * so the console links even on builds without the scheduler. */
 extern "C" void lz_backend_set_networks(bool mt, bool mc) __attribute__((weak));
 extern "C" void lz_backend_set_airtime(int mode)          __attribute__((weak));
 extern "C" int  lz_backend_tdm_info(char *buf, int n)     __attribute__((weak));
+extern "C" void lz_backend_rf_front(int ocp_ma, int boost) __attribute__((weak));
+extern "C" int  lz_backend_rf_dump(char *buf, int n) __attribute__((weak));
 extern "C" void lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync) __attribute__((weak));
 extern "C" int  lz_backend_mc_id(char *buf, int n)        __attribute__((weak));
 extern "C" bool lz_backend_mc_advert_now(bool flood)      __attribute__((weak));
@@ -67,12 +71,21 @@ static void cmd_help(void)
         "  tz <name|abbr|idx>   set timezone (e.g. tz Eastern, tz PST, tz 3)\n"
         "  net                  show network enable state\n"
         "  perf                 display refresh rate + render/flush time (resets)\n"
+        "  perf frame [off]     where a frame's time goes, stage by stage: call, scroll, call again\n"
+        "  perf empty [n]       redraw times with parts of the drawing left out\n"
         "  disp                 full-screen change mode, timing, longest bus hold\n"
         "  disp mode direct|whole|scan|sync  how a screen change is sent (until reboot)\n"
+        "  pix [on|c|off]       fast pixel routines: vector, plain C, or LVGL's own\n"
+        "  pix stats            time per kind of drawing since the last call\n"
+        "  pix test [n]         compare every routine with LVGL's pixels (seconds)\n"
+        "  pix bench            cycles per pixel: LVGL, C, vector\n"
         "  net mt|mc on|off     enable/disable a network (drives TDM)\n"
         "  airtime [mt|balanced|mc]  show/set split preference\n"
         "  rf                   show radio profile + TDM schedule\n"
         "  rf mc <f> <bw> <sf> <cr> [sync]  tune MeshCore RF (e.g. rf mc 910.525 62.5 7 5)\n"
+        "  rf dump              transmit current limit and receive gain, read from the chip\n"
+        "  rf ocp 60|140        transmit current limit in mA (until reboot)\n"
+        "  rf boost on|off      receive gain (until reboot)\n"
         "  mc                   show our MeshCore identity (pubkey)\n"
         "  mc advert [local]    broadcast a MeshCore self-advert (flood, or zero-hop)\n"
         "  mc send <text>       send a message on the MeshCore Public channel\n"
@@ -205,6 +218,19 @@ static void cmd_airtime(char *args)
 
 static void cmd_rf(char *args)
 {
+    if(args && lz_backend_rf_front && lz_backend_rf_dump) {
+        int ocp = !strcmp(args, "ocp 60") ? 60 : !strcmp(args, "ocp 140") ? 140 : -1;
+        int boost = !strcmp(args, "boost on") ? 1 : !strcmp(args, "boost off") ? 0 : -1;
+        if(ocp > 0 || boost >= 0) {
+            lz_backend_rf_front(ocp, boost);
+            Serial.println("[ok] set; check with 'rf dump'");
+            return;
+        }
+        if(!strcmp(args, "dump")) {
+            char b[200]; lz_backend_rf_dump(b, sizeof b); Serial.println(b);
+            return;
+        }
+    }
     /* `rf mc <freq> <bw> <sf> <cr> [sync]` live-tunes the MeshCore profile */
     if(args && args[0] && lz_backend_mc_tune) {
         char sub[8] = {0}; float freq = 0, bw = 0; int sf = 0, cr = 0;
@@ -811,6 +837,20 @@ static void cmd_id(void)
                   id->id, id->long_name, id->short_name, (unsigned)id->num);
 }
 
+static void pix_line(const char *l) { Serial.println(l); }
+
+static void cmd_pix(char *args)
+{
+    if(!strcmp(args, "on")) lz_pix_set_mode(LZ_PIX_VECTOR);
+    else if(!strcmp(args, "c")) lz_pix_set_mode(LZ_PIX_C);
+    else if(!strcmp(args, "off")) lz_pix_set_mode(LZ_PIX_LVGL);
+    else if(!strcmp(args, "stats")) { lz_pix_stats(pix_line); return; }
+    else if(!strcmp(args, "bench")) { lz_pix_bench(pix_line); return; }
+    else if(!strncmp(args, "test", 4)) { int n = atoi(args + 4); lz_pix_selftest(n > 0 ? n : 500, pix_line); return; }
+    static const char *const M[] = { "off (LVGL)", "plain C", "on (vector)" };
+    Serial.printf("pixel routines: %s\n", M[lz_pix_mode()]);
+}
+
 static void dispatch(char *line)
 {
     while(*line == ' ') line++;
@@ -824,6 +864,8 @@ static void dispatch(char *line)
     else if(!strcmp(line, "settime")) cmd_settime(args);
     else if(!strcmp(line, "tz"))      cmd_tz(args);
     else if(!strcmp(line, "net"))     cmd_net(args);
+    else if(!strcmp(line, "perf") && !strncmp(args, "frame", 5)) lz_perf_frame(args + 5 + (args[5] == ' '), pix_line);
+    else if(!strcmp(line, "perf") && !strncmp(args, "empty", 5)) { int n = atoi(args + 5); lz_perf_empty(n > 0 ? n : 50, pix_line); }
     else if(!strcmp(line, "perf")) {
         if(lz_disp_perf) { char b[220]; lz_disp_perf(b, sizeof b); Serial.print(b); }
         else Serial.println("[--] display perf not present");
@@ -832,6 +874,7 @@ static void dispatch(char *line)
         if(lz_disp_cmd) { char b[320]; lz_disp_cmd(args, b, sizeof b); Serial.print(b); }
         else Serial.println("[--] display modes not present");
     }
+    else if(!strcmp(line, "pix"))     cmd_pix(args);
     else if(!strcmp(line, "airtime")) cmd_airtime(args);
     else if(!strcmp(line, "rf"))      cmd_rf(args);
     else if(!strcmp(line, "mc"))      cmd_mc(args);

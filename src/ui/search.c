@@ -184,6 +184,22 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
         snprintf(r->sub, sizeof r->sub, "App");
     }
 
+    /* installed apps, also those taken off Home (the list comes from memory) */
+    int locals = lz_svc_scan_apps(lz_app_lists()->apps, LZ_MAX_LOCAL_APPS);
+    for(int i = 0; i < locals && n < LZ_SEARCH_CAND_MAX; i++) {
+        const char *name = lz_app_lists()->apps[i].name;
+        int at = -1, score = lz_search_score(name, q, &at);
+        if(score <= 0) continue;
+        lz_search_result_t *r = &cand[n++];
+        r->kind  = LZ_SR_LOCAL;
+        r->ival  = i;
+        r->score = score;
+        snprintf(r->title, sizeof r->title, "%s", name);
+        r->hl_at  = at;
+        r->hl_len = qlen;
+        snprintf(r->sub, sizeof r->sub, "Installed app");
+    }
+
     /* d. settings rows / screens */
     for(int i = 0; i < LZ_SEARCH_SETTINGS_N && n < LZ_SEARCH_CAND_MAX; i++) {
         const lz_search_setting_t *e = &LZ_SEARCH_SETTINGS[i];
@@ -259,6 +275,9 @@ void lz_search_open(const lz_search_result_t *r)
             lz_go(v);
             break;
         }
+        case LZ_SR_LOCAL:
+            lz_open_local_app(&lz_app_lists()->apps[r->ival]);
+            break;
         case LZ_SR_SETTING: {
             if(r->ival < 0 || r->ival >= LZ_SEARCH_SETTINGS_N) break;
             const lz_search_setting_t *e = &LZ_SEARCH_SETTINGS[r->ival];

@@ -74,7 +74,7 @@ typedef struct {
     lz_node_rt *contact_sel;
     lz_local_app_t local_app_sel;
     lz_local_app_session_t local_app_run;
-    int home_page;         /* launcher page, 8 cells per page */
+    int home_page;         /* page of Home on screen */
     int cal_step;          /* touch calibration: which target (0..2) */
 
     struct {
@@ -106,6 +106,7 @@ unsigned lz_nav_visit(void);            /* changes on every lz_go/lz_back: key f
                                          * loads once per visit, not on every rebuild */
 void lz_glide_step(lv_indev_t *indev, bool pressed);   /* glide.c */
 void lz_rebuild(void);
+bool lz_ui_take_rebuilt(void);  /* true once after each rebuild: the next refresh shows a new screen */
 void lz_apply_networks(void);   /* push net_mt/net_mc to the radio TDM scheduler */
 void lz_settings_save(void);    /* persist user-facing settings after a change */
 
@@ -136,10 +137,12 @@ void lz_lazy_reset(void);    /* the screen is about to be deleted */
 /* read-only view of the engine, for debugging tools (ui_debug, mirror) */
 lv_obj_t *lz_ui_root(void);
 lv_obj_t *lz_nav_focus_obj(void);             /* focused object, or NULL */
+void lz_nav_focus_is(lv_obj_t *obj);          /* Home: tell the engine which object has the focus */
 int  lz_nav_count(void);
 int  lz_nav_cols(void);
 #ifdef LZ_TARGET_SIM
 void lz_nav_set_fast(bool on);                /* tests: off = every focus step rebuilds */
+bool lz_nav_fast(void);
 unsigned lz_rebuild_count(void);
 #endif
 
@@ -161,8 +164,11 @@ void lz_scr_onboard(lv_obj_t *root);
 void lz_onboard_advance(void);              /* commit current step (Enter / Continue) */
 void lz_scr_lock(lv_obj_t *root);
 void lz_scr_home(lv_obj_t *root);
-bool lz_home_page_key(lz_key_t dir);
-bool lz_home_move_focus(int from, int to);   /* Home: move the ring only; false = rebuild needed */
+#define LZ_HOME_FOCUS 8                      /* first dock slot: where the focus starts on Home */
+bool lz_home_key(lz_key_t k, char c);        /* Home does its own focus steps and page flips */
+bool lz_home_back(void);                     /* leaves the picker / edit mode; false = plain Home */
+bool lz_home_editing(void);
+void lz_home_storage_ready(void);            /* read the saved layout (again) */
 void lz_scr_messages(lv_obj_t *root);
 bool lz_messages_key(char c);             /* single-key shortcuts on Messages */
 bool lz_settings_key(char c);             /* Settings: letter jumps */

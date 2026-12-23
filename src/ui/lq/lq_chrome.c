@@ -96,16 +96,12 @@ lv_obj_t *lq_header(lv_obj_t *root, const char *title, const char *subtitle, boo
     }
 
     /* Lead slot (hidden when empty, collapses to 0 width) */
-    lv_obj_t *lead = lv_obj_create(hdr);
-    lv_obj_remove_style_all(lead);
-    lv_obj_clear_flag(lead, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *lead = lq_obj(hdr);
     lv_obj_set_size(lead, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_add_flag(lead, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lead, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_OVERFLOW_VISIBLE);   /* an avatar's net dot sits past its corner */
 
     /* Title + subtitle column (grows to fill available space) */
-    lv_obj_t *col = lv_obj_create(hdr);
-    lv_obj_remove_style_all(col);
-    lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *col = lq_obj(hdr);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_grow(col, 1);
     lv_obj_set_style_pad_row(col, 0, 0);
@@ -113,24 +109,22 @@ lv_obj_t *lq_header(lv_obj_t *root, const char *title, const char *subtitle, boo
 
     lv_obj_t *ttl = lq_label(col, title, LQ_F_HEAD, LQ_INK_PRIMARY);
     lv_obj_set_style_text_align(ttl, LV_TEXT_ALIGN_LEFT, 0);
-    lv_label_set_long_mode(ttl, LV_LABEL_LONG_DOT);
+    lq_label_dots(ttl);
     lv_obj_set_width(ttl, lv_pct(100));
 
     if (subtitle) {
         lv_obj_t *sub = lq_label(col, subtitle, LQ_F_META, LQ_INK_MESH_SOFT);
         lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_LEFT, 0);
-        lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
+        lq_label_dots(sub);
         lv_obj_set_width(sub, lv_pct(100));
     }
 
     /* Right slot */
-    lv_obj_t *right = lv_obj_create(hdr);
-    lv_obj_remove_style_all(right);
-    lv_obj_clear_flag(right, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *right = lq_obj(hdr);
     lv_obj_set_size(right, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(right, 5, 0);
     lv_obj_add_flag(right, LV_OBJ_FLAG_HIDDEN);
 
@@ -166,9 +160,7 @@ lv_obj_t *lq_header_right(lv_obj_t *header)
 
 lv_obj_t *lq_circle_btn(lv_obj_t *parent, const char *glyph, bool primary)
 {
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_remove_style_all(o);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *o = lq_obj(parent);
 
     lv_obj_set_size(o, LQ_CIRCLE_BTN, LQ_CIRCLE_BTN);
     lv_obj_set_style_radius(o, LQ_CIRCLE_BTN / 2, 0);
@@ -230,15 +222,13 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
 
     lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_left(pill, 7, 0);
     lv_obj_set_style_pad_right(pill, 6, 0);
     lv_obj_set_style_pad_column(pill, 5, 0);
 
     /* 1. Meshtastic dot */
-    lv_obj_t *dot = lv_obj_create(pill);
-    lv_obj_remove_style_all(dot);
-    lv_obj_clear_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *dot = lq_obj(pill);
     lv_obj_set_size(dot, 6, 6);
     lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(dot, LQ_C_MESH, 0);
@@ -253,9 +243,7 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
     lq_label(pill, nbuf, LQ_F_LABEL, LQ_INK_PRIMARY);
 
     /* 3. MeshCore ring */
-    lv_obj_t *ring = lv_obj_create(pill);
-    lv_obj_remove_style_all(ring);
-    lv_obj_clear_flag(ring, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *ring = lq_obj(pill);
     lv_obj_set_size(ring, 6, 6);
     lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
@@ -268,9 +256,7 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
     }
 
     /* 4. Signal bars — 4 bars in an 11×9 box, bottom-aligned */
-    lv_obj_t *bars = lv_obj_create(pill);
-    lv_obj_remove_style_all(bars);
-    lv_obj_clear_flag(bars, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *bars = lq_obj(pill);
     lv_obj_set_size(bars, 11, 9);
     lv_obj_set_flex_flow(bars, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(bars, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END,
@@ -297,9 +283,7 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
 
     static const int bar_h[4] = { 3, 5, 7, 9 };
     for (int i = 0; i < 4; i++) {
-        lv_obj_t *b = lv_obj_create(bars);
-        lv_obj_remove_style_all(b);
-        lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *b = lq_obj(bars);
         lv_obj_set_size(b, 2, bar_h[i]);
         lv_obj_set_style_radius(b, 1, 0);
         lv_obj_set_style_bg_color(b, lq_ink(LQ_INK_PRIMARY), 0);
@@ -384,20 +368,16 @@ void lq_status_row(lv_obj_t *root)
     if (lq_look() == LQ_LOOK_OUTDOOR) {
         /* Outdoor: no glass pill — a plain transparent row of black-on-white
          * elements (high contrast in sunlight) plus a full-width divider. */
-        lv_obj_t *row = lv_obj_create(root);
-        lv_obj_remove_style_all(row);
-        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *row = lq_obj(root);
         lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
                               LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_column(row, 6, 0);
-        lv_obj_align(row, LV_ALIGN_TOP_RIGHT, -8, 5);
+        lv_obj_align(row, LV_ALIGN_TOP_RIGHT, -8, 6);   /* level with the time */
 
         /* "OUTDOOR" capsule: black fill, white label */
-        lv_obj_t *cap = lv_obj_create(row);
-        lv_obj_remove_style_all(cap);
-        lv_obj_clear_flag(cap, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *cap = lq_obj(row);
         lv_obj_set_size(cap, LV_SIZE_CONTENT, 13);
         lv_obj_set_style_radius(cap, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(cap, LQ_C_OUT_TEXT, 0);
@@ -409,9 +389,7 @@ void lq_status_row(lv_obj_t *root)
         lv_obj_center(capl);
 
         /* Meshtastic dot */
-        lv_obj_t *dot = lv_obj_create(row);
-        lv_obj_remove_style_all(dot);
-        lv_obj_clear_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *dot = lq_obj(row);
         lv_obj_set_size(dot, 6, 6);
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(dot, LQ_C_OUT_TEXT, 0);
@@ -434,9 +412,7 @@ void lq_status_row(lv_obj_t *root)
         }
 
         /* 1 px full-width divider under the status row */
-        lv_obj_t *div = lv_obj_create(root);
-        lv_obj_remove_style_all(div);
-        lv_obj_clear_flag(div, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *div = lq_obj(root);
         lv_obj_set_size(div, 320, 1);
         lv_obj_set_pos(div, 0, 24);
         lv_obj_set_style_bg_color(div, LQ_C_OUT_TEXT, 0);
@@ -463,15 +439,13 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
 
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_left(c, 5, 0);
     lv_obj_set_style_pad_right(c, 5, 0);
     lv_obj_set_style_pad_column(c, 6, 0);
 
     /* "+" circle button (glass LIGHT circle with label) */
-    lv_obj_t *plus = lv_obj_create(c);
-    lv_obj_remove_style_all(plus);
-    lv_obj_clear_flag(plus, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *plus = lq_obj(c);
     lv_obj_set_size(plus, 23, 23);
     lv_obj_set_style_radius(plus, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(plus, LQ_C_GLASS_LIGHT, 0);
@@ -493,16 +467,14 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
         txt = lq_label(c, placeholder ? placeholder : "", LQ_F_BODY, LQ_INK_MUTED);
     lv_obj_set_flex_grow(txt, 1);
     lv_obj_set_style_text_align(txt, LV_TEXT_ALIGN_LEFT, 0);
-    lv_label_set_long_mode(txt, LV_LABEL_LONG_DOT);
+    lq_label_dots(txt);
     lv_obj_set_width(txt, lv_pct(100));
 
     /* "<n> left" pill */
     char leftbuf[16];
     snprintf(leftbuf, sizeof leftbuf, "%d left", bytes_left);
 
-    lv_obj_t *left_pill = lv_obj_create(c);
-    lv_obj_remove_style_all(left_pill);
-    lv_obj_clear_flag(left_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *left_pill = lq_obj(c);
     lv_obj_set_size(left_pill, LV_SIZE_CONTENT, 14);
     lv_obj_set_style_radius(left_pill, LQ_R_CAPSULE, 0);
     if (lq_look() == LQ_LOOK_OUTDOOR) {
@@ -520,7 +492,7 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
     lv_obj_set_style_pad_left(left_pill, 6, 0);
     lv_obj_set_style_pad_right(left_pill, 6, 0);
 
-    lq_label(left_pill, leftbuf, LQ_F_LABEL, LQ_INK_MESH_SOFT);
+    lv_obj_center(lq_label(left_pill, leftbuf, LQ_F_LABEL, LQ_INK_MESH_SOFT));
 
     /* Send button (primary) */
     lq_circle_btn(c, LZ_I_SEND, true);
@@ -561,7 +533,7 @@ lv_obj_t *lq_hintbar(lv_obj_t *root, const lq_hint_t *hints, int n)
 
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_left(bar, 8, 0);
     lv_obj_set_style_pad_right(bar, 8, 0);
     lv_obj_set_style_pad_column(bar, 4, 0);
@@ -569,9 +541,7 @@ lv_obj_t *lq_hintbar(lv_obj_t *root, const lq_hint_t *hints, int n)
     for (int i = 0; i < n; i++) {
         /* Spacer before each pair except the first */
         if (i > 0) {
-            lv_obj_t *spacer = lv_obj_create(bar);
-            lv_obj_remove_style_all(spacer);
-            lv_obj_clear_flag(spacer, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_t *spacer = lq_obj(bar);
             lv_obj_set_size(spacer, 8, LV_SIZE_CONTENT);
         }
         lq_keycap(bar, hints[i].key);
@@ -588,9 +558,7 @@ lv_obj_t *lq_hintbar(lv_obj_t *root, const lq_hint_t *hints, int n)
 lv_obj_t *lq_sheet(lv_obj_t *root, lv_coord_t w, lv_coord_t h)
 {
     /* Scrim: full-screen overlay */
-    lv_obj_t *scrim = lv_obj_create(root);
-    lv_obj_remove_style_all(scrim);
-    lv_obj_clear_flag(scrim, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *scrim = lq_obj(root);
     lv_obj_set_size(scrim, 320, 240);
     lv_obj_set_pos(scrim, 0, 0);
     lv_obj_set_style_bg_color(scrim, LQ_C_SCRIM, 0);

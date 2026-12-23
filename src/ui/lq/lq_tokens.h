@@ -34,7 +34,7 @@
 #define LQ_C_GLASS_DARKER   lv_color_hex(0x080C16)
 #define LQ_OPA_GLASS_DARKER 158                      /* 62% */
 #define LQ_OPA_GLASS_EDGE   51                       /* white 20% border */
-#define LQ_OPA_GLASS_HILITE 92                       /* white 36% top inner line */
+#define LQ_OPA_GLASS_HILITE 32                       /* white 12% top inner line */
 #define LQ_C_SCRIM          lv_color_hex(0x02040A)
 #define LQ_OPA_SCRIM        115                      /* 45% */
 

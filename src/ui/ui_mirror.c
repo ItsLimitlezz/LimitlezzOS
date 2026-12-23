@@ -60,7 +60,7 @@ static void add_str(buf_t *b, const char *key, const char *s)
 /* first label that is words, not an icon (icons are private-use U+E000..F8FF) */
 static const char *first_text(lv_obj_t *o)
 {
-    if(lv_obj_check_type(o, &lv_label_class)) {
+    if(lv_obj_has_class(o, &lv_label_class)) {
         const char *t = lv_label_get_text(o);
         if(t[0] && (unsigned char)t[0] != 0xEE && (unsigned char)t[0] != 0xEF) return t;
     }
@@ -84,7 +84,7 @@ int lz_mirror_ui_state(char *out, size_t cap)
     add(&b, "],\"mt\":%s,\"mc\":%s,\"bright\":%d", S.net_mt ? "true" : "false", S.net_mc ? "true" : "false", S.settings.bright);
     if(ft) add_str(&b, "focus_text", ft);
     switch(S.view) {
-        case LZ_V_HOME:       add(&b, ",\"page\":%d", S.home_page); break;
+        case LZ_V_HOME:       add(&b, ",\"page\":%d,\"edit\":%s", S.home_page, lz_home_editing() ? "true" : "false"); break;
         case LZ_V_MESSAGES:   add(&b, ",\"tab\":%d,\"filter\":%d", (int)S.msg_tab, (int)S.msg_filter); break;
         case LZ_V_MESHTASTIC: add(&b, ",\"tab\":%d", S.mt_tab); break;
         case LZ_V_MESHCORE:   add(&b, ",\"tab\":%d", S.mc_tab); break;

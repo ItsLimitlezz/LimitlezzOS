@@ -51,7 +51,13 @@ extern "C" void lz_mtc_forward(uint32_t from, uint32_t to, uint32_t id, uint32_t
 #define RF_TCXO_V       1.8f
 
 /* shares the global SPI bus that main_tdeck sets up (SCK40/MISO38/MOSI41) */
-static SX1262 radio = new Module(PIN_LORA_NSS, PIN_LORA_DIO1, PIN_LORA_RESET, PIN_LORA_BUSY);
+/* RadioLib keeps single register reads to itself */
+class LzSX1262 : public SX1262 {
+public:
+    LzSX1262(Module *m) : SX1262(m) {}
+    int reg(uint16_t addr) { uint8_t v = 0; return readRegister(addr, &v, 1) == RADIOLIB_ERR_NONE ? v : -1; }
+};
+static LzSX1262 radio = new Module(PIN_LORA_NSS, PIN_LORA_DIO1, PIN_LORA_RESET, PIN_LORA_BUSY);
 
 static volatile bool g_dio_flag;          /* DIO1 rose: RX_DONE while listening, TX_DONE while g_tx_cur >= 0 */
 static bool          g_ok;
@@ -359,7 +365,11 @@ static uint8_t  g_tx_burst;
 static uint32_t g_tx_deadline;    /* give up on TX_DONE after this */
 
 /* radio settings changed while the radio may be busy; the loop applies them */
-static bool g_cfg_net, g_cfg_airtime, g_cfg_tune, g_cfg_power;
+static bool g_cfg_net, g_cfg_airtime, g_cfg_tune, g_cfg_power, g_cfg_front;
+/* RadioLib leaves the transmitter's over-current limit at 60 mA, but 22 dBm needs
+ * 118 mA, and the receiver in its less sensitive power-saving gain */
+static int  g_ocp_ma = 140;
+static bool g_rx_boost = true;
 static int  g_tx_dbm = RF_TX_DBM;         /* also remembers a setting made before init */
 
 static void tx_failed(const txq_t *e);    /* fwd */
@@ -564,8 +574,25 @@ static void tx_service(uint32_t now)
 }
 
 /* apply settings changed from the UI/console. Only called with no frame on the air. */
+/* only in standby. RadioLib restores the limit itself after a power change */
+static void front_apply(void)
+{
+    int a = radio.setCurrentLimit((float)g_ocp_ma);
+    int b = radio.setRxBoostedGainMode(g_rx_boost);
+    if(a != RADIOLIB_ERR_NONE || b != RADIOLIB_ERR_NONE)
+        lz_dbg_log(LZ_DBG_ERR, NULL, "radio: current limit %d, rx gain %d not set", a, b);
+}
+
 static void cfg_apply(void)
 {
+    if(g_cfg_front && !(g_listening && (radio.getIrqStatus() &
+                        (RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_RX_DONE)))) {
+        g_cfg_front = false;
+        bool rx = g_listening;
+        radio.standby();
+        front_apply();
+        if(rx) rx_start();
+    }
     if(g_cfg_power) { g_cfg_power = false; radio.setOutputPower(g_tx_dbm); }
     if(g_cfg_net) {
         g_cfg_net = g_cfg_airtime = g_cfg_tune = false;
@@ -1457,6 +1484,7 @@ void lz_backend_init(void)
                          RF_SYNCWORD, g_tx_dbm, RF_PREAMBLE, RF_TCXO_V);
     g_begin_state = st;
     if(st != RADIOLIB_ERR_NONE) { g_ok = false; return; }
+    front_apply();
     radio.setDio2AsRfSwitch(true);
     radio.setCRC(true);                  /* Meshtastic uses hardware CRC */
     radio.setDio1Action(on_dio1);
@@ -1478,6 +1506,26 @@ void lz_backend_set_tx_power(int dbm)
     if(dbm < -9) dbm = -9; if(dbm > 22) dbm = 22;   /* SX1262 range */
     g_tx_dbm = dbm;
     if(g_ok) g_cfg_power = true;     /* applied by the loop, never mid-transmit; init uses it as is */
+}
+
+/* `rf ocp`, `rf boost`: until reboot, to compare with another node. -1 = keep */
+extern "C" void lz_backend_rf_front(int ocp_ma, int boost)
+{
+    if(ocp_ma == 60 || ocp_ma == 140) g_ocp_ma = ocp_ma;
+    if(boost >= 0) g_rx_boost = boost != 0;
+    if(g_ok) g_cfg_front = true;             /* the loop applies it, never mid-packet */
+}
+
+/* `rf dump`: what the chip really holds */
+extern "C" int lz_backend_rf_dump(char *buf, int n)
+{
+    if(!g_ok) return snprintf(buf, n, "[--] radio not running");
+    int o = radio.reg(RADIOLIB_SX126X_REG_OCP_CONFIGURATION), g = radio.reg(RADIOLIB_SX126X_REG_RX_GAIN);
+    return snprintf(buf, n, "0x08E7 = 0x%02x  current limit %.1f mA (set: %d)\n"
+                            "0x08AC = 0x%02x  rx gain %s (set: %s)%s",
+                    (unsigned)o & 0xFF, o * 2.5, g_ocp_ma,
+                    (unsigned)g & 0xFF, g == 0x96 ? "boosted" : g == 0x94 ? "power saving" : "?",
+                    g_rx_boost ? "boosted" : "power saving", g_cfg_front ? "\n(change pending)" : "");
 }
 
 void lz_backend_loop(void)
