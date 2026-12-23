@@ -605,9 +605,12 @@ static void sc_send(const lz_sc_rect_t *r, int n)
     disp_bus_drop();
     disp_bus_take();
     if(!g_sc_cols) { lcd.setRotation(6); g_sc_cols = true; }
+    int big = n - 1;                        /* the largest last: only that one goes out while this task works on */
+    for(int i = 0; i < n; i++) if(r[i].w * r[i].h > r[big].w * r[big].h) big = i;
     for(int i = 0; i < n; i++) {
+        const lz_sc_rect_t *q = &r[i == n - 1 ? big : i == big ? n - 1 : i];
         if(i) disp_wait();
-        disp_send(r[i].y, r[i].x, r[i].h, r[i].w, r[i].px);
+        disp_send(q->y, q->x, q->h, q->w, q->px);
     }
 }
 static bool sc_queued(void) { return g_send != DS_OLD; }
