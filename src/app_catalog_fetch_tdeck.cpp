@@ -7,6 +7,7 @@
 #include "services/app_catalog_fetch.h"
 #include "services/debug_trace.h"
 #include "services/wifi.h"
+#include "loop_watchdog.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -93,8 +94,8 @@ static bool fetch_with_client(WiFiClient &client, const char *url, char *out_jso
     return ok;
 }
 
-bool lz_app_catalog_fetch(const char *url, char *out_json, int out_cap,
-                          int *out_len, char *err, int err_cap)
+static bool fetch_now(const char *url, char *out_json, int out_cap,
+                      int *out_len, char *err, int err_cap)
 {
     if(out_json && out_cap > 0) out_json[0] = 0;
     if(out_len) *out_len = 0;
@@ -120,6 +121,15 @@ bool lz_app_catalog_fetch(const char *url, char *out_json, int out_cap,
 
     WiFiClient client;
     return fetch_with_client(client, url, out_json, out_cap, out_len, err, err_cap);
+}
+
+bool lz_app_catalog_fetch(const char *url, char *out_json, int out_cap,
+                          int *out_len, char *err, int err_cap)
+{
+    lz_wdt_pause(true);                  /* a slow server can take longer than the watchdog */
+    bool ok = fetch_now(url, out_json, out_cap, out_len, err, err_cap);
+    lz_wdt_pause(false);
+    return ok;
 }
 
 #endif

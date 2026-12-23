@@ -31,6 +31,7 @@ extern "C" {
 }
 #include "sd_bus.h"
 #include "sd_write.h"
+#include "loop_watchdog.h"
 #include "services/debug_trace.h"
 #include "services/mesh.h"
 
@@ -79,6 +80,7 @@ static bool              g_break_armed;            /* ...of a bench data block *
 static void display_off_bus(void)
 {
     if(xTaskGetCurrentTaskHandle() == g_ui_task) lz_disp_release();
+    lz_wdt_feed();                 /* a failing card is slow, not hung */
 }
 
 /* ---- what sd_write.h needs ---- */
@@ -271,6 +273,7 @@ static bool card_begin(uint32_t mhz)
 {
     unsigned char pdrv = 0xFF;
     g_mhz = mhz;
+    lz_wdt_feed();                           /* a dead card takes seconds to say so */
     if(ff_diskio_get_drive(&pdrv) != ESP_OK) return false;      /* SD.begin() takes the same one */
     if(!SD.begin(g_cs, SPI, mhz * 1000000u)) return false;   /* this only reads */
     g_pdrv = pdrv;
@@ -290,6 +293,7 @@ bool lz_sd_start(int cs)
     for(int i = 0; i < 4; i++) {
         int k = first + (i > 1 ? i - 1 : 0);
         if(k >= N_SPEEDS) k = N_SPEEDS - 1;
+        lz_wdt_feed();
         if(i) { SD.end(); delay(100); }
         if(!card_begin(SPEEDS[k])) continue;
         lz_dbg_log(LZ_DBG_SYS, NULL, "sd: %d MHz, attempt %d", (int)SPEEDS[k], i + 1);

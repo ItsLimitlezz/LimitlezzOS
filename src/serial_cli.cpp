@@ -23,6 +23,7 @@
 #include "ui/pix/lz_pix.h"
 #include "ui/perf/lz_perf.h"
 #include "sd_bus.h"
+#include "loop_watchdog.h"
 
 /* TDM / radio-profile hooks (implemented in backend_sx1262.cpp). Declared weak
  * so the console links even on builds without the scheduler. */
@@ -138,6 +139,7 @@ static void cmd_help(void)
         "  dbg [on|off <cats>]  debug trace (cats: ui input radio perf mem err sys all)\n"
         "  dbg dump|clear       recent debug events | clear them\n"
         "  dbg screen|hud|last  what's on screen | on-screen HUD | events before last reset\n"
+        "  hang yes             freeze loop() to test the watchdog (Developer mode)\n"
         "  reboot               restart the device"));
 }
 
@@ -934,6 +936,11 @@ static void dispatch(char *line)
     else if(!strcmp(line, "power"))   cmd_power();
     else if(!strcmp(line, "id"))      cmd_id();
     else if(!strcmp(line, "dbg"))     lz_dbg_command(args);
+    else if(!strcmp(line, "hang")) {
+        if(!S.settings.developer) Serial.println("[err] only with Developer mode on (Settings)");
+        else if(strcmp(args, "yes")) Serial.println("usage: hang yes   freezes the device to test the watchdog");
+        else { Serial.printf("[ok] freezing now, restart expected in %d s\n", LZ_WDT_SECONDS); lz_svc_flush(); lz_wdt_test_hang(); }
+    }
     else if(!strcmp(line, "reboot"))  { Serial.println("[ok] rebooting"); lz_svc_flush(); delay(50); ESP.restart(); }
     else Serial.printf("[err] unknown command '%s' (try help)\n", line);
 }
@@ -960,7 +967,9 @@ void lz_cli_poll(void)
         if(c == '\n') {
             Serial.println();
             g_line[g_len] = 0;
+            lz_wdt_pause(true);            /* long lists wait for a slow terminal */
             dispatch(g_line);
+            lz_wdt_pause(false);
             g_len = 0;
             prompt();
         } else if(c == 8 || c == 127) {        /* backspace */

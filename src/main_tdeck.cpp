@@ -34,6 +34,7 @@
 #include <FFat.h>
 #include <Preferences.h>
 #include "sd_bus.h"
+#include "loop_watchdog.h"
 #include <esp_ota_ops.h>
 #include <esp_timer.h>
 #include <esp_image_format.h>
@@ -1209,6 +1210,7 @@ void setup()
     lz_set_backlight_cb(backlight_set);
     lz_apply_brightness();
     lz_dbg_log(LZ_DBG_SYS, NULL, "boot: screen on");
+    lz_wdt_start();
 }
 
 /* ---- staged boot ----
@@ -1410,12 +1412,14 @@ void loop()
        (g_boot_stage == BOOT_CORE || (boot_gap > 30 && (boot_gap > 1500 || !ui_touch_busy())))) {
         int stage = g_boot_stage;
         uint32_t b0 = millis();
+        lz_wdt_at("boot step");
         boot_step();
         boot_gap_ms = millis();
         if(boot_gap_ms - b0 > 30)
             lz_dbg_log(LZ_DBG_PERF, NULL, "boot step %d took %u ms", stage, (unsigned)(boot_gap_ms - b0));
     }
     uint32_t t0 = millis();
+    lz_wdt_at("input");
     LZ_STAGE(KEYS);
     bool input = false;
     for(int n = tb_take(&tb_up, STEP_V, 3); n > 0; n--)    { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
@@ -1444,16 +1448,19 @@ void loop()
     lz_input_loop();
     LZ_STAGE_END(KEYS);
 
+    lz_wdt_at("usb/ble");
     LZ_STAGE(SERVICES);
     lz_mtc_ble_poll();                   /* BLE advert/connection maintenance */
     if(lz_mcc_usb_active()) lz_mcc_usb_poll(); /* MeshCore companion mode: USB speaks MC0 text */
     else if(lz_mtc_active()) lz_mtc_poll();    /* Meshtastic companion mode: USB speaks Stream API */
     else lz_cli_poll();                        /* otherwise: the text command console */
     uint32_t t1 = millis();
+    lz_wdt_at("services");
     if(g_boot_stage > BOOT_RADIO) lz_svc_loop();
     uint32_t t2 = millis();
     static int last_wifi = -1;
     bool wifi_up = g_boot_stage > BOOT_WIFI;
+    lz_wdt_at("wifi");
     if(wifi_up) lz_wifi_loop();
     if(wifi_up && lz_wifi_status() != last_wifi) {
         int now = lz_wifi_status();
@@ -1495,6 +1502,7 @@ void loop()
     if(g_cal_pending) { g_cal_pending = false; touchcal_register(g_cal_px, g_cal_py); }
 
     ntp_poll();
+    lz_wdt_at("card/idle");
     lz_sd_poll(g_datadir);
     static uint32_t look_ms;             /* keep the first frame's copy of the settings fresh */
     if(g_boot_stage == BOOT_DONE && millis() - look_ms > 5000) { look_ms = millis(); boot_look_save(); }
@@ -1502,6 +1510,7 @@ void loop()
     redraw_poll();                       /* at most one redraw for everything above */
     LZ_STAGE_END(SERVICES);
     uint32_t t3 = millis();
+    lz_wdt_at("drawing");
     LZ_STAGE(TIMERS);
     /* LVGL refreshes before it moves its animations: move them first when a
      * refresh is due, or every frame shows the step before */
@@ -1512,6 +1521,7 @@ void loop()
     lz_sc_run();                         /* a list that moves; its last piece is still being sent below */
     LZ_STAGE_END(TIMERS);
     uint32_t t4 = millis();
+    lz_wdt_at("mirror");
     LZ_STAGE(MIRROR);
     lz_mirror_poll(t4 - t3 >= 5 ? 2 : 6); /* screen mirror: catches up between frames, so that
                                            * watching the screen does not slow it down */

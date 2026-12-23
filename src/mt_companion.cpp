@@ -25,6 +25,7 @@
 #include <NimBLEDevice.h>
 #include <esp_heap_caps.h>
 #include <stdlib.h>
+#include "loop_watchdog.h"
 #include "services/mesh.h"
 #include "services/mtproto.h"
 #include "services/debug_trace.h"
@@ -245,6 +246,7 @@ static void send_usb_frame(const uint8_t *pb, int len)
         }
         return;
     }
+    lz_wdt_feed();                       /* a stalled host makes each write slow */
     Serial.write(hdr, 4);
     Serial.write(pb, len);
     Serial.flush();
