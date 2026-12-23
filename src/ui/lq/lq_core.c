@@ -350,8 +350,16 @@ void lq_lens_target(lv_obj_t *obj, lv_coord_t radius)
     g_lens_r = radius;
 }
 
+/* only when it changes: every style set redraws the lens where it stands, which
+ * made one more frame before the first one that moves it (as did clearing the
+ * hidden flag, see lq_lens_commit) */
 static void lens_style(void)
 {
+    static lq_look_t look;
+    static lv_coord_t r = -1;
+    if(r == g_lens_r && look == g_look) return;
+    r = g_lens_r;
+    look = g_look;
     lv_obj_set_style_radius(g_lens, g_lens_r, 0);
     lv_obj_set_style_bg_opa(g_lens, LV_OPA_COVER, 0);
     lv_obj_set_style_shadow_width(g_lens, 0, 0);
@@ -446,7 +454,7 @@ void lq_lens_commit(void)
         lens_anim(anim_w, lv_obj_get_width(g_lens), w);
         lens_anim(anim_h, lv_obj_get_height(g_lens), h);
     }
-    lv_obj_clear_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
+    if(lv_obj_has_flag(g_lens, LV_OBJ_FLAG_HIDDEN)) lv_obj_clear_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
     g_lens_shown = true;
 }
 

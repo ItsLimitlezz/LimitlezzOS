@@ -16,6 +16,7 @@
 #include "ui/lq/lq.h"
 #include "services/mesh.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -26,6 +27,7 @@ typedef struct {
     unsigned who[6];                              /* pixels written: root, glass, lens, text, other */
 } cnt_t;
 static cnt_t C;
+uint32_t draw_count_now;                  /* the clock while counting: moves only in settle() */
 static lv_obj_t *g_obj;
 static bool g_text;
 
@@ -79,10 +81,9 @@ void draw_count_ctx_init(lv_disp_drv_t *drv, lv_draw_ctx_t *d)
     d->draw_rect = n_rect; d->draw_arc = n_arc; d->draw_img_decoded = n_img; d->draw_letter = n_letter; d->draw_line = n_line;
     ((lv_draw_sw_ctx_t *)d)->blend = n_blend;
 }
-void draw_count_flush(const lv_area_t *a) { C.flush_px += lv_area_get_size(a); C.areas++; }
+void draw_count_flush(const lv_area_t *a) { C.flush_px += lv_area_get_size(a); C.areas++; if(getenv("LZ_AREAS")) printf("    %u: %d,%d %dx%d\n", (unsigned)draw_count_now, a->x1, a->y1, lv_area_get_width(a), lv_area_get_height(a)); }
 
 /* ---- scenarios ---- */
-uint32_t draw_count_now;                  /* the clock while counting: moves only here */
 static cnt_t sum, worst;                  /* since settle() began; the frame with the most pixels written */
 static unsigned written(const cnt_t *c) { return c->copy_px + c->fill_px + c->mix_px + c->mask_px; }
 static void add(cnt_t *t, const cnt_t *c) { for(size_t i = 0; i < sizeof *t / 4; i++) ((unsigned *)t)[i] += ((const unsigned *)c)[i]; }

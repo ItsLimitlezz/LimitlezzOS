@@ -1,7 +1,7 @@
 #!/bin/sh
 # Counts what the UI draws per frame (see sim/draw_count.c). Needs one
 # `pio run -e native` before it, for the LVGL sources. Args: extra -D flags.
-set -e
+set -eu
 cd "$(dirname "$0")/.."
 B=.pio/build/drawcount; L=.pio/libdeps/native/lvgl
 mkdir -p $B
