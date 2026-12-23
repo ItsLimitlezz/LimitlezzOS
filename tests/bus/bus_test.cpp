@@ -13,6 +13,7 @@ extern "C" {
 #include "lgfx.h"
 #include "flags.h"
 #include <algorithm>
+#include <map>
 #include <unistd.h>
 
 /* ================= what main_tdeck.cpp expects around it ================= */
@@ -71,6 +72,15 @@ static void lz_mirror_flush(int, int, int, int, const uint16_t *) {}
 static uint32_t g_frames;
 static void perf_frame(uint32_t, uint32_t) { g_frames++; }
 extern "C" void lz_disp_release(void);
+static std::map<std::string, uint32_t> g_flash;       /* all of it is in one namespace */
+struct Preferences {
+    bool begin(const char *, bool) { return true; }
+    void end(void) {}
+    bool isKey(const char *k) { return g_flash.count(k); }
+    bool remove(const char *k) { return g_flash.erase(k); }
+    uint32_t getUInt(const char *k, uint32_t d) { return isKey(k) ? g_flash[k] : d; }
+    size_t putUInt(const char *k, uint32_t v) { g_flash[k] = v; return 4; }
+};
 #include "lgfx_device.inc"
 static WORD_ALIGNED_ATTR lv_color_t band_mem[2][LZ_W * LZ_BAND_ROWS];
 #include "scroller.inc"

@@ -702,6 +702,26 @@ static_assert(SND_QUEUE >= LZ_SC_PARTS * LZ_SC_RECTS, "the queue is never full")
 
 /* ---- the `disp` command ---- */
 
+/* The time the panel takes per line, set by hand. In flash: the card is not there yet when
+ * the first frame goes out. */
+enum { LINE_NS_MIN = 40000, LINE_NS_MAX = 60000 };
+static void line_load(void)
+{
+    Preferences p;
+    if(!p.begin("lzboot", false)) return;
+    const uint32_t ns = p.getUInt("line_ns", LZ_PHASE_LINE_NS);
+    if(ns >= LINE_NS_MIN && ns <= LINE_NS_MAX) g_line_ns = ns;
+    p.end();
+}
+static void line_save(void)
+{
+    Preferences p;
+    if(!p.begin("lzboot", false)) return;
+    if(g_line_ns != LZ_PHASE_LINE_NS) p.putUInt("line_ns", g_line_ns);
+    else if(p.isKey("line_ns")) p.remove("line_ns");
+    p.end();
+}
+
 static void send_mode(int m)
 {
     lz_disp_release();
@@ -849,8 +869,9 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
         lv_obj_invalidate(lv_scr_act());    /* show at once if the panel does not do it */
     } else if(!strncmp(args, "line ", 5)) {
         int v = atoi(args + 5);
-        if(v < 40000 || v > 60000) return snprintf(buf, n, "usage: disp line 40000..60000 (ns per panel line)\n");
+        if(v < LINE_NS_MIN || v > LINE_NS_MAX) return snprintf(buf, n, "usage: disp line %d..%d (ns per panel line)\n", LINE_NS_MIN, LINE_NS_MAX);
         g_line_ns = v;
+        line_save();
     } else if(!strncmp(args, "tear ", 5)) {
         char what[8] = "";
         int secs = 10;
@@ -872,12 +893,12 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
     else k += snprintf(buf + k, n - k,
         "since last asked: longest bus hold %.2f ms, longest wait for the bus %.2f ms\n"
         "%u blocks, %u more than %.1f ms late (worst %.1f ms), smallest gap %d us\n"
-        "bytes swapped by the %s, line %u ns, task stack free %u bytes\n"
+        "bytes swapped by the %s, line %u ns%s, task stack free %u bytes\n"
         "since the start, selected without the bus: radio %u times before a block, %u during one; sd %u and %u\n"
         "  not kept off the pixels: %u; longest wait %.1f ms, %u raised; guard takes %u ns a block\n",
         g_snd_st.hold_max / 1000.0, g_snd_st.wait_max / 1000.0, (unsigned)g_snd_st.blocks, (unsigned)g_snd_st.late,
         SND_LATE_US / 1000.0, g_snd_st.late_max / 1000.0, g_snd_st.gap_min == UINT32_MAX ? -1 : (int)g_snd_st.gap_min,
-        cpu_swaps() ? "CPU" : "panel", (unsigned)g_line_ns, (unsigned)uxTaskGetStackHighWaterMark(g_snd_task),
+        cpu_swaps() ? "CPU" : "panel", (unsigned)g_line_ns, g_line_ns == LZ_PHASE_LINE_NS ? "" : " (set by hand)", (unsigned)uxTaskGetStackHighWaterMark(g_snd_task),
         (unsigned)g_snd_sel.before[0], (unsigned)g_snd_sel.during[0], (unsigned)g_snd_sel.before[1], (unsigned)g_snd_sel.during[1],
         (unsigned)g_snd_sel.missed, g_snd_sel.wait_max / 1000.0, (unsigned)g_snd_sel.raised, (unsigned)g_snd_sel.ns);
     if(g_cal_phase.period_us && k < n)
@@ -1277,6 +1298,7 @@ void setup()
     Serial.printf("[ok] LVGL draw buffers: 2 x %d rows in internal RAM, DMA flush\n", LZ_BAND_ROWS);
     g_frame = (lv_color_t *)heap_caps_malloc(LZ_W * LZ_H * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
     if(!g_frame) { g_disp_mode = DM_DIRECT; Serial.println("[--] no PSRAM frame: screen changes go out in bands"); }
+    line_load();
     if(LZ_DISP_TASK && snd_start()) g_send = DS_PACED;
     else Serial.println("[--] no display task: sending from the UI task");
     disp_drv.render_start_cb = render_start_cb;
