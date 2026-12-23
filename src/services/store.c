@@ -2433,6 +2433,7 @@ int lz_store_load_tail(const char *addr, lz_msg_rt *ring, int cap)
     path_for(path, sizeof path, name);
     FILE *f = fopen(path, "rb");
     if(!f) return 0;
+    setvbuf(f, NULL, _IOFBF, 4096);      /* the first load reads the whole log; the default is 128 bytes */
 
     int head = 0, count = 0;
     long pos = 0, offs[LZ_TAIL_MAX];            /* record start of each ring slot */

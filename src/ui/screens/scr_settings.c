@@ -172,6 +172,75 @@ bool lz_settings_brightness_refresh(void)
     return true;
 }
 
+/* one single-line row; f = its focus index */
+static lv_obj_t *settings_row(lv_obj_t *card, int f)
+{
+    char bval[32];
+    const srow_t *r = &SROWS[f - 2];
+    lv_obj_t *row = lq_row(card, r->label, NULL, S.focus == f, false);
+    lq_row_lead_tile(row, r->icon, SROW_TILE[f]);
+    if(S.hints) for(size_t q = 0; q < sizeof SKEYS / sizeof SKEYS[0]; q++)
+        if(SKEYS[q].f == f) { char key[2] = { (char)(SKEYS[q].key - 32), 0 }; lq_hint_badge(row, key, LV_ALIGN_LEFT_MID); }
+    switch(f) {
+        case 2: {
+            int pref_mt, pref_mc;
+            lz_airtime_split_pct(S.settings.airtime, &pref_mt, &pref_mc);
+            snprintf(bval, sizeof bval, "%s %d/%d",
+                     airtime_short_label(S.settings.airtime), pref_mt, pref_mc);
+            value_chevron(row, bval);
+            break;
+        }
+        case 3: value_chevron(row, TXPOW[S.settings.tx]); break;
+        case 4: value_chevron(row, lz_wifi_connected() ? lz_wifi_connected()
+                                  : (lz_wifi_enabled() ? "On" : "Off")); break;
+        case 5: value_chevron(row, lz_app_source_label(S.settings.app_source)); break;
+        case 6: lq_row_toggle(row, S.settings.gps, false); break;
+        case 7: {
+            /* brightness slider (left/right adjusts while focused) */
+            lv_obj_t *track = lz_box(row);
+            lv_obj_set_size(track, 96, 4);
+            lv_obj_set_style_radius(track, 2, 0);
+            lv_obj_set_style_bg_color(track, LQ_C_WHITE, 0);
+            lv_obj_set_style_bg_opa(track, 36, 0);
+            lv_obj_add_flag(track, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+            g_bright_fill = lz_box(track);
+            lv_obj_set_size(g_bright_fill, lv_pct(S.settings.bright), 4);
+            lv_obj_set_style_radius(g_bright_fill, 2, 0);
+            lv_obj_set_style_bg_color(g_bright_fill, LQ_C_MESH, 0);
+            lv_obj_set_style_bg_opa(g_bright_fill, LV_OPA_COVER, 0);
+            g_bright_knob = lz_dot(track, 11, LQ_C_WHITE);
+            lz_settings_brightness_refresh();
+            break;
+        }
+        case 8: {
+            static const char *LOOKS[3] = { "Glass", "Solid", "Outdoor" };
+            int l = S.settings.look;
+            if(l < 0 || l > 2) l = 0;
+            value_chevron(row, LOOKS[l]);
+            break;
+        }
+        case 9: value_chevron(row, KBLIGHT[S.settings.kb_light]); break;
+        case 10: value_chevron(row, TIMEOUTS[S.settings.timeout]); break;
+        case 11: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
+                       TZ[S.settings.tz_idx].name, lz_svc_tz_abbrev());
+                   value_chevron(row, zb); break; }
+        case 12: { char tb[12]; value_chevron(row, lz_fmt_now(tb, sizeof tb)); break; }
+        case 13: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
+        case 14: lq_row_toggle(row, S.settings.save, false); break;
+        case 15: {
+            lz_sysinfo_t si; lz_svc_sysinfo(&si);
+            char sb[28];   /* worst case "2147483647% \xC2\xB7 -2147483648C" + NUL */
+            if(si.battery_pct >= 0) snprintf(sb, sizeof sb, "%d%% \xC2\xB7 %dC", si.battery_pct, si.temp_c);
+            else snprintf(sb, sizeof sb, "USB \xC2\xB7 %dC", si.temp_c);
+            value_chevron(row, sb); break;
+        }
+        case 16: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
+        case 17: lq_row_toggle(row, S.settings.developer, false); break;
+    }
+    lz_nav_track_lens(row, f, LQ_R_ROW);
+    return row;
+}
+
 void lz_scr_settings(lv_obj_t *root)
 {
     g_bright_fill = NULL;
@@ -266,71 +335,12 @@ void lz_scr_settings(lv_obj_t *root)
         { "DISPLAY",      7, 4 }, { "TIME",        11, 3 },
         { "POWER",       14, 1 }, { "DEVICE",      15, 3 },
     };
-    char bval[32];
     for(int g = 0; g < 6; g++) {
         lq_section(body, GROUPS[g].title, NULL, LQ_INK_MUTED);
         lv_obj_t *card = lq_group(body);
         for(int k = 0; k < GROUPS[g].count; k++) {
             int f = GROUPS[g].first + k;
-            const srow_t *r = &SROWS[f - 2];
-            lv_obj_t *row = lq_row(card, r->label, NULL, S.focus == f, false);
-            lq_row_lead_tile(row, r->icon, SROW_TILE[f]);
-            if(S.hints) for(size_t q = 0; q < sizeof SKEYS / sizeof SKEYS[0]; q++)
-                if(SKEYS[q].f == f) { char key[2] = { (char)(SKEYS[q].key - 32), 0 }; lq_hint_badge(row, key, LV_ALIGN_LEFT_MID); }
-            switch(f) {
-                case 2:
-                    snprintf(bval, sizeof bval, "%s %d/%d",
-                             airtime_short_label(S.settings.airtime), pref_mt, pref_mc);
-                    value_chevron(row, bval);
-                    break;
-                case 3: value_chevron(row, TXPOW[S.settings.tx]); break;
-                case 4: value_chevron(row, lz_wifi_connected() ? lz_wifi_connected()
-                                          : (lz_wifi_enabled() ? "On" : "Off")); break;
-                case 5: value_chevron(row, lz_app_source_label(S.settings.app_source)); break;
-                case 6: lq_row_toggle(row, S.settings.gps, false); break;
-                case 7: {
-                    /* brightness slider (left/right adjusts while focused) */
-                    lv_obj_t *track = lz_box(row);
-                    lv_obj_set_size(track, 96, 4);
-                    lv_obj_set_style_radius(track, 2, 0);
-                    lv_obj_set_style_bg_color(track, LQ_C_WHITE, 0);
-                    lv_obj_set_style_bg_opa(track, 36, 0);
-                    lv_obj_add_flag(track, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-                    g_bright_fill = lz_box(track);
-                    lv_obj_set_size(g_bright_fill, lv_pct(S.settings.bright), 4);
-                    lv_obj_set_style_radius(g_bright_fill, 2, 0);
-                    lv_obj_set_style_bg_color(g_bright_fill, LQ_C_MESH, 0);
-                    lv_obj_set_style_bg_opa(g_bright_fill, LV_OPA_COVER, 0);
-                    g_bright_knob = lz_dot(track, 11, LQ_C_WHITE);
-                    lz_settings_brightness_refresh();
-                    break;
-                }
-                case 8: {
-                    static const char *LOOKS[3] = { "Glass", "Solid", "Outdoor" };
-                    int l = S.settings.look;
-                    if(l < 0 || l > 2) l = 0;
-                    value_chevron(row, LOOKS[l]);
-                    break;
-                }
-                case 9: value_chevron(row, KBLIGHT[S.settings.kb_light]); break;
-                case 10: value_chevron(row, TIMEOUTS[S.settings.timeout]); break;
-                case 11: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
-                               TZ[S.settings.tz_idx].name, lz_svc_tz_abbrev());
-                           value_chevron(row, zb); break; }
-                case 12: { char tb[12]; value_chevron(row, lz_fmt_now(tb, sizeof tb)); break; }
-                case 13: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
-                case 14: lq_row_toggle(row, S.settings.save, false); break;
-                case 15: {
-                    lz_sysinfo_t si; lz_svc_sysinfo(&si);
-                    char sb[28];   /* worst case "2147483647% \xC2\xB7 -2147483648C" + NUL */
-                    if(si.battery_pct >= 0) snprintf(sb, sizeof sb, "%d%% \xC2\xB7 %dC", si.battery_pct, si.temp_c);
-                    else snprintf(sb, sizeof sb, "USB \xC2\xB7 %dC", si.temp_c);
-                    value_chevron(row, sb); break;
-                }
-                case 16: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
-                case 17: lq_row_toggle(row, S.settings.developer, false); break;
-            }
-            lz_nav_track_lens(row, f, LQ_R_ROW);
+            lz_lazy_row(body, card, LQ_ROW_H1, f, settings_row);
         }
     }
     /* --- ABOUT (static) --- */

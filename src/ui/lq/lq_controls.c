@@ -36,11 +36,15 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
     lv_obj_t *cell = lv_obj_create(parent);
     lv_obj_remove_style_all(cell);
     lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(cell, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_min_width(cell, size, 0);
-    lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(cell, 3, 0);
+    if (label) {
+        lv_obj_set_size(cell, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_style_min_width(cell, size, 0);
+        lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(cell, 3, 0);
+    } else {
+        lv_obj_set_size(cell, size, size);       /* known: saves the layout passes to find it */
+    }
 
     /* tile box */
     lv_obj_t *tile = lv_obj_create(cell);
