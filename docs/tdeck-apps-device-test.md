@@ -89,10 +89,13 @@ T-Deck does not restart. Then open Pocket Calc: it must still run.
 | 25 | `local t=setmetatable({},{__index=function(t,k) return t[k] end}) print(t.x)` | C stack overflow |
 | 26 | `local t={} for i=1,190 do t[i]=coroutine.create(function() coroutine.yield() if t[i+1] then assert(coroutine.resume(t[i+1])) end end) coroutine.resume(t[i]) end local ok,e=coroutine.resume(t[1]) error(e:match("C stack overflow"),0)` | C stack overflow |
 | 27 | `local s="x" while true do s=s..s end` | It used all of its 1024 KB of memory |
+| 28 | `while true do local t={} for i=1,8193 do t[i*16383]=1 end end` | It ran for more than 5 seconds |
+| 29 | `local t={} for i=1,1998 do t=setmetatable({},{__index=t}) end while true do local x=t.a end` | It ran for more than 5 seconds |
 
 Note the `APP  peak ...` line of the serial log after each. `longest without a pause`
-should stay near 100 ms and always below 1000. `had to be halted` must never appear;
-if it does, write down which program it was.
+should stay near 100 ms and always below 1000. That is expected from the tests on a
+computer, but has never been measured on a T-Deck, so a higher number is a finding.
+`had to be halted` must never appear; if it does, write down which program it was.
 
 **Whose app is it.** Make a second publisher on the computer:
 
@@ -104,13 +107,21 @@ python3 scripts/appstore.py serve ~/lztest/site2 --lan --port 8081
 
 | # | Do this | This should happen |
 | --- | --- | --- |
-| 28 | Press **Get** on any app | "Install this app?" with what it can do. **Cancel** has the focus |
-| 29 | With Pocket Calc installed: in `appstore.txt` on the card, change the port to 8081 and the key to that of `key2`. Restart, open the store | Pocket Calc says **Name in use**. Its page says why and has no **Get** |
-| 30 | Remove Pocket Calc with **Remove app and data**, then **Get** | It installs |
-| 31 | Pocket Calc, **Data and removal** | **Source** says Community and the first digits of the key |
-| 32 | Open the store and at once change **App source** in Settings to **Official** | The store says it has no app source. No app from your list is shown |
+| 30 | Press **Get** on any app | "Install this app?" with what it can do. **Cancel** has the focus |
+| 31 | With Pocket Calc installed: in `appstore.txt` on the card, change the port to 8081 and the key to that of `key2`. Restart, open the store | Pocket Calc says **Name in use**. Its page says why and has no **Get** |
+| 32 | Remove Pocket Calc with **Remove app and data**, then **Get** | It installs |
+| 33 | Pocket Calc, **Data and removal** | **Source** says Community and the first digits of the key |
+| 34 | Open the store and at once change **App source** in Settings to **Official** | The store says it has no app source. No app from your list is shown |
 
 Put the first address and key back afterwards.
+
+**Kept data.**
+
+| # | Do this | This should happen |
+| --- | --- | --- |
+| 35 | Install Pocket Calc, calculate something, then **Remove app, keep data**. Open the store, go to the end of the list | **Data of removed apps** has a row Pocket Calc |
+| 36 | Open that row, press Enter once more | "Delete this data?" names Pocket Calc. Enter cancels, the row is still there |
+| 37 | Open it again, choose **Delete** | The row is gone. Installed again, Pocket Calc has no last result |
 
 ## 5. Numbers to send back
 

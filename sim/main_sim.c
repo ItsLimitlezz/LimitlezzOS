@@ -2864,6 +2864,32 @@ static bool says(lv_obj_t *o, const char *text)
     return false;
 }
 
+/* Serves until a game is over and its score is on the card. How long that takes is up
+ * to the ball: a serve while it is still in play does nothing, so a fixed number of
+ * them sometimes ends with a life left, and then there is nothing to save. */
+static bool play_a_game(void)
+{
+    uint32_t t0 = lz_tick_ms();
+    for(int i = 0; lz_tick_ms() - t0 < 120000; i++) {
+        lz_ui_key(LZ_K_ENTER, 0);
+        for(int k = 0; k < 10; k++) lz_ui_key(LZ_K_CHAR, i / 4 % 2 ? 'a' : 'd');       /* out of the way */
+        pump(500);
+        FILE *f = fopen("lzdata_play/apps/bricks.game/data/best.kv", "rb");
+        if(f) { fclose(f); return true; }
+    }
+    return false;
+}
+
+/* the page that asks about the data of a removed app; its row is the last but `after` */
+static bool play_kept(const char *name, int after)
+{
+    lz_go(LZ_V_HOME); lz_go(LZ_V_APPSTORE); pump(100);
+    S.focus = lz_nav_count() - 1 - after; lz_rebuild(); pump(50);
+    play_shot("store-kept");
+    lz_ui_key(LZ_K_ENTER, 0); pump(50);
+    return S.view == LZ_V_STOREAPP && says(lv_scr_act(), "Delete this data?") && says(lv_scr_act(), name);
+}
+
 /* test.app from the user's own list, then the same id from the Official one */
 static int store_play_community(void)
 {
@@ -2931,10 +2957,10 @@ static int store_play(const char *step)
         play_check(play_from_home("Brick Out") && play_running(), "Brick Out opens from Home");
         play_check(!lz_as_install(S.settings.app_source, lz_as_find("calc.pocket")) && lz_as_app_error("calc.pocket") == LZ_AS_E_OPEN,
                    "nothing is installed while it runs");
-        for(int life = 0; life < 3; life++) { lz_ui_key(LZ_K_ENTER, 0); pump(6000); }      /* never moves: all lives lost */
+        bool over = play_a_game();
         play_shot("store-play");
         lz_rt_stats(&st);
-        play_check(lz_rt_state() == LZ_RT_RUNNING && st.frames > 300, "a whole game is played");
+        play_check(over && lz_rt_state() == LZ_RT_RUNNING && st.frames > 300, "a whole game is played, and its score is saved");
         tap_at(290, 12);                                /* Close */
         play_check(S.view == LZ_V_HOME, "Close goes back to Home");
         for(int i = 0; i < 50 && lz_rt_state() != LZ_RT_OFF; i++) pump(5);
@@ -2967,11 +2993,22 @@ static int store_play(const char *step)
     lz_go(LZ_V_APPSTORE); pump(50);
     play_remove("calc.pocket", true);
     play_check(!play_from_home("Pocket Calc"), "Pocket Calc is gone from Home, its data kept");
+    lz_kept_data_t kept[2];
+    play_check(play_kept("Pocket Calc", 1), "the store lists that data, and asks before it is deleted");
+    play_shot("store-kept-ask");
+    lz_ui_key(LZ_K_ENTER, 0); pump(50);
+    play_check(S.view == LZ_V_APPSTORE && lz_svc_kept_data(kept, 2) == 1, "Enter again cancels");
     play_get("calc.pocket");
     play_check(play_from_home("Pocket Calc") && play_running(), "installed again, it opens");
     play_shot("store-calc-again");
     lz_ui_key(LZ_K_BACK, 0); pump(200);
-    play_remove("bricks.game", false);
+    play_check(lz_svc_kept_data(kept, 2) == 0, "its data is back in the app");
+    play_remove("bricks.game", true);
+    S.settings.app_source = LZ_APP_SOURCE_LOCAL_ONLY;
+    play_check(play_kept("Brick Out", 0), "the data of Brick Out is there with Local only as well");
+    lz_ui_key(LZ_K_RIGHT, 0); lz_ui_key(LZ_K_ENTER, 0); pump(50);
+    play_check(S.view == LZ_V_APPSTORE && lz_svc_kept_data(kept, 2) == 0 && !says(lv_scr_act(), "DATA OF REMOVED APPS"), "Delete deletes it");
+    S.settings.app_source = LZ_APP_SOURCE_OFFICIAL;
     play_check(!play_from_home("Brick Out"), "Brick Out is removed");
     return g_play_fails != 0;
 }

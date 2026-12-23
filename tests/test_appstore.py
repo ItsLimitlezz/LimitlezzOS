@@ -93,7 +93,8 @@ class Site:
         package = "p.lzapp" if seed == SEED else "p2.lzapp"
         (self.dir / package).write_bytes(raw)
         e = {"id": m["id"], "name": m["name"], "version": m["version"], "author": m["author"],
-             "summary": "s", "description": "d", "icon": "notes", "api_version": m.get("api_version", "0.1"),
+             "summary": m.get("summary", ""), "description": "d", "icon": m.get("icon", "description"),
+             "hue": m.get("hue", -1), "api_version": m.get("api_version", "0.1"),
              "entry": m["entry"], "permissions": m["permissions"], "url": package, "sha256": hashlib.sha256(raw).hexdigest(),
              "bytes": len(raw), "unpacked": len(raw) - 1024, "files": 3, **change}
         self.catalog({"schema": appstore.SCHEMA, "serial": serial, "apps": [e]}, seed, file)
@@ -509,6 +510,66 @@ class AppStoreTest(unittest.TestCase):
         self.expect(0, "get", "test.app", **own)
         self.assertEqual(self.state(), "9.5")
 
+    def test_note_of_one_app_in_the_name_of_another(self):
+        """.from-test.app.tmp was the half written note of test.app, and the note of test.app.tmp"""
+        own = dict(LZ_STORE_SOURCE=1)
+        for kept in (False, True):
+            (self.app / "data").mkdir(parents=True)
+            (self.app / "manifest.json").write_text(json.dumps(manifest("0.1")))
+            (self.app / "main.lua").write_text("the user's own")
+            (self.app / "data/save").write_text("mine")
+            if kept:
+                self.assertEqual(self.run_store("remove", "test.app", "keep")[0], 0)
+            wanted = OTHER_DATA if kept else OTHER_APP
+            self.community("9.0")
+            self.expect(wanted, "get", "test.app", **own)
+            for app_id in ("test.app.tmp", "test.app.tmp.x", "test.app.new"):
+                self.community("9.2", app_id=app_id)
+                self.run_store("get", app_id, **own)
+            self.community("9.5")
+            self.expect(wanted, "get", "test.app", **own)
+            self.assertFalse((self.card / "apps/test.app.tmp").exists())
+            shutil.rmtree(self.card / "apps")
+
+    def test_kept_data_can_be_deleted(self):
+        own = dict(LZ_STORE_SOURCE=1)
+        self.install_v1()
+        self.assertEqual(self.run_store("kept")[1], "")
+        self.run_store("remove", "test.app", "keep")
+        self.assertEqual(self.run_store("kept")[1], "test.app [Test]\n")
+        self.community("9.0")
+        self.expect(OTHER_DATA, "get", "test.app", **own)
+        self.assertNotEqual(self.run_store("drop", "../apps")[0], 0)
+        self.assertEqual(self.run_store("drop", "test.app")[0], 0)
+        self.assertEqual(self.run_store("kept")[1], "")
+        self.assertEqual(list((self.card / "apps").iterdir()), [])
+        self.expect(0, "get", "test.app", **own)
+        # data kept by an app that is here again is not offered, and its note stays
+        self.run_store("remove", "test.app")
+        kept = self.card / "apps/.retained-test.app"
+        (kept / "data").mkdir(parents=True)
+        self.assertEqual(self.run_store("kept")[1], "test.app [test.app]\n")     # no name file: the id
+        (kept / "name").write_text("N" * 200)
+        self.assertEqual(self.run_store("kept")[1], f"test.app [{'N' * 31}]\n")
+        self.site.publish(good_package("1.0"), manifest())
+        self.expect(0, "get", "test.app")
+        self.assertEqual(self.run_store("kept")[1], "")
+        self.assertEqual(self.run_store("drop", "test.app")[0], 0)
+        self.assertTrue((self.card / "apps/.from-test.app").exists())
+
+    def test_what_the_store_shows_is_what_is_installed(self):
+        """name, author and rights, but also what it looks like"""
+        m = {**manifest("2.0"), "icon": "map", "hue": 10}
+        self.install_v1()
+
+        def package(**change):
+            return tar([("manifest.json", json.dumps({**m, **change}).encode()), ("main.lua", b"x")])
+        for change in ({"icon": "settings"}, {"hue": 11}, {"hue": -1}, {"summary": "Other text"}, {"color": "red"},
+                       {"glyph": "settings"}, {"name": "Settings"}, {"author": "LimitlezzOS"}, {"permissions": ["mesh_send"]}):
+            self.refused(PACKAGE, package(**change), m)
+        self.site.publish(package(), m, serial=300)
+        self.expect(0, "get", "test.app")
+
     def test_app_copied_by_hand(self):
         def by_hand(folder):
             d = self.card / "apps" / folder
@@ -566,8 +627,9 @@ class AppStoreTest(unittest.TestCase):
 
     # ---- power cuts
 
-    def cut_everywhere(self, before, versions, final, *command):
-        """cut at step 1, 2, 3... of `command`, look, then do it again"""
+    def cut_everywhere(self, before, versions, final, *command, by_hand=False):
+        """cut at step 1, 2, 3... of `command`, look, then do it again.
+        by_hand: the old version was copied by hand, so it may have no note"""
         def one(n):
             card = self.tmp / f"cut{n}"
             shutil.copytree(before, card)
@@ -581,8 +643,9 @@ class AppStoreTest(unittest.TestCase):
             found = self.state(card)
             self.assertIn(found, versions, f"step {n}")
             if found:                       # never without the note on whose it is
-                note = next((card / "apps").glob(".from-test.app*")).read_text()
-                self.assertEqual(note[:2], "0 ", f"step {n}")
+                notes = [p.read_text() for p in ((card / "apps") / (k + "test.app") for k in (".from-", ".note-")) if p.exists()]
+                if not (by_hand and found == "1.0"):
+                    self.assertRegex(notes[0], r"^0 [0-9a-f]{32}\n$", f"step {n}")
             if had_data:
                 self.assertTrue(self.data_ok(card), f"step {n}")
             rc2, out = self.run_store(*command, card=card)
@@ -612,6 +675,38 @@ class AppStoreTest(unittest.TestCase):
         self.install_v1()
         self.site.publish(good_package("2.0", 3000), manifest("2.0"), serial=200)
         self.cut_everywhere(self.card, ("1.0", "2.0"), "2.0", "get", "test.app")
+
+    def test_power_cut_during_update_of_an_app_copied_by_hand(self):
+        """the note on whose it is changes as well"""
+        self.site.publish(good_package("1.0", 3000), manifest())
+        self.expect(0, "get", "test.app")
+        (self.app / "data").mkdir()
+        (self.app / "data/save").write_text("mine")
+        (self.card / "apps/.from-test.app").unlink()
+        self.site.publish(good_package("2.0", 3000), manifest("2.0"), serial=200)
+        self.cut_everywhere(self.card, ("1.0", "2.0"), "2.0", "get", "test.app", by_hand=True)
+
+    def test_power_cut_while_deleting_kept_data(self):
+        self.install_v1()
+        for i in range(3):
+            (self.app / f"data/more{i}").write_text("x")
+        self.run_store("remove", "test.app", "keep")
+        self.community("9.0")
+        self.site.publish(good_package("1.0"), manifest())
+        for n in range(1, 60):
+            card = self.tmp / f"drop{n}"
+            shutil.copytree(self.card, card)
+            rc, _ = self.run_store("drop", "test.app", card=card, LZ_STORE_CUT=n)
+            names = sorted(p.name for p in (card / "apps").iterdir())
+            if (card / "apps/.retained-test.app/data").exists():        # the rest is still the first publisher's
+                self.assertIn("test.app [Test]", self.run_store("kept", card=card)[1])
+                self.assertIn(f"error {OTHER_DATA} ", self.run_store("get", "test.app", card=card, LZ_STORE_SOURCE=1)[1], names)
+            self.assertEqual(self.run_store("drop", "test.app", card=card)[0], 0, names)
+            self.assertEqual(list((card / "apps").iterdir()), [])
+            if rc != CUT:
+                self.assertGreater(n, 5)
+                return
+        self.fail("never finished")
 
     def test_power_cut_while_saving_the_list(self):
         self.site.publish(good_package("1.0"), manifest(), serial=100)
@@ -674,7 +769,7 @@ class AppStoreTest(unittest.TestCase):
             main.write_text(main.read_text() + "\nprint('kept', storage.get('best'))\n")
         tool("build", apps, self.site.dir)
         play("update")
-        self.assertFalse((card / "bricks.game").exists())
+        self.assertEqual(sorted(p.name for p in card.iterdir()), [".from-calc.pocket", "calc.pocket"])
         self.assertEqual((card / "calc.pocket/data/last.kv").read_text(), last)
 
     def test_community_screens(self):
@@ -725,7 +820,8 @@ class AppStoreTest(unittest.TestCase):
         self.assertEqual(check.returncode, 0, check.stderr)
         # a list that says something else about the same package
         index = json.loads((self.site.dir / "index.json").read_text())
-        for key, value in (("name", "Settings"), ("author", "LimitlezzOS"), ("entry", "x"), ("api_version", "0.2")):
+        for key, value in (("name", "Settings"), ("author", "LimitlezzOS"), ("entry", "x"), ("api_version", "0.2"),
+                           ("summary", "x"), ("icon", "settings"), ("hue", 10), ("color", "red")):
             wrong = {**index, "apps": [{**index["apps"][0], key: value}]}
             self.site.catalog(wrong)
             check = subprocess.run([sys.executable, ROOT / "scripts/appstore.py", "check", self.site.dir, "--pubkey", PUB],
@@ -733,7 +829,7 @@ class AppStoreTest(unittest.TestCase):
             self.assertNotEqual(check.returncode, 0, key)
 
     def test_ids_the_tool_refuses(self):
-        for bad in ("Test.App", "tesT", "a.", ".a", "a..b", "a b"):
+        for bad in ("Test.App", "tesT", "a.", ".a", "a..b", "a b", "a.tmp"):
             rc, out = self.build_one(json.dumps(manifest(id=bad)))
             self.assertNotEqual(rc, 0, bad)
             self.assertIn("a-z", out)
