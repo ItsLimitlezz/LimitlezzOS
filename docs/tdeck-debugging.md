@@ -165,6 +165,29 @@ Type these on the serial console:
 | `touch awake off` | Back to the value from before.                                    |
 | `touch kbd`   | Asks the keyboard whether its program knows the raw mode (key positions instead of letters). Nothing uses that mode yet. |
 
+## The Radio And The Shared Bus
+
+The display, the SD card and the radio hang on the same wires. A chip takes every byte
+that is sent while its select line is low, no matter for whom it was. So the radio may
+only be selected by the task that has the bus. RadioLib broke that rule before every
+receive and transmit. As soon as another task sent pixels, they reached the radio as
+commands. It hung after a few minutes, until the next restart.
+
+`src/lz_radio_hal.h` refuses such a select, and `rf` shows how often that happened:
+
+```
+select outside the lock: refused 0 times, 0 of them while the bus was busy
+```
+
+It must stay at 0. `rf wake on` lets RadioLib try again. That is safe, because it is
+still refused, but counted. The second number says how often it would have hit the radio:
+it only grows when another task uses the bus. `rf wake off` ends it.
+
+`tests/radio_bus/run.sh` runs the radio driver with the real RadioLib on a simulated
+board, where other tasks scroll and write the card. It needs a firmware build first, for
+the libraries, and takes less than a minute. Give it the path of an older source tree to
+see that one fail.
+
 ## What The Trace Is
 
 The firmware console runs at 115200 baud over USB serial. Debug trace lines

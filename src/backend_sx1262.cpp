@@ -24,6 +24,7 @@
 #include "services/mc_x25519.h"
 #include "mtpki.h"
 #include "services/debug_trace.h"
+#include "lz_radio_hal.h"
 
 /* MeshCore identity persistence (store.c) */
 extern "C" void lz_store_save_mc_key(const uint8_t *prv32);
@@ -51,13 +52,21 @@ extern "C" void lz_mtc_forward(uint32_t from, uint32_t to, uint32_t id, uint32_t
 #define RF_TCXO_V       1.8f
 
 /* shares the global SPI bus that main_tdeck sets up (SCK40/MISO38/MOSI41) */
-/* RadioLib keeps single register reads to itself */
+static LzRadioHal radio_hal(PIN_LORA_NSS);
+static bool       g_wake;                 /* `rf wake on`: let RadioLib try its early select, to count it */
 class LzSX1262 : public SX1262 {
 public:
     LzSX1262(Module *m) : SX1262(m) {}
+    /* RadioLib calls this before every receive and transmit. Its own version selects the chip
+     * before it has the bus, to wake it up (see lz_radio_hal.h); ours never sleeps. */
+    int16_t standby() override
+    {
+        return SX126x::standby(standbyXOSC ? RADIOLIB_SX126X_STANDBY_XOSC : RADIOLIB_SX126X_STANDBY_RC, g_wake);
+    }
+    /* RadioLib keeps single register reads to itself */
     int reg(uint16_t addr) { uint8_t v = 0; return readRegister(addr, &v, 1) == RADIOLIB_ERR_NONE ? v : -1; }
 };
-static LzSX1262 radio = new Module(PIN_LORA_NSS, PIN_LORA_DIO1, PIN_LORA_RESET, PIN_LORA_BUSY);
+static LzSX1262 radio = new Module(&radio_hal, PIN_LORA_NSS, PIN_LORA_DIO1, PIN_LORA_RESET, PIN_LORA_BUSY);
 
 static volatile bool g_dio_flag;          /* DIO1 rose: RX_DONE while listening, TX_DONE while g_tx_cur >= 0 */
 static bool          g_ok;
@@ -1517,6 +1526,9 @@ extern "C" void lz_backend_rf_front(int ocp_ma, int boost)
     if(g_ok) g_cfg_front = true;             /* the loop applies it, never mid-packet */
 }
 
+/* `rf wake`: the proof that early selects hung the radio. They are refused either way */
+extern "C" void lz_backend_rf_wake(bool on) { g_wake = on; }
+
 /* `rf dump`: what the chip really holds */
 extern "C" int lz_backend_rf_dump(char *buf, int n)
 {
@@ -1815,7 +1827,8 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         "Meshtastic: %.3f MHz BW%.0f SF%d   rx %lu\n"
         "MeshCore:   %.3f MHz BW%.1f SF%d   rx %lu\n"
         "switches: %lu\n"
-        "timing: late %lu avg %lums max %lums | holds rx %lu ack %lu",
+        "timing: late %lu avg %lums max %lums | holds rx %lu ack %lu\n"
+        "select outside the lock: refused %lu times, %lu of them while the bus was busy%s",
         mode, (unsigned long)slot_ms_for(PROF_MT), (unsigned long)slot_ms_for(PROF_MC),
         g_active == PROF_MT ? "Meshtastic" : "MeshCore",
         (double)a->freq, (double)a->bw, a->sf, a->cr, (unsigned long)rem,
@@ -1824,7 +1837,8 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         (unsigned long)g_switches,
         (unsigned long)g_switch_late_count, (unsigned long)late_avg,
         (unsigned long)g_switch_late_max_ms,
-        (unsigned long)g_rx_hold_count, (unsigned long)g_ack_hold_count);
+        (unsigned long)g_rx_hold_count, (unsigned long)g_ack_hold_count,
+        (unsigned long)radio_hal.refused, (unsigned long)radio_hal.refused_busy, g_wake ? " (wake on)" : "");
 }
 
 #endif /* LZ_TARGET_TDECK */

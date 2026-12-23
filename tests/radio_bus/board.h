@@ -1,0 +1,54 @@
+/* A simulated T-Deck, as far as its shared SPI bus goes: two cores with FreeRTOS-like
+ * tasks, the bus with its lock, and the radio, the display and the SD card on it.
+ * Everything happens in virtual time. The point of it: a chip takes every byte that
+ * is clocked while its select line is low, no matter which task clocks it. */
+#pragma once
+#include <Arduino.h>
+#include <string>
+#include <vector>
+
+enum { PIN_RADIO = 9, PIN_LCD = 12, PIN_BUSY = 13, PIN_RESET = 17, PIN_CARD = 39, PIN_DIO1 = 45 };
+
+typedef uint64_t ns_t;                          /* virtual time since power-on, in ns */
+#define US(x) ((ns_t)((x) * 1000.0))
+#define MS(x) ((ns_t)((x) * 1000000.0))
+
+/* ---- tasks ---- */
+void board_run(void (*fn)(void *));             /* run fn as Arduino's loop task until it returns */
+ns_t board_now(void);
+void board_work(ns_t t);                        /* compute for so long */
+void board_sleep_until(ns_t t);
+
+/* ---- the bus, as the display and SD drivers use it ---- */
+void board_bus_take(void);
+void board_bus_give(void);
+void board_send(const uint8_t *out, uint32_t n, uint32_t hz);     /* returns at once, like DMA */
+ns_t board_sent_at(void);                       /* when that is through */
+
+/* what must never happen */
+struct board_faults_t {
+    uint32_t early;                             /* radio selected by a task that did not have the bus */
+    uint32_t foreign;                           /* bytes for somebody else that the radio took */
+    uint32_t fights;                            /* bytes during which radio and card both drove MISO */
+    uint32_t clashes;                           /* a transfer started while another one ran */
+    uint32_t ended;                             /* SPI.end(): the display and the card would be cut off */
+    ns_t     low;                               /* longest time the radio was selected with nobody on the bus */
+};
+extern board_faults_t board_faults;
+
+/* ---- the SX1262 ---- */
+struct radio_packet_t { ns_t start; float mhz; int sf; float khz; int preamble; std::string data; };
+struct board_radio_t {
+    std::vector<radio_packet_t> air;            /* what others send, in order */
+    std::vector<radio_packet_t> sent;           /* what we sent */
+    uint32_t heard;                             /* packets it received */
+    uint32_t resets;                            /* falling edges of its reset line */
+    uint32_t naps;                              /* times it was sent to sleep */
+    uint32_t hangs;                             /* times it hung after a command it does not know */
+};
+extern board_radio_t board_radio;
+void board_radio_hang(void);                    /* as seen on the device: BUSY and DIO1 stay high until a reset */
+bool board_radio_hung(void);
+void board_radio_absent(void);                  /* no radio on the board at all */
+bool board_radio_listens(void);
+ns_t radio_airtime(const radio_packet_t &p);
