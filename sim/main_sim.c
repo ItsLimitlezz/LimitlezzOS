@@ -81,7 +81,8 @@ void draw_count_frame(lv_disp_drv_t *d, uint32_t ms, uint32_t px);
 int  draw_count_run(const lv_color_t *fb);
 uint32_t lz_tick_ms(void) { return draw_count_now ? draw_count_now : SDL_GetTicks(); }
 #else
-uint32_t lz_tick_ms(void) { return SDL_GetTicks(); }
+static uint32_t g_shot_ms;            /* --shots: the clock moves only in pump(), so two runs draw the same */
+uint32_t lz_tick_ms(void) { return g_shot_ms ? g_shot_ms : SDL_GetTicks(); }
 #endif
 
 /* --device: the simulator behaves like a T-Deck on a USB port, with stdin and
@@ -381,6 +382,9 @@ static void pump(int ms)
     for(int t = 0; t < ms; t += 5) {
         services_tick();
         lv_timer_handler();
+#ifndef LZ_DRAW_COUNT
+        if(g_shot_ms) { g_shot_ms += 5; continue; }
+#endif
         SDL_Delay(5);   /* advance real wall-clock so tick-based timers fire */
     }
 }
@@ -2692,6 +2696,9 @@ int main(int argc, char **argv)
     g_device = argc >= 2 && strcmp(argv[1], "--device") == 0;
     if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
 
+#ifndef LZ_DRAW_COUNT
+    if(headless && !uitest) g_shot_ms = 1000;
+#endif
     SDL_Init(headless || g_device ? 0 : SDL_INIT_VIDEO);
     lv_init();
 
