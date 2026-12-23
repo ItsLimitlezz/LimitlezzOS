@@ -173,7 +173,7 @@ typedef struct {
 } lz_node_rt;
 
 #define LZ_BROADCAST 0xFFFFFFFFu     /* Meshtastic broadcast addr (primary channel) */
-#define LZ_MSG_RETRY_MAX 3
+#define LZ_MSG_RETRY_MAX 2           /* automatic repeats of a DM without an answer */
 
 typedef struct {
     char     addr[16];           /* node id string; also the log file key */
@@ -195,14 +195,15 @@ enum {
     LZ_FAIL_NONE = 0,
     LZ_FAIL_RADIO_SEND,
     LZ_FAIL_ACK_TIMEOUT,
-    LZ_FAIL_RETRY_LIMIT
+    LZ_FAIL_RETRY_LIMIT,
+    LZ_FAIL_REFUSED              /* the receiver could not decrypt it */
 };
 
 typedef struct {
     bool     self;
     uint32_t ts;
     char     text[LZ_TEXT_MAX];
-    uint8_t  retries;            /* manual resend attempts after the first send */
+    uint8_t  retries;            /* automatic repeats after the first send */
     uint8_t  fail_reason;        /* LZ_FAIL_* when status == LZ_MSG_FAILED */
     uint8_t  status;             /* LZ_MSG_* — sent DMs only */
     uint32_t pkt_id;             /* packet id, to match the ROUTING ack */
@@ -497,7 +498,9 @@ typedef struct {
     uint32_t to, from, id;
     uint8_t  hop_limit, hop_start;
     bool     want_ack;
-    uint8_t  portnum;
+    bool     want_response;              /* ask the peer's app layer to answer (not an ack) */
+    uint16_t portnum;                    /* Meshtastic PortNum, up to 511 */
+    uint32_t request_id, reply_id, emoji;
     uint8_t  payload[237];
     uint8_t  plen;
 } lz_mt_packet_t;
@@ -512,6 +515,7 @@ void lz_backend_set_tx_power(int dbm);  /* live TX power change */
 void lz_backend_set_networks(bool mt, bool mc);  /* drive the TDM schedule */
 void lz_backend_set_airtime(int mode);  /* choose the both-networks split */
 void lz_backend_request_nodeinfo(uint32_t to);   /* ask a node for its NodeInfo (PKI key) */
+void lz_backend_nodeinfo_ping(void);             /* broadcast our NodeInfo now (max once a minute) */
 bool lz_backend_mc_advert_now(bool flood);       /* send a MeshCore self-advert (flood/zero-hop) */
 void lz_backend_mc_addr(char *buf, int n);       /* our MeshCore address, e.g. "MC-978bbe5f" */
 int  lz_backend_mc_peers(char *buf, int n);      /* list MeshCore peers with keys; returns count */
@@ -551,6 +555,8 @@ void lz_core_on_position(uint32_t from, int32_t lat_i, int32_t lon_i,
 void lz_core_on_telemetry(uint32_t from, const lz_node_telemetry_t *telem, float snr);
 void lz_core_on_ack(uint32_t from, uint32_t request_id);
 void lz_core_on_tx_failed(uint32_t pkt_id);   /* queued MT message could not be sent */
+void lz_core_on_tx_sent(uint32_t pkt_id);     /* it has left the antenna */
+void lz_core_on_nak(uint32_t from, uint32_t request_id, bool no_key);   /* received, but they cannot read it */
 void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node);   /* a neighbour rebroadcast our packet */
 /* MeshCore: learn a node from a (signed, unencrypted) ADVERT.
  * adv_type: 1=Chat 2=Repeater 3=Room 4=Sensor */

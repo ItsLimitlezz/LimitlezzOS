@@ -31,6 +31,16 @@ extern "C" int  lz_backend_tdm_info(char *buf, int n)     __attribute__((weak));
 extern "C" void lz_backend_rf_front(int ocp_ma, int boost) __attribute__((weak));
 extern "C" int  lz_backend_rf_dump(char *buf, int n) __attribute__((weak));
 extern "C" void lz_backend_rf_wake(bool on) __attribute__((weak));
+extern "C" void lz_backend_rf_slots(bool on)              __attribute__((weak));
+extern "C" void lz_backend_rf_repay(int pct)              __attribute__((weak));
+extern "C" void lz_backend_rf_ndet(float sym)             __attribute__((weak));
+extern "C" void lz_backend_rf_relearn(void)               __attribute__((weak));
+extern "C" void lz_backend_rf_crash(void)                 __attribute__((weak));
+extern "C" void lz_backend_rf_cad(bool on)                __attribute__((weak));
+extern "C" bool lz_backend_rf_agc(bool on)                __attribute__((weak));
+extern "C" bool lz_backend_rf_agc_now(void)               __attribute__((weak));
+extern "C" int  lz_backend_rf_peek(char *buf, int n)      __attribute__((weak));
+extern "C" void lz_backend_rf_reset(void)                 __attribute__((weak));
 extern "C" void lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync) __attribute__((weak));
 extern "C" int  lz_backend_mc_id(char *buf, int n)        __attribute__((weak));
 extern "C" bool lz_backend_mc_advert_now(bool flood)      __attribute__((weak));
@@ -91,13 +101,22 @@ static void cmd_help(void)
         "  net mt|mc on|off     enable/disable a network (drives TDM)\n"
         "  airtime [mt|balanced|mc]  show/set split preference\n"
         "  rf                   show radio profile + TDM schedule\n"
+        "  rf hop | rf slots    both networks on: hop fast (default) or fixed 500 ms slots\n"
+        "  rf repay <0-100>     time given back to the other network after a packet (25)\n"
+        "  rf cad on|off        look for LoRa signals before sending (on)\n"
+        "  rf agc on|off        reset the receiver's gain after a minute without packets (off)\n"
+        "  rf agc now           test: do that once; `rf` shows how it went\n"
+        "  rf peek              test: read packets from the chip while they come in\n"
+        "  rf crash             test: reset the radio chip and see it recover\n"
+        "  rf ndet <6-10>|auto|relearn  preamble symbols the hop windows allow for (auto)\n"
+        "  rf reset             zero the radio counters\n"
         "  rf mc <f> <bw> <sf> <cr> [sync]  tune MeshCore RF (e.g. rf mc 910.525 62.5 7 5)\n"
         "  rf dump              transmit current limit and receive gain, read from the chip\n"
         "  rf ocp 60|140        transmit current limit in mA (until reboot)\n"
         "  rf boost on|off      receive gain (until reboot)\n"
         "  rf wake on|off       test: RadioLib selects the chip without the bus again; refused, 'rf' counts it\n"
         "  mc                   show our MeshCore identity (pubkey)\n"
-        "  mc advert [local]    broadcast a MeshCore self-advert (flood, or zero-hop)\n"
+        "  mc advert [local]    announce me on MeshCore: whole mesh, or neighbors only\n"
         "  mc send <text>       send a message on the MeshCore Public channel\n"
         "  mc dm <name> <text>  send a MeshCore direct message (encrypted)\n"
         "  mc peers             list heard MeshCore peers (dm targets)\n"
@@ -245,6 +264,24 @@ static void cmd_rf(char *args)
         }
     }
     if(args && lz_backend_rf_wake && !strncmp(args, "wake o", 6)) lz_backend_rf_wake(!strcmp(args, "wake on"));
+    if(args && args[0] && lz_backend_rf_slots) {
+        int pct; float sym;
+        if(!strcmp(args, "hop"))        { lz_backend_rf_slots(false); Serial.println("[ok] both networks on: hop"); }
+        else if(!strcmp(args, "slots")) { lz_backend_rf_slots(true);  Serial.println("[ok] both networks on: fixed slots"); }
+        else if(!strcmp(args, "reset")) { lz_backend_rf_reset(); Serial.println("[ok] radio counters reset"); }
+        else if(strcmp(args, "crash") == 0 && lz_backend_rf_crash) { lz_backend_rf_crash(); Serial.println("[ok] radio chip reset; it should be back within seconds"); }
+        else if(strcmp(args, "ndet auto") == 0) { lz_backend_rf_ndet(0); Serial.println("[ok] preamble symbols as learned"); }
+        else if(strcmp(args, "ndet relearn") == 0 && lz_backend_rf_relearn) { lz_backend_rf_ndet(0); lz_backend_rf_relearn(); Serial.println("[ok] learning again, with slots"); }
+        else if((strcmp(args, "agc on") == 0 || strcmp(args, "agc off") == 0) && lz_backend_rf_agc) {
+            if(lz_backend_rf_agc(args[5] == 'n')) Serial.printf("[ok] gain control reset on a quiet network: %s\n", args + 4);
+            else Serial.println("[!!] it failed since the restart: off until the next one");
+        }
+        else if(strcmp(args, "agc now") == 0 && lz_backend_rf_agc_now) Serial.println(lz_backend_rf_agc_now() ? "[ok] gain control reset within a second, see `rf`" : "[!!] it failed since the restart: off until the next one");
+        else if(strcmp(args, "peek") == 0 && lz_backend_rf_peek) { char b[700]; lz_backend_rf_peek(b, sizeof b); Serial.println(b); return; }
+        else if((strcmp(args, "cad on") == 0 || strcmp(args, "cad off") == 0) && lz_backend_rf_cad) { lz_backend_rf_cad(args[5] == 'n'); Serial.printf("[ok] LoRa check before sending: %s\n", args + 4); }
+        else if(sscanf(args, "ndet %f", &sym) == 1) { lz_backend_rf_ndet(sym); Serial.println("[ok] preamble symbols set (6 to 10)"); }
+        else if(sscanf(args, "repay %d", &pct) == 1) { lz_backend_rf_repay(pct); Serial.println("[ok] repayment set"); }
+    }
     /* `rf mc <freq> <bw> <sf> <cr> [sync]` live-tunes the MeshCore profile */
     if(args && args[0] && lz_backend_mc_tune) {
         char sub[8] = {0}; float freq = 0, bw = 0; int sf = 0, cr = 0;
@@ -255,9 +292,12 @@ static void cmd_rf(char *args)
         }
     }
     if(lz_backend_tdm_info) {
-        char buf[540];
-        lz_backend_tdm_info(buf, sizeof buf);
+        const int cap = 5000;
+        char *buf = (char *)ps_malloc(cap);
+        if(!buf) { Serial.println("[err] out of memory"); return; }
+        lz_backend_tdm_info(buf, cap);
         Serial.println(buf);
+        free(buf);
     } else {
         Serial.println("[--] TDM scheduler not present in this build");
     }
@@ -265,7 +305,7 @@ static void cmd_rf(char *args)
 
 static void cmd_mc(char *args)
 {
-    if(args && strncmp(args, "advert", 6) == 0) {
+    if(args && (strncmp(args, "advert", 6) == 0 || strncmp(args, "announce", 8) == 0)) {
         bool flood = strstr(args, "local") == NULL;   /* "advert local" = zero-hop */
         if(lz_backend_mc_advert_now && lz_backend_mc_advert_now(flood))
             Serial.printf("[ok] MeshCore %s advert sent\n", flood ? "flood" : "zero-hop");

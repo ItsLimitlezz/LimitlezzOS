@@ -222,16 +222,26 @@ static float pb_read_float(const uint8_t *b, int len, int *pos, bool *ok)
     return f;
 }
 
+static bool put_fixed32_field(uint8_t *buf, int cap, int *n, int field, uint32_t v)
+{
+    if(!v) return true;                      /* proto3: zero is not sent */
+    if(*n + 5 > cap) return false;
+    buf[(*n)++] = (uint8_t)((field << 3) | 5);
+    put_u32le(buf + *n, v);
+    *n += 4;
+    return true;
+}
+
 int mt_data_encode(uint8_t *buf, int cap, const mt_data_t *d)
 {
     int n = 0;
     /* field 1: portnum, wire type 0 (varint) */
-    if(n + 2 > cap) return -1;
+    if(n + 3 > cap) return -1;
     buf[n++] = (1 << 3) | 0;
     n += pb_varint(buf + n, d->portnum);
     /* field 2: payload, wire type 2 (length-delimited) */
     if(d->plen) {
-        if(n + 2 + d->plen > cap) return -1;
+        if(n + 1 + (d->plen > 127 ? 2 : 1) + d->plen > cap) return -1;
         buf[n++] = (2 << 3) | 2;
         n += pb_varint(buf + n, d->plen);
         memcpy(buf + n, d->payload, d->plen);
@@ -242,11 +252,16 @@ int mt_data_encode(uint8_t *buf, int cap, const mt_data_t *d)
         buf[n++] = (3 << 3) | 0;
         buf[n++] = 1;
     }
-    if(d->request_id) {
-        if(n + 5 > cap) return -1;
-        buf[n++] = (6 << 3) | 5;           /* fixed32 */
-        put_u32le(buf + n, d->request_id);
-        n += 4;
+    if(!put_fixed32_field(buf, cap, &n, 4, d->dest) ||
+       !put_fixed32_field(buf, cap, &n, 5, d->source) ||
+       !put_fixed32_field(buf, cap, &n, 6, d->request_id) ||
+       !put_fixed32_field(buf, cap, &n, 7, d->reply_id) ||
+       !put_fixed32_field(buf, cap, &n, 8, d->emoji)) return -1;
+    if(d->has_bitfield) {                  /* field 9 is "optional": sent even when 0 */
+        uint8_t bits = (uint8_t)((d->bitfield & ~0x02u) | (d->want_response ? 0x02u : 0));
+        if(n + 3 > cap) return -1;
+        buf[n++] = (9 << 3) | 0;
+        n += pb_varint(buf + n, bits);
     }
     return n;
 }
@@ -263,7 +278,7 @@ bool mt_data_decode(const uint8_t *buf, int len, mt_data_t *d)
         if(field == 1 && wire == 0) {
             uint64_t v;
             if(!pb_read_varint(buf, len, &pos, &v)) return false;
-            d->portnum = (uint8_t)v;
+            d->portnum = v > 0xFFFF ? 0 : (uint16_t)v;   /* 0 = UNKNOWN_APP */
         } else if(field == 2 && wire == 2) {
             uint64_t l;
             if(!pb_read_varint(buf, len, &pos, &l)) return false;
@@ -278,16 +293,88 @@ bool mt_data_decode(const uint8_t *buf, int len, mt_data_t *d)
             uint64_t v;
             if(!pb_read_varint(buf, len, &pos, &v)) return false;
             d->want_response = v != 0;
-        } else if(field == 6 && wire == 5) {       /* request_id: fixed32 LE */
-            if(pos + 4 > len) return false;
-            d->request_id = (uint32_t)buf[pos] | ((uint32_t)buf[pos+1] << 8) |
-                            ((uint32_t)buf[pos+2] << 16) | ((uint32_t)buf[pos+3] << 24);
-            pos += 4;
+        } else if(field >= 4 && field <= 8 && wire == 5) {   /* fixed32 LE ids */
+            bool ok = true;
+            uint32_t v = pb_read_fixed32(buf, len, &pos, &ok);
+            if(!ok) return false;
+            if(field == 4)      d->dest = v;
+            else if(field == 5) d->source = v;
+            else if(field == 6) d->request_id = v;
+            else if(field == 7) d->reply_id = v;
+            else                d->emoji = v;
+        } else if(field == 9 && wire == 0) {
+            uint64_t v;
+            if(!pb_read_varint(buf, len, &pos, &v)) return false;
+            d->has_bitfield = true;
+            d->bitfield = (uint8_t)v;
         } else if(!pb_skip(buf, len, &pos, wire)) {
             return false;
         }
     }
+    if(d->has_bitfield && (d->bitfield & 0x02u)) d->want_response = true;
     return true;
+}
+
+/* ---- routing rules ----
+ * Match the behaviour of firmware 2.7.26 (independent implementation). */
+uint8_t mt_relay_id(uint32_t node_num)
+{
+    uint8_t b = (uint8_t)(node_num & 0xFF);
+    return b ? b : 0xFF;                   /* 0 means "none" on the wire */
+}
+
+/* A sender that learned a route names the one relay it wants in next_hop. Any
+ * other node must stay quiet; next_hop == 0 is the classic managed flood. */
+bool mt_should_relay(const mt_frame_t *f, uint32_t me)
+{
+    if(f->to == me || f->from == me || f->id == 0 || f->hop_limit == 0) return false;
+    /* pre-2.3 firmware (hop_start 0) left the two routing bytes undefined */
+    return f->hop_start == 0 || f->next_hop == 0 || f->next_hop == mt_relay_id(me);
+}
+
+int mt_hops_away(const mt_frame_t *f, bool has_bitfield)
+{
+    if(f->hop_start == 0 && !has_bitfield) return -1;
+    if(f->hop_start < f->hop_limit) return -1;
+    return f->hop_start - f->hop_limit;
+}
+
+uint8_t mt_reply_hop_limit(const mt_frame_t *f, bool has_bitfield)
+{
+    int away = mt_hops_away(f, has_bitfield);
+    if(away > MT_HOP_DEFAULT) return (uint8_t)away;
+    if(away >= 0 && f->hop_start == 0) return 0;          /* sender asked for direct only */
+    if(away >= 0 && away + 2 < MT_HOP_DEFAULT) return (uint8_t)(away + 2);
+    return MT_HOP_DEFAULT;
+}
+
+/* These ports must stay readable to relays / peers without our key, so they
+ * use the channel key even when addressed to one node. */
+bool mt_port_uses_pki(uint16_t portnum)
+{
+    return portnum != MT_PORT_TRACEROUTE && portnum != MT_PORT_NODEINFO &&
+           portnum != MT_PORT_ROUTING && portnum != MT_PORT_POSITION;
+}
+
+int mt_routing_encode(uint8_t *buf, int cap, int error)
+{
+    if(cap < 3 || error < 0) return -1;
+    buf[0] = (3 << 3) | 0;                 /* oneof member: sent even when NONE (0) */
+    return 1 + pb_varint(buf + 1, (uint64_t)error);
+}
+
+int mt_routing_error(const uint8_t *buf, int len)
+{
+    int pos = 0, err = 0;                  /* empty payload = ACK (older LimitlezzOS) */
+    while(pos < len) {
+        uint64_t tag, v;
+        if(!pb_read_varint(buf, len, &pos, &tag)) return -1;
+        if((tag >> 3) == 3 && (tag & 7) == 0) {
+            if(!pb_read_varint(buf, len, &pos, &v)) return -1;
+            err = v > 0x7FFF ? 0x7FFF : (int)v;
+        } else if(!pb_skip(buf, len, &pos, (int)(tag & 7))) return -1;
+    }
+    return err;
 }
 
 bool mt_position_decode(const uint8_t *buf, int len, mt_position_t *p)
@@ -415,9 +502,10 @@ int mt_build_text(uint8_t *out, int cap, uint32_t from, uint32_t to,
     memset(&d, 0, sizeof d);
     d.portnum = MT_PORT_TEXT;
     size_t tl = strlen(text);
-    if(tl > sizeof d.payload) tl = sizeof d.payload;
+    if(tl > MT_DATA_PAYLOAD_MAX) tl = MT_DATA_PAYLOAD_MAX;
     memcpy(d.payload, text, tl);
     d.plen = (uint8_t)tl;
+    d.has_bitfield = true;
 
     uint8_t plain[251];
     int pn = mt_data_encode(plain, sizeof plain, &d);
@@ -431,9 +519,9 @@ int mt_build_text(uint8_t *out, int cap, uint32_t from, uint32_t to,
     f.hop_limit = hop_limit; f.hop_start = hop_limit;
     f.want_ack = want_ack;
     f.channel_hash = mt_channel_hash();
-    f.next_hop = 0; f.relay_node = 0;
+    f.next_hop = 0; f.relay_node = mt_relay_id(from);
 
-    if(cap < MT_HEADER_LEN + pn) return -1;
+    if(cap < MT_HEADER_LEN + pn || MT_HEADER_LEN + pn > MT_LORA_MAX) return -1;
     mt_header_write(out, &f);
     memcpy(out + MT_HEADER_LEN, plain, pn);
     return MT_HEADER_LEN + pn;

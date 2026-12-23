@@ -48,6 +48,7 @@
 #include "services/debug_mirror.h"
 #include "services/disp_phase.h"
 #include "input_tdeck.h"
+#include "sd_bus.h"
 
 /* device debug hooks (debug_device_tdeck.cpp) */
 extern "C" void lz_dbg_device_begin(void);
@@ -1232,7 +1233,7 @@ static void boot_core(void)
     bool card = false;
     for(int i = 0; i < 4 && !card; i++) {
         if(i) { SD.end(); delay(100); }
-        card = SD.begin(SDCARD_CS, SPI, 4000000U);
+        card = lz_sd_begin(SDCARD_CS, 4000000U);
     }
     if(card) {
         if(SD.exists("/limitlezz") || SD.mkdir("/limitlezz")) g_datadir = "/sd/limitlezz";

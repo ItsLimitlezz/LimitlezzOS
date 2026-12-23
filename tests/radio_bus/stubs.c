@@ -3,6 +3,7 @@ int rf_wake_missing;                            /* the tree under test is older 
 __attribute__((weak)) void lz_backend_rf_wake(_Bool on) { (void)on; rf_wake_missing = 1; }
 
 #define NOTHING(name) __attribute__((weak)) long name(void) { return 0; }
+__attribute__((weak)) unsigned lz_svc_packet_id(void) { static unsigned id = 0x5000; return ++id; }
 NOTHING(lz_core_on_ack)
 NOTHING(lz_core_on_nak)
 NOTHING(lz_core_on_echo)
@@ -24,6 +25,7 @@ NOTHING(lz_mtc_any_active)
 NOTHING(lz_mtc_forward)
 NOTHING(lz_mtc_note_echo)
 NOTHING(lz_mtc_note_tx)
+NOTHING(lz_mtc_on_packet)
 NOTHING(lz_store_load_mc_key)
 NOTHING(lz_store_save_mc_key)
 NOTHING(lz_svc_epoch)
