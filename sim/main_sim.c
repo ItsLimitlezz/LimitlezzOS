@@ -59,6 +59,7 @@
 #include "services/mc_x25519.h"
 #include "sim_fs.h"
 #include "sim_radio.h"
+#include "ui/pix/lz_pix.h"
 #include <SDL.h>
 #include <dirent.h>
 #include <errno.h>
@@ -2790,6 +2791,8 @@ static int codec_selftest(void)
     return fails;
 }
 
+static void pix_line(const char *l) { puts(l); }
+
 int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
@@ -2886,7 +2889,8 @@ int main(int argc, char **argv)
     if(uitest) {
         extern int focus_selftest(const lv_color_t *fb, const unsigned long *flushed);
         extern int scroll_selftest(const lv_color_t *fb, bool prepared);
-        int bad = scrolltest ? 0 : focus_selftest(fb, &flushed_px);
+        int bad = strcmp(argv[1], "--selftest") == 0 ? lz_pix_selftest(4000, pix_line) : 0;
+        if(!scrolltest) bad += focus_selftest(fb, &flushed_px);
         return bad + scroll_selftest(fb, !scrolltest);
     }
     if(gallery) {
