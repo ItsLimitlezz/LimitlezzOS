@@ -66,7 +66,16 @@ static void reconcile(int nf, int nl)
             VL.rows[i] = NULL;
         }
     }
+    /* Without this, every style set on every new object and every step of its
+     * layout works out which area to redraw. Anything else that waits for the
+     * layout goes first, and the new rows are invalidated once, in place. */
+    uint32_t old = lv_obj_get_child_cnt(VL.content);
+    lv_obj_update_layout(VL.body);
+    lv_disp_enable_invalidation(NULL, false);
     for(int i = nf; i <= nl; i++) build_row(i);
+    lv_obj_update_layout(VL.body);
+    lv_disp_enable_invalidation(NULL, true);
+    for(uint32_t i = old; i < lv_obj_get_child_cnt(VL.content); i++) lv_obj_invalidate(lv_obj_get_child(VL.content, (int32_t)i));
     VL.win_first = nf;
     VL.win_last  = nl;
 }
@@ -94,7 +103,14 @@ void lz_vlist_need_row(int focus)
 {
     int i = focus - VL.focus_base;
     if(i < 0 || i >= VL.count || i >= VL_MAX) return;   /* a header row: always there */
-    build_row(i);                                  /* no-op when it is */
+    if(!VL.rows[i]) {                              /* see reconcile() */
+        lv_obj_update_layout(VL.body);
+        lv_disp_enable_invalidation(NULL, false);
+        build_row(i);
+        lv_obj_update_layout(VL.body);
+        lv_disp_enable_invalidation(NULL, true);
+        lv_obj_invalidate(VL.rows[i]);
+    }
     if(i < VL.win_first) VL.win_first = i;         /* so the next reconcile sees it */
     if(i > VL.win_last)  VL.win_last = i;
 }
