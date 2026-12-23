@@ -467,7 +467,7 @@ static bool hop_try_tx(uint32_t now)
     if(e->csma < TX_CSMA_TRIES && radio.getRSSI(false) >= -95.0f) {
         g_hs.busy++;
         e->csma++;
-        e->not_before = ms + 20 + (esp_random() & 0x3F);
+        e->not_before = ms + tx_backoff_ms(e);
         hand_set(h, HAND_READY);
         return false;
     }

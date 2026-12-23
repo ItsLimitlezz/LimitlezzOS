@@ -148,7 +148,7 @@ static void drain_rx(void)
 }
 
 /* dedup ring of recently-seen (from,id) so we don't reprocess/rebroadcast */
-#define SEEN_N 24
+#define SEEN_N 128         /* a relay may wait several seconds, a repeated DM 20 */
 static struct { uint32_t from, id; } g_seen[SEEN_N];
 static int g_seen_head;
 
@@ -246,12 +246,13 @@ static void parse_user(const uint8_t *b, int len, uint32_t from, float snr)
 #define TX_PART_GAP_MS   400      /* end of one multipart frame -> start of the next */
 #define TX_HOLD_MS       450      /* keep a slot for a frame due this soon (>= every not-before delay) */
 #define TX_OTHER_WAIT_MS 3000     /* a frame for the other profile goes first after waiting this long */
-#define TX_RELAY_MAX_MS  5000     /* a relay older than this is useless: drop it */
+#define TX_RELAY_MAX_MS  5000     /* a relay this long overdue is useless: drop it */
 
 enum { TXF_BG = 1,      /* background: refused when the queue is nearly full */
        TXF_RELAY = 2,   /* only sent while its own profile has the radio; expires */
        TXF_FORCE = 4,   /* allowed even when its network is switched off */
-       TXF_ACK = 8 };   /* somebody repeats a packet until this arrives: goes first */
+       TXF_ACK = 8,     /* somebody repeats a packet until this arrives: goes first */
+       TXF_NEXTHOP = 16 };   /* a relay we were asked for by name: never cancelled */
 /* who to tell when a queued frame could not be sent */
 enum { TXK_NONE = 0, TXK_MT_MSG, TXK_MT_ACK, TXK_MT_NODEINFO, TXK_MC_PUBLIC, TXK_MC_DM, TXK_MC_LOGIN, TXK_MC_CLI };
 
@@ -261,11 +262,14 @@ typedef struct {
     uint8_t  csma, hw_tries;
     uint8_t  burst;               /* non-zero: parts of one message, sent in order with a gap */
     uint16_t len;
+    int8_t   snr;                 /* relay: how well we heard it, sets the delay */
     uint32_t seq, enq_ms, not_before;
+    uint32_t due_ms;              /* first not_before: backing off does not move it */
+    uint32_t from;                /* relay: who wrote the packet */
     uint32_t rx_hold_until;       /* cap on waiting for an inbound frame (0 = not waiting yet) */
     uint32_t dwell_from, dwell_ms;   /* both networks on: an answer comes this long after sending */
     uint32_t toa_us;              /* time on air */
-    uint32_t pkt_id;              /* TXK_MT_MSG; TXK_MT_ACK: the packet it is for */
+    uint32_t pkt_id;              /* TXK_MT_MSG, relay; TXK_MT_ACK: the packet it is for */
     uint8_t  pub[32];             /* TXK_MC_DM / LOGIN / CLI: the peer */
     char     name[24];
     char     text[LZ_TEXT_MAX];   /* TXK_MC_PUBLIC / DM: shown again if it fails */
@@ -284,6 +288,28 @@ static void tx_failed(const txq_t *e);    /* fwd */
 static void tx_sent(const txq_t *e, uint32_t now);   /* fwd */
 
 static bool time_reached(uint32_t now, uint32_t t) { return (int32_t)(now - t) >= 0; }
+
+/* How long a relay waits before it goes out, as in firmware 2.7.26 (RadioInterface::
+ * getTxDelayMsecWeighted, CLIENT role): 16 slots for routers to go first, then a
+ * random part of a window that grows with the SNR, so the farthest node relays
+ * first and those close to the sender hear it and stay silent. 0.45-7.6 s. */
+static uint32_t relay_delay_ms(int snr)
+{
+    const rf_prof_t *p = &g_prof[PROF_MT];
+    uint32_t slot = (uint32_t)(2.5f * (float)(1UL << p->sf) / p->bw + 7.6f);       /* 28 ms */
+    if(snr < -20) snr = -20;
+    if(snr > 10)  snr = 10;
+    int cw = 3 + (snr + 20) * 5 / 30;                                 /* 3..8 */
+    return 2 * 8 * slot + (esp_random() % (1UL << cw)) * slot;
+}
+
+/* wait after finding the channel busy */
+static uint32_t tx_backoff_ms(const txq_t *e)
+{
+    return (e->flags & TXF_RELAY) ? relay_delay_ms(e->snr) : 20 + (esp_random() & 0x3F);
+}
+
+static struct { uint32_t queued, sent, cancelled, expired, better; } g_relays;   /* `rf` */
 
 #include "radio_hop.h"
 
@@ -336,7 +362,7 @@ static txq_t *tx_frame(int prof, const uint8_t *frame, int len, uint32_t delay_m
     e->len = (uint16_t)len;
     e->seq = ++g_tx_seq;
     e->enq_ms = millis();
-    e->not_before = e->enq_ms + delay_ms;
+    e->not_before = e->due_ms = e->enq_ms + delay_ms;
     memcpy(e->frame, frame, len);
     return e;
 }
@@ -405,17 +431,43 @@ static void tx_release(int i, uint32_t now)
             if(g_txq[k].used && g_txq[k].burst == burst) g_txq[k].not_before = now + TX_PART_GAP_MS;
 }
 
+/* Drop the frame in slot i, taking it back from the hopper if it was offered.
+ * false = too late, it is on the air (or was just sent). */
+static bool tx_withdraw(int i, uint32_t now)
+{
+    if(g_tx_cur == i) return false;
+    if(g_hop_on) {
+        hand_t *h = &g_hand[g_txq[i].prof];
+        if(hand_state(h) != HAND_EMPTY && h->idx == i && !hand_swap(h, HAND_READY, HAND_EMPTY)) return false;
+    }
+    tx_release(i, now);
+    return true;
+}
+
+static int relay_find(uint32_t from, uint32_t id)
+{
+    if(g_txq) for(int i = 0; i < TXQ_N; i++)
+        if(g_txq[i].used && (g_txq[i].flags & TXF_RELAY) && g_txq[i].from == from && g_txq[i].pkt_id == id) return i;
+    return -1;
+}
+
+/* the packet is taken care of without us */
+static void relay_cancel(uint32_t from, uint32_t id, const char *why)
+{
+    int i = relay_find(from, id);
+    if(i < 0 || (g_txq[i].flags & TXF_NEXTHOP) || !tx_withdraw(i, millis())) return;
+    g_relays.cancelled++;
+    if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "relay 0x%08x cancelled: %s", (unsigned)id, why);
+}
+
 /* drop relays nobody needs any more */
 static void relay_expire(uint32_t now)
 {
     for(int i = 0; i < TXQ_N; i++) {
-        if(!g_txq[i].used || !(g_txq[i].flags & TXF_RELAY) || now - g_txq[i].enq_ms <= TX_RELAY_MAX_MS) continue;
-        if(g_hop_on) {
-            hand_t *h = &g_hand[g_txq[i].prof];
-            if(hand_state(h) != HAND_EMPTY && h->idx == i && !hand_swap(h, HAND_READY, HAND_EMPTY)) continue;
-        }
+        if(!g_txq[i].used || !(g_txq[i].flags & TXF_RELAY) || !time_reached(now, g_txq[i].due_ms + TX_RELAY_MAX_MS)) continue;
+        if(!tx_withdraw(i, now)) continue;
+        g_relays.expired++;
         if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "relay expired");
-        tx_release(i, now);
     }
 }
 
@@ -430,6 +482,7 @@ static void tx_done(int i, int st, uint32_t now)
     if(ok) {
         g_stats.tx_count++;
         g_tx_n[e->prof]++;
+        if(e->flags & TXF_RELAY) g_relays.sent++;
         g_airtime_ms += (prof_airtime_us(&g_prof[e->prof], e->len) + 500) / 1000;
         tx_sent(e, now);
     } else {
@@ -511,7 +564,7 @@ static void tx_service(uint32_t now)
     /* CSMA: brief listen-before-talk with random backoff */
     if(e->csma < TX_CSMA_TRIES && radio.getRSSI(false) >= -95.0f) {
         e->csma++;
-        e->not_before = now + 20 + (esp_random() & 0x3F);
+        e->not_before = now + tx_backoff_ms(e);
         return;
     }
 
@@ -607,13 +660,33 @@ static void cfg_apply(void)
 static uint32_t contention_ms(void) { return 30 + (esp_random() & 0x7F); }
 
 /* rebroadcast someone else's packet (managed flood): decrement hop_limit */
-static void rebroadcast(uint8_t *frame, int len, mt_frame_t *f)
+static void rebroadcast(uint8_t *frame, int len, mt_frame_t *f, float snr, bool named)
 {
     f->hop_limit--;
     frame[12] = (f->hop_limit & 0x07) | (f->flags & 0xF8);   /* rewrite flags low bits */
     frame[14] = f->next_hop = 0;            /* we keep no route table: flood onwards */
     frame[15] = f->relay_node = mt_relay_id(lz_svc_identity()->num);
-    tx_frame(PROF_MT, frame, len, contention_ms(), TXF_BG | TXF_RELAY);
+    txq_t *e = tx_frame(PROF_MT, frame, len, relay_delay_ms((int)snr), TXF_BG | TXF_RELAY | (named ? TXF_NEXTHOP : 0));
+    if(!e) return;
+    e->from = f->from;
+    e->pkt_id = f->id;
+    e->snr = (int8_t)snr;
+    g_relays.queued++;
+}
+
+/* Another copy of a packet we know. A neighbour has relayed it: ours is not needed,
+ * unless the sender named us. The sender repeating it says nothing about relays.
+ * A copy with more hops left than ours replaces it (it reaches farther). */
+static void relay_dup(uint8_t *buf, int len, mt_frame_t *f, float snr)
+{
+    int i = relay_find(f->from, f->id);
+    if(i < 0 || mt_hops_away(f, true) == 0) return;
+    bool named = g_txq[i].flags & TXF_NEXTHOP;
+    if((int)f->hop_limit - 1 > (g_txq[i].frame[12] & 0x07)) {
+        if(!tx_withdraw(i, millis())) return;
+        g_relays.better++;
+        rebroadcast(buf, len, f, snr, named);
+    } else relay_cancel(f->from, f->id, "a neighbour relayed it");
 }
 
 /* acks we sent lately (ms = when they went out): when one gets lost the sender
@@ -688,6 +761,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
         if(lz_dbg_on(LZ_DBG_RADIO))
             lz_dbg_log(LZ_DBG_RADIO, NULL, "dup 0x%08x", (unsigned)f.id);
         if(f.to == me && f.want_ack) ack_again(&f);
+        relay_dup(buf, len, &f, snr);
         return;
     }
 
@@ -723,6 +797,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
                                       d.portnum, d.plen, d.want_response ? " want_response" : "");
             decoded = true;
             if(f.to == me) acknowledge(&f, &d);
+            else if(d.request_id) relay_cancel(f.to, d.request_id, "it was answered");
             int hops_used = (int)f.hop_start - (int)f.hop_limit;
             if(hops_used < 0) hops_used = 0;
             /* companion mode: hand the whole decoded packet to the phone app */
@@ -795,7 +870,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
     if(mt_should_relay(&f, me)) {
         if(lz_dbg_on(LZ_DBG_RADIO))
             lz_dbg_log(LZ_DBG_RADIO, NULL, "relay 0x%08x hop %d", (unsigned)f.id, (int)f.hop_limit - 1);
-        rebroadcast(buf, len, &f);
+        rebroadcast(buf, len, &f, snr, f.hop_start && f.next_hop == mt_relay_id(me));
     }
 }
 
@@ -1866,6 +1941,7 @@ extern "C" void lz_backend_rf_reset(void)
     g_rx_mt = g_rx_mc = 0;
     memset(g_tx_n, 0, sizeof g_tx_n);
     memset(g_crc_n, 0, sizeof g_crc_n);
+    memset(&g_relays, 0, sizeof g_relays);
     g_hs_since = millis();
 }
 
@@ -1899,6 +1975,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         "active: %s  %.3f MHz  BW %.1f  SF%d  CR4/%d\n"
         "Meshtastic: %.3f MHz BW%.0f SF%d   rx %lu  crc %lu  tx %lu\n"
         "MeshCore:   %.3f MHz BW%.1f SF%d   rx %lu  crc %lu  tx %lu\n"
+        "relays: queued %lu sent %lu, not needed %lu, too late %lu, better copy %lu\n"
         "switches: %lu",
         mode, (unsigned long)w[0], (unsigned long)w[1],
         act == PROF_MT ? "Meshtastic" : "MeshCore",
@@ -1907,6 +1984,8 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         (unsigned long)g_rx_mt, (unsigned long)(s.crc[0] + g_crc_n[0]), (unsigned long)g_tx_n[0],
         (double)g_prof[PROF_MC].freq, (double)g_prof[PROF_MC].bw, g_prof[PROF_MC].sf,
         (unsigned long)g_rx_mc, (unsigned long)(s.crc[1] + g_crc_n[1]), (unsigned long)g_tx_n[1],
+        (unsigned long)g_relays.queued, (unsigned long)g_relays.sent, (unsigned long)g_relays.cancelled,
+        (unsigned long)g_relays.expired, (unsigned long)g_relays.better,
         (unsigned long)s.hops);
     if(!g_hop_on || k >= n) return k;
 
