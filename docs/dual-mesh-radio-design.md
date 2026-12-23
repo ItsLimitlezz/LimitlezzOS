@@ -17,11 +17,12 @@ Stage 3 (hopping) with stage 1 (slots) as the run-time fallback, in `src/radio_h
 
 **What differs from the plan below, and why**
 
-- *No new bus mutex.* LovyanGFX, the SD library and RadioLib already take the same lock, the one inside Arduino's SPI bus object, and it has priority inheritance. What was missing was short hold times: while both networks are on, the display gives the bus up every 48 rows (3 ms) and SD requests are cut to 4 KB (9 ms). The card keeps the bus while it programs; releasing it then is possible but needs stricter error checks than a first version had, so it was taken out.
+- *No new bus mutex.* LovyanGFX, the SD library and RadioLib already take the same lock, the one inside Arduino's SPI bus object, and it has priority inheritance. What was missing was short hold times. The display keeps the bus for about 3 ms when the main loop sends the screen, and for 0.9 ms when the display's own task does. While both networks are on, SD reads are cut to 4 KB (9 ms). Writes are not cut, and the card keeps the bus while it programs; releasing it then is possible but needs stricter error checks than a first version had, so it was taken out.
+- *RadioLib selects the chip before it takes that lock*, to wake it up. When another task sent the screen, pixels reached the radio as commands and hung it. `src/lz_radio_hal.h` prevents that, see `tdeck-debugging.md`.
 - *The task runs on core 1 at priority 10*, above the main loop on the same core, so it gets the bus the moment the loop gives it up.
 - *RadioLib's cached members are private*, so a subclass cannot update them. The hopper sends the commands itself and the normal RadioLib setup is redone when hopping stops. A retune is one batch: the bus is taken once, the interrupt line is checked, and 7 commands go out at 8 MHz (2 MHz if a write and read-back test of the chip's buffer fails).
 - *Uneven windows.* See below: at 6 symbols it is 54 / 29 ms, not 52 / 44 ms.
-- *A lost chip is revived.* If it forgot its settings, holds BUSY for 20 ms, or fails three times in a row, the main loop pulses NRESET and runs the full setup in small steps. Current limit and receive gain are written back as they last were. Further tries wait 1, 10 and 60 seconds.
+- *A lost chip is revived.* If it forgot its settings, holds BUSY for 20 ms, or fails three times in a row, the main loop pulses NRESET, sets it up and tunes it again. RadioLib by itself waits a second for BUSY in every command, and for ever after starting a transmit; those waits end after 20 ms too. The setup keeps the bus for 20 to 30 ms, because RadioLib would take it a hundred times and a scrolling screen could get in between every time. In the simulation the radio is back 0.15 s after it hangs, and no pass of the main loop takes longer than 45 ms. Current limit and receive gain are written back as they last were. Further tries wait 1, 10 and 60 seconds.
 - *8 MHz is checked all the time*, because one good test at the start proves little on a shared bus. Every packet is read twice, every frame to send is read back, and a register is checked every 10 s. An error means 2 MHz until the next setup or start of hopping, which tests again; after three errors it stays at 2 MHz until a restart.
 - *Seven SPI transactions per retune holds only outside RadioLib's setters.* With `RADIOLIB_SPI_PARANOID` each write adds a status read, and `setPacketParams()` adds two register accesses.
 - *After a transmit the chip falls back to `STDBY_RC`*, which would restart the TCXO. The fallback mode is set to `STDBY_XOSC` while hopping.
@@ -40,7 +41,7 @@ A free channel costs about 20 ms. With both networks on, a frame leaves as soon 
 **Listening.**
 
 - A window does not end while the signal strength is more than 4 dB above the noise floor: a preamble may be under way that the chip has not reported yet. It lasts one more detection time, once. If fewer than 1 in 8 of these stays end in a packet, they are off for 10 minutes. At 6 symbols this gives MeshCore 90 % instead of 83 % if half of the packets are that loud, and 82 % with fluctuating interference.
-- When a network has been silent for 60 s, the receiver's gain control can be reset (warm sleep and calibration, about 24 ms in short steps, once a minute at most), because the gain can stick at a low value. Not while a frame waits. **Off by default** until a T-Deck has shown that its chip comes through the sleep. Afterwards the registers, the packet type and the chip's error flags are checked; after one failure it stays off until the restart, and `rf` shows the flags.
+- When a network has been silent for 60 s, the receiver's gain control can be reset (warm sleep and calibration, about 24 ms in short steps, once a minute at most), because the gain can stick at a low value. Not while a frame waits. **Off by default** until a T-Deck has shown that its chip comes through the sleep. Afterwards the registers, the packet type and the chip's error flags are checked; after one failure it stays off until the restart, and `rf` shows the flags. Meanwhile the chip takes no commands and BUSY is high, which is no fault: `rf dump` answers "(change pending)" then.
 - After our own frame the radio is back in time for the answer, even if that cuts a window short.
 
 **Messages and airtime.**
@@ -91,6 +92,17 @@ So expect Meshtastic somewhere between 60 and 96 % and MeshCore between 56 and 7
 A minority with a higher need: if 10 % or 4 % of the packets need 8 symbols and the rest 6, the windows grow to 8 and the minority is heard at 64 / 67 % (Meshtastic), at the price of MeshCore, 80 to 66 %. At 2 % the windows stay, and that minority is heard at 3 % only. A sender with preambles of 12 symbols instead of 16 can push the windows up; with half of all packets from it the others are heard at 54 to 62 % (as with slots), and it is over within a day after it stops.
 
 In the first 1000 seconds after a first boot, whatever the chip needs, slots give 47 to 70 % on both.
+
+`tests/radio_bus` counts the same with the real RadioLib and with other users of the bus. The traffic is that of the T-Deck on its desk, 140 Meshtastic and 600 MeshCore packets an hour, and the chip needs 6 symbols. "Before" is the sharing this replaces, which switched networks with RadioLib's own calls. The first half hour is listed by itself, because hopping learns for about 20 minutes and uses slots until then:
+
+| Heard, Meshtastic / MeshCore | Before | First half hour | The hour after it |
+|---|---|---|---|
+| The screen stands still | 25 / 33 % | 81 / 63 % | 95.5 / 80 % |
+| It scrolls, sent by the main loop | 28 / 29 % | 79 / 59 % | 95.5 / 79 % |
+| It scrolls, sent by its own task | 26 / 33 % | 81 / 61 % | 95.5 / 80 % |
+| The same in frames of full height, with card writes | 12 / 16 % | 84 / 61 % | 98 / 79 % |
+
+In the last row the main loop often waits for the bus until a frame is through, because the display's task is more important and takes it again at once. The old switch threw away a packet that ended during such a wait. The radio task is more important than the display's.
 
 | Case, 6 symbols | Meshtastic / MeshCore |
 |---|---|
@@ -492,6 +504,15 @@ Only when 2 to 5 look right is the catch rate worth measuring:
 7. **Fairness.** Over an hour of mixed traffic, the exclusive milliseconds per network and the longest gap without listening per network, both from `rf`, against the limits in section 4.
 
 Pass marks: stage 1 at 45 % or more per network in step 3; stage 3 at 75 % or more; stage 4 at 90 % or more; no stage may lower the single-network baseline.
+
+### Without a second radio
+
+The traffic of the neighbourhood is enough for a first answer. It changes with the hour, so compare within a few hours.
+
+1. Both networks on, then `rf reset`. `rf` says "sharing: slots (learning)" until 20 packets of each network are measured. At 140 Meshtastic packets an hour that takes about 20 minutes. Slots hear about 56 % of both networks, so the packets counted until then tell how much there is to hear.
+2. When it says "sharing: hopping", `rf reset` again and wait an hour. `rx` per network should be about 1.1 to 1.7 times what slots gave per hour for Meshtastic, 1.0 to 1.4 times for MeshCore.
+3. `rf` afterwards: "radio chip: ok, reset 0 times", "refused 0 times", late hops under 1 %, 0 chip faults, failed reads and slow-downs, and "stack free" above 500.
+4. If in doubt, `rf slots` and `rf hop` in turn, 15 minutes each, for two hours.
 
 ## 10. Fallback
 
