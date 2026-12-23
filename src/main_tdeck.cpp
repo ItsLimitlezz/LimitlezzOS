@@ -195,13 +195,20 @@ public:
 
     /* raw access for the sender task (disp_send.h). LovyanGFX does not hear of
      * the new window and layout: setRotation() before using it normally again.
-     * by_rows: rotation 1, else 6 (the same picture, x and y exchanged) */
-    void layout(bool by_rows)
+     * by_rows: rotation 1, else 6 (the same picture, x and y exchanged). The
+     * byte order only says how bytes are read; what is on the screen stays. */
+    void layout(bool by_rows, bool low_first)
     {
         const uint8_t madctl = MAD_MX | MAD_MH | MAD_BGR | (by_rows ? MAD_MV : 0);
         const uint8_t colmod = 0x55;
         reg(0x36, &madctl, 1);
         reg(0x3A, &colmod, 1);
+        order(low_first);
+    }
+    void order(bool low_first)              /* RAMCTRL; the datasheet has low byte first for 16-bit colour only */
+    {
+        const uint8_t ramctrl[] = { 0x00, (uint8_t)(low_first ? 0xC8 : 0xC0) };
+        reg(0xB0, ramctrl, sizeof ramctrl);
     }
     void window(int c0, int c1, int r0, int r1)
     {
@@ -315,6 +322,11 @@ static void swap_px(lv_color_t *px, uint32_t n) { lz_pix_swap((uint16_t *)px, n)
 enum { DS_PACED, DS_FAST, DS_OLD, DS_COUNT };
 static const char *const DS_NAME[DS_COUNT] = { "paced", "fast", "old" };
 static int g_send = DS_OLD;              /* until the sender task runs */
+static bool g_panel_swaps;               /* `disp swap panel`: sent as they lie in memory (with the sender task) */
+
+static bool cpu_swaps(void) { return g_send == DS_OLD || !g_panel_swaps; }
+/* finished pixels to the byte order they are sent in, in place */
+static void to_panel(lv_color_t *px, uint32_t n) { if(cpu_swaps()) swap_px(px, n); }
 
 /* ---- `disp send old`: this task sends, and holds the bus ----
  * Held from the start of a transfer to the next flush, so while LVGL draws. It
@@ -430,7 +442,7 @@ static void snd_rows(int buf, int x, int y, int w, int h)
     snd_job_t j = {};
     j.px[0] = (const uint8_t *)band_mem[buf];
     j.x = x; j.y[0] = y; j.w = w; j.h[0] = h;
-    j.n = 1; j.buf = buf; j.fl = SND_BY_ROWS | SND_LAST;
+    j.n = 1; j.buf = buf; j.fl = SND_BY_ROWS | SND_LAST | (cpu_swaps() ? 0 : SND_LE);
     g_snd_due[buf] = micros() + (uint32_t)(w * h) / 5;
     snd_put(&j);
 }
@@ -440,7 +452,7 @@ static void snd_strip(int buf, int x, int w, uint32_t slot, bool first)     /* f
     j.px[0] = (const uint8_t *)band_mem[buf];
     j.x = x; j.w = w; j.h[0] = LZ_H;
     j.n = 1; j.buf = buf;
-    j.fl = SND_LAST | (g_send == DS_PACED ? SND_PACED : 0) | (first ? SND_WAIT : 0);
+    j.fl = SND_LAST | (cpu_swaps() ? 0 : SND_LE) | (g_send == DS_PACED ? SND_PACED : 0) | (first ? SND_WAIT : 0);
     j.slot = slot + (uint32_t)x * g_line_ns / 1000;
     snd_put(&j);
 }
@@ -453,7 +465,7 @@ static void send_frame(void)
     const int w = g_by_columns ? LZ_H : LZ_W, rows = (int)piece / w;
     if(g_send != DS_OLD) snd_wait(0);
     memcpy(band_mem[0], g_frame, sizeof band_mem[0]);
-    swap_px(band_mem[0], piece);
+    to_panel(band_mem[0], piece);
     g_wait_us = 0;
     if(g_disp_mode == DM_SYNC && g_cal_phase.period_us) {
         if(g_send != DS_OLD) snd_idle();
@@ -471,7 +483,7 @@ static void send_frame(void)
             if(i) {
                 snd_wait(b);
                 memcpy(band_mem[b], g_frame + i * piece, sizeof band_mem[0]);
-                swap_px(band_mem[b], piece);
+                to_panel(band_mem[b], piece);
             }
             if(g_by_columns) snd_strip(b, (int)i * rows, rows, slot, i == 0);
             else snd_rows(b, 0, (int)i * rows, LZ_W, rows);
@@ -485,7 +497,7 @@ static void send_frame(void)
         lv_color_t *b = band_mem[i & 1];
         if(i) {
             memcpy(b, g_frame + i * piece, sizeof band_mem[0]);
-            swap_px(b, piece);
+            to_panel(b, piece);
             disp_bus_drop();
             disp_bus_take();
         }
@@ -512,7 +524,7 @@ static bool     g_sc_first;                 /* the next tile starts a frame */
 static void sc_begin(void) { g_sc_first = true; }
 
 /* the sender task's version: rectangles above each other become one job */
-static void sc_queue(const lz_sc_rect_t *r, int n)
+static void sc_queue(const lz_sc_rect_t *r, int n, uint8_t fmt)
 {
     static uint32_t slot0;
     static int x0;
@@ -529,7 +541,7 @@ static void sc_queue(const lz_sc_rect_t *r, int n)
             j.h[j.n++] = r[i].h;
             rows += r[i++].h;
         }
-        j.fl = (g_send == DS_PACED ? SND_PACED : 0) | (g_sc_first ? SND_WAIT : 0) | (i == n ? SND_LAST : 0);
+        j.fl = fmt | (g_send == DS_PACED ? SND_PACED : 0) | (g_sc_first ? SND_WAIT : 0) | (i == n ? SND_LAST : 0);
         g_sc_first = false;
         /* free when the last block that starts in here is through */
         g_snd_due[buf] = j.slot + (uint32_t)((j.w - 1) & ~(SND_COLS - 1)) * g_line_ns / 1000
@@ -547,8 +559,9 @@ static void sc_send(const lz_sc_rect_t *r, int n)
             lz_mirror_flush(r[i].x + x, r[i].y, r[i].x + x, r[i].y + r[i].h - 1, p);
         px += r[i].w * r[i].h;
     }
+    if(!cpu_swaps()) { sc_queue(r, n, SND_LE); return; }
     swap_px(r[0].px, px);                   /* they lie one after the other */
-    if(g_send != DS_OLD) { sc_queue(r, n); return; }
+    if(g_send != DS_OLD) { sc_queue(r, n, 0); return; }
     disp_bus_drop();
     disp_bus_take();
     if(!g_sc_cols) { lcd.setRotation(6); g_sc_cols = true; }
@@ -584,8 +597,12 @@ static void send_mode(int m)
 {
     lz_disp_release();
     if(g_send != DS_OLD) snd_idle();
-    if(m == DS_OLD) lcd.setRotation(1);     /* LovyanGFX's own layout and window again */
-    else g_snd_panel = 0xFF;
+    if(m == DS_OLD) {                       /* LovyanGFX's own layout and window again */
+        lcd.startWrite();
+        lcd.order(false);
+        lcd.endWrite();
+        lcd.setRotation(1);
+    } else g_snd_panel = 0xFF;
     g_send = m;
 }
 
@@ -600,7 +617,7 @@ static int tear_test(int mode, int secs, char *buf, int n)
     send_mode(mode);
     for(int b = 0; b < 2; b++) {
         lz_pix_fill((uint16_t *)band_mem[b], W * ROWS, W * ROWS, 1, b ? 0x4B3F : 0xD3A0);     /* about equally bright */
-        swap_px(band_mem[b], W * ROWS);
+        to_panel(band_mem[b], W * ROWS);
     }
     uint32_t t0 = millis(), frames = 0;
     for(; millis() - t0 < (uint32_t)secs * 1000 && !Serial.available(); frames++) {
@@ -613,7 +630,7 @@ static int tear_test(int mode, int secs, char *buf, int n)
             j.x = x; j.w = W; j.y[0] = TOP; j.h[0] = ROWS;
             j.n = 1; j.buf = b;
             j.slot = slot + (uint32_t)x * g_line_ns / 1000;
-            j.fl = (mode == DS_PACED ? SND_PACED : 0) | (x ? 0 : SND_WAIT) | (x + W == LZ_W ? SND_LAST : 0);
+            j.fl = (cpu_swaps() ? 0 : SND_LE) | (mode == DS_PACED ? SND_PACED : 0) | (x ? 0 : SND_WAIT) | (x + W == LZ_W ? SND_LAST : 0);
             snd_put(&j);
         }
     }
@@ -635,7 +652,7 @@ static int name_of(const char *s, const char *const *names, int n)
 extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
 {
     static const char USAGE[] = "usage: disp [send paced|fast|old] [mode direct|whole|scan|sync]\n"
-                                "            [line <ns>] [tear paced|fast [seconds]]\n";
+                                "            [swap cpu|panel] [line <ns>] [tear paced|fast [seconds]]\n";
     if(!strncmp(args, "mode ", 5)) {
         int m = name_of(args + 5, DM_NAME, DM_COUNT);
         if(m == DM_COUNT) return snprintf(buf, n, USAGE);
@@ -651,6 +668,10 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
         if(m == DS_COUNT) return snprintf(buf, n, USAGE);
         if(m != DS_OLD && !g_snd_task) return snprintf(buf, n, "[--] no display task\n");
         send_mode(m);
+    } else if(!strcmp(args, "swap cpu") || !strcmp(args, "swap panel")) {
+        if(g_send != DS_OLD) snd_idle();
+        g_panel_swaps = args[5] == 'p';
+        lv_obj_invalidate(lv_scr_act());    /* show at once if the panel does not do it */
     } else if(!strncmp(args, "line ", 5)) {
         int v = atoi(args + 5);
         if(v < 40000 || v > 60000) return snprintf(buf, n, "usage: disp line 40000..60000 (ns per panel line)\n");
@@ -670,10 +691,10 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
     else k += snprintf(buf + k, n - k,
         "since last asked: longest bus hold %.2f ms, longest wait for the bus %.2f ms\n"
         "%u blocks, %u more than %.1f ms late (worst %.1f ms), smallest gap %d us\n"
-        "line %u ns, task stack free %u bytes\n",
+        "bytes swapped by the %s, line %u ns, task stack free %u bytes\n",
         g_snd_st.hold_max / 1000.0, g_snd_st.wait_max / 1000.0, (unsigned)g_snd_st.blocks, (unsigned)g_snd_st.late,
         SND_LATE_US / 1000.0, g_snd_st.late_max / 1000.0, g_snd_st.gap_min == UINT32_MAX ? -1 : (int)g_snd_st.gap_min,
-        (unsigned)g_line_ns, (unsigned)uxTaskGetStackHighWaterMark(g_snd_task));
+        cpu_swaps() ? "CPU" : "panel", (unsigned)g_line_ns, (unsigned)uxTaskGetStackHighWaterMark(g_snd_task));
     if(g_cal_phase.period_us && k < n)
         k += snprintf(buf + k, n - k, "panel refresh measured: %.2f ms (%.1f Hz), %u bad position reads\n",
                       g_cal_phase.period_us / 1000.0, 1e6 / g_cal_phase.period_us, (unsigned)g_phase_bad);
@@ -709,7 +730,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
      * lz_disp_release(), so SD/LoRa never cut into a transfer. The pixels are
      * already in panel order, so LovyanGFX sends this buffer without a copy. */
     LZ_STAGE(SWAP);
-    swap_px(px, w * h);                     /* overlaps the other band's transfer */
+    to_panel(px, w * h);                    /* overlaps the other band's transfer */
     LZ_STAGE_END(SWAP);
     LZ_STAGE(WIRE);
     uint32_t w0 = micros();

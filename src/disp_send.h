@@ -34,7 +34,9 @@
 
 /* how the panel reads what comes next, and how a job is sent */
 enum {
-    SND_BY_ROWS = 1, SND_PANEL_BITS = SND_BY_ROWS,
+    SND_BY_ROWS = 1,
+    SND_LE = 2,                          /* 16-bit, low byte first: the panel swaps */
+    SND_PANEL_BITS = SND_BY_ROWS | SND_LE,
     SND_WAIT = 0x10,                     /* do not start before `slot` */
     SND_PACED = 0x20,                    /* and keep every block in step from there */
     SND_LAST = 0x40,                     /* the buffer is free after this one */
@@ -121,7 +123,7 @@ static void snd_panel(uint8_t fl)
     fl &= SND_PANEL_BITS;
     if(fl == g_snd_panel) return;
     snd_wire();
-    lcd.layout(fl & SND_BY_ROWS);
+    lcd.layout(fl & SND_BY_ROWS, fl & SND_LE);
     g_snd_panel = fl;
 }
 
