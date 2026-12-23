@@ -1481,8 +1481,11 @@ static bool counter_read_write(const char *data_path, const char *key, uint32_t 
         lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
         return false;
     }
-    fprintf(w, "%lu\n", (unsigned long)count);
-    fclose(w);
+    bool ok = fprintf(w, "%lu\n", (unsigned long)count) > 0;
+    if(fclose(w) != 0 || !ok) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: write failed %s", dbg_base(path));
+        return false;
+    }
     if(value) *value = count;
     return true;
 }
@@ -2391,11 +2394,6 @@ void lz_store_append(const char *addr, const lz_msg_rt *m)
     char name[24], path[128];
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
-    FILE *f = fopen(path, "ab");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(path));
-        return;
-    }
 
     /* Pack the whole record [u8 self][u32 ts][u16 len][text] and write it in a
      * single fwrite: a short write then leaves at most a clean truncation at
@@ -2421,9 +2419,25 @@ void lz_store_append(const char *addr, const lz_msg_rt *m)
         }
     }
     memcpy(rec + n, m->text, len); n += len;
-    if(extended && fseek(f, 0, SEEK_END) == 0) sent_hint_put(name, m->pkt_id, ftell(f));
-    bool ok = fwrite(rec, 1, n, f) == (size_t)n;   /* one record, one write */
-    if(fclose(f) != 0) ok = false;
+
+    bool ok = false;
+    struct stat st;
+    bool known = stat(path, &st) == 0;
+    const long start = known ? (long)st.st_size : 0;
+    known = known || errno == ENOENT;
+    for(int tries = 0; tries < 2 && !ok; tries++) {
+        FILE *f = fopen(path, "ab");
+        if(!f) continue;
+        ok = fwrite(rec, 1, n, f) == (size_t)n;   /* one record, one write */
+        if(fclose(f) != 0) ok = false;
+        if(ok) break;
+        /* Take off what a failed try left of this record, or everything after it
+         * would be misread. Never more than that: the rest is history. */
+        if(!known || stat(path, &st) != 0) break;
+        long left = (long)st.st_size - start;
+        if(left < 0 || left > (long)n || (left && truncate(path, start) != 0)) break;
+    }
+    if(ok && extended) sent_hint_put(name, m->pkt_id, start);
     lz_dbg_log(ok ? LZ_DBG_SYS : LZ_DBG_ERR, NULL,
                ok ? "store: msg saved %s" : "store: write failed %s", name);
 }
@@ -2568,18 +2582,19 @@ bool lz_store_find_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *out)
     return ok;
 }
 
-bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
-                              uint32_t new_pkt_id, uint8_t status,
-                              uint8_t retries, uint8_t fail_reason)
+/* 1 = updated, 0 = no such message, -1 = the card refused */
+static int update_delivery_once(const char *addr, uint32_t old_pkt_id,
+                                uint32_t new_pkt_id, uint8_t status,
+                                uint8_t retries, uint8_t fail_reason)
 {
-    if(!g_persist || !old_pkt_id) return false;
     char name[24], path[128];
     log_name(name, sizeof name, addr);
     path_for(path, sizeof path, name);
     FILE *f = fopen(path, "r+b");
-    if(!f) return false;        /* no history saved for this chat: normal */
+    if(!f) return 0;            /* no history saved for this chat: normal */
 
-    bool ok = false;
+    bool ok = false, wrote = false;
+    long at = 0;
     long hint = sent_hint(name, old_pkt_id);
     bool hinted = hint >= 0;
     if(hinted) fseek(f, hint, SEEK_SET);
@@ -2602,13 +2617,9 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
             if(fread(&rec_pkt_id, 4, 1, f) != 1) break;
             if(self && rec_pkt_id == old_pkt_id) {
                 fseek(f, status_pos, SEEK_SET);
-                fwrite(&status, 1, 1, f);
-                fwrite(&new_pkt_id, 4, 1, f);
-                if(meta) {
-                    fwrite(&retries, 1, 1, f);
-                    fwrite(&fail_reason, 1, 1, f);
-                }
-                sent_hint_put(name, new_pkt_id, status_pos - 7);
+                wrote = fwrite(&status, 1, 1, f) == 1 && fwrite(&new_pkt_id, 4, 1, f) == 1;
+                if(meta) wrote = wrote && fwrite(&retries, 1, 1, f) == 1 && fwrite(&fail_reason, 1, 1, f) == 1;
+                at = status_pos - 7;
                 ok = true;
                 break;
             }
@@ -2623,22 +2634,35 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
          * or the scan desyncs and every later record is misread. */
         if(fseek(f, len + (extended && meta ? 2 : 0), SEEK_CUR) != 0) break;
     }
-    fclose(f);
+    if(fclose(f) != 0) wrote = false;
+    if(ok && !wrote) return -1;
+    if(ok) sent_hint_put(name, new_pkt_id, at);
     return ok;
+}
+
+bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
+                              uint32_t new_pkt_id, uint8_t status,
+                              uint8_t retries, uint8_t fail_reason)
+{
+    if(!g_persist || !old_pkt_id) return false;
+    int r = update_delivery_once(addr, old_pkt_id, new_pkt_id, status, retries, fail_reason);
+    if(r < 0) r = update_delivery_once(addr, old_pkt_id, new_pkt_id, status, retries, fail_reason);
+    if(r < 0) lz_dbg_log(LZ_DBG_ERR, NULL, "store: delivery state not saved");
+    return r > 0;
 }
 
 /* ---- thread index ---- */
 
-void lz_store_save_threads(const lz_thread_rt *t, int n)
+bool lz_store_save_threads(const lz_thread_rt *t, int n)
 {
-    if(!g_persist) return;
+    if(!g_persist) return true;
     char path[128], tmp[132];
     path_for(path, sizeof path, "threads.idx");
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "w");
     if(!f) {
         lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-        return;
+        return false;
     }
     for(int i = 0; i < n; i++) {
         fprintf(f, "%s|%d|%u|%u|%d|%d|%s|%s|%s\n",
@@ -2646,7 +2670,7 @@ void lz_store_save_threads(const lz_thread_rt *t, int n)
                 (unsigned)t[i].last_ts, t[i].unread, t[i].messageable ? 1 : 0,
                 t[i].path, t[i].name, t[i].last_text);
     }
-    commit_tmp(f, tmp, path);
+    return commit_tmp(f, tmp, path);
 }
 
 static char *field(char **cur)
