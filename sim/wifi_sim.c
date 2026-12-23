@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 extern uint32_t lz_tick_ms(void);
 /* credential persistence (store.c) */
@@ -117,7 +118,7 @@ void lz_wifi_connect(const char *ssid, const char *pass)
     bool ok = !(lz_wifi_is_secure(ssid) && (!pass || pass[0] == 0));
     if(ok) remember(ssid, pass);     /* store creds so we can rejoin later */
     g_status = LZ_WIFI_CONNECTING;
-    g_until = lz_tick_ms() + 1300;
+    g_until = lz_tick_ms() + (getenv("LZ_STORE_FAST") ? 1 : 1300);   /* tests/test_appstore.py is in a hurry */
     if(!ok) g_pending[0] = 0;         /* mark failure intent */
 }
 

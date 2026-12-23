@@ -26,7 +26,6 @@ void *lz_rt_port_alloc(size_t n)
 }
 void lz_rt_port_free(void *p) { if(p) lz_rt_sim_blocks--; free(p); }
 
-bool lz_rt_sim_installing;
 uint32_t lz_rt_sim_internal = 117 * 1024;
 uint32_t lz_rt_port_internal(uint32_t *largest) { return *largest = lz_rt_sim_internal; }
 

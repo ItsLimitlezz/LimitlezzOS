@@ -225,7 +225,11 @@ Files is a read-only browser for mounted storage roots.
 
 ## Local Apps
 
-Local apps can be copied to supported app directories such as SD or appfs app
+Open App Store, pick an app and press Get. It needs Wi-Fi and an SD card; you can
+leave the screen while it downloads. An update keeps the app's data. (The store
+stays empty until a source is set up.)
+
+Local apps can also be copied to supported app directories such as SD or appfs app
 roots. Accepted app manifests appear in Home and App Store views.
 
 Current local app support is intentionally limited:
@@ -236,7 +240,7 @@ Current local app support is intentionally limited:
 - unsupported actions fail closed
 - rejected packages can be inspected in Developer Mode diagnostics
 
-Network catalog install/update, richer script execution, and the full runtime
+Richer script execution and the full runtime
 API are still roadmap work.
 
 ## Companion Modes

@@ -5,7 +5,6 @@
  */
 #include "mesh.h"
 #include "debug_trace.h"
-#include "app_catalog_fetch.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -32,15 +31,9 @@ bool lz_store_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t
 bool lz_store_clear_app_data(const lz_local_app_t *app, char *err, int err_cap);
 bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
                                   char *err, int err_cap);
-bool lz_store_save_app_catalog_cache(const char *json, int len, char *err, int err_cap);
-bool lz_store_load_app_catalog_cache(char *out, int cap, int *out_len, char *err, int err_cap);
-bool lz_store_clear_app_catalog_cache(char *err, int err_cap);
 bool lz_store_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out);
 bool lz_store_local_app_action(lz_local_app_session_t *session, int idx);
 void lz_store_stop_local_app(lz_local_app_session_t *session);
-bool lz_store_validate_app_catalog_json(const char *json, lz_app_catalog_report_t *out);
-int  lz_store_app_catalog_diag(char *buf, int n);
-int  lz_store_app_catalog_selftest(char *buf, int n);
 bool lz_store_ota_manifest_status(lz_ota_manifest_t *out);
 int  lz_store_ota_manifest_selftest(char *buf, int n);
 bool lz_store_security_status(lz_security_status_t *out);
@@ -619,46 +612,6 @@ bool lz_svc_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
 {
     return lz_store_uninstall_local_app(app, keep_data, err, err_cap);
     }
-bool lz_svc_save_app_catalog_cache(const char *json, int len, char *err, int err_cap)
-{
-    return lz_store_save_app_catalog_cache(json, len, err, err_cap);
-}
-
-bool lz_svc_load_app_catalog_cache(char *out, int cap, int *out_len, char *err, int err_cap)
-{
-    return lz_store_load_app_catalog_cache(out, cap, out_len, err, err_cap);
-}
-
-bool lz_svc_clear_app_catalog_cache(char *err, int err_cap)
-{
-    return lz_store_clear_app_catalog_cache(err, err_cap);
-}
-
-bool lz_svc_fetch_app_catalog(const char *url, lz_app_catalog_report_t *out,
-                              char *err, int err_cap)
-{
-    if(out) memset(out, 0, sizeof *out);
-    if(err && err_cap > 0) err[0] = 0;
-    static char json[LZ_APP_CATALOG_FETCH_MAX + 1];
-    int len = 0;
-    if(!lz_app_catalog_fetch(url, json, sizeof json, &len, err, err_cap))
-        return false;
-
-    lz_app_catalog_report_t report;
-    if(!lz_store_validate_app_catalog_json(json, &report)) {
-        if(out) *out = report;
-        if(err && err_cap > 0)
-            snprintf(err, (size_t)err_cap, "%s", report.first_error[0] ? report.first_error : "invalid catalog");
-        return false;
-    }
-    if(!lz_store_save_app_catalog_cache(json, len, err, err_cap)) {
-        if(out) *out = report;
-        return false;
-    }
-    if(out) *out = report;
-    return true;
-}
-
 bool lz_svc_start_local_app(const lz_local_app_t *app, lz_local_app_session_t *out)
 {
     if(!lz_store_start_local_app(app, out)) return false;
@@ -698,21 +651,6 @@ bool lz_svc_local_app_action(lz_local_app_session_t *session, int idx)
 void lz_svc_stop_local_app(lz_local_app_session_t *session)
 {
     lz_store_stop_local_app(session);
-}
-
-bool lz_svc_validate_app_catalog_json(const char *json, lz_app_catalog_report_t *out)
-{
-    return lz_store_validate_app_catalog_json(json, out);
-}
-
-int lz_svc_app_catalog_diag(char *buf, int n)
-{
-    return lz_store_app_catalog_diag(buf, n);
-}
-
-int lz_svc_app_catalog_selftest(char *buf, int n)
-{
-    return lz_store_app_catalog_selftest(buf, n);
 }
 
 bool lz_svc_ota_manifest_status(lz_ota_manifest_t *out)

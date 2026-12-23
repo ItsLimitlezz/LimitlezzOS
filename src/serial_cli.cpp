@@ -12,6 +12,7 @@
 #include <Arduino.h>
 #include "services/emergency_guard.h"
 #include "services/mesh.h"
+#include "services/appstore.h"
 #include "services/feedback.h"
 #include "services/power_policy.h"
 #include "services/ota_boot.h"
@@ -102,7 +103,7 @@ static void cmd_help(void)
         "  companion test       loopback-verify the companion protocol\n"
         "  feedback status|test  feedback/app-notification diagnostics\n"
         "  app notify test      request a test app notification\n"
-        "  app catalog status|test|fetch <url>|refresh <url>|clear\n"
+        "  app store [refresh|get <id>|cancel]\n"
         "  touch [cal|debug|S X Y]  touch: 'cal' runs on-screen calibration, 'debug' logs taps, 'S X Y' sets transform\n"
         "  feedback             show DND/priority feedback policy\n"
         "  emergency [arm|confirm|cancel]  diagnostic emergency trigger guard\n"
@@ -525,56 +526,25 @@ static void cmd_app(char *args)
         cmd_feedback((char *)"status");
         return;
     }
-    if(args && strcmp(args, "catalog test") == 0) {
-        char b[180];
-        lz_svc_app_catalog_selftest(b, sizeof b);
-        Serial.print(b);
+    if(!args || !args[0] || strcmp(args, "store") == 0) {
+        char b[240];
+        lz_as_diag(b, sizeof b);
+        Serial.println(b);
         return;
     }
-    if(args && strncmp(args, "catalog fetch ", 14) == 0) {
-        const char *url = args + 14;
-        while(*url == ' ' || *url == '\t') url++;
-        lz_app_catalog_report_t report;
-        char err[80];
-        if(lz_svc_fetch_app_catalog(url, &report, err, sizeof err)) {
-            Serial.printf("[ok] app catalog cached apps=%d\n", report.app_count);
-        } else {
-            Serial.printf("[err] app catalog fetch failed: %s\n", err[0] ? err : "failed");
-            if(report.first_id[0])
-                Serial.printf("      app=%s reason=%s\n", report.first_id, report.first_error);
-        }
+    if(strcmp(args, "store refresh") == 0) {
+        Serial.println(lz_as_refresh(S.settings.app_source) ? "[ok] fetching the app list" : "[err] busy, or no Wi-Fi");
+        lz_store_follow();
         return;
     }
-    if(args && strncmp(args, "catalog refresh ", 16) == 0) {
-        const char *url = args + 16;
-        while(*url == ' ' || *url == '\t') url++;
-        lz_app_catalog_report_t report;
-        char err[80];
-        if(lz_svc_fetch_app_catalog(url, &report, err, sizeof err)) {
-            Serial.printf("[ok] app catalog cached apps=%d\n", report.app_count);
-        } else {
-            Serial.printf("[err] app catalog fetch failed: %s\n", err[0] ? err : "failed");
-            if(report.first_id[0])
-                Serial.printf("      app=%s reason=%s\n", report.first_id, report.first_error);
-        }
+    if(strncmp(args, "store get ", 10) == 0) {
+        const lz_as_app_t *a = lz_as_find(args + 10);
+        Serial.println(!a ? "[err] not in the list" : lz_as_install(a) ? "[ok] installing" : "[err] see: app store");
+        lz_store_follow();
         return;
     }
-    if(args && strcmp(args, "catalog clear") == 0) {
-        char err[64];
-        if(lz_svc_clear_app_catalog_cache(err, sizeof err))
-            Serial.println("[ok] app catalog cache cleared");
-        else
-            Serial.printf("[err] app catalog cache clear failed: %s\n", err[0] ? err : "failed");
-        return;
-    }
-    if(!args || !args[0] || strcmp(args, "catalog") == 0 ||
-       strcmp(args, "catalog status") == 0) {
-        char b[180];
-        lz_svc_app_catalog_diag(b, sizeof b);
-        Serial.print(b);
-        return;
-    }
-    Serial.println("usage: app notify test | app catalog status|test|fetch <url>|refresh <url>|clear");
+    if(strcmp(args, "store cancel") == 0) { lz_as_cancel(); Serial.println("[ok]"); return; }
+    Serial.println("usage: app notify test | app store [refresh|get <id>|cancel]");
 }
 
 static void cmd_nodes(char *args)

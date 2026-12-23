@@ -7,7 +7,8 @@ This guide explains how to build local LimitlezzOS apps. There are two kinds:
 - **SDK 0.1: a page of text with up to two actions**, no code. The rest of this
   guide describes it. These packages keep working.
 
-Background tasks and mesh send/receive APIs are still roadmap work.
+To offer an app in the App Store, see
+[`tdeck-network-app-catalog.md`](tdeck-network-app-catalog.md). Background tasks and mesh send/receive APIs are still roadmap work.
 
 For the lower-level manifest reference, see
 [`docs/tdeck-local-app-manifest.md`](tdeck-local-app-manifest.md).
@@ -111,7 +112,8 @@ Error messages show file and line. How it works inside:
 
 ## Current App Model (SDK 0.1)
 
-SDK 0.1 apps are local packages discovered from SD or appfs. Accepted packages
+SDK 0.1 apps are packages on the SD card or appfs, copied by hand or installed by
+the App Store. Accepted packages
 appear in Home and App Store, then launch into a safe foreground shell.
 
 Current guarantees:
@@ -130,8 +132,6 @@ Not part of SDK 0.1:
 
 - script execution (use API 0.2)
 - background tasks
-- network catalog download/update
-- app package signatures or SHA verification
 - mesh send/receive APIs
 - notifications API behavior
 - raw hardware, radio, filesystem, or kernel access

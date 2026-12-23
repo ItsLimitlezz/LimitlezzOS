@@ -99,6 +99,7 @@ static void s_mt(void)       { at(LZ_V_MESHTASTIC); S.mt_tab = 0; }
 static void s_mc(void)       { at(LZ_V_MESHCORE); S.mc_tab = 0; }
 static void s_store(void)    { at(LZ_V_APPSTORE); }
 static void s_store_dev(void){ at(LZ_V_APPSTORE); S.settings.developer = true; }
+static void s_store_app(void){ at(LZ_V_APPSTORE); lz_rebuild(); lz_store_open("weather.mesh"); }
 static void s_app(void)      { at(LZ_V_LOCALAPP); S.local_app_sel = find_app("weather.mesh"); }
 static void s_app_run(void)
 {
@@ -153,6 +154,7 @@ static const struct {
     { "MeshCore contacts",     s_mc,        D8 D8 U8 U8 "dd", 0, LZ_MESHCORE_ENABLED ? 10 : 0 },
     { "App Store",             s_store,     D8 "dddd" U8 "uuuudd]u", 0, 20 },
     { "App Store, developer",  s_store_dev, D8 "dddd" U8 "uuuu", 0, 20 },
+    { "App Store, one app",    s_store_app, D8 "dd" U8 "uu", 0, 8 },
     { "Local app details",     s_app,       "dddduudduuuu", 2, 8 },   /* OPEN has its own ring: rebuilds */
     { "Local app running",     s_app_run,   "ddddduuuuu", 0, 4 },
     { "Contacts",              s_contacts,  D8 D8 D8 D8 "uuuu" U8 U8 U8 U8 "dd]]u[[[d", 0, 50 },
@@ -389,6 +391,8 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
     g_fb = fb; g_flushed = flushed;
     setvbuf(stdout, NULL, _IOLBF, 0);
     lz_note_activity();
+    extern void sim_store_demo(void);
+    sim_store_demo();
 
     focus_seed();
 

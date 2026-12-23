@@ -1,15 +1,10 @@
 #include "app_rt.h"
 #include "debug_trace.h"
+#include "wifi.h"
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
 #include "tlsf.h"
-#if __has_include("appstore.h")
-#include "appstore.h"                          /* the installer, once it is in this tree */
-#define store_busy() (lz_as_phase() != LZ_AS_IDLE)
-#else
-#define store_busy() false
-#endif
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -509,19 +504,18 @@ static void rt_fail(const char *msg)       /* before the task exists */
 }
 
 /* The app's stack is internal RAM, which Wi-Fi, TLS and the installer need too.
- * Not both at once: one of them would fail half way. NULL = may start. */
+ * That no install runs is lz_as_app_opened()'s business; this is about room. */
 static const char *no_room(void)
 {
-    bool store = store_busy();
-#ifdef LZ_TARGET_SIM
-    store |= lz_rt_sim_installing;
-#endif
-    if(store) return "The App Store is busy. Try again when it is done.";
     uint32_t largest, free = lz_rt_port_internal(&largest);
     lz_dbg_log(LZ_DBG_MEM, "APP ", "internal RAM: %u B free, largest block %u B", (unsigned)free, (unsigned)largest);
     /* 512: task record and heap headers */
     if(free < LZ_RT_STACK_BYTES + LZ_RT_INTERNAL_SPARE || largest < LZ_RT_STACK_BYTES + 512)
-        return "Not enough free memory right now. Turn off Wi-Fi or Bluetooth, or restart, and try again.";
+        return lz_wifi_status() != LZ_WIFI_OFF ?
+            "There is not enough free memory. Turn Wi-Fi off in Settings, then open the app again." :
+            lz_mtc_ble_enabled() ?
+            "There is not enough free memory. Turn Bluetooth off, restart the T-Deck, then open the app again." :
+            "There is not enough free memory. Restart the T-Deck, then open the app again.";
     return NULL;
 }
 
@@ -753,6 +747,7 @@ static void do_load(void)
     const char *no = no_room();               /* the file took a moment to read: look again */
     if(no) { turn_set(TURN_HOST); rt_fail(no); return; }
     if(!lz_rt_port_run(app_task, LZ_RT_STACK_BYTES)) { turn_set(TURN_HOST); rt_fail("Not enough free memory for an app."); return; }
+    g_stats.started = true;
     R->state = LZ_RT_RUNNING;
 }
 

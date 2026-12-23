@@ -37,6 +37,7 @@
  *                (sim/focus_test.c); `--focustest` runs only the latter,
  *                `--apptest` only the app runtime (sim/app_rt_test.c).
  * `--appshots <dir>` screenshots of the scripted sample apps.
+ * `--store ...`, `--storeui`  App Store without a window, for tests/test_appstore.py.
  * scripts/draw_count.sh builds and runs a variant that counts what is drawn.
  */
 #include "lvgl.h"
@@ -48,7 +49,7 @@
 #include "services/feedback.h"
 #include "services/power_policy.h"
 #include "services/emergency_guard.h"
-#include "services/app_catalog_fetch.h"
+#include "services/appstore.h"
 #include "services/ota_boot.h"
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
@@ -416,6 +417,14 @@ static void tap_at(int x, int y)
     pump(150);
 }
 
+void sim_store_demo(void);                      /* appstore_test.c */
+static void sim_store_wifi(bool on)
+{
+    lz_wifi_set_enabled(on);
+    if(on) lz_wifi_connect("Festival Free", "");
+    for(int i = 0; i < 200 && on && lz_wifi_status() != LZ_WIFI_CONNECTED; i++) { SDL_Delay(10); lz_wifi_loop(); }
+}
+
 static void vcheck_shot(const char *name)
 {
     char path[512];
@@ -425,6 +434,7 @@ static void vcheck_shot(const char *name)
 
 static int shots(const char *dir)
 {
+    sim_store_demo();
     int fails = 0;
     #define SHOT_CHECK(cond, msg) do { \
         if(cond) printf("ok  : %s\n", msg); \
@@ -628,17 +638,50 @@ static int shots(const char *dir)
     snprintf(path, sizeof path, "%s/18b-convo-reply.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
-    /* App Store install: GET -> "..." -> OPEN */
-    { lz_local_app_t local[LZ_MAX_LOCAL_APPS];
-      S.focus = lz_svc_scan_apps(local, LZ_MAX_LOCAL_APPS); }
-    S.view = LZ_V_APPSTORE; lz_rebuild();
-    lz_ui_key(LZ_K_ENTER, 0);
-    pump(60);
-    snprintf(path, sizeof path, "%s/19-store-installing.bmp", dir);
-    write_bmp(path); printf("wrote %s\n", path);
-    pump(1200);
-    snprintf(path, sizeof path, "%s/20-store-open.bmp", dir);
-    write_bmp(path); printf("wrote %s\n", path);
+    /* App Store: an app's page through every state it can be in */
+    {
+        static const struct { const char *name, *id; bool wifi; lz_as_phase_t phase; int pct; lz_as_err_t err; } P[] = {
+            { "19-store-app",            "tide.clock",   true,  LZ_AS_IDLE,     0,  LZ_AS_OK },
+            { "19b-store-app-no-wifi",   "tide.clock",   false, LZ_AS_IDLE,     0,  LZ_AS_OK },
+            { "19c-store-downloading",   "tide.clock",   true,  LZ_AS_DOWNLOAD, 43, LZ_AS_OK },
+            { "19d-store-damaged",       "tide.clock",   true,  LZ_AS_IDLE,     0,  LZ_AS_E_DAMAGED },
+            { "19e-store-lost",          "tide.clock",   true,  LZ_AS_IDLE,     0,  LZ_AS_E_LOST },
+            { "20-store-update",         "weather.mesh", true,  LZ_AS_IDLE,     0,  LZ_AS_OK },
+            { "20b-store-installed",     "calc.local",   true,  LZ_AS_IDLE,     0,  LZ_AS_OK },
+        };
+        for(unsigned i = 0; i < sizeof P / sizeof *P; i++) {
+            sim_store_wifi(P[i].wifi);
+            S.view = LZ_V_HOME; lz_go(LZ_V_APPSTORE);
+            lz_as_sim_state(P[i].phase, P[i].id, P[i].pct, P[i].err);
+            lz_store_open(P[i].id);
+            pump(60);
+            snprintf(path, sizeof path, "%s/%s.bmp", dir, P[i].name);
+            write_bmp(path); printf("wrote %s\n", path);
+        }
+        for(int i = 0; i < 12; i++) lz_ui_key(LZ_K_DOWN, 0);
+        pump(60);
+        snprintf(path, sizeof path, "%s/20c-store-app-end.bmp", dir);
+        write_bmp(path); printf("wrote %s\n", path);
+
+        static const struct { const char *name; bool list, wifi; lz_as_err_t err; } L[] = {
+            { "20d-store-list",         true,  true,  LZ_AS_OK },
+            { "20e-store-no-wifi",      false, false, LZ_AS_OK },
+            { "20f-store-no-source",    false, true,  LZ_AS_E_NO_SOURCE },
+            { "20g-store-not-genuine",  true,  true,  LZ_AS_E_SIGNATURE },
+        };
+        for(unsigned i = 0; i < sizeof L / sizeof *L; i++) {
+            if(L[i].list) sim_store_demo(); else lz_as_sim_list("");
+            sim_store_wifi(L[i].wifi);
+            lz_as_sim_state(LZ_AS_IDLE, NULL, 0, L[i].err);
+            S.view = LZ_V_HOME; lz_go(LZ_V_APPSTORE);
+            pump(60);
+            snprintf(path, sizeof path, "%s/%s.bmp", dir, L[i].name);
+            write_bmp(path); printf("wrote %s\n", path);
+        }
+        sim_store_demo();
+        sim_store_wifi(false);
+        S.nav_depth = 0;
+    }
 
     /* regression: home must render its grid after a flex-layout screen
      * (screens style the root; rebuild has to fully reset it) */
@@ -1791,71 +1834,6 @@ static int codec_selftest(void)
         CHECK(lz_store_scan_apps(apps, 4) == 0,
               "local app delete-data uninstall removes package");
     }
-    /* 10. app catalog cache: future Wi-Fi fetches can persist bounded catalog
-     *     JSON for offline browsing without parsing it in the store layer. */
-    {
-        extern void lz_store_init(const char *datadir);
-        extern bool lz_store_save_app_catalog_cache(const char *json, int len,
-                                                    char *err, int err_cap);
-        extern bool lz_store_load_app_catalog_cache(char *out, int cap, int *out_len,
-                                                    char *err, int err_cap);
-        extern bool lz_store_clear_app_catalog_cache(char *err, int err_cap);
-        const char *catalog =
-            "{\"apps\":[{\"id\":\"weather\",\"version\":\"0.2.0\",\"sha256\":\"abc\"}]}";
-        char out[160];
-        char err[48];
-        int out_len = 0;
-        remove("./app_catalog.json");
-        lz_store_init(".");
-        CHECK(!lz_store_load_app_catalog_cache(out, sizeof out, &out_len, err, sizeof err) &&
-                  strcmp(err, "catalog missing") == 0,
-              "app catalog cache reports missing cache");
-        CHECK(lz_store_save_app_catalog_cache(catalog, (int)strlen(catalog), err, sizeof err),
-              "app catalog cache saves bounded JSON");
-        CHECK(lz_store_load_app_catalog_cache(out, sizeof out, &out_len, err, sizeof err) &&
-                  out_len == (int)strlen(catalog) && strcmp(out, catalog) == 0,
-              "app catalog cache reloads exact JSON");
-        CHECK(!lz_store_load_app_catalog_cache(out, 8, &out_len, err, sizeof err) &&
-                  strcmp(err, "catalog buffer small") == 0,
-              "app catalog cache rejects undersized read buffer");
-        static char too_big[LZ_APP_CATALOG_CACHE_MAX + 1];
-        memset(too_big, 'x', sizeof too_big);
-        CHECK(!lz_store_save_app_catalog_cache(too_big, (int)sizeof too_big, err, sizeof err) &&
-                  strcmp(err, "catalog too large") == 0,
-              "app catalog cache rejects oversized JSON");
-        CHECK(lz_store_clear_app_catalog_cache(err, sizeof err),
-              "app catalog cache clears saved catalog");
-        CHECK(!lz_store_load_app_catalog_cache(out, sizeof out, &out_len, err, sizeof err) &&
-                  strcmp(err, "catalog missing") == 0,
-              "app catalog cache clear removes file");
-        remove("./app_catalog.json");
-        lz_store_init(NULL);
-    }
-    /* 10. app catalog fetch transport: native keeps this as a deterministic
-     *     no-network stub; T-Deck provides the Wi-Fi HTTP implementation. */
-    {
-        static char body[LZ_APP_CATALOG_FETCH_MAX + 1];
-        char err[48];
-        int body_len = 7;
-        CHECK(!lz_app_catalog_fetch("ftp://example.invalid/index.json", body, sizeof body,
-                                    &body_len, err, sizeof err) &&
-                  body_len == 0 && strcmp(err, "bad url") == 0,
-              "app catalog fetch rejects unsupported URL schemes");
-        body_len = 7;
-        CHECK(!lz_app_catalog_fetch("https://example.invalid/index.json", body, 1,
-                                    &body_len, err, sizeof err) &&
-                  body_len == 0 && strcmp(err, "catalog buffer small") == 0,
-              "app catalog fetch rejects tiny output buffer");
-        body_len = 7;
-        CHECK(!lz_app_catalog_fetch("https://example.invalid/index.json", body, sizeof body,
-                                    &body_len, err, sizeof err) &&
-                  body_len == 0 && strcmp(err, "fetch unavailable") == 0,
-              "app catalog fetch native stub is explicit");
-        CHECK(lz_app_catalog_fetch("https://example.invalid/limitlezz/app-catalog-valid.json",
-                                   body, sizeof body, &body_len, err, sizeof err) &&
-                  body_len > 0 && strstr(body, "limitlezz.app.catalog.v1") != NULL,
-              "app catalog fetch native fixture returns bounded JSON");
-    }
     /* 10. OTA boot policy: fail closed while a new image is pending verify. */
     {
         char err[64];
@@ -2178,79 +2156,6 @@ static int codec_selftest(void)
         lz_store_init(NULL);
         lz_store_set_appfs_root(NULL);
         sim_reset_dir("lzdata_appscan");
-    }
-
-    /* 11. network app catalog schema: validate bounded future install indexes
-     *     before fetch/download/install code trusts them. */
-    {
-        static const char valid_catalog[] =
-            "{\"schema\":\"limitlezz.app.catalog.v1\",\"generated_at\":\"2026-06-18T00:00:00Z\","
-            "\"apps\":["
-            "{\"id\":\"weather.mesh\",\"name\":\"Weather Mesh\",\"version\":\"0.1.0\","
-            "\"author\":\"Limitless\",\"description\":\"Local weather reports\","
-            "\"icon\":\"weather\",\"hue\":48,\"api_version\":\"0.1\","
-            "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\",\"sim\"]},"
-            "\"permissions\":[\"display\",\"network_wifi\"],"
-            "\"package_url\":\"https://apps.example.invalid/weather.mesh.zip\","
-            "\"package_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
-            "\"package_bytes\":32768,"
-            "\"screenshots\":[{\"url\":\"https://apps.example.invalid/weather.bmp\","
-            "\"width\":320,\"height\":240,"
-            "\"sha256\":\"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\"}]},"
-            "{\"id\":\"notes.local\",\"name\":\"Field Notes\",\"version\":\"0.1.0\","
-            "\"author\":\"Limitless\",\"description\":\"Simple local notes\","
-            "\"icon\":\"notes\",\"api_version\":\"0.1\","
-            "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\"]},"
-            "\"permissions\":[\"display\",\"input\",\"storage\"],"
-            "\"package_url\":\"https://apps.example.invalid/notes.local.zip\","
-            "\"package_sha256\":\"abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd\","
-            "\"package_bytes\":49152}]}";
-        static const char bad_catalog[] =
-            "{\"schema\":\"limitlezz.app.catalog.v1\",\"apps\":["
-            "{\"id\":\"weather.mesh\",\"name\":\"Weather Mesh\",\"version\":\"0.1.0\","
-            "\"author\":\"Limitless\",\"description\":\"Bad catalog\",\"icon\":\"weather\","
-            "\"api_version\":\"0.1\","
-            "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\"]},"
-            "\"permissions\":[\"display\",\"raw_radio\"],"
-            "\"package_url\":\"file:///sd/apps/weather.zip\","
-            "\"package_sha256\":\"bad\",\"package_bytes\":0}]}";
-
-        lz_app_catalog_report_t report;
-        CHECK(lz_svc_validate_app_catalog_json(valid_catalog, &report) &&
-              report.ok && report.app_count == 2 && report.rejected_count == 0,
-              "app catalog schema accepts valid bounded index");
-        CHECK(!lz_svc_validate_app_catalog_json(bad_catalog, &report) &&
-              !report.ok && report.rejected_count == 1 &&
-              strcmp(report.first_error, "bad download_url") == 0,
-              "app catalog schema rejects unsafe download URL");
-        char self[160];
-        lz_svc_app_catalog_selftest(self, sizeof self);
-        CHECK(strstr(self, "PASS") != NULL,
-              "app catalog selftest covers valid and invalid indexes");
-
-        extern void lz_store_init(const char *datadir);
-        sim_reset_dir("lzdata_catalog");
-        sim_mkdirs("lzdata_catalog/catalog");
-        FILE *cf = fopen("lzdata_catalog/catalog/index.json", "wb");
-        if(cf) { fputs(valid_catalog, cf); fclose(cf); }
-        lz_store_init("lzdata_catalog");
-        char diag[160];
-        lz_svc_app_catalog_diag(diag, sizeof diag);
-        CHECK(strstr(diag, "ready apps=2") != NULL,
-              "app catalog diagnostics report cached index");
-        lz_app_catalog_report_t fetched;
-        char fetch_err[64];
-        CHECK(lz_svc_fetch_app_catalog("https://example.invalid/limitlezz/app-catalog-valid.json",
-                                       &fetched, fetch_err, sizeof fetch_err) &&
-                  fetched.ok && fetched.app_count == 1,
-              "app catalog service fetch validates and caches index");
-        lz_svc_app_catalog_diag(diag, sizeof diag);
-        CHECK(strstr(diag, "app catalog cache: ready apps=1") != NULL,
-              "app catalog diagnostics prefer refreshed cache");
-        CHECK(lz_svc_clear_app_catalog_cache(fetch_err, sizeof fetch_err),
-              "app catalog service clears refreshed cache");
-        lz_store_init(NULL);
-        sim_reset_dir("lzdata_catalog");
     }
 
     /* 12. service-level SDK token injection: dynamic read-only values are
@@ -2788,6 +2693,8 @@ static int codec_selftest(void)
     { char perr[80] = ""; CHECK(disp_phase_selftest(perr, sizeof perr) == 0, "display: tear-free start window");
       if(perr[0]) printf("  phase: %s\n", perr); }
 
+    { extern int appstore_selftest(void); fails += appstore_selftest(); }
+
     CHECK(strcmp(lz_view_name(LZ_V_HOME), "Home") == 0 && strcmp(lz_key_name(LZ_K_ENTER), "enter") == 0,
           "debug: view and key names");
 
@@ -2825,10 +2732,59 @@ static int perf_selftest(void)
     return !ok;
 }
 
+int appstore_cli(int argc, char **argv);        /* appstore_test.c */
+
+/* The App Store as a person uses it, with real key presses and the server in
+ * LZ_APPSTORE_URL, which offers test.app. No window. */
+static int store_ui(void)
+{
+    int fails = 0;
+    #define UI_CHECK(cond, msg) do { bool ok_ = (cond); printf("%s: store ui: %s\n", ok_ ? "ok  " : "FAIL", msg); fails += !ok_; } while(0)
+    #define WAIT(cond) for(int i_ = 0; i_ < 400 && !(cond); i_++) pump(20)
+    lz_local_app_t apps[LZ_MAX_LOCAL_APPS];
+    int before = lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS);
+    S.view = LZ_V_HOME; S.nav_depth = 0; lz_rebuild();
+    lz_go(LZ_V_APPSTORE); pump(400);
+    lz_ui_key(LZ_K_ENTER, 0);
+    UI_CHECK(S.view == LZ_V_WIFI, "without Wi-Fi the first row leads to the Wi-Fi screen");
+    sim_store_wifi(true);
+    lz_ui_key(LZ_K_BACK, 0);
+    WAIT(lz_as_catalog() && lz_as_phase() == LZ_AS_IDLE);
+    pump(300);
+    UI_CHECK(S.view == LZ_V_APPSTORE && lz_as_find("test.app") && lz_as_list_error() == LZ_AS_OK, "back in the store the list loads by itself");
+    S.focus = 0; lz_rebuild();
+    lz_ui_key(LZ_K_ENTER, 0);
+    UI_CHECK(S.view == LZ_V_STOREAPP, "Enter opens the app's page");
+    lz_ui_key(LZ_K_ENTER, 0);
+    UI_CHECK(lz_as_installing("test.app"), "Enter on Get starts the download");
+    UI_CHECK(!lz_as_app_opened(), "no app opens during an install");
+    lz_go(LZ_V_HOME);
+    WAIT(lz_as_phase() == LZ_AS_IDLE);
+    pump(300);
+    UI_CHECK(lz_as_app_error("test.app") == LZ_AS_OK &&
+             lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == before + 1, "it finishes while Home is open, and Home knows the app");
+    lz_ui_key(LZ_K_BACK, 0);
+    if(S.view != LZ_V_STOREAPP) lz_store_open("test.app");
+    lz_ui_key(LZ_K_ENTER, 0);
+    UI_CHECK(S.view == LZ_V_LOCALAPP_RUN && !S.local_app_run.error[0], "Get became Open, and Open runs the app");
+    UI_CHECK(!lz_as_install(lz_as_find("test.app")) && lz_as_app_error("test.app") == LZ_AS_E_OPEN, "a running app is not replaced");
+    lz_ui_key(LZ_K_BACK, 0);
+    UI_CHECK(lz_as_app_opened(), "closing it allows that again");
+    lz_as_app_closed();
+    S.focus = lz_nav_count() - 1; lz_rebuild();
+    lz_ui_key(LZ_K_ENTER, 0);
+    UI_CHECK(S.view == LZ_V_LOCALAPP, "Data and removal opens");
+    S.focus = lz_nav_count() - 1; lz_rebuild();
+    lz_ui_key(LZ_K_ENTER, 0); pump(100);
+    UI_CHECK(S.view == LZ_V_APPSTORE && lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == before, "the app can be removed");
+    return fails != 0;
+}
+
 int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
+    if(argc >= 2 && strcmp(argv[1], "--store") == 0)    return appstore_cli(argc - 2, argv + 2);
 
     bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0 ||
                                 strcmp(argv[1], "--apptest") == 0);
@@ -2837,8 +2793,9 @@ int main(int argc, char **argv)
 #endif
     bool appshots = argc >= 3 && strcmp(argv[1], "--appshots") == 0;
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
-    bool headless = uitest || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || strcmp(argv[1], "--vcheck") == 0 ||
-                                             gallery || appshots));
+    bool storeui = argc >= 2 && strcmp(argv[1], "--storeui") == 0;
+    bool headless = uitest || storeui || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || strcmp(argv[1], "--vcheck") == 0 ||
+                                                        gallery || appshots));
     g_headless = headless;
     g_device = argc >= 2 && strcmp(argv[1], "--device") == 0;
     if(!headless && !g_device && argc >= 2) {      /* a mistyped test option must not open a window */
@@ -2848,7 +2805,7 @@ int main(int argc, char **argv)
     if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
 
 #ifndef LZ_DRAW_COUNT
-    if(headless && !uitest && !appshots) g_shot_ms = 1000;
+    if(headless && !uitest && !appshots && !storeui) g_shot_ms = 1000;       /* apps and the store work in real time */
 #endif
     SDL_Init(headless || g_device ? 0 : SDL_INIT_VIDEO);
     lv_init();
@@ -2936,6 +2893,7 @@ int main(int argc, char **argv)
         sim_mkdirs(argv[2]);
         return app_rt_selftest(datadir, write_bmp, argv[2]) ? 1 : 0;
     }
+    if(storeui) return store_ui();
     if(gallery) {
         extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));
         return lq_gallery_shots(argv[2], write_bmp);

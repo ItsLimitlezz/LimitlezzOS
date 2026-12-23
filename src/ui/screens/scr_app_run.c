@@ -8,6 +8,7 @@
 #include "../ui.h"
 #include "../lq/lq.h"
 #include "../../services/app_rt.h"
+#include "../../services/appstore.h"
 #include "../../services/debug_trace.h"
 
 #define BAR_H (LZ_H - LZ_APP_H)
@@ -15,7 +16,8 @@
 static lv_timer_t *g_pump;
 static lv_obj_t   *g_view;           /* the canvas on the screen, NULL = not built */
 static unsigned    g_view_run;       /* which run it shows */
-static bool        g_starting;       /* the app before is still closing: try again */
+static bool        g_starting;       /* waiting for the app before, or the App Store, to give memory back */
+static uint32_t    g_wait_ms;        /* when it last had to */
 static bool        g_failed;         /* the end was already shown */
 static bool        g_leave;          /* leave with the next pump, outside of event handlers */
 
@@ -31,12 +33,17 @@ static void pump(lv_timer_t *t)
     if(!active()) {                                  /* the screen is gone: wait for the task to end */
         lz_rt_stop();
         lz_rt_poll();
-        if(lz_rt_state() == LZ_RT_OFF) { lv_timer_del(g_pump); g_pump = NULL; }
+        if(lz_rt_state() != LZ_RT_OFF) return;
+        lv_timer_del(g_pump);
+        g_pump = NULL;
+        if(S.view != LZ_V_LOCALAPP_RUN) lz_as_app_closed();      /* only now is its memory free again */
         return;
     }
     if(g_leave) { g_leave = false; lz_back(); return; }
     if(g_starting) {
-        if(lz_rt_state() != LZ_RT_OFF) return;
+        /* lz_as_app_opened() stopped a refresh of the list; its task takes a moment to go */
+        if(lz_rt_state() != LZ_RT_OFF || lz_as_phase() != LZ_AS_IDLE) { g_wait_ms = lv_tick_get(); return; }
+        if(lv_tick_elaps(g_wait_ms) < 50) return;
         g_starting = false;
         lz_rt_start(&S.local_app_sel, S.local_app_run.data_path, S.local_app_run.data_used_bytes);
     }
@@ -102,7 +109,9 @@ static void failed(lv_obj_t *root)
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_all(c, 14, 0);
     lv_obj_set_style_pad_row(c, 8, 0);
-    lz_text(c, "This app stopped", LZ_F_TITLE, lv_color_hex(0xF2F4F6));
+    lz_rt_stats_t st;
+    lz_rt_stats(&st);
+    lz_text(c, st.started ? "This app stopped" : "This app didn't start", LZ_F_TITLE, lv_color_hex(0xF2F4F6));
     lv_obj_t *e = lz_text(c, lz_rt_error(), LZ_F_BODY, lv_color_hex(0xE9B05F));
     lv_obj_set_width(e, lv_pct(100));
     lv_label_set_long_mode(e, LV_LABEL_LONG_WRAP);
@@ -163,9 +172,13 @@ bool lz_app_run_keep(void)
 void lz_app_run_begin(void)
 {
     lz_rt_stop();
+    g_wait_ms = lv_tick_get() - 50;
     g_starting = true;
     g_failed = g_leave = false;
 }
+
+/* the app is still there for a moment after its screen is left */
+bool lz_app_run_closing(void) { return g_pump != NULL; }
 
 bool lz_app_run_key(lz_key_t k, char c)
 {

@@ -438,12 +438,20 @@ static bool app_data_clear_walk(const char *dir, int depth, int *entries,
     return true;
 }
 
-#define LZ_APP_REMOVE_MAX_ENTRIES 128
+/* a package (64 files, 16 folders at most) plus its data (96) */
+#define LZ_APP_REMOVE_MAX_ENTRIES 256
 #define LZ_APP_REMOVE_MAX_DEPTH 4
+
+/* Called between two changes on the card. The installer runs in the background
+ * and hands the shared SPI bus to the display and the radio here. */
+static void (*g_breathe)(void);
+void lz_store_set_breathe(void (*fn)(void)) { g_breathe = fn; }
+static void breathe(void) { if(g_breathe) g_breathe(); }
 
 static bool remove_tree_walk(const char *dir, int depth, int *entries,
                              char *err, int err_cap)
 {
+    breathe();
     if(depth > LZ_APP_REMOVE_MAX_DEPTH) {
         set_err(err, err_cap, "remove too deep");
         return false;
@@ -462,6 +470,7 @@ static bool remove_tree_walk(const char *dir, int depth, int *entries,
             set_err(err, err_cap, "remove too many files");
             return false;
         }
+        breathe();
 
         char path[160];
         path_join(path, sizeof path, dir, e->d_name);
@@ -510,118 +519,6 @@ static bool remove_tree(const char *path, char *err, int err_cap)
         set_err(err, err_cap, "remove failed");
         return false;
     }
-    return true;
-}
-
-bool lz_store_save_app_catalog_cache(const char *json, int len, char *err, int err_cap)
-{
-    set_err(err, err_cap, "");
-    if(!g_persist) {
-        set_err(err, err_cap, "storage unavailable");
-        return false;
-    }
-    if(!json || len <= 0) {
-        set_err(err, err_cap, "catalog empty");
-        return false;
-    }
-    if(len > LZ_APP_CATALOG_CACHE_MAX) {
-        set_err(err, err_cap, "catalog too large");
-        return false;
-    }
-
-    char path[128], tmp[132];
-    path_for(path, sizeof path, "app_catalog.json");
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
-    if(!f) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
-        set_err(err, err_cap, "catalog write failed");
-        return false;
-    }
-    bool ok = fwrite(json, 1, (size_t)len, f) == (size_t)len;
-    if(fclose(f) != 0) ok = false;
-    if(!ok) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: write failed %s", dbg_base(tmp));
-        remove(tmp);
-        set_err(err, err_cap, "catalog write failed");
-        return false;
-    }
-    remove(path);
-    if(rename(tmp, path) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
-        remove(tmp);
-        set_err(err, err_cap, "catalog commit failed");
-        return false;
-    }
-    return true;
-}
-
-bool lz_store_load_app_catalog_cache(char *out, int cap, int *out_len,
-                                     char *err, int err_cap)
-{
-    if(out && cap > 0) out[0] = 0;
-    if(out_len) *out_len = 0;
-    set_err(err, err_cap, "");
-    if(!g_persist) {
-        set_err(err, err_cap, "storage unavailable");
-        return false;
-    }
-    if(!out || cap <= 1) {
-        set_err(err, err_cap, "catalog buffer small");
-        return false;
-    }
-
-    char path[128];
-    path_for(path, sizeof path, "app_catalog.json");
-    FILE *f = fopen(path, "rb");
-    if(!f) {
-        set_err(err, err_cap, "catalog missing");
-        return false;
-    }
-    if(fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        set_err(err, err_cap, "catalog read failed");
-        return false;
-    }
-    long raw_len = ftell(f);
-    if(raw_len < 0 || fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        set_err(err, err_cap, "catalog read failed");
-        return false;
-    }
-    if(raw_len > LZ_APP_CATALOG_CACHE_MAX) {
-        fclose(f);
-        set_err(err, err_cap, "catalog too large");
-        return false;
-    }
-    if(raw_len >= cap) {
-        fclose(f);
-        set_err(err, err_cap, "catalog buffer small");
-        return false;
-    }
-    size_t n = fread(out, 1, (size_t)raw_len, f);
-    bool ok = n == (size_t)raw_len && ferror(f) == 0;
-    fclose(f);
-    if(!ok) {
-        out[0] = 0;
-        set_err(err, err_cap, "catalog read failed");
-        return false;
-    }
-    out[raw_len] = 0;
-    if(out_len) *out_len = (int)raw_len;
-    return true;
-}
-
-bool lz_store_clear_app_catalog_cache(char *err, int err_cap)
-{
-    set_err(err, err_cap, "");
-    if(!g_persist) {
-        set_err(err, err_cap, "storage unavailable");
-        return false;
-    }
-    char path[128];
-    path_for(path, sizeof path, "app_catalog.json");
-    remove(path);
     return true;
 }
 
@@ -813,443 +710,11 @@ static bool safe_entry(const char *s)
     return true;
 }
 
-#define LZ_APP_CATALOG_PACKAGE_MAX_BYTES (2u * 1024u * 1024u)
-#define LZ_APP_CATALOG_SCREENSHOT_MAX 4
-
-static bool catalog_fail(lz_app_catalog_report_t *r, const char *id, const char *msg)
-{
-    if(r) {
-        r->ok = false;
-        r->rejected_count++;
-        if(!r->first_error[0]) {
-            snprintf(r->first_error, sizeof r->first_error, "%s", msg ? msg : "invalid catalog");
-            if(id && id[0]) snprintf(r->first_id, sizeof r->first_id, "%s", id);
-        }
-    }
-    return false;
-}
-
-static bool catalog_url_ok(const char *url)
-{
-    if(!url || !url[0]) return false;
-    if(strncmp(url, "https://", 8) != 0) return false;
-    for(int i = 0; url[i]; i++) {
-        char c = url[i];
-        if(c <= 32 || c == '"' || c == '<' || c == '>') return false;
-    }
-    return true;
-}
-
-static bool catalog_sha256_ok(const char *s)
-{
-    if(!s) return false;
-    for(int i = 0; i < 64; i++) {
-        char c = s[i];
-        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-        if(!hex) return false;
-    }
-    return s[64] == 0;
-}
-
-static const char *json_array_for(const char *json, const char *key)
-{
-    const char *p = json_value_for(json, key);
-    if(!p || *p != '[') return NULL;
-    return p;
-}
-
-static bool catalog_string_array_contains(const char *p, const char *needle)
-{
-    if(!p || *p != '[' || !needle || !needle[0]) return false;
-    p = skip_ws(p + 1);
-    if(*p == ']') return false;
-    for(;;) {
-        if(*p != '"') return false;
-        p++;
-        char item[32];
-        size_t j = 0;
-        bool too_long = false;
-        while(*p && *p != '"') {
-            char c = *p++;
-            if(c == '\\' && *p) c = *p++;
-            if(c < 32) continue;
-            if(j + 1 < sizeof item) item[j++] = c;
-            else too_long = true;
-        }
-        if(*p != '"' || too_long) return false;
-        item[j] = 0;
-        if(strcmp(item, needle) == 0) return true;
-        p = skip_ws(p + 1);
-        if(*p == ',') { p = skip_ws(p + 1); continue; }
-        if(*p == ']') return false;
-        return false;
-    }
-}
-
-static const char *catalog_next_object(const char *p, char *out, size_t cap,
-                                       bool *done, bool *too_big)
-{
-    if(done) *done = false;
-    if(too_big) *too_big = false;
-    if(!p || !out || cap == 0) return NULL;
-    p = skip_ws(p);
-    if(*p == ',') p = skip_ws(p + 1);
-    if(*p == ']') {
-        if(done) *done = true;
-        return p + 1;
-    }
-    if(*p != '{') return NULL;
-
-    int depth = 0;
-    bool in_str = false;
-    bool esc = false;
-    size_t j = 0;
-    for(; *p; p++) {
-        char c = *p;
-        if(j + 1 < cap) out[j++] = c;
-        else if(too_big) *too_big = true;
-
-        if(in_str) {
-            if(esc) esc = false;
-            else if(c == '\\') esc = true;
-            else if(c == '"') in_str = false;
-        } else {
-            if(c == '"') in_str = true;
-            else if(c == '{') depth++;
-            else if(c == '}') {
-                depth--;
-                if(depth == 0) {
-                    out[j] = 0;
-                    return p + 1;
-                }
-            }
-        }
-    }
-    return NULL;
-}
-
-static bool catalog_compat_ok(const char *obj, const char *api)
-{
-    const char *p = json_value_for(obj, "compatibility");
-    if(!p) return false;
-    if(*p == '"') {
-        char compat[32];
-        if(!json_get_string_bounded(obj, "compatibility", compat, sizeof compat)) return false;
-#ifdef LZ_TARGET_TDECK
-        return strcmp(compat, "tdeck") == 0;
-#else
-        return strcmp(compat, "tdeck") == 0 || strcmp(compat, "sim") == 0;
-#endif
-    }
-    if(*p != '{') return false;
-
-    char compat_obj[384];
-    bool done = false, too_big = false;
-    const char *end = catalog_next_object(p, compat_obj, sizeof compat_obj, &done, &too_big);
-    if(!end || done || too_big) return false;
-
-    const char *apis = json_array_for(compat_obj, "api_versions");
-    const char *targets = json_array_for(compat_obj, "targets");
-    if(!catalog_string_array_contains(apis, api)) return false;
-#ifdef LZ_TARGET_TDECK
-    return catalog_string_array_contains(targets, "tdeck");
-#else
-    return catalog_string_array_contains(targets, "tdeck") ||
-           catalog_string_array_contains(targets, "sim");
-#endif
-}
-
-static bool catalog_screenshots_ok(const char *p)
-{
-    if(!p || *p != '[') return false;
-    p = skip_ws(p + 1);
-    int count = 0;
-    if(*p == ']') return true;
-    for(;;) {
-        if(++count > LZ_APP_CATALOG_SCREENSHOT_MAX) return false;
-        if(*p == '"') {
-            p++;
-            char url[128];
-            size_t j = 0;
-            bool too_long = false;
-            while(*p && *p != '"') {
-                char c = *p++;
-                if(c == '\\' && *p) c = *p++;
-                if(c < 32) continue;
-                if(j + 1 < sizeof url) url[j++] = c;
-                else too_long = true;
-            }
-            if(*p != '"' || too_long) return false;
-            url[j] = 0;
-            if(!catalog_url_ok(url)) return false;
-            p = skip_ws(p + 1);
-        } else if(*p == '{') {
-            char shot[512];
-            bool done = false, too_big = false;
-            const char *end = catalog_next_object(p, shot, sizeof shot, &done, &too_big);
-            if(!end || done || too_big) return false;
-            char url[128], sha[65];
-            if(!json_get_string_bounded(shot, "url", url, sizeof url) || !catalog_url_ok(url))
-                return false;
-            if(json_get_string_bounded(shot, "sha256", sha, sizeof sha) && !catalog_sha256_ok(sha))
-                return false;
-            p = skip_ws(end);
-        } else {
-            return false;
-        }
-        if(*p == ',') { p = skip_ws(p + 1); continue; }
-        if(*p == ']') return true;
-        return false;
-    }
-}
-
-static bool catalog_validate_app(const char *obj, lz_app_catalog_report_t *r)
-{
-    char id[24], name[32], version[16], author[28], desc[96], icon[20];
-    char api[12], url[128], sha[65];
-    uint32_t size = 0;
-    int hue = -1;
-
-    if(!json_get_string_bounded(obj, "id", id, sizeof id))
-        return catalog_fail(r, NULL, "missing id");
-    if(!safe_id(id)) return catalog_fail(r, id, "unsafe id");
-    if(!json_get_string_bounded(obj, "name", name, sizeof name))
-        return catalog_fail(r, id, "missing name");
-    if(!json_get_string_bounded(obj, "version", version, sizeof version))
-        return catalog_fail(r, id, "missing version");
-    if(!json_get_string_bounded(obj, "author", author, sizeof author))
-        return catalog_fail(r, id, "missing author");
-    if(!json_get_string_bounded(obj, "description", desc, sizeof desc))
-        return catalog_fail(r, id, "missing description");
-    if(!json_get_string_bounded(obj, "icon", icon, sizeof icon))
-        return catalog_fail(r, id, "missing icon");
-    if(!json_get_string_bounded(obj, "api_version", api, sizeof api))
-        return catalog_fail(r, id, "missing api_version");
-    if(!api_version_supported(api)) return catalog_fail(r, id, "unsupported SDK");
-    if(!catalog_compat_ok(obj, api))
-        return catalog_fail(r, id, "bad compatibility");
-    bool current_package = json_get_string_bounded(obj, "package_url", url, sizeof url);
-    if(!current_package && !json_get_string_bounded(obj, "download_url", url, sizeof url))
-        return catalog_fail(r, id, "missing download_url");
-    if(!catalog_url_ok(url)) return catalog_fail(r, id, "bad download_url");
-    if(current_package) {
-        if(!json_get_string_bounded(obj, "package_sha256", sha, sizeof sha))
-            return catalog_fail(r, id, "missing sha256");
-    } else if(!json_get_string_bounded(obj, "sha256", sha, sizeof sha)) {
-        return catalog_fail(r, id, "missing sha256");
-    }
-    if(!catalog_sha256_ok(sha)) return catalog_fail(r, id, "bad sha256");
-    if(current_package) {
-        if(!json_get_u32(obj, "package_bytes", &size))
-            return catalog_fail(r, id, "missing size");
-    } else if(!json_get_u32(obj, "size", &size)) {
-        return catalog_fail(r, id, "missing size");
-    }
-    if(size == 0 || size > LZ_APP_CATALOG_PACKAGE_MAX_BYTES)
-        return catalog_fail(r, id, "bad size");
-    if(json_get_int(obj, "hue", &hue) && (hue < -1 || hue > 359))
-        return catalog_fail(r, id, "bad hue");
-
-    uint16_t perms = 0;
-    const char *p = json_value_for(obj, "permissions");
-    if(!p || !json_parse_permissions_value(p, &perms))
-        return catalog_fail(r, id, "bad permissions");
-
-    const char *shots = json_value_for(obj, "screenshots");
-    if(shots && !catalog_screenshots_ok(shots))
-        return catalog_fail(r, id, "bad screenshots");
-
-    if(r) r->app_count++;
-    return true;
-}
-
-bool lz_store_validate_app_catalog_json(const char *json, lz_app_catalog_report_t *out)
-{
-    lz_app_catalog_report_t r;
-    memset(&r, 0, sizeof r);
-    r.ok = false;
-    if(!json || !json[0]) {
-        catalog_fail(&r, NULL, "empty catalog");
-        if(out) *out = r;
-        return false;
-    }
-    if(strlen(json) > LZ_APP_CATALOG_JSON_MAX) {
-        catalog_fail(&r, NULL, "catalog too large");
-        if(out) *out = r;
-        return false;
-    }
-
-    char schema[32];
-    if(!json_get_string_bounded(json, "schema", schema, sizeof schema) ||
-       (strcmp(schema, "limitlezz.app.catalog.v1") != 0 &&
-        strcmp(schema, "limitlezz.app_catalog.v1") != 0)) {
-        catalog_fail(&r, NULL, "bad schema");
-        if(out) *out = r;
-        return false;
-    }
-
-    const char *apps = json_array_for(json, "apps");
-    if(!apps) {
-        catalog_fail(&r, NULL, "missing apps");
-        if(out) *out = r;
-        return false;
-    }
-
-    const char *p = skip_ws(apps + 1);
-    if(*p == ']') {
-        catalog_fail(&r, NULL, "empty apps");
-        if(out) *out = r;
-        return false;
-    }
-
-    char obj[1536];
-    for(;;) {
-        bool done = false, too_big = false;
-        p = catalog_next_object(p, obj, sizeof obj, &done, &too_big);
-        if(done) break;
-        if(!p) {
-            catalog_fail(&r, NULL, "bad apps array");
-            if(out) *out = r;
-            return false;
-        }
-        if(too_big) {
-            catalog_fail(&r, NULL, "app entry too large");
-            if(out) *out = r;
-            return false;
-        }
-        if(r.app_count + r.rejected_count >= LZ_APP_CATALOG_MAX_APPS) {
-            catalog_fail(&r, NULL, "too many apps");
-            if(out) *out = r;
-            return false;
-        }
-        if(!catalog_validate_app(obj, &r)) {
-            if(out) *out = r;
-            return false;
-        }
-    }
-
-    r.ok = r.app_count > 0 && r.rejected_count == 0;
-    if(!r.ok && !r.first_error[0]) snprintf(r.first_error, sizeof r.first_error, "invalid catalog");
-    if(out) *out = r;
-    return r.ok;
-}
-
-static int catalog_report_line(char *buf, int n, const char *prefix,
-                               const lz_app_catalog_report_t *r)
-{
-    if(!buf || n <= 0 || !r) return 0;
-    if(r->ok)
-        return snprintf(buf, (size_t)n, "%s: ready apps=%d rejected=0\n",
-                        prefix, r->app_count);
-    if(r->first_id[0])
-        return snprintf(buf, (size_t)n, "%s: invalid apps=%d rejected=%d first=%s error=\"%s\"\n",
-                        prefix, r->app_count, r->rejected_count, r->first_id, r->first_error);
-    return snprintf(buf, (size_t)n, "%s: invalid apps=%d rejected=%d error=\"%s\"\n",
-                    prefix, r->app_count, r->rejected_count, r->first_error);
-}
-
-static bool catalog_read_file(const char *path, lz_app_catalog_report_t *r)
-{
-    FILE *f = fopen(path, "rb");
-    if(!f) return false;
-    char json[LZ_APP_CATALOG_JSON_MAX + 2];
-    size_t n = fread(json, 1, sizeof json - 1, f);
-    fclose(f);
-    json[n] = 0;
-    if(n >= sizeof json - 1) {
-        lz_app_catalog_report_t tmp;
-        memset(&tmp, 0, sizeof tmp);
-        tmp.ok = false;
-        catalog_fail(&tmp, NULL, "catalog too large");
-        if(r) *r = tmp;
-        return true;
-    }
-    lz_store_validate_app_catalog_json(json, r);
-    return true;
-}
-
-int lz_store_app_catalog_diag(char *buf, int n)
-{
-    if(!buf || n <= 0) return 0;
-    char path[160];
-    if(g_persist) {
-        path_for(path, sizeof path, "app_catalog.json");
-        lz_app_catalog_report_t cached;
-        if(catalog_read_file(path, &cached))
-            return catalog_report_line(buf, n, "app catalog cache", &cached);
-        path_join(path, sizeof path, g_dir, "catalog/index.json");
-        lz_app_catalog_report_t r;
-        if(catalog_read_file(path, &r))
-            return catalog_report_line(buf, n, "app catalog", &r);
-    }
-    if(g_appfs_dir[0]) {
-        path_join(path, sizeof path, g_appfs_dir, "catalog/index.json");
-        lz_app_catalog_report_t r;
-        if(catalog_read_file(path, &r))
-            return catalog_report_line(buf, n, "app catalog", &r);
-    }
-    return snprintf(buf, (size_t)n, "app catalog: no cached index\n");
-}
-
-int lz_store_app_catalog_selftest(char *buf, int n)
-{
-    static const char valid[] =
-        "{\"schema\":\"limitlezz.app.catalog.v1\",\"generated_at\":\"2026-06-18T00:00:00Z\","
-        "\"apps\":["
-        "{\"id\":\"weather.mesh\",\"name\":\"Weather Mesh\",\"version\":\"0.1.0\","
-        "\"author\":\"Limitless\",\"description\":\"Local weather reports\","
-        "\"icon\":\"weather\",\"hue\":48,\"api_version\":\"0.1\","
-        "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\",\"sim\"]},"
-        "\"permissions\":[\"display\",\"network_wifi\"],"
-        "\"package_url\":\"https://apps.example.invalid/weather.mesh.zip\","
-        "\"package_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
-        "\"package_bytes\":32768,"
-        "\"screenshots\":[{\"url\":\"https://apps.example.invalid/weather.bmp\","
-        "\"width\":320,\"height\":240,"
-        "\"sha256\":\"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\"}]},"
-        "{\"id\":\"notes.local\",\"name\":\"Field Notes\",\"version\":\"0.1.0\","
-        "\"author\":\"Limitless\",\"description\":\"Simple local notes\","
-        "\"icon\":\"notes\",\"api_version\":\"0.1\","
-        "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\"]},"
-        "\"permissions\":[\"display\",\"input\",\"storage\"],"
-        "\"package_url\":\"https://apps.example.invalid/notes.local.zip\","
-        "\"package_sha256\":\"abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd\","
-        "\"package_bytes\":49152}]}";
-    static const char invalid[] =
-        "{\"schema\":\"limitlezz.app.catalog.v1\",\"apps\":["
-        "{\"id\":\"bad.local\",\"name\":\"Bad\",\"version\":\"0.1.0\","
-        "\"author\":\"Limitless\",\"description\":\"Bad checksum\",\"icon\":\"bug\","
-        "\"api_version\":\"0.1\","
-        "\"compatibility\":{\"min_os\":\"0.95.0\",\"api_versions\":[\"0.1\"],\"targets\":[\"tdeck\"]},"
-        "\"permissions\":[\"display\"],\"package_url\":\"https://apps.example.invalid/bad.zip\","
-        "\"package_sha256\":\"not-a-sha\",\"package_bytes\":1024}]}";
-
-    lz_app_catalog_report_t ok, bad;
-    bool valid_ok = lz_store_validate_app_catalog_json(valid, &ok);
-    bool invalid_ok = lz_store_validate_app_catalog_json(invalid, &bad);
-    const char *result = (valid_ok && ok.app_count == 2 && !invalid_ok &&
-                          strcmp(bad.first_error, "bad sha256") == 0) ? "PASS" : "FAIL";
-    return snprintf(buf, (size_t)n,
-                    "App catalog selftest: %s valid=%d invalid_error=\"%s\"\n",
-                    result, ok.app_count, bad.first_error);
-    }
 #define LZ_APP_INSTALL_ID_MAX 23
 #define LZ_APP_STAGING_PREFIX ".install-"
 #define LZ_APP_BACKUP_PREFIX ".previous-"
 
-static bool app_install_temp_name(const char *name)
-{
-    return name &&
-           (strncmp(name, LZ_APP_STAGING_PREFIX, strlen(LZ_APP_STAGING_PREFIX)) == 0 ||
-            strncmp(name, LZ_APP_BACKUP_PREFIX, strlen(LZ_APP_BACKUP_PREFIX)) == 0);
-}
-
 #define LZ_APP_RETAINED_PREFIX ".retained-"
-
-static bool app_retained_name(const char *name)
-{
-    return name && strncmp(name, LZ_APP_RETAINED_PREFIX, strlen(LZ_APP_RETAINED_PREFIX)) == 0;
-}
 
 static bool app_retained_paths(const char *id, char *root, size_t root_cap,
                                char *data, size_t data_cap,
@@ -1693,6 +1158,91 @@ static bool app_install_paths(const char *id, char *apps, size_t apps_cap,
     return true;
 }
 
+/* ---- finishing an update that power loss interrupted ----
+ *
+ * An update moves folders in this order, data included:
+ *     1  <id>               -> .previous-<id>
+ *     2  .install-<id>      -> <id>
+ *     3  .previous-<id>/data -> <id>/data
+ *     4  delete .previous-<id>
+ * So .previous-<id> exists only during an update. If it is there later, the
+ * update never finished: without <id> the old version goes back (1 undone), with
+ * it steps 3 and 4 are done now.
+ *
+ * FAT has no atomic rename: it writes the new name, then removes the old one. A
+ * cut in between leaves two names for one folder, and deleting either would free
+ * the clusters of both. same_dir() finds that case; such a leftover name is
+ * parked under .dup- and never deleted. */
+#define LZ_APP_DUP_PREFIX ".dup-"
+
+/* One install, removal or recovery at a time: the installer is another task. */
+static bool g_apps_busy;
+static bool apps_lock(void)   { return !__atomic_test_and_set(&g_apps_busy, __ATOMIC_ACQUIRE); }
+static void apps_unlock(void) { __atomic_clear(&g_apps_busy, __ATOMIC_RELEASE); }
+
+/* 1 = two names for one folder, 0 = two folders, -1 = cannot tell (card full or broken) */
+static int same_dir(const char *a, const char *b)
+{
+    char pa[200], pb[200];
+    path_join(pa, sizeof pa, a, ".same");
+    path_join(pb, sizeof pb, b, ".same");
+    remove(pa);
+    if(path_is_file(pb)) remove(pb);
+    FILE *f = fopen(pa, "wb");
+    if(!f) return -1;
+    fclose(f);
+    bool same = path_is_file(pb);
+    remove(pa);
+    return same;
+}
+
+static bool park_dir(const char *apps, const char *path)
+{
+    char to[160];
+    for(int i = 0; i < 16; i++) {
+        snprintf(to, sizeof to, "%s/%s%d", apps, LZ_APP_DUP_PREFIX, i);
+        struct stat st;
+        if(stat(to, &st) != 0) return rename(path, to) == 0;
+    }
+    return false;
+}
+
+/* 3 and 4 above. False = the data could not be moved; nothing is deleted then. */
+static bool app_finish_update(const char *apps, const char *live, const char *backup)
+{
+    char from[200], to[200], err[32];
+    path_join(from, sizeof from, backup, "data");
+    path_join(to, sizeof to, live, "data");
+    if(path_is_dir(from)) {
+        if(path_is_dir(to)) {
+            int same = same_dir(from, to);
+            if(same < 0 || (same && !park_dir(apps, from))) return false;
+            if(!same) path_rmdir(to);      /* only works when it is empty */
+        }
+        breathe();
+        if(path_is_dir(from) && (path_is_dir(to) ? !park_dir(apps, from) : rename(from, to) != 0)) return false;
+    }
+    breathe();
+    remove_tree(backup, err, sizeof err);  /* a leftover is retried by the next scan */
+    return true;
+}
+
+/* true when something was changed */
+static bool app_recover_locked(const char *id)
+{
+    char apps[128], live[160], staging[160], backup[160];
+    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
+                          backup, sizeof backup, NULL, 0) || !path_is_dir(backup)) return false;
+    if(!path_is_dir(live)) return rename(backup, live) == 0;
+    int same = same_dir(live, backup);
+    if(same) return same > 0 && park_dir(apps, backup);
+    if(path_is_dir(staging)) {
+        same = same_dir(live, staging);
+        if(same < 0 || (same && !park_dir(apps, staging))) return false;
+    }
+    return app_finish_update(apps, live, backup);
+}
+
 static bool copy_install_path(char *out, int out_cap, const char *path,
                               char *err, int err_cap)
 {
@@ -1704,6 +1254,21 @@ static bool copy_install_path(char *out, int out_cap, const char *path,
         return false;
     }
     return true;
+}
+
+/* A cut inside the last rename of a first install leaves the staging name on the
+ * installed app: removing it would empty the app and its data. */
+static bool drop_staging(const char *apps, const char *live, const char *staging, char *err, int err_cap)
+{
+    if(path_is_dir(staging) && path_is_dir(live)) {
+        int same = same_dir(live, staging);
+        if(same < 0 || (same && !park_dir(apps, staging))) {
+            set_err(err, err_cap, "remove failed");
+            return false;
+        }
+        if(same) return true;
+    }
+    return remove_tree(staging, err, err_cap);
 }
 
 bool lz_store_prepare_app_install(const char *id, char *staging_path, int staging_cap,
@@ -1724,7 +1289,7 @@ bool lz_store_prepare_app_install(const char *id, char *staging_path, int stagin
         set_err(err, err_cap, "apps mkdir failed");
         return false;
     }
-    if(!remove_tree(staging, err, err_cap)) return false;
+    if(!drop_staging(apps, live, staging, err, err_cap)) return false;
     if(!path_mkdir(staging) || !path_is_dir(staging)) {
         set_err(err, err_cap, "staging mkdir failed");
         return false;
@@ -1743,7 +1308,106 @@ bool lz_store_discard_app_install(const char *id, char *err, int err_cap)
                           staging, sizeof staging, backup, sizeof backup,
                           err, err_cap))
         return false;
-    return remove_tree(staging, err, err_cap);
+    return drop_staging(apps, live, staging, err, err_cap);
+}
+
+/* the folder downloads and staging live in; NULL root = no card */
+bool lz_store_apps_dir(char *out, int cap)
+{
+    if(!g_persist || cap <= 0) return false;
+    path_join(out, (size_t)cap, g_dir, "apps");
+    return path_mkdir(out) && path_is_dir(out);
+}
+
+/* a file next to the settings; false = no card */
+bool lz_store_data_file(const char *name, char *out, int cap)
+{
+    if(!g_persist || cap <= 0) return false;
+    path_join(out, (size_t)cap, g_dir, name);
+    return true;
+}
+
+/* the manifest of an unpacked but not yet installed package */
+bool lz_store_staged_app(const char *id, lz_local_app_t *app, char *err, int err_cap)
+{
+    char apps[128], live[160], staging[160], backup[160], reason[48] = "invalid manifest";
+    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
+                          backup, sizeof backup, err, err_cap)) return false;
+    if(load_app_manifest(staging, app, reason, sizeof reason)) return true;
+    set_err(err, err_cap, reason);
+    return false;
+}
+
+bool lz_store_api_supported(const char *v) { return api_version_supported(v); }
+uint16_t lz_store_permission_bit(const char *name) { return app_permission_bit(name); }
+bool lz_store_safe_app_id(const char *id) { return safe_id(id) && strlen(id) <= LZ_APP_INSTALL_ID_MAX; }
+
+/* Copied by hand, an app may sit in a folder with another name or in /sd/apps.
+ * The scanner shows one app per id, so an update has to replace that one. */
+static void adopt_live(const char *id, const char *live)
+{
+    char dirs[2][128];
+    int n = 0;
+    path_join(dirs[n++], sizeof dirs[0], g_dir, "apps");
+    const char *root = lz_store_file_root();
+    if(root && strcmp(root, g_dir) != 0) path_join(dirs[n++], sizeof dirs[0], root, "apps");
+    for(int i = 0; i < n && !path_is_dir(live); i++) {
+        DIR *d = opendir(dirs[i]);
+        if(!d) continue;
+        char found[160] = "";
+        struct dirent *e;
+        while(!found[0] && (e = readdir(d)) != NULL) {
+            char pkg[128], why[8];
+            lz_local_app_t app;
+            if(e->d_name[0] == '.') continue;
+            breathe();
+            path_join(pkg, sizeof pkg, dirs[i], e->d_name);
+            if(path_is_dir(pkg) && load_app_manifest(pkg, &app, why, sizeof why) && strcmp(app.id, id) == 0)
+                snprintf(found, sizeof found, "%s", pkg);
+        }
+        closedir(d);
+        if(found[0]) rename(found, live);
+    }
+}
+
+/* Runs on the installer's task: no lz_dbg_log here, the UI task logs `err`. */
+static bool promote_locked(const char *id, const char *apps, const char *live,
+                           const char *staging, const char *backup, char *err, int err_cap)
+{
+    if(!path_mkdir(apps) || !path_is_dir(apps)) {
+        set_err(err, err_cap, "apps mkdir failed");
+        return false;
+    }
+    if(path_is_file(live)) {
+        set_err(err, err_cap, "live not dir");
+        return false;
+    }
+    app_recover_locked(id);                /* an old .previous- may hold the user's data */
+    if(path_is_dir(backup)) {
+        set_err(err, err_cap, "backup failed");
+        return false;
+    }
+    if(!path_is_dir(live)) adopt_live(id, live);
+
+    bool had_live = path_is_dir(live);
+    breathe();
+    if(had_live && rename(live, backup) != 0) {
+        set_err(err, err_cap, "backup failed");
+        return false;
+    }
+    breathe();
+    if(rename(staging, live) != 0) {
+        if(had_live) rename(backup, live);
+        set_err(err, err_cap, "promote failed");
+        return false;
+    }
+    breathe();
+    if(had_live && !app_finish_update(apps, live, backup)) {
+        if(rename(live, staging) == 0) rename(backup, live);
+        set_err(err, err_cap, "data move failed");
+        return false;
+    }
+    return true;
 }
 
 bool lz_store_promote_app_install(const char *id, char *err, int err_cap)
@@ -1770,33 +1434,13 @@ bool lz_store_promote_app_install(const char *id, char *err, int err_cap)
         set_err(err, err_cap, "id mismatch");
         return false;
     }
-    if(!path_mkdir(apps) || !path_is_dir(apps)) {
-        set_err(err, err_cap, "apps mkdir failed");
+    if(!apps_lock()) {
+        set_err(err, err_cap, "busy");
         return false;
     }
-    if(path_is_file(live)) {
-        set_err(err, err_cap, "live not dir");
-        return false;
-    }
-    if(!remove_tree(backup, err, err_cap)) return false;
-
-    bool had_live = path_is_dir(live);
-    if(had_live && rename(live, backup) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(live));
-        set_err(err, err_cap, "backup failed");
-        return false;
-    }
-    if(rename(staging, live) != 0) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(staging));
-        if(had_live) rename(backup, live);
-        set_err(err, err_cap, "promote failed");
-        return false;
-    }
-    if(had_live) {
-        char cleanup_err[32];
-        remove_tree(backup, cleanup_err, sizeof cleanup_err);
-    }
-    return true;
+    bool ok = promote_locked(id, apps, live, staging, backup, err, err_cap);
+    apps_unlock();
+    return ok;
 }
 
 /* One walk of an apps folder: good packages go to `apps`, rejected ones to `iss`. */
@@ -1805,20 +1449,26 @@ typedef struct {
     lz_local_app_issue_t *iss;  int iss_cap, iss_n;
 } app_scan_t;
 
-static void scan_app_root(const char *apps_dir, app_scan_t *s)
+/* returns true when it met the leftover of an interrupted update (its id in `cut`) */
+static bool scan_app_root(const char *apps_dir, app_scan_t *s, char cut[LZ_APP_INSTALL_ID_MAX + 1])
 {
+    bool found = false;
     errno = 0;
     DIR *d = opendir(apps_dir);
     if(!d) {
         if(errno != ENOENT) g_scan_io_err = true;   /* card trouble, not "no apps" */
-        return;
+        return false;
     }
 
     struct dirent *e;
     while((s->app_n < s->app_cap || s->iss_n < s->iss_cap) && (e = readdir(d)) != NULL) {
         if(strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        if(app_install_temp_name(e->d_name)) continue;
-        if(app_retained_name(e->d_name)) continue;
+        const size_t pl = strlen(LZ_APP_BACKUP_PREFIX);
+        if(strncmp(e->d_name, LZ_APP_BACKUP_PREFIX, pl) == 0 && strlen(e->d_name + pl) <= LZ_APP_INSTALL_ID_MAX) {
+            snprintf(cut, LZ_APP_INSTALL_ID_MAX + 1, "%s", e->d_name + pl);
+            found = true;
+        }
+        if(e->d_name[0] == '.') continue;           /* staging, backup, retained data, parked */
         char pkg[128];
         path_join(pkg, sizeof pkg, apps_dir, e->d_name);
         if(!path_is_dir(pkg)) continue;
@@ -1837,24 +1487,33 @@ static void scan_app_root(const char *apps_dir, app_scan_t *s)
         }
     }
     closedir(d);
+    return found;
 }
 
 static void scan_app_roots(app_scan_t *s)
 {
-    char dir[128];
+    char dir[128], cut[LZ_APP_INSTALL_ID_MAX + 1];
     if(g_persist) {
         path_join(dir, sizeof dir, g_dir, "apps");
-        scan_app_root(dir, s);
+        int an = s->app_n, in = s->iss_n;
+        for(int i = 0; i < 4 && scan_app_root(dir, s, cut); i++) {
+            if(!apps_lock()) break;                 /* an update is running right now: all is well */
+            bool fixed = app_recover_locked(cut);
+            apps_unlock();
+            if(!fixed) break;
+            lz_dbg_log(LZ_DBG_SYS, NULL, "store: finished the interrupted update of %s", cut);
+            s->app_n = an; s->iss_n = in;           /* look again */
+        }
 
         const char *root = lz_store_file_root();
         if(root && strcmp(root, g_dir) != 0) {
             path_join(dir, sizeof dir, root, "apps");
-            scan_app_root(dir, s);
+            scan_app_root(dir, s, cut);
         }
     }
     if(g_appfs_dir[0]) {
         path_join(dir, sizeof dir, g_appfs_dir, "apps");
-        scan_app_root(dir, s);
+        scan_app_root(dir, s, cut);
     }
 }
 
@@ -2131,8 +1790,21 @@ bool lz_store_prepare_app_data(const lz_local_app_t *app, char *path_out, int pa
     return true;
 }
 
+static bool uninstall_locked(const lz_local_app_t *app, bool keep_data, char *err, int err_cap);
+
 bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data,
                                   char *err, int err_cap)
+{
+    if(!apps_lock()) {
+        set_err(err, err_cap, "an install is running");
+        return false;
+    }
+    bool ok = uninstall_locked(app, keep_data, err, err_cap);
+    apps_unlock();
+    return ok;
+}
+
+static bool uninstall_locked(const lz_local_app_t *app, bool keep_data, char *err, int err_cap)
 {
     lz_store_apps_changed();
     set_err(err, err_cap, "");

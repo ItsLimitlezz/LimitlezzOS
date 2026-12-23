@@ -1,109 +1,166 @@
-# Network App Catalog
+# App Store: how it works and how to publish
 
-This is the V0.95/V0.96 bridge contract for turning the App Store from local
-manifest scanning into a downloadable catalog. It defines the first
-`index.json` shape and the firmware can refresh a validated cache over Wi-Fi;
-package download, install, update, and rollback are still later work.
+The T-Deck gets a signed list of apps over Wi-Fi, shows it, downloads the app
+you pick to the SD card, checks it, and puts it in `/sd/limitlezz/apps/<id>/`,
+where Home finds it. The server only hosts plain files. It is never trusted:
+what counts is the publisher's signature.
 
-The catalog is intentionally stricter than a web store feed. Every app entry
-must expose enough metadata for the T-Deck to show permissions, check SDK
-compatibility, verify the downloaded package, and fail closed before replacing
-anything on local storage.
+The exact file formats are in [`tdeck-app-catalog-schema.md`](tdeck-app-catalog-schema.md).
 
-## Index Shape
+## Publish an app
 
-Top-level fields:
+You need Python 3.9 or newer, nothing else.
 
-- `schema`: required, currently `limitlezz.app.catalog.v1`
-- `generated_at`: optional ISO-style timestamp string for diagnostics
-- `apps`: required array of app entries
-
-Each app entry must include:
-
-- `id`: safe package id, matching the local manifest id rules; 23 characters
-  or fewer, using letters, numbers, `_`, `-`, or `.`
-- `name`: display name, 31 characters or fewer
-- `version`: compact package version, 15 characters or fewer
-- `author`: display author, 27 characters or fewer
-- `summary`: one-line store summary, 71 characters or fewer
-- `description`: longer store description, 240 characters or fewer
-- `api_version`: SDK gate, currently `0.1` or `0.1.0`
-- `permissions`: non-empty array using the same names as local manifests
-- `icon`: symbolic icon token, 19 characters or fewer
-- `hue`: tile hue hint, `-1` for neutral or `0..359`
-- `package_url`: HTTPS URL for the app package
-- `package_sha256`: lowercase 64-character SHA256 digest of the package
-- `package_bytes`: positive package size in bytes
-- `compatibility`: object with `api_versions`, `targets`, and optional `min_os`
-- `screenshots`: optional array of HTTPS screenshot metadata
-
-The firmware should treat unknown fields as forward-compatible display metadata
-only after the required fields pass validation. Required-field failures,
-unsupported permissions, unsupported SDKs, unsafe ids, non-HTTPS package URLs,
-or malformed hashes must reject the entry before it reaches the user-facing
-install path.
-
-## Permissions
-
-Catalog permissions use the existing local manifest namespace list:
-
-- `display`
-- `input`
-- `storage`
-- `mesh_read`
-- `mesh_send`
-- `system_time`
-- `battery`
-- `notifications`
-- `network_wifi`
-
-The catalog validator requires `display` so every downloadable app can render a
-foreground shell. Additional runtime API injection remains gated by the same
-least-privilege permission checks as local packages.
-
-## Compatibility
-
-`compatibility.api_versions` lists SDK versions the package supports and must
-include the entry's `api_version`. For the first network catalog step, accepted
-values are `0.1` and `0.1.0`.
-
-`compatibility.targets` lists supported runtime targets:
-
-- `tdeck`
-- `sim`
-
-`compatibility.min_os` is optional until releases have a stable public version
-field, but when present it must be a compact version string such as `0.95.0`.
-
-## Package Rules
-
-The package URL must be HTTPS. The future installer should download to a staging
-directory, verify `package_sha256` and `package_bytes`, extract the package,
-validate its embedded `manifest.json` with the local manifest rules, and then
-atomically promote the staged package into the app directory. Any failed
-download, hash mismatch, manifest rejection, or extraction error must leave the
-previous installed package intact.
-
-## Validation
-
-Run the offline validator before publishing a catalog:
+**Once: make your key.**
 
 ```sh
-python scripts/validate_app_catalog.py docs/examples/app-catalog-index.json
+python scripts/appstore.py keygen
 ```
 
-Firmware CI runs the same validator against the checked-in example catalog so
-schema drift is caught with the normal simulator and T-Deck build gates.
+This writes the private key to `~/.config/limitlezz/appstore.key` (never inside
+a git repository) and prints the public key. Back the private key up somewhere
+safe. If you lose it, you can't publish to devices that know only that key. If
+somebody else gets it, they can publish apps to those devices.
 
-On device, the serial console exposes the first refresh path:
+**Once: tell the firmware.** Pick where the files will live, then:
+
+```sh
+python scripts/appstore.py configure --url https://apps.example.org
+pio run -e tdeck
+```
+
+That puts the address and the *public* key into `src/services/appstore_key.h`.
+Commit that file and ship the firmware. Until then the store says it has no
+source, and installs nothing.
+
+**For every release:**
+
+1. Put each app in its own folder inside one folder of apps, like
+   `examples/local-apps`. An app may have a `store/` folder with
+   `listing.json` (`{"description": "..."}`, at most 240 bytes), `icon.png` and
+   `screenshot*.png`. It is not packed into the app.
+2. Raise `version` in the `manifest.json` of every app you changed. The build
+   stops if you forget: devices compare versions, so they would never update.
+3. Build and check the site:
+
+   ```sh
+   python scripts/appstore.py build my-apps site
+   python scripts/appstore.py check site
+   ```
+
+   Build into the same `site` folder every time. The tool reads the previous
+   list there to catch a forgotten version and to keep the list number rising.
+4. Upload everything in `site/`, with `catalog.lzcat` last. Then the list never
+   names a file that isn't there yet.
+
+An app leaves the store when its folder leaves `my-apps`. Devices that have it
+keep it.
+
+### Hosting
+
+Any host that serves static files over HTTPS with a normal certificate works.
+There is no server code. Leave old packages up for a while: a device with
+yesterday's list still asks for them. Packages can be cached forever because
+their name changes with their content. `catalog.lzcat` should be cached for
+minutes at most.
+
+## Try it without publishing
+
+On the computer, with the simulator:
+
+```sh
+python scripts/appstore.py build examples/local-apps site
+python scripts/appstore.py serve site
+LZ_APPSTORE_URL=http://127.0.0.1:8080/catalog.lzcat \
+LZ_APPSTORE_KEY=<public key> .pio/build/native/program
+```
+
+On a T-Deck in your own network, without building firmware:
+
+1. `python scripts/appstore.py serve site --lan`
+2. Put a file `/sd/limitlezz/appstore.txt` on the card with two lines: the
+   address (`http://<your computer>:8080/catalog.lzcat`) and the public key.
+3. In Settings, set **App source** to **Community**.
+
+Community accepts plain `http`, because the signature protects the content
+anyway. Official accepts only `https`. **Local only** never uses the network.
+
+Automatic tests: `pio run -e native && python tests/test_appstore.py`.
+
+## What protects the user
+
+| Threat | What stops it |
+| --- | --- |
+| Hacked host, or somebody in the network changes files | The list is signed (Ed25519). It holds the size and SHA-256 of every package. A changed list or package is refused. |
+| An old list with a known-bad app is served again | Every list has a number that only grows. A lower one is refused, as long as the card holds the newer list. |
+| Fake server | HTTPS with the root certificates of the Arduino core. A redirect never goes from https to http. |
+| The card was changed in a computer | The saved list is checked again every time it is loaded. A package is checked by reading it back from the card. |
+| A package that writes elsewhere | Only plain files with simple names. No `..`, absolute paths, links, hidden files or `data/`. At most 64 files, 16 folders, 3 levels, 2 MB. |
+| An app that asks for more than the store showed | The permissions in its manifest must equal those in the list. An update that wants more says so on its page. |
+
+Limits you should know:
+
+- Certificate expiry dates are not checked, because the clock may not be set.
+- A stolen private key can't be revoked from afar. To change keys, ship firmware
+  with both keys (`"new old"` in `LZ_APPSTORE_KEYS`), sign with the new one, and
+  drop the old one in a later version.
+- The signature says who published an app, not that the app is harmless.
+
+## Installing, step by step
+
+1. **Room.** Package, unpacked files and 256 KB to spare must fit. If the card
+   doesn't say how much is free, the store doesn't count it, because that would
+   lock the card for seconds. A full card then shows while writing, and the
+   install is undone.
+2. **Download** to `apps/.dl-<id>-<hash>.part`, 512 bytes at a time. After a lost
+   connection it tries again by itself, and gives up after five tries without progress. If that fails, the part
+   stays, and the next try goes on from there, also after a power cut.
+3. **Check** size and SHA-256 of what is on the card.
+4. **Unpack** into `apps/.install-<id>/` and check the manifest.
+5. **Swap.** The old version becomes `.previous-<id>`, the new one takes its
+   place, the app's `data/` moves over, and the old version is deleted.
+
+Until step 5 nothing about the installed app changes. If the power goes during
+step 5, the next look at the apps folder finishes the update or puts the old
+version back. `data/` is moved, never copied or deleted.
+
+The package format is tar without compression, not ZIP. ZIP keeps its table of
+contents at the end, so it can't be unpacked while reading front to back, and
+its compression needs 32 KB of memory. A tar block is 512 bytes, exactly one SD
+sector, so the unpacker needs one sector of memory, and a package can't grow
+when unpacked. Apps are small, so compression would save little.
+
+There is no fallback to the internal `appfs` flash. It is usually not
+formatted, writing to flash stops the screen, and without an SD card messages
+aren't kept either. The store asks for a card instead.
+
+## On the device
+
+The work runs in its own task on core 0, one job at a time. It touches the card
+one sector at a time and then sleeps a tick, because card, display and LoRa radio
+share one SPI bus. Large TLS buffers are kept in PSRAM. BLE is not touched.
+
+Installs and running apps exclude each other: internal RAM is too small for both.
+Code that starts an app must ask `lz_as_app_opened()` first.
+
+Serial console:
 
 ```text
-app catalog fetch https://example.invalid/limitlezz/catalog/index.json
-app catalog status
-app catalog clear
+app store                 state, last errors, number of apps
+app store refresh         fetch the list
+app store get <id>        install or update
+app store cancel
 ```
 
-The refresh command fetches a bounded JSON body, runs the same fail-closed
-firmware validator, and saves the cache only after validation succeeds. The
-cache is for browsing metadata; package download and installation remain future
-work.
+After each job the log has the task's unused stack and the lowest internal heap.
+
+| Part | File |
+| --- | --- |
+| Job, download, checks | `src/services/appstore.c` |
+| Signed list | `src/services/appstore_list.c`, `ed25519.c` |
+| HTTP | `src/services/lz_http.c` |
+| Unpacking | `src/services/lzpkg.c` |
+| Swap, recovery | `src/services/store.c` (`lz_store_promote_app_install`) |
+| Task, TLS, SD on the T-Deck | `src/appstore_port_tdeck.cpp` |
+| Screens | `src/ui/screens/scr_store.c` |
+| Publisher's tool | `scripts/appstore.py` |

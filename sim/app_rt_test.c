@@ -191,12 +191,9 @@ static void test_errors(void)
 
 static void test_room(void)
 {
-    lz_rt_sim_installing = true;
-    bad("no start while the App Store works", ALL, "App Store is busy", "app.exit()");
-    lz_rt_sim_installing = false;
     uint32_t was = lz_rt_sim_internal;
     lz_rt_sim_internal = LZ_RT_STACK_BYTES + LZ_RT_INTERNAL_SPARE - 1;
-    bad("no start with little internal memory", ALL, "Not enough free memory", "app.exit()");
+    bad("no start with little internal memory", ALL, "not enough free memory", "app.exit()");
     lz_rt_sim_internal = was;
     good("starts again afterwards", ALL, "app.exit()");
 }

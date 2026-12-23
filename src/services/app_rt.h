@@ -58,6 +58,7 @@ bool          lz_rt_touch(const char *kind, int x, int y);   /* "down" "move" "u
 bool          lz_rt_wants_back(void);         /* the script left "back" to the OS (reads once) */
 
 typedef struct {
+    bool started;                             /* false = refused before any of its code ran */
     uint32_t mem_used, mem_peak;              /* bytes of the arena */
     uint32_t stack_free;                      /* least ever free on the app stack */
     uint32_t frames;                          /* finished ones */
@@ -66,7 +67,6 @@ typedef struct {
 } lz_rt_stats_t;
 void          lz_rt_stats(lz_rt_stats_t *out);    /* of the current or last run */
 #ifdef LZ_TARGET_SIM
-extern bool     lz_rt_sim_installing;         /* tests: as if the App Store were busy */
 extern uint32_t lz_rt_sim_internal;           /* tests: free internal RAM */
 #endif
 

@@ -124,49 +124,75 @@ static const uint64_t LZ_SHA512_K[80] = {
 
 static inline uint64_t lz_ror64(uint64_t x, int n) { return (x >> n) | (x << (64 - n)); }
 
+typedef struct { uint64_t h[8]; uint64_t total; uint8_t buf[128]; size_t n; } lz_sha512_ctx;
+
+static inline void lz_sha512_init(lz_sha512_ctx *c)
+{
+    static const uint64_t H0[8] = {
+        0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
+        0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL };
+    memcpy(c->h, H0, sizeof H0);
+    c->total = 0; c->n = 0;
+}
+
+static inline void lz_sha512_block(lz_sha512_ctx *ctx, const uint8_t *block)
+{
+    uint64_t *h = ctx->h, w[80];
+    for(int i = 0; i < 16; i++) {
+        const uint8_t *p = block + i * 8;
+        w[i] = ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) | ((uint64_t)p[2] << 40) |
+               ((uint64_t)p[3] << 32) | ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) |
+               ((uint64_t)p[6] << 8)  | (uint64_t)p[7];
+    }
+    for(int i = 16; i < 80; i++) {
+        uint64_t s0 = lz_ror64(w[i-15],1) ^ lz_ror64(w[i-15],8) ^ (w[i-15] >> 7);
+        uint64_t s1 = lz_ror64(w[i-2],19) ^ lz_ror64(w[i-2],61) ^ (w[i-2] >> 6);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    uint64_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
+    for(int i = 0; i < 80; i++) {
+        uint64_t S1 = lz_ror64(e,14) ^ lz_ror64(e,18) ^ lz_ror64(e,41);
+        uint64_t ch = (e & f) ^ (~e & g);
+        uint64_t t1 = hh + S1 + ch + LZ_SHA512_K[i] + w[i];
+        uint64_t S0 = lz_ror64(a,28) ^ lz_ror64(a,34) ^ lz_ror64(a,39);
+        uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint64_t t2 = S0 + maj;
+        hh=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+    }
+    h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
+}
+
+static inline void lz_sha512_update(lz_sha512_ctx *c, const uint8_t *data, size_t len)
+{
+    c->total += len;
+    while(len > 0) {
+        size_t k = 128 - c->n;
+        if(k > len) k = len;
+        memcpy(c->buf + c->n, data, k);
+        c->n += k; data += k; len -= k;
+        if(c->n == 128) { lz_sha512_block(c, c->buf); c->n = 0; }
+    }
+}
+
+static inline void lz_sha512_final(lz_sha512_ctx *c, uint8_t out[64])
+{
+    uint64_t bits = c->total * 8;           /* the high 64 bits are 0 for our sizes */
+    c->buf[c->n++] = 0x80;
+    if(c->n > 112) {
+        memset(c->buf + c->n, 0, 128 - c->n);
+        lz_sha512_block(c, c->buf);
+        c->n = 0;
+    }
+    memset(c->buf + c->n, 0, 128 - c->n);
+    for(int i = 0; i < 8; i++) c->buf[127 - i] = (uint8_t)(bits >> (i * 8));
+    lz_sha512_block(c, c->buf);
+    for(int i = 0; i < 8; i++)
+        for(int j = 0; j < 8; j++) out[i*8+j] = (uint8_t)(c->h[i] >> (56 - j*8));
+}
+
 static inline void lz_sha512(const uint8_t *data, size_t len, uint8_t out[64])
 {
-    uint64_t h[8] = { 0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
-                      0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL };
-    /* one-shot: build the padded message (fine for our small inputs, e.g. 32B seeds) */
-    size_t total = len + 1;
-    while(total % 128 != 112) total++;
-    size_t mlen = total + 16;
-    uint8_t buf[256];                       /* enough for inputs up to ~110 bytes */
-    if(mlen > sizeof buf) return;
-    memset(buf, 0, mlen);
-    memcpy(buf, data, len);
-    buf[len] = 0x80;
-    uint64_t bits = (uint64_t)len * 8;      /* high 64 bits are 0 for our sizes */
-    for(int i = 0; i < 8; i++) buf[mlen - 1 - i] = (uint8_t)(bits >> (i * 8));
-
-    for(size_t off = 0; off < mlen; off += 128) {
-        uint64_t w[80];
-        for(int i = 0; i < 16; i++) {
-            const uint8_t *p = buf + off + i * 8;
-            w[i] = ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) | ((uint64_t)p[2] << 40) |
-                   ((uint64_t)p[3] << 32) | ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) |
-                   ((uint64_t)p[6] << 8)  | (uint64_t)p[7];
-        }
-        for(int i = 16; i < 80; i++) {
-            uint64_t s0 = lz_ror64(w[i-15],1) ^ lz_ror64(w[i-15],8) ^ (w[i-15] >> 7);
-            uint64_t s1 = lz_ror64(w[i-2],19) ^ lz_ror64(w[i-2],61) ^ (w[i-2] >> 6);
-            w[i] = w[i-16] + s0 + w[i-7] + s1;
-        }
-        uint64_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
-        for(int i = 0; i < 80; i++) {
-            uint64_t S1 = lz_ror64(e,14) ^ lz_ror64(e,18) ^ lz_ror64(e,41);
-            uint64_t ch = (e & f) ^ (~e & g);
-            uint64_t t1 = hh + S1 + ch + LZ_SHA512_K[i] + w[i];
-            uint64_t S0 = lz_ror64(a,28) ^ lz_ror64(a,34) ^ lz_ror64(a,39);
-            uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
-            uint64_t t2 = S0 + maj;
-            hh=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
-        }
-        h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
-    }
-    for(int i = 0; i < 8; i++)
-        for(int j = 0; j < 8; j++) out[i*8+j] = (uint8_t)(h[i] >> (56 - j*8));
+    lz_sha512_ctx c; lz_sha512_init(&c); lz_sha512_update(&c, data, len); lz_sha512_final(&c, out);
 }
 
 /* ---------------- HMAC-SHA256 ---------------- */
