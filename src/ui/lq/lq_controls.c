@@ -36,6 +36,7 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
     lv_obj_t *cell = lv_obj_create(parent);
     lv_obj_remove_style_all(cell);
     lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(cell, LV_OBJ_FLAG_OVERFLOW_VISIBLE);   /* or the cell cuts the badge off */
     if (label) {
         lv_obj_set_size(cell, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_obj_set_style_min_width(cell, size, 0);
@@ -77,7 +78,7 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
             lv_obj_clear_flag(hl, LV_OBJ_FLAG_SCROLLABLE);
             lv_obj_set_size(hl, size - 2 * r, 1);
             lv_obj_set_style_bg_color(hl, LQ_C_WHITE, 0);
-            lv_obj_set_style_bg_opa(hl, 204, 0);         /* 80% */
+            lv_obj_set_style_bg_opa(hl, 48, 0);          /* 19% */
             lv_obj_align(hl, LV_ALIGN_TOP_MID, 0, 1);
         }
     }
