@@ -115,14 +115,25 @@ static int           g_dst_rule;                 /* LZ_DST_NONE / _US / _EU */
 static char          g_tz_std_ab[6] = "UTC";     /* abbrev in standard time */
 static char          g_tz_dst_ab[6] = "UTC";     /* abbrev in daylight time */
 
-#define LZ_DELIVERY_PEND 16
-#define LZ_DELIVERY_ACK_TIMEOUT_MS 30000u
+/* Our Meshtastic DMs on their way. Without an answer a DM is repeated with the SAME
+ * packet id: the receiver drops the copies instead of showing them again, and an
+ * answer to any of them counts. The waits start when the frame has left the antenna.
+ * A stock node repeats a lost answer after about 7 s, so the first one is longer. */
+#define LZ_DELIVERY_PEND      16
+#define LZ_DELIVERY_FIRST_MS  8200u
+#define LZ_DELIVERY_NEXT_MS   10000u
+#define LZ_DELIVERY_ECHO_MS   20000u    /* a neighbour relays it: the way is longer */
+#define LZ_DELIVERY_NAK_MS    5000u     /* our key goes out first */
+#define LZ_DELIVERY_QUEUED_MS 240000u   /* the backend never reported it sent (it asks for keys for 3 min) */
 #define LZ_DELIVERY_RESUME_S  600       /* after a restart: older ones are not sent again */
+#define LZ_DELIVERY_LATE_MS   600000u   /* failed, but a late answer still counts */
 static struct {
-    bool used;
+    bool used, aired, echoed, nak, over;
+    uint8_t retries, limit;      /* repeats done; allowed */
+    uint8_t refused;             /* times the backend did not take a repeat */
     uint32_t pkt_id;
-    uint32_t sent_ms;
-    uint8_t retries;
+    uint32_t prev_id;            /* the id before the user sent it again */
+    uint32_t since;
     char addr[16];
 } g_delivery[LZ_DELIVERY_PEND];
 
@@ -235,11 +246,11 @@ static bool local_app_expand_session(lz_local_app_session_t *s)
 }
 
 /* ---- packet ids ----
- * The id is part of the nonce of the encryption and other nodes drop an id they have
- * seen, so it must not repeat, also not after a restart. esp_random() is only truly
- * random while Wi-Fi or Bluetooth is on or while the bootloader's noise source (the
- * ADC) feeds it. So take a seed from that source at the start of the boot and mix it
- * into every number. */
+ * The id is part of the nonce of the encryption, so it must never repeat, also not
+ * after a restart. esp_random() is only truly random while Wi-Fi or Bluetooth is
+ * on or while the bootloader's noise source feeds it. That source can only run
+ * before the ADC, Wi-Fi and Bluetooth are used, so take a seed from it at the
+ * start of the boot and mix it into every number. */
 static uint64_t g_rng;
 
 /* The device calls this first of all in setup(): the noise source takes the ADC and
@@ -271,71 +282,65 @@ static uint32_t rng_next(void)                   /* splitmix64 */
     return (uint32_t)z;
 }
 
-static const char *delivery_addr(uint32_t pkt_id);
+static int delivery_find(uint32_t pkt_id)
+{
+    for(int i = 0; pkt_id && i < LZ_DELIVERY_PEND; i++)
+        if(g_delivery[i].used && g_delivery[i].pkt_id == pkt_id) return i;
+    return -1;
+}
 
 uint32_t lz_svc_packet_id(void)
 {
     for(;;) {
         uint32_t id = rng_next();
-        if(!id || delivery_addr(id)) continue;
+        if(!id || delivery_find(id) >= 0) continue;
         bool taken = false;
         for(int i = 0; i < g_tail_count; i++) taken |= g_tail[i].pkt_id == id;
         if(!taken) return id;
     }
 }
 
-static bool delivery_track(const char *addr, uint32_t pkt_id, uint8_t retries)
+/* Follow a DM. `saved` = read back from the card: it is not in the radio's queue. */
+static void delivery_track(const char *addr, uint32_t pkt_id, uint8_t retries, bool saved)
 {
-    if(!pkt_id) return false;
-    int oldest = -1;
+    if(!pkt_id || (saved && delivery_find(pkt_id) >= 0)) return;
+    int slot = -1, oldest = 0;
     for(int i = 0; i < LZ_DELIVERY_PEND; i++) {
-        if(g_delivery[i].used && g_delivery[i].pkt_id == pkt_id) {
-            snprintf(g_delivery[i].addr, sizeof g_delivery[i].addr, "%s", addr);
-            g_delivery[i].sent_ms = lz_tick_ms();
-            g_delivery[i].retries = retries;
-            return true;
-        }
-        if(g_delivery[i].used &&
-           (oldest < 0 || (int32_t)(g_delivery[i].sent_ms - g_delivery[oldest].sent_ms) < 0))
-            oldest = i;
-    }
-    int slot = -1;
-    for(int i = 0; i < LZ_DELIVERY_PEND; i++)
         if(!g_delivery[i].used) { slot = i; break; }
-    /* table full: evict the oldest pending so the newest send is never dropped
-     * (a silently-untracked DM would sit in SENDING forever). The evicted one
-     * is still persisted as SENDING and re-tracked on reopen/reboot. */
+        /* finished ones go first */
+        if(g_delivery[i].over != g_delivery[oldest].over ? g_delivery[i].over
+           : (int32_t)(g_delivery[i].since - g_delivery[oldest].since) < 0) oldest = i;
+    }
+    /* table full: evict the oldest so the newest send is never dropped (it would
+     * sit in SENDING forever). The evicted one is still saved as SENDING and is
+     * tracked again when its chat is opened, or after a restart. */
     if(slot < 0) slot = oldest;
-    if(slot < 0) return false;
+    memset(&g_delivery[slot], 0, sizeof g_delivery[slot]);
     g_delivery[slot].used = true;
+    g_delivery[slot].aired = saved;
     g_delivery[slot].pkt_id = pkt_id;
-    g_delivery[slot].sent_ms = lz_tick_ms();
+    g_delivery[slot].since = lz_tick_ms();
     g_delivery[slot].retries = retries;
+    g_delivery[slot].limit = LZ_MSG_RETRY_MAX;
     snprintf(g_delivery[slot].addr, sizeof g_delivery[slot].addr, "%s", addr);
-    return true;
 }
 
 static const char *delivery_addr(uint32_t pkt_id)
 {
-    for(int i = 0; i < LZ_DELIVERY_PEND; i++)
-        if(g_delivery[i].used && g_delivery[i].pkt_id == pkt_id) return g_delivery[i].addr;
-    return NULL;
+    int i = delivery_find(pkt_id);
+    return i < 0 ? NULL : g_delivery[i].addr;
 }
 
 static uint8_t delivery_retries(uint32_t pkt_id)
 {
-    for(int i = 0; i < LZ_DELIVERY_PEND; i++)
-        if(g_delivery[i].used && g_delivery[i].pkt_id == pkt_id) return g_delivery[i].retries;
-    return 0;
+    int i = delivery_find(pkt_id);
+    return i < 0 ? 0 : g_delivery[i].retries;
 }
 
 static void delivery_forget(uint32_t pkt_id)
 {
-    for(int i = 0; i < LZ_DELIVERY_PEND; i++)
-        if(g_delivery[i].used && g_delivery[i].pkt_id == pkt_id) {
-            g_delivery[i].used = false;
-            return;
-        }
+    int i = delivery_find(pkt_id);
+    if(i >= 0) g_delivery[i].used = false;
 }
 
 const char *lz_svc_delivery_fail_label(uint8_t reason)
@@ -343,7 +348,8 @@ const char *lz_svc_delivery_fail_label(uint8_t reason)
     switch(reason) {
         case LZ_FAIL_RADIO_SEND:  return "radio send";
         case LZ_FAIL_ACK_TIMEOUT: return "ack timeout";
-        case LZ_FAIL_RETRY_LIMIT: return "retry limit";
+        case LZ_FAIL_RETRY_LIMIT: return "no answer";
+        case LZ_FAIL_REFUSED:     return "they cannot decrypt it";
         default:                  return "failed";
     }
 }
@@ -505,6 +511,11 @@ static int heard_count_addr(const char *addr)            /* n of the NEWEST used
 void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node)
 {
     if(pkt_id == 0 || relay_node == 0) return;
+    int d = delivery_find(pkt_id);
+    if(d >= 0 && !g_delivery[d].echoed) {      /* on its way: more patience, and one repeat at most */
+        g_delivery[d].echoed = true;
+        if(g_delivery[d].limit > g_delivery[d].retries + 1) g_delivery[d].limit = g_delivery[d].retries + 1;
+    }
     for(int i = 0; i < HEARD_N; i++) {
         if(!g_heard[i].used || g_heard[i].pkt_id != pkt_id) continue;
         for(uint8_t j = 0; j < g_heard[i].n; j++)
@@ -1392,18 +1403,27 @@ static bool load_queued_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *o
 
 /* A saved DM that was still waiting for its answer: go on with it, unless it is too
  * old or nobody knows how old (no clock yet, as after most restarts). To send it now
- * would surprise both sides, so it has failed and the user can send it again. */
-static void delivery_resume(const char *addr, const lz_msg_rt *m)
+ * would surprise both sides, so it has failed and the user can send it again. false =
+ * failed; a late answer still counts. */
+static bool delivery_resume(const char *addr, const lz_msg_rt *m)
 {
+    if(delivery_find(m->pkt_id) >= 0) return true;
     int32_t age = (int32_t)(now_epoch() - m->ts);            /* s; a little negative: the clock was corrected */
-    if(delivery_addr(m->pkt_id) || (lz_svc_time_synced() && age > -60 && age <= LZ_DELIVERY_RESUME_S)) {
-        delivery_track(addr, m->pkt_id, m->retries);
-        return;
+    if(lz_svc_time_synced() && age > -60 && age <= LZ_DELIVERY_RESUME_S) {
+        delivery_track(addr, m->pkt_id, m->retries, true);
+        return true;
     }
+    for(int i = 0; i < LZ_DELIVERY_PEND; i++)
+        if(!g_delivery[i].used) {
+            delivery_track(addr, m->pkt_id, m->retries, true);
+            g_delivery[i].over = true;
+            break;
+        }
     lz_store_update_delivery(addr, m->pkt_id, m->pkt_id, LZ_MSG_FAILED, m->retries, LZ_FAIL_ACK_TIMEOUT);
     if(g_open && strcmp(g_open->addr, addr) == 0)
         tail_mark_delivery(m->pkt_id, m->pkt_id, LZ_MSG_FAILED, m->retries, LZ_FAIL_ACK_TIMEOUT);
     lz_dbg_log(LZ_DBG_RADIO, NULL, "dm 0x%08x: old, not sent again", (unsigned)m->pkt_id);
+    return false;
 }
 
 static void track_loaded_delivery(lz_thread_rt *t)
@@ -1411,9 +1431,7 @@ static void track_loaded_delivery(lz_thread_rt *t)
     if(!t) return;
     for(int i = 0; i < g_tail_count; i++)
         if(g_tail[i].self && g_tail[i].pkt_id && g_tail[i].status == LZ_MSG_SENDING) {
-            /* lz_store_load_tail() zeroes sent_ms; give reopened in-flight DMs a
-             * fresh ACK window instead of instantly aging them to FAILED */
-            g_tail[i].sent_ms = lz_tick_ms();
+            g_tail[i].sent_ms = lz_tick_ms();     /* lz_store_load_tail() zeroes it */
             delivery_resume(t->addr, &g_tail[i]);
         }
 }
@@ -1517,7 +1535,7 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
                               0, LZ_FAIL_NONE);
     touch_thread_meta(t, text, ts, false);
 
-    if(track) delivery_track(t->addr, pid, 0);
+    if(track) delivery_track(t->addr, pid, 0, false);
     bool sent = send_text_packet(t, text, pid);
     if(sent) heard_track(t->addr, pid);
     if(track) {
@@ -1536,44 +1554,35 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
     return true;
 }
 
-/* resend a failed sent DM (long-press): reset to SENDING with a new id + retx */
+/* The user sends a failed message again (long-press). This one gets a new id: relays
+ * farther away pass a known id on only once. */
 bool lz_svc_resend(int tail_idx)
 {
     if(!g_open || tail_idx < 0 || tail_idx >= g_tail_count) return false;
     lz_msg_rt *m = &g_tail[tail_idx];
     if(!m->self || m->status != LZ_MSG_FAILED) return false;
     init_finish();
-    uint32_t old_pid = m->pkt_id;
-    if(m->retries >= LZ_MSG_RETRY_MAX) {
-        m->fail_reason = LZ_FAIL_RETRY_LIMIT;
-        if(old_pid)
-            lz_store_update_delivery(g_open->addr, old_pid, old_pid,
-                                     LZ_MSG_FAILED, m->retries,
-                                     LZ_FAIL_RETRY_LIMIT);
-        mark_dirty_now();
-        return false;
-    }
-    uint32_t pid = lz_svc_packet_id();
-    uint8_t retries = (uint8_t)(m->retries + 1);
-    m->pkt_id = pid; m->sent_ms = lz_tick_ms(); m->status = LZ_MSG_SENDING;
-    m->retries = retries; m->fail_reason = LZ_FAIL_NONE;
+    uint32_t old_pid = m->pkt_id, pid = lz_svc_packet_id();
+    uint8_t st = g_open->is_channel ? LZ_MSG_NONE : LZ_MSG_SENDING;      /* nobody answers a channel message */
+    m->pkt_id = pid; m->sent_ms = lz_tick_ms(); m->status = st;
+    m->retries = 0; m->fail_reason = LZ_FAIL_NONE;
 
     if(old_pid) {
         lz_store_update_delivery(g_open->addr, old_pid, pid,
-                                 LZ_MSG_SENDING, retries, LZ_FAIL_NONE);
+                                 st, 0, LZ_FAIL_NONE);
         delivery_forget(old_pid);
     }
-    delivery_track(g_open->addr, pid, retries);
-    bool sent = send_text_packet(g_open, m->text, pid);
-    if(!sent) {
+    if(!g_open->is_channel) {
+        delivery_track(g_open->addr, pid, 0, false);
+        g_delivery[delivery_find(pid)].prev_id = old_pid;     /* its answer may still come */
+    }
+    if(send_text_packet(g_open, m->text, pid)) heard_track(g_open->addr, pid);
+    else {
         delivery_forget(pid);
         m->status = LZ_MSG_FAILED;
         m->sent_ms = 0;
         m->fail_reason = LZ_FAIL_RADIO_SEND;
-        if(old_pid)
-            lz_store_update_delivery(g_open->addr, pid, pid,
-                                     LZ_MSG_FAILED, retries,
-                                     LZ_FAIL_RADIO_SEND);
+        lz_store_update_delivery(g_open->addr, pid, pid, LZ_MSG_FAILED, 0, LZ_FAIL_RADIO_SEND);
     }
     mark_dirty_now();
     return true;
@@ -1588,21 +1597,21 @@ int lz_svc_delivery_diag(char *buf, int n)
     int pending = 0;
 
     for(int i = 0; i < LZ_DELIVERY_PEND; i++)
-        if(g_delivery[i].used) pending++;
+        if(g_delivery[i].used && !g_delivery[i].over) pending++;
 
     if(pending) {
         pos = buf_appendf(buf, n, pos, "delivery: %d pending sent DM%s\n",
                           pending, pending == 1 ? "" : "s");
         for(int i = 0; i < LZ_DELIVERY_PEND; i++) {
-            if(!g_delivery[i].used) continue;
+            if(!g_delivery[i].used || g_delivery[i].over) continue;
             lz_thread_rt *t = find_thread_by_addr(g_delivery[i].addr);
-            uint32_t age_s = (now - g_delivery[i].sent_ms) / 1000;
+            uint32_t age_s = (now - g_delivery[i].since) / 1000;
             pos = buf_appendf(buf, n, pos,
-                              "  %08lx  %s  %s  age=%lus retry=%u/%u\n",
+                              "  %08lx  %s  %s  %s %lus ago, repeat %u/%u\n",
                               (unsigned long)g_delivery[i].pkt_id,
                               t ? t->name : g_delivery[i].addr,
                               delivery_status_label(LZ_MSG_SENDING),
-                              (unsigned long)age_s,
+                              g_delivery[i].aired ? "sent" : "queued", (unsigned long)age_s,
                               (unsigned)g_delivery[i].retries,
                               (unsigned)LZ_MSG_RETRY_MAX);
         }
@@ -1616,11 +1625,9 @@ int lz_svc_delivery_diag(char *buf, int n)
             if(!g_tail[i].self || g_tail[i].status != LZ_MSG_FAILED) continue;
             if(!failed++)
                 pos = buf_appendf(buf, n, pos, "open thread failures:\n");
-            const char *reason = g_tail[i].retries >= LZ_MSG_RETRY_MAX
-                               ? lz_svc_delivery_fail_label(LZ_FAIL_RETRY_LIMIT)
-                               : lz_svc_delivery_fail_label(g_tail[i].fail_reason);
+            const char *reason = lz_svc_delivery_fail_label(g_tail[i].fail_reason);
             pos = buf_appendf(buf, n, pos,
-                              "  %08lx  %s  retry=%u/%u\n",
+                              "  %08lx  %s  repeat %u/%u\n",
                               (unsigned long)g_tail[i].pkt_id, reason,
                               (unsigned)g_tail[i].retries,
                               (unsigned)LZ_MSG_RETRY_MAX);
@@ -2521,8 +2528,9 @@ bool lz_svc_node_pubkey(uint32_t num, uint8_t out32[32])
     return true;
 }
 
-/* Only the node a DM went to can confirm it. (A relay repeats the receiver's answer
- * under the receiver's number.) */
+/* Only the node a DM went to can say what became of it. (A relay repeats the
+ * receiver's answer under the receiver's number. That a neighbour relays our own
+ * message is no answer, see lz_core_on_echo().) */
 static bool delivery_is_for(const char *addr, uint32_t node)
 {
     lz_thread_rt *t = find_thread_by_addr(addr);
@@ -2533,6 +2541,8 @@ static bool delivery_is_for(const char *addr, uint32_t node)
 void lz_core_on_ack(uint32_t from, uint32_t request_id)
 {
     if(!request_id) return;
+    for(int i = 0; i < LZ_DELIVERY_PEND; i++)       /* it answers what we sent before the user tried again */
+        if(g_delivery[i].used && g_delivery[i].prev_id == request_id) request_id = g_delivery[i].pkt_id;
     const char *addr = delivery_addr(request_id);
     /* fall back to the open conversation only if it actually owns this pkt_id,
      * so a late/duplicate ACK can't flip an unrelated message in whatever
@@ -2562,134 +2572,108 @@ void lz_core_on_ack(uint32_t from, uint32_t request_id)
     if(changed) mark_dirty();
 }
 
+/* a DM in the table got a new state: save it and show it */
+static void delivery_set(int i, uint32_t new_id, uint8_t status, uint8_t reason)
+{
+    uint32_t old_id = g_delivery[i].pkt_id;
+    lz_store_update_delivery(g_delivery[i].addr, old_id, new_id, status, g_delivery[i].retries, reason);
+    if(g_open && strcmp(g_open->addr, g_delivery[i].addr) == 0)
+        tail_mark_delivery(old_id, new_id, status, g_delivery[i].retries, reason);
+    g_delivery[i].pkt_id = new_id;
+    mark_dirty();
+}
+
+static void delivery_fail(int i, uint8_t reason)
+{
+    lz_dbg_log(LZ_DBG_ERR, NULL, "dm 0x%08x failed: %s, %d repeats", (unsigned)g_delivery[i].pkt_id,
+               lz_svc_delivery_fail_label(reason), (int)g_delivery[i].retries);
+    delivery_set(i, g_delivery[i].pkt_id, LZ_MSG_FAILED, reason);
+    g_delivery[i].over = true;
+    g_delivery[i].since = lz_tick_ms();
+}
+
 /* the backend accepted this message but the radio could not send it -> FAILED */
 void lz_core_on_tx_failed(uint32_t pkt_id)
 {
     if(!pkt_id) return;
-    char addr[16] = "";
-    const char *a = delivery_addr(pkt_id);              /* DM */
-    for(int i = 0; !a && i < HEARD_N; i++)              /* channel message */
-        if(g_heard[i].used && g_heard[i].pkt_id == pkt_id) a = g_heard[i].addr;
-    if(!a) return;
-    snprintf(addr, sizeof addr, "%s", a);
-    uint8_t retries = delivery_retries(pkt_id);
-    delivery_forget(pkt_id);
-    lz_store_update_delivery(addr, pkt_id, pkt_id, LZ_MSG_FAILED, retries, LZ_FAIL_RADIO_SEND);
-    if(g_open && strcmp(g_open->addr, addr) == 0)
-        tail_mark_delivery(pkt_id, pkt_id, LZ_MSG_FAILED, retries, LZ_FAIL_RADIO_SEND);
-    mark_dirty();
+    int d = delivery_find(pkt_id);                      /* DM */
+    if(d >= 0) { if(!g_delivery[d].over) delivery_fail(d, LZ_FAIL_RADIO_SEND); return; }
+    for(int i = 0; i < HEARD_N; i++) {                  /* channel message */
+        if(!g_heard[i].used || g_heard[i].pkt_id != pkt_id) continue;
+        lz_store_update_delivery(g_heard[i].addr, pkt_id, pkt_id, LZ_MSG_FAILED, 0, LZ_FAIL_RADIO_SEND);
+        if(g_open && strcmp(g_open->addr, g_heard[i].addr) == 0)
+            tail_mark_delivery(pkt_id, pkt_id, LZ_MSG_FAILED, 0, LZ_FAIL_RADIO_SEND);
+        mark_dirty();
+        return;
+    }
 }
 
-/* expire un-acked DMs (call from the service loop): SENDING -> FAILED after ~30s */
+/* the message has left the antenna: the wait for its answer starts now */
+void lz_core_on_tx_sent(uint32_t pkt_id)
+{
+    int d = delivery_find(pkt_id);
+    if(d < 0 || g_delivery[d].over) return;
+    g_delivery[d].aired = true;
+    g_delivery[d].echoed = false;
+    g_delivery[d].since = lz_tick_ms();
+}
+
+/* The receiver got it but cannot read it. It remembers the id and might confirm a
+ * repeat of it unread, so never repeat it. If it only lacked our key (the backend
+ * sends that now), send the text once more as a new packet. */
+void lz_core_on_nak(uint32_t from, uint32_t request_id, bool no_key)
+{
+    int d = delivery_find(request_id);
+    if(d < 0 || g_delivery[d].over || !delivery_is_for(g_delivery[d].addr, from)) return;
+    if(!no_key || g_delivery[d].retries >= g_delivery[d].limit) { delivery_fail(d, LZ_FAIL_REFUSED); return; }
+    g_delivery[d].nak = g_delivery[d].aired = true;
+    g_delivery[d].limit = g_delivery[d].retries + 1;
+    g_delivery[d].since = lz_tick_ms();
+}
+
+/* repeat or give up DMs nobody answered (from the service loop) */
 static void age_sent_status(void)
 {
     uint32_t now = lz_tick_ms();
     for(int i = 0; i < LZ_DELIVERY_PEND; i++) {
         if(!g_delivery[i].used) continue;
-        if(now - g_delivery[i].sent_ms <= LZ_DELIVERY_ACK_TIMEOUT_MS) continue;
-        uint32_t old_pid = g_delivery[i].pkt_id;
-        uint8_t retries = g_delivery[i].retries;
-        char addr[16];
-        snprintf(addr, sizeof addr, "%s", g_delivery[i].addr);
+        uint32_t wait = g_delivery[i].over ? LZ_DELIVERY_LATE_MS
+                      : !g_delivery[i].aired ? LZ_DELIVERY_QUEUED_MS
+                      : g_delivery[i].nak ? LZ_DELIVERY_NAK_MS
+                      : g_delivery[i].echoed ? LZ_DELIVERY_ECHO_MS
+                      : g_delivery[i].retries ? LZ_DELIVERY_NEXT_MS : LZ_DELIVERY_FIRST_MS;
+        if(now - g_delivery[i].since <= wait) continue;
+        if(g_delivery[i].over) { g_delivery[i].used = false; continue; }
+        if(!g_delivery[i].aired) { delivery_fail(i, LZ_FAIL_RADIO_SEND); continue; }
+        if(g_delivery[i].retries >= g_delivery[i].limit) { delivery_fail(i, LZ_FAIL_RETRY_LIMIT); continue; }
 
-        if(lz_dbg_on(LZ_DBG_RADIO))
-            lz_dbg_log(LZ_DBG_RADIO, NULL, "delivery timeout 0x%08x retries %d",
-                       (unsigned)old_pid, (int)retries);
-
-        if(retries >= LZ_MSG_RETRY_MAX) {
-            lz_dbg_log(LZ_DBG_ERR, NULL, "dm 0x%08x failed: %d retries, no ack", (unsigned)old_pid, (int)retries);
-            lz_store_update_delivery(addr, old_pid, old_pid, LZ_MSG_FAILED,
-                                     retries, LZ_FAIL_RETRY_LIMIT);
-            if(g_open && strcmp(g_open->addr, addr) == 0)
-                tail_mark_delivery(old_pid, old_pid, LZ_MSG_FAILED,
-                                   retries, LZ_FAIL_RETRY_LIMIT);
-            g_delivery[i].used = false;
-            mark_dirty();
-            continue;
-        }
-
-        lz_thread_rt *t = find_thread_by_addr(addr);
+        uint32_t pid = g_delivery[i].pkt_id;
+        lz_thread_rt *t = find_thread_by_addr(g_delivery[i].addr);
         lz_msg_rt queued;
-        if(!t || t->is_channel || !t->messageable ||
-           !load_queued_delivery(addr, old_pid, &queued)) {
-            lz_dbg_log(LZ_DBG_ERR, NULL, "dm 0x%08x failed: no ack", (unsigned)old_pid);
-            lz_store_update_delivery(addr, old_pid, old_pid, LZ_MSG_FAILED,
-                                     retries, LZ_FAIL_ACK_TIMEOUT);
-            if(g_open && strcmp(g_open->addr, addr) == 0)
-                tail_mark_delivery(old_pid, old_pid, LZ_MSG_FAILED,
-                                   retries, LZ_FAIL_ACK_TIMEOUT);
-            g_delivery[i].used = false;
-            mark_dirty();
+        if(!t || t->is_channel || !t->messageable || !load_queued_delivery(g_delivery[i].addr, pid, &queued)) {
+            delivery_fail(i, LZ_FAIL_ACK_TIMEOUT);
             continue;
         }
-
-        uint8_t next_retries = (uint8_t)(retries + 1);
-        uint32_t new_pid = lz_svc_packet_id();
-        bool sent = send_text_packet(t, queued.text, new_pid);
-        lz_store_update_delivery(addr, old_pid, sent ? new_pid : old_pid,
-                                 sent ? LZ_MSG_SENDING : LZ_MSG_FAILED,
-                                 next_retries,
-                                 sent ? LZ_FAIL_NONE : LZ_FAIL_RADIO_SEND);
-        if(g_open && strcmp(g_open->addr, addr) == 0)
-            tail_mark_delivery(old_pid, sent ? new_pid : old_pid,
-                               sent ? LZ_MSG_SENDING : LZ_MSG_FAILED,
-                               next_retries,
-                               sent ? LZ_FAIL_NONE : LZ_FAIL_RADIO_SEND);
-        if(sent) {
-            g_delivery[i].pkt_id = new_pid;
-            g_delivery[i].sent_ms = now;
-            g_delivery[i].retries = next_retries;
-        } else {
-            g_delivery[i].used = false;
-        }
-        mark_dirty();
+        if(g_delivery[i].nak) pid = lz_svc_packet_id();
+        g_delivery[i].aired = false;          /* before sending: the backend may report at once */
+        g_delivery[i].since = now;
+        g_delivery[i].retries++;
+        delivery_set(i, pid, LZ_MSG_SENDING, LZ_FAIL_NONE);
+        if(lz_dbg_on(LZ_DBG_RADIO))
+            lz_dbg_log(LZ_DBG_RADIO, NULL, "dm 0x%08x: no answer, repeat %d", (unsigned)pid, (int)g_delivery[i].retries);
+        if(send_text_packet(t, queued.text, pid)) { g_delivery[i].nak = false; g_delivery[i].refused = 0; continue; }
+        /* queue full, or Meshtastic is off: again a few seconds later, then give up */
+        if(++g_delivery[i].refused > 5) { delivery_fail(i, LZ_FAIL_RADIO_SEND); continue; }
+        g_delivery[i].retries--;
+        g_delivery[i].aired = true;
+        g_delivery[i].since = now - wait + 3000;
     }
-    now = lz_tick_ms();
-    for(int i = 0; i < g_tail_count; i++)
-        if(g_tail[i].self && g_tail[i].status == LZ_MSG_SENDING &&
-           now - g_tail[i].sent_ms > LZ_DELIVERY_ACK_TIMEOUT_MS) {
-            uint32_t old_pid = g_tail[i].pkt_id;
-            uint8_t retries = g_tail[i].retries;
-            if(retries >= LZ_MSG_RETRY_MAX) {
-                g_tail[i].status = LZ_MSG_FAILED;
-                g_tail[i].sent_ms = 0;
-                g_tail[i].fail_reason = LZ_FAIL_RETRY_LIMIT;
-                if(g_open && old_pid)
-                    lz_store_update_delivery(g_open->addr, old_pid, old_pid,
-                                             LZ_MSG_FAILED, retries,
-                                             LZ_FAIL_RETRY_LIMIT);
-                if(old_pid) delivery_forget(old_pid);
-                mark_dirty();
-                continue;
-            }
-
-            uint8_t next_retries = (uint8_t)(retries + 1);
-            uint32_t new_pid = lz_svc_packet_id();
-            bool sent = g_open && send_text_packet(g_open, g_tail[i].text, new_pid);
-            if(sent) {
-                if(g_open && old_pid)
-                    lz_store_update_delivery(g_open->addr, old_pid, new_pid,
-                                             LZ_MSG_SENDING, next_retries,
-                                             LZ_FAIL_NONE);
-                if(old_pid) delivery_forget(old_pid);
-                g_tail[i].pkt_id = new_pid;
-                g_tail[i].sent_ms = now;
-                g_tail[i].retries = next_retries;
-                g_tail[i].fail_reason = LZ_FAIL_NONE;
-                if(g_open) delivery_track(g_open->addr, new_pid, next_retries);
-            } else {
-                g_tail[i].status = LZ_MSG_FAILED;
-                g_tail[i].sent_ms = 0;
-                g_tail[i].retries = next_retries;
-                g_tail[i].fail_reason = LZ_FAIL_RADIO_SEND;
-                if(g_open && old_pid)
-                    lz_store_update_delivery(g_open->addr, old_pid, old_pid,
-                                             LZ_MSG_FAILED, next_retries,
-                                             LZ_FAIL_RADIO_SEND);
-                if(old_pid) delivery_forget(old_pid);
-            }
-            mark_dirty();
-        }
+    /* messages that were pushed out of the table get back in when there is room */
+    for(int i = 0; g_open && i < g_tail_count; i++) {
+        if(!g_tail[i].self || g_tail[i].status != LZ_MSG_SENDING || !g_tail[i].pkt_id || delivery_find(g_tail[i].pkt_id) >= 0) continue;
+        for(int k = 0; k < LZ_DELIVERY_PEND; k++)
+            if(!g_delivery[k].used || g_delivery[k].over) { delivery_resume(g_open->addr, &g_tail[i]); break; }
+    }
 }
 
 /* ---------- demo seed (matches the design's sample data) ---------- */

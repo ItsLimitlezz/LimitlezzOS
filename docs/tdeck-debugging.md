@@ -217,9 +217,23 @@ settings each time. It ends with `[ok]`, or at the first fault with `[!!] STOP`.
 on a simulated bus with real select lines; see `usage()` in `bus_test.cpp`.
 
 `tests/radio_bus/run.sh` runs the radio driver with the real RadioLib on a simulated
-board, where other tasks scroll and write the card. It needs a firmware build first, for
-the libraries, and takes less than a minute. Give it the path of an older source tree to
-see that one fail.
+board, where the screen scrolls, the card is written to and the radio hangs. It needs a
+firmware build first, for the libraries, and takes less than a minute. Give it the path
+of an older source tree to see that one fail. With the name of a scenario and a number of
+seconds it counts how much is heard of random traffic, the same for every source tree:
+
+```
+tests/radio_bus/run.sh . "both networks, a task sends" 5400
+```
+
+If the radio hangs all the same, the driver notices it within 20 ms of its next command,
+resets the chip and sets it up again. That takes about 0.15 s, and the screen stands
+still for less than 50 ms. `rf` counts it ("radio chip: ok, reset 1 times"), and
+`rf crash` resets the chip behind the driver's back to try it out.
+
+`rf dump` reads two of the chip's settings. The answer "(change pending)" means: not
+now, ask again. It comes while a new setting waits, and during a gain control reset
+(`rf agc`).
 
 ## What The Trace Is
 

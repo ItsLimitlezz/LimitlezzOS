@@ -1,6 +1,7 @@
 #!/bin/sh
 # The radio driver and the real RadioLib on a simulated shared bus, see radio_bus_test.cpp.
 #   tests/radio_bus/run.sh [source tree] [part of a scenario's name]
+#   tests/radio_bus/run.sh <source tree> <name> <seconds>
 # LIBDEPS: where PlatformIO put RadioLib and LVGL (default: this tree's)
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,9 +19,9 @@ flags="-g -O1 -w -DARDUINO=10819 -DESP32 -DLZ_TARGET_TDECK -DLV_CONF_INCLUDE_SIM
        -I$here -I$out/inc -I$R -I$tree/src -I$tree/include -I$deps/lvgl"
 cd "$out"
 for f in "$here/stubs.c" "$tree"/src/services/mtproto.c "$tree"/src/services/mc*.c; do ${CC:-cc} $flags -ULZ_TARGET_TDECK -c "$f" & done
-for f in "$here"/*.cpp "$tree/src/backend_sx1262.cpp" "$R/Module.cpp" "$R/Hal.cpp" "$R/ArduinoHal.cpp" \
+for f in "$here"/*.cpp "$R/Module.cpp" "$R/Hal.cpp" "$R/ArduinoHal.cpp" \
          "$R/modules/SX126x/SX126x.cpp" "$R/modules/SX126x/SX1262.cpp" \
          "$R/protocols/PhysicalLayer/PhysicalLayer.cpp" "$R/utils/CRC.cpp"; do ${CXX:-c++} -std=c++17 $flags -c "$f" & done
 wait
 ${CXX:-c++} *.o -o radio_bus_test
-./radio_bus_test ${2:+"$2"}
+./radio_bus_test ${2:+"$2"} ${3:+"$3"}
