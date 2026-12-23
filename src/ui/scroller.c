@@ -286,7 +286,7 @@ static void store(layer_t *l, int idx, const uint32_t *px, bool opaque, int scr_
             c = fit(c, up16(k) * 2);
             /* two rounded halves can exceed the brightest value by nothing, but keep room */
         } else {
-            uint32_t k = w * 32 / 255;
+            uint32_t k = (w * 32 + 127) / 255;
             wp[x] = (uint8_t)k;
             kind = k == 32 && !c ? K_COPY : K_OVER;
             if(kind == K_OVER) c = fit(c, k);
@@ -1031,6 +1031,7 @@ static void bench_stop(void)
 static void bench_step(void)
 {
     if(!B.on) return;
+    if(body_get() && lz_nav_visit() == B.visit) B.body = body_get();     /* refreshed in place: go on */
     if(body_get() != B.body || lz_nav_visit() != B.visit) { bench_stop(); say("scrolltest stopped: the screen changed"); return; }
     lz_note_activity();
     uint32_t now = O->us();
