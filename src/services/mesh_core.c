@@ -15,6 +15,7 @@
 #ifdef LZ_TARGET_TDECK
 #include "esp_heap_caps.h"        /* node DB lives in PSRAM to save internal DRAM */
 #include "esp_random.h"
+#include "esp_rom_sys.h"
 #include "bootloader_random.h"
 #endif
 
@@ -248,14 +249,16 @@ static bool local_app_expand_session(lz_local_app_session_t *s)
  * start of the boot and mix it into every number. */
 static uint64_t g_rng;
 
-static void rng_seed(void)
+/* The device calls this first of all in setup(): the noise source takes the ADC and
+ * must not run once the ADC, Wi-Fi or Bluetooth has been used. */
+void lz_svc_seed_random(void)
 {
 #ifdef LZ_TARGET_TDECK
-    static bool done;
-    if(done) return;
-    done = true;
     bootloader_random_enable();
-    for(int i = 0; i < 8; i++) g_rng = (g_rng << 8 | g_rng >> 56) ^ ((uint64_t)esp_random() << 32 | esp_random());
+    for(int i = 0; i < 32; i++) {
+        esp_rom_delay_us(20);                   /* let new noise come in */
+        g_rng = (g_rng << 13 | g_rng >> 51) ^ esp_random();
+    }
     bootloader_random_disable();
 #else
     static uint32_t n;
@@ -2636,7 +2639,9 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
         if(!g_nodes) g_nodes = (lz_node_rt *)calloc(LZ_MAX_NODES, sizeof(lz_node_rt));
     }
 
-    rng_seed();
+#ifndef LZ_TARGET_TDECK
+    lz_svc_seed_random();                 /* the device has done it in setup() */
+#endif
     lz_store_init(datadir);
     g_nodes_dirty = g_nodes_writing = g_threads_dirty = false;
 

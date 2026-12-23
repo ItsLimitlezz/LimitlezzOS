@@ -502,6 +502,7 @@ static void boot_look_save(void)         /* cheap to call often: writes only on 
 
 void setup()
 {
+    lz_svc_seed_random();                /* before anything uses the ADC, Wi-Fi or Bluetooth */
     Serial.setTxBufferSize(2048);        /* the mirror sends bursts; default is 256 */
     Serial.begin(115200);
     lz_dbg_init(dbg_serial_sink, dbg_millis);

@@ -383,6 +383,7 @@ int  lz_svc_tail(const lz_msg_rt **out);                /* tail of the open thre
 int  lz_svc_heard_count(const lz_thread_rt *t);   /* relays heard for our last MT send in t; -1 = none tracked */
 int  lz_svc_heard_selftest(char *buf, int n);     /* 0 = ok */
 bool lz_svc_send_text(lz_thread_rt *t, const char *text);
+void lz_svc_seed_random(void);                /* device: first of all in setup(), before ADC, Wi-Fi and Bluetooth */
 uint32_t lz_svc_packet_id(void);              /* a new Meshtastic packet id: random, never 0 */
 bool lz_svc_resend(int tail_idx);     /* retry a failed sent DM (long-press) */
 const char *lz_svc_delivery_fail_label(uint8_t reason);
