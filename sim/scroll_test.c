@@ -416,7 +416,6 @@ static int data_test(const char *name)
 {
     int bad = 0;
     finger_init();
-    lz_svc_set_dirty_cb(lz_rebuild);
 
     data_begin();                     /* drag, hold still, drag again and let go: it glides */
     unsigned n = lz_rebuild_count();
@@ -489,7 +488,6 @@ static int data_all(void)
     lv_obj_scroll_by(lz_nav_scroll(), 0, 400, LV_ANIM_OFF);
     if(data_test("Chat")) { fails++; printf("FAIL: scroll: new data, Chat\n"); }
     if(!fails) printf("ok  : scroll: %d lists and a chat, %u glides, %u trackball jumps: new data waits until they rest, then shows at once, and nothing on the screen moves (%u times in the middle of a list)\n", lists + 1, D.glides, D.jumps, D.kept);
-    lz_svc_set_dirty_cb(NULL);
     return fails;
 }
 
