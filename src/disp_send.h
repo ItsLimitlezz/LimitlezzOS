@@ -26,7 +26,7 @@
 #include <freertos/semphr.h>
 
 #define SND_PRIO      9                  /* loopTask 1, radio task 10; all on core 1 */
-#define SND_STACK     3072
+#define SND_STACK     2048               /* deepest call path 720 bytes, one interrupt frame and the vector registers 540 */
 #define SND_QUEUE     28                 /* two buffers of the compositor's rectangles */
 #define SND_COLS      16                 /* columns per bus hold */
 #define SND_ROWS_PX   2560               /* pixels per bus hold when sending rows: 0.51 ms */
@@ -43,13 +43,17 @@ enum {
 };
 
 typedef struct {
-    const uint8_t *px[3];                /* up to three pieces above each other in the same columns */
-    int16_t  y[3], h[3], x, w;
     uint32_t slot;                       /* when column x is due, micros() */
-    uint8_t  n, buf, fl;
+    int16_t  x, w;
+    uint16_t at;                         /* its first pixel in band_mem[buf] */
+    uint8_t  y[3], h[3];                 /* up to three pieces above each other in the same columns; their pixels follow each other */
+    uint8_t  n : 2, buf : 1;
+    uint8_t  fl;
 } snd_job_t;
+static_assert(sizeof(snd_job_t) == 20 && LZ_H < 256 && LZ_W * LZ_BAND_ROWS < 65536, "20 bytes, and all fits");
 
 static QueueHandle_t      g_snd_q;
+static StaticQueue_t      g_snd_qs;
 static SemaphoreHandle_t  g_snd_done;
 static TaskHandle_t       g_snd_task;
 static esp_timer_handle_t g_snd_timer;
@@ -134,6 +138,7 @@ static void snd_run(const snd_job_t *j)
     if(j->fl & SND_BY_ROWS || was != (j->fl & SND_PANEL_BITS)) snd_give();
     if(!g_snd_held) cols = 0;
     was = j->fl & SND_PANEL_BITS;
+    const lv_color_t *px = band_mem[j->buf] + j->at;
 
     if(j->fl & SND_BY_ROWS) {
         int w = j->w, step = SND_ROWS_PX / w;
@@ -142,7 +147,7 @@ static void snd_run(const snd_job_t *j)
             int n = j->h[0] - y < step ? j->h[0] - y : step;
             snd_take();
             snd_panel(j->fl);
-            snd_px(j->px[0] + 2 * y * w, (uint32_t)(2 * n * w), j->x, j->x + w - 1, j->y[0] + y, j->y[0] + y + n - 1);
+            snd_px((const uint8_t *)(px + y * w), (uint32_t)(2 * n * w), j->x, j->x + w - 1, j->y[0] + y, j->y[0] + y + n - 1);
             snd_give();
         }
         g_snd_freed = 0;
@@ -162,8 +167,9 @@ static void snd_run(const snd_job_t *j)
         }
         snd_take();
         snd_panel(j->fl);
-        for(int k = 0; k < j->n; k++)
-            snd_px(j->px[k] + 2 * x * j->h[k], (uint32_t)(2 * n * j->h[k]),
+        const lv_color_t *p = px;
+        for(int k = 0; k < j->n; p += j->w * j->h[k++])
+            snd_px((const uint8_t *)(p + x * j->h[k]), (uint32_t)(2 * n * j->h[k]),
                    j->y[k], j->y[k] + j->h[k] - 1, j->x + x, j->x + x + n - 1);
         x += n;
         cols += n;
@@ -196,7 +202,10 @@ static bool snd_start(void)
     const esp_timer_create_args_t a = { .callback = snd_timer_cb, .arg = NULL, .dispatch_method = ESP_TIMER_TASK,
                                         .name = "lz_disp", .skip_unhandled_events = true };
     g_snd_st.gap_min = UINT32_MAX;
-    if(!g_snd_q) g_snd_q = xQueueCreate(SND_QUEUE, sizeof(snd_job_t));
+    if(!g_snd_q) {                       /* only tasks touch it, so PSRAM will do */
+        void *mem = heap_caps_malloc_prefer(SND_QUEUE * sizeof(snd_job_t), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
+        if(mem) g_snd_q = xQueueCreateStatic(SND_QUEUE, sizeof(snd_job_t), (uint8_t *)mem, &g_snd_qs);
+    }
     if(!g_snd_done) g_snd_done = xSemaphoreCreateBinary();
     if(!g_snd_timer && esp_timer_create(&a, &g_snd_timer) != ESP_OK) g_snd_timer = NULL;
     return g_snd_q && g_snd_done && g_snd_timer &&

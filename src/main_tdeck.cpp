@@ -440,7 +440,6 @@ static_assert(LZ_BAND_ROWS % 2 == 0 && LZ_H % LZ_BAND_ROWS == 0, "bands must til
 static void snd_rows(int buf, int x, int y, int w, int h)
 {
     snd_job_t j = {};
-    j.px[0] = (const uint8_t *)band_mem[buf];
     j.x = x; j.y[0] = y; j.w = w; j.h[0] = h;
     j.n = 1; j.buf = buf; j.fl = SND_BY_ROWS | SND_LAST | (cpu_swaps() ? 0 : SND_LE);
     g_snd_due[buf] = micros() + (uint32_t)(w * h) / 5;
@@ -449,7 +448,6 @@ static void snd_rows(int buf, int x, int y, int w, int h)
 static void snd_strip(int buf, int x, int w, uint32_t slot, bool first)     /* full height; slot: column 0 */
 {
     snd_job_t j = {};
-    j.px[0] = (const uint8_t *)band_mem[buf];
     j.x = x; j.w = w; j.h[0] = LZ_H;
     j.n = 1; j.buf = buf;
     j.fl = SND_LAST | (cpu_swaps() ? 0 : SND_LE) | (g_send == DS_PACED ? SND_PACED : 0) | (first ? SND_WAIT : 0);
@@ -533,10 +531,10 @@ static void sc_queue(const lz_sc_rect_t *r, int n, uint8_t fmt)
     for(int i = 0; i < n; ) {
         snd_job_t j = {};
         j.x = r[i].x; j.w = r[i].w; j.buf = buf;
+        j.at = (uint16_t)(r[i].px - band_mem[buf]);
         j.slot = slot0 + (uint32_t)(j.x - x0) * g_line_ns / 1000;
         int rows = 0;
         while(i < n && j.n < 3 && r[i].x == j.x && r[i].w == j.w) {
-            j.px[j.n] = (const uint8_t *)r[i].px;
             j.y[j.n] = r[i].y;
             j.h[j.n++] = r[i].h;
             rows += r[i++].h;
@@ -626,7 +624,6 @@ static int tear_test(int mode, int secs, char *buf, int n)
         const uint32_t slot = snd_frame_start();
         for(int x = 0; x < LZ_W; x += W) {
             snd_job_t j = {};
-            j.px[0] = (const uint8_t *)band_mem[b];
             j.x = x; j.w = W; j.y[0] = TOP; j.h[0] = ROWS;
             j.n = 1; j.buf = b;
             j.slot = slot + (uint32_t)x * g_line_ns / 1000;
