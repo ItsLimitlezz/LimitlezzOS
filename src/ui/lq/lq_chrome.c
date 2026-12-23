@@ -109,13 +109,13 @@ lv_obj_t *lq_header(lv_obj_t *root, const char *title, const char *subtitle, boo
 
     lv_obj_t *ttl = lq_label(col, title, LQ_F_HEAD, LQ_INK_PRIMARY);
     lv_obj_set_style_text_align(ttl, LV_TEXT_ALIGN_LEFT, 0);
-    lv_label_set_long_mode(ttl, LV_LABEL_LONG_DOT);
+    lq_label_dots(ttl);
     lv_obj_set_width(ttl, lv_pct(100));
 
     if (subtitle) {
         lv_obj_t *sub = lq_label(col, subtitle, LQ_F_META, LQ_INK_MESH_SOFT);
         lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_LEFT, 0);
-        lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
+        lq_label_dots(sub);
         lv_obj_set_width(sub, lv_pct(100));
     }
 
@@ -467,7 +467,7 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
         txt = lq_label(c, placeholder ? placeholder : "", LQ_F_BODY, LQ_INK_MUTED);
     lv_obj_set_flex_grow(txt, 1);
     lv_obj_set_style_text_align(txt, LV_TEXT_ALIGN_LEFT, 0);
-    lv_label_set_long_mode(txt, LV_LABEL_LONG_DOT);
+    lq_label_dots(txt);
     lv_obj_set_width(txt, lv_pct(100));
 
     /* "<n> left" pill */

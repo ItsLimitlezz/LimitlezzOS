@@ -197,12 +197,12 @@ lv_obj_t *lq_row(lv_obj_t *group, const char *title, const char *subtitle, bool 
 
     lv_obj_t *tl = lq_label(col, title ? title : "", LQ_F_ROW, LQ_INK_PRIMARY);
     lv_obj_set_style_width(tl, lv_pct(100), 0);
-    lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
+    lq_label_dots(tl);
 
     if (subtitle) {
         lv_obj_t *sl = lq_label(col, subtitle, LQ_F_META, LQ_INK_MUTED);
         lv_obj_set_style_width(sl, lv_pct(100), 0);
-        lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT);
+        lq_label_dots(sl);
     }
 
     if (focused)
@@ -532,6 +532,8 @@ lv_obj_t *lq_hint_badge(lv_obj_t *target, const char *key, lv_align_t align)
      * target's top-right corner on the top layer, so it neither covers the
      * label nor gets clipped by a small target; it dies with the target. */
     bool inside = (align == LV_ALIGN_LEFT_MID);
+    bool building = !inside && lq_building();
+    if(building) lq_build_end();                  /* it needs the target's place right away */
     lv_obj_t *k = lq_keycap(inside ? target : lv_layer_top(), key);
     lv_obj_add_flag(k, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
     lv_obj_clear_flag(k, LV_OBJ_FLAG_CLICKABLE);
@@ -556,6 +558,7 @@ lv_obj_t *lq_hint_badge(lv_obj_t *target, const char *key, lv_align_t align)
         if(y < 0) y = 0;
         lv_obj_set_pos(k, x, y);
         lv_obj_add_event_cb(target, hint_badge_owner_deleted, LV_EVENT_DELETE, k);
+        if(building) lq_build_begin();
     }
     return k;
 }

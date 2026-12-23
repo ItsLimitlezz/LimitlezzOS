@@ -52,6 +52,18 @@ lv_obj_t  *lq_icon(lv_obj_t *parent, const char *glyph, const lv_font_t *icon_fo
  * instead of lv_obj_create() and lv_label_create(), they are cheaper to draw */
 lv_obj_t  *lq_obj(lv_obj_t *parent);
 lv_obj_t  *lq_label_create(lv_obj_t *parent);
+lv_obj_t  *lq_label_text(lv_obj_t *parent, const char *text);
+bool       lq_plain(const lv_obj_t *obj);     /* an lq_obj() that draws nothing outside itself */
+void       lq_label_dots(lv_obj_t *label);    /* long mode "..." for a new label */
+
+/* Building many objects at once (lq_layout.c). Between begin and end style changes
+ * have no effect on sizes yet; then lq_build_lay() every new tree, and
+ * lv_obj_update_layout() as usual. */
+void       lq_build_begin(void);
+void       lq_build_lay(lv_obj_t *tree);
+void       lq_build_end(void);
+bool       lq_building(void);
+#define LQ_NO_DOTS 0xFFFFFFFFu                /* lv_label_t.dot_end, LV_LABEL_DOT_END_INV in lv_label.c */
 
 /* networks, for dots / chips / avatars */
 typedef enum { LQ_NET_NONE = -1, LQ_NET_MT = 0, LQ_NET_MC = 1 } lq_net_t;

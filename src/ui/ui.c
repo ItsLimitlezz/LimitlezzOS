@@ -522,6 +522,7 @@ static void build_screen(void)
     lv_disp_enable_invalidation(NULL, false);
     lq_lens_detach();        /* its target is about to be deleted too */
     lv_obj_clean(g_root);
+    lq_build_begin();
     /* screens style the root itself (flex flow, bg) — reset it fully so
      * layout from the previous screen can't leak into the next build */
     lv_obj_remove_style_all(g_root);
@@ -553,6 +554,9 @@ static void build_screen(void)
         case LZ_V_SEARCH:     lz_scr_search(g_root); break;
         default: break;
     }
+    lq_build_lay(g_root);
+    lq_build_end();
+    lv_obj_update_layout(g_root);
     place_t *p = place_now();
     if(p && g_scroll) {
         bool moved = p->focus != S.focus;
@@ -934,8 +938,7 @@ lv_obj_t *lz_box(lv_obj_t *parent)
 
 lv_obj_t *lz_text(lv_obj_t *parent, const char *txt, const lv_font_t *font, lv_color_t color)
 {
-    lv_obj_t *l = lq_label_create(parent);
-    lv_label_set_text(l, txt);
+    lv_obj_t *l = lq_label_text(parent, txt);
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, color, 0);
     return l;
