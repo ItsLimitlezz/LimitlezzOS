@@ -386,6 +386,7 @@ RegOut::operator uint32_t() const
     for(int i = 0; i < 32 && bank * 32 + i < 54; i++) if(pad ? level(bank * 32 + i) : g_pin[bank * 32 + i].latch) v |= 1u << i;
     return v;
 }
+void RegSet::operator=(uint32_t v) { for(int i = 0; i < 32; i++) if(v >> i & 1) digitalWrite(bank * 32 + i, HIGH); }
 void RegSel::operator=(uint32_t v) { spend(30); if(!g_no_cut) g_pin[pin].sel = v; pins_changed(); }
 RegSel::operator uint32_t() const { spend(60); return g_pin[pin].sel; }
 GpioDev::GpioDev() : out{ 0, false }, out1{ { 1, false } }, in{ 0, true }, in1{ { 1, true } } { for(int i = 0; i < 54; i++) func_out_sel_cfg[i].val.pin = i; }

@@ -320,10 +320,9 @@ static void swap_px(lv_color_t *px, uint32_t n) { lz_pix_swap((uint16_t *)px, n)
 
 static uint32_t g_paused_ms;             /* when this task last slept for a tick or more: loop() */
 #include "disp_send.h"
-/* Off: RadioLib's standby() selects the radio before it has the bus. Pixels that
- * the sender task sends at that moment reach the radio chip as commands. */
+/* 0: no sender task, the UI task sends the picture itself (`disp send old`) */
 #ifndef LZ_DISP_TASK
-#define LZ_DISP_TASK 0
+#define LZ_DISP_TASK 1
 #endif
 
 /* How pixels get to the panel. `disp send` on the serial console. */

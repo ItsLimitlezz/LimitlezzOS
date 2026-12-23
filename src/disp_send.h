@@ -117,13 +117,13 @@ static inline __attribute__((always_inline)) uint32_t snd_low(void)       /* wan
     return (~GPIO.out >> RADIO_CS & 1) | (~GPIO.out1.val >> (SDCARD_CS - 32) & 1) << 1;
 }
 static void snd_count(volatile uint32_t *n, uint32_t low) { if(low & 1) n[0]++; if(low & 2) n[1]++; }
-static void snd_caught(uint32_t low)
+static __attribute__((noinline)) void snd_caught(uint32_t low)
 {
     snd_count(g_snd_sel.during, low);
     if((low & 1 && (GPIO.func_out_sel_cfg[RADIO_CS].val & 0x1FF) != SIG_IN_FUNC208_IDX) ||      /* pinMode() does that */
        (low & 2 && (GPIO.func_out_sel_cfg[SDCARD_CS].val & 0x1FF) != SIG_IN_FUNC208_IDX)) g_snd_sel.missed++;
 }
-static void snd_dodge(uint32_t low)
+static __attribute__((noinline)) void snd_dodge(uint32_t low)
 {
     const uint32_t t0 = micros();
     snd_count(g_snd_sel.before, low);
@@ -133,8 +133,8 @@ static void snd_dodge(uint32_t low)
         lcd.startWrite();
         low = snd_low();
     }
-    if(low & 1) digitalWrite(RADIO_CS, HIGH);
-    if(low & 2) digitalWrite(SDCARD_CS, HIGH);
+    if(low & 1) GPIO.out_w1ts = 1 << RADIO_CS;       /* digitalWrite() could need more stack than there is */
+    if(low & 2) GPIO.out1_w1ts.val = 1 << (SDCARD_CS - 32);
     if(low) g_snd_sel.raised++;
     const uint32_t w = micros() - t0;
     if(w > g_snd_sel.wait_max) g_snd_sel.wait_max = w;

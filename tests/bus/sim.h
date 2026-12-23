@@ -111,7 +111,9 @@ enum { MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_INTERNAL = 2, MALLOC_CAP_8BIT = 4 };
 /* ---- GPIO registers ---- */
 struct RegOut { int bank; bool pad; operator uint32_t() const; };          /* output bits, or the pins' real levels */
 struct RegSel { int pin; void operator=(uint32_t v); operator uint32_t() const; };
+struct RegSet { int bank; void operator=(uint32_t v); };                  /* sets output bits */
 struct GpioDev {
+    RegSet out_w1ts{ 0 }; struct { RegSet val; } out1_w1ts{ { 1 } };
     RegOut out; struct { RegOut val; } out1;
     RegOut in;  struct { RegOut val; } in1;
     struct { RegSel val; } func_out_sel_cfg[54];
