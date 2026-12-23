@@ -702,8 +702,7 @@ static int guard_test(int secs, char *buf, int n)
     test_colour(0, 0);
     test_colour(1, 0);
     lz_backend_rf_dump(want, sizeof want);
-    const uint32_t d0 = g_snd_sel.during[0] + g_snd_sel.during[1], b0 = g_snd_sel.before[0] + g_snd_sel.before[1];
-    const uint32_t m0 = g_snd_sel.missed, r0 = g_snd_sel.raised;
+    const auto s0 = g_snd_sel;
     uint32_t t0 = millis(), tries = 0, hits = 0;
     bool well = true;
     for(; !hits && well && millis() - t0 < (uint32_t)secs * 1000 && !Serial.available(); tries++) {
@@ -725,10 +724,12 @@ static int guard_test(int secs, char *buf, int n)
     const uint32_t ms = millis() - t0;
     send_mode(was);
     lv_obj_invalidate(lv_scr_act());
-    const bool through = hits || g_snd_sel.missed != m0;
+    const auto s = g_snd_sel;
+    const bool through = hits || s.missed != s0.missed;
+    if(!through) g_snd_sel = s0;                 /* `disp` counts what others do */
     return snprintf(buf, n, "guard test: %u selects without the bus in %.1f s, %u during a block, %u before one, %u raised\n%s%s\n", (unsigned)tries, ms / 1000.0,
-                    (unsigned)(g_snd_sel.during[0] + g_snd_sel.during[1] - d0), (unsigned)(g_snd_sel.before[0] + g_snd_sel.before[1] - b0),
-                    (unsigned)(g_snd_sel.raised - r0), through ? "[!!] STOP: pixels reached a chip. Restart the device" :
+                    (unsigned)(s.during[0] + s.during[1] - s0.during[0] - s0.during[1]),
+                    (unsigned)(s.before[0] + s.before[1] - s0.before[0] - s0.before[1]), (unsigned)(s.raised - s0.raised), through ? "[!!] STOP: pixels reached a chip. Restart the device" :
                     well ? "[ok] no pixel reached the radio or the card" : "[!!] STOP: the radio does not answer as before. Restart the device. It says:\n", through || well ? "" : is);
 }
 

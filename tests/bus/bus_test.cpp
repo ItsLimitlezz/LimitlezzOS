@@ -444,7 +444,7 @@ static void guard(int secs, bool broken)
     printf("%s", b);
     faults_print("  ");
     const bool says = !strstr(b, "[ok]"), is = faults();
-    if(says != is || is != broken) g_fail = true;
+    if(says != is || is != broken || (!broken && (g_snd_sel.before[0] || g_snd_sel.during[0] || g_snd_sel.raised))) g_fail = true;
     if(broken && !g_fail) { printf("found, as it should be: "); _exit(!(fflush(stdout), puts("ok") >= 0)); }
 }
 /* A task that never heard of the bus lock, on either core and at any priority, pulls
