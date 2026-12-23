@@ -1031,6 +1031,7 @@ static void bench_stop(void)
 static void bench_step(void)
 {
     if(!B.on) return;
+    if(body_get() && lz_nav_visit() == B.visit) B.body = body_get();     /* refreshed in place: go on */
     if(body_get() != B.body || lz_nav_visit() != B.visit) { bench_stop(); say("scrolltest stopped: the screen changed"); return; }
     lz_note_activity();
     uint32_t now = O->us();
