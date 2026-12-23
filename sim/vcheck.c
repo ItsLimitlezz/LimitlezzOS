@@ -32,8 +32,16 @@ static int g_found_n, g_measured;
 static bool g_dump;
 static const char *g_shot = "";
 
+/* looked at and left as they are */
+static const char *const FINE[] = {
+    "cut off: box 7x7 loses 2 rows at the top",     /* the circle that cuts the mute moon out of a disc */
+    "cut off: icon EA0B",                           /* the bolt is higher than the battery it lies on */
+    "116x25 box of icon EACD: icon EACD",           /* the route glyph itself is drawn high in its square */
+};
+
 static void found(const char *what)
 {
+    for(size_t i = 0; i < sizeof FINE / sizeof FINE[0]; i++) if(strstr(what, FINE[i])) return;
     for(int i = 0; i < g_found_n; i++)
         if(strcmp(g_found[i].what, what) == 0) { g_found[i].n++; return; }
     if(g_found_n == KEEP) return;
@@ -127,7 +135,8 @@ static span_t ink(const lv_obj_t *o)
     }
     for(uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) {
         const lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
-        if(!in_flow(c)) continue;
+        lv_align_t a = lv_obj_get_style_align(c, 0);       /* badges and dots in a corner do not count */
+        if(!in_flow(c) || a == LV_ALIGN_TOP_RIGHT || a == LV_ALIGN_BOTTOM_RIGHT) continue;
         span_t k = ink(c);
         if(k.any) grow(&s, k.y1, k.y2);
     }
@@ -197,6 +206,20 @@ static void centre_check(const lv_obj_t *o)
                 if(d == -1) high = c;
                 if(d == 1) low = c;
             }
+            /* small print in a keycap has the baseline of the text beside it */
+            const lv_obj_t *plain = NULL, *cap = NULL;
+            for(uint32_t i = 0; i < n; i++) {
+                const lv_obj_t *c = lv_obj_get_child(o, (int32_t)i), *k = lv_obj_get_child_cnt(c) == 2 ? lv_obj_get_child(c, 1) : NULL;
+                if(!in_flow(c)) continue;
+                if(is_label(c) && lv_font_get_line_height(lv_obj_get_style_text_font(c, 0)) == 13) plain = c;
+                if(k && is_label(k) && lv_obj_get_height(c) == LQ_KEYCAP_MIN + 2) cap = k;
+            }
+            if(plain && cap && ink(plain).y2 != ink(cap).y2) {
+                char a[40], b[40], line[160];
+                name_of(plain, a, sizeof a); name_of(cap, b, sizeof b);
+                snprintf(line, sizeof line, "baseline: keycap %s is %d px lower than %s", b, ink(cap).y2 - ink(plain).y2, a);
+                found(line);
+            }
             if(high && low) {
                 char in[40], a[40], b[40], line[160];
                 name_of(o, in, sizeof in); name_of(high, a, sizeof a); name_of(low, b, sizeof b);
@@ -235,6 +258,15 @@ static void walk(const lv_obj_t *o, int c1, int c2)
         name_of(o, nm, sizeof nm);
         snprintf(line, sizeof line, "cut off: %s loses %d rows at the top, %d at the bottom", nm,
                  s.y1 < c1 ? c1 - s.y1 : 0, s.y2 > c2 ? s.y2 - c2 : 0);
+        found(line);
+    }
+    const lv_obj_t *p = lv_obj_get_parent(o);           /* a box that lost its label's width */
+    if(is_label(o) && p && lv_obj_get_width(o) > lv_obj_get_width(p)
+       && !lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE) && !lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) {
+        char nm[40], line[120];
+        name_of(o, nm, sizeof nm);
+        snprintf(line, sizeof line, "cut off sideways: %s is %d px wide in a %d px box", nm,
+                 (int)lv_obj_get_width(o), (int)lv_obj_get_width(p));
         found(line);
     }
     centre_check(o);
