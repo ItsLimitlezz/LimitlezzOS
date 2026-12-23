@@ -20,7 +20,7 @@ typedef struct {
 } pk_job_t;
 
 #define PK_KEEP       64                        /* secrets; the oldest is replaced */
-#define PK_TASK_STACK 2560                      /* deepest call path 1632 bytes (PK_MC), one interrupt frame and the vector registers 540 */
+#define PK_TASK_STACK 3072                      /* deepest call path 1632 bytes (PK_MC), one interrupt frame and the vector registers 540: 900 to spare */
 static pk_job_t *g_pk;                          /* PSRAM. [0]: the job the task has or had last; then the secrets */
 static uint32_t  g_pk_busy;                     /* [0] is the task's. The main loop sets it, the task clears it */
 static int       g_pk_n;
