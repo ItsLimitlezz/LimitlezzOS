@@ -42,6 +42,7 @@ static const srow_t SROWS[] = {   /* unsized: never drops a row when one is adde
     { "Developer Mode",   LZ_I_TERMINAL,   ROW_TOGGLE },  /* f=17 */
 };
 #define SETTINGS_FOCUS_COUNT 18   /* 2 network rows + 16 SROWS */
+#define F_STORAGE SETTINGS_FOCUS_COUNT   /* one more, only while files on the card cannot be read */
 
 /* Named regions people recognize. Each carries a STANDARD-time offset plus a
  * daylight rule, so the clock follows DST automatically — pick "Eastern" once
@@ -128,6 +129,7 @@ static void settings_activate(int f)
         case 15: lz_go(LZ_V_SYSTEM); return;
         case 16: S.cal_step = 0; lz_go(LZ_V_TOUCHCAL); return;
         case 17: S.settings.developer = !S.settings.developer; break;
+        case F_STORAGE: lz_go(LZ_V_STORAGE); return;
         default: persist = false; break;
     }
     if(persist) lz_settings_save();
@@ -348,6 +350,16 @@ void lz_scr_settings(lv_obj_t *root)
             lz_lazy_row(body, card, LQ_ROW_H1, f, settings_row);
         }
     }
+    bool trouble = lz_store_held() != 0;
+    if(trouble) {
+        lq_section(body, "SD CARD", NULL, LQ_INK_MUTED);
+        lv_obj_t *row = lq_row(lq_group(body), "SD card trouble",
+                               lz_svc_card_missing() ? "Your name and keys are on a card" : "Some saved files cannot be read",
+                               S.focus == F_STORAGE, false);
+        lq_row_lead_tile(row, LZ_I_FOLDER, LQ_TILE_RED);
+        lq_row_chevron(row);
+        lz_nav_track_lens(row, F_STORAGE, LQ_R_ROW);
+    }
     /* --- ABOUT (static) --- */
     lq_section(body, "ABOUT", NULL, LQ_INK_MUTED);
     lv_obj_t *about = lq_group(body);
@@ -362,8 +374,121 @@ void lz_scr_settings(lv_obj_t *root)
     lv_obj_t *hdr = lq_header(root, "Settings", NULL, true);
     lq_circle_btn(lq_header_right(hdr), LQ_G_SEARCH, false);
 
-    lz_nav_set(1, SETTINGS_FOCUS_COUNT, settings_activate);
+    lz_nav_set(1, SETTINGS_FOCUS_COUNT + trouble, settings_activate);
     lz_nav_set_skip(settings_disabled);
+}
+
+/* ===== files on the card that cannot be read ===== */
+
+static const struct { unsigned file; const char *title, *lost; } LOST[] = {
+    { LZ_FILE_SETTINGS, "Settings",
+      "You lose the saved settings, such as brightness and time zone. The ones in use now are saved instead." },
+    { LZ_FILE_IDENTITY, "Your name",
+      "You lose your saved name and short name and enter them again. Chats and keys stay." },
+    { LZ_FILE_MC_KEY, "MeshCore key",
+      "You lose your MeshCore key and get a new one. Others will see a new key: to them you are a new "
+      "contact. They have to add you again before private messages arrive." },
+    { LZ_FILE_MT_KEY, "Meshtastic key",
+      "You lose your Meshtastic key and get a new one. Others will see a new key under your old name. Private "
+      "messages can fail until they accept it, or remove you and add you again." },
+    { LZ_FILE_THREADS, "Chat list",
+      "You lose the list of older chats, except the part that could be read. The messages stay on the card: "
+      "a chat has them again once someone writes in it." },
+    { LZ_FILE_NODES, "People and contacts",
+      "You lose the saved people, their keys and your contacts, except the part that could be read. People "
+      "come back when they are heard. Contacts you add again." },
+    { LZ_FILE_HOME, "Home screen",
+      "You lose how you arranged Home. It starts with the normal layout." },
+};
+#define LOST_N ((int)(sizeof LOST / sizeof LOST[0]))
+
+static struct { unsigned visit, ask, row[LOST_N]; int n; const char *result; } G;
+
+static void storage_activate(int idx)
+{
+    if(G.ask) {                          /* 0 Keep waiting, 1 Set aside */
+        unsigned files = G.ask;
+        G.ask = 0;
+        S.focus = 0;
+        if(idx == 1) G.result = lz_storage_give_up(files) ? "Done. It starts afresh." : "That did not work. Nothing was changed.";
+    } else if(idx == 0) {
+        if(lz_svc_card_missing()) { lz_back(); return; }
+        G.result = lz_svc_storage_retry() ? NULL : "It still cannot be read.";
+    } else if(idx <= G.n) {
+        G.ask = G.row[idx - 1];
+        G.result = NULL;
+        S.focus = 0;                     /* never the one that gives something up */
+    }
+    lz_rebuild();
+}
+
+static void storage_text(lv_obj_t *body, const char *text, lq_ink_t ink)
+{
+    lv_obj_t *l = lq_label(body, text, LQ_F_BODY, ink);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, lv_pct(100));
+}
+
+static void storage_row(lv_obj_t *g, int idx, const char *title, const char *sub, bool chevron)
+{
+    lv_obj_t *row = lq_row(g, title, sub, S.focus == idx, false);
+    if(chevron) lq_row_chevron(row);
+    lz_nav_track_lens(row, idx, LQ_R_ROW);
+}
+
+void lz_scr_storage(lv_obj_t *root)
+{
+    if(G.visit != lz_nav_visit()) { G.visit = lz_nav_visit(); G.ask = 0; G.result = NULL; }
+    unsigned held = lz_store_held();
+    if(G.ask & ~held) G.ask = 0;         /* it could be read after all */
+    bool missing = lz_svc_card_missing();
+    lv_obj_t *body = lq_body(root, false);
+    char t[420];
+    G.n = 0;
+    int count = 2;
+    if(G.ask) {
+        const char *lost = missing ? "You go on with a new name and new keys. Others will see a new key: they may have to accept "
+                                     "it or add you again before private messages arrive. Without a card nothing is kept when "
+                                     "you switch off. The old name and keys stay on the card." : "", *name = "";
+        for(int i = 0; i < LOST_N && !missing; i++)
+            if(LOST[i].file == G.ask) { lost = LOST[i].lost; name = lz_store_file_name(G.ask); }
+        if(missing) snprintf(t, sizeof t, "%s", lost);
+        else snprintf(t, sizeof t, "%s\n\nThe old file is not deleted. It is renamed to %s.bad on the card.", lost, name);
+        storage_text(body, t, LQ_INK_PRIMARY);
+        lv_obj_t *g = lq_group(body);
+        storage_row(g, 0, missing ? "No, I will insert the card" : "Keep waiting", missing ? NULL : "Nothing changes. The file may be readable later", false);
+        storage_row(g, 1, missing ? "Go on without the card" : "Set this file aside", NULL, false);
+    } else {
+        if(G.result) storage_text(body, G.result, LQ_INK_PRIMARY);
+        if(!held) {
+            storage_text(body, "All files on the card can be read.", LQ_INK_PRIMARY);
+            count = 0;
+        } else {
+            storage_text(body, missing ? "Your name and keys are on an SD card, but there is none. Switch off, insert it and switch on. "
+                                         "Until then private messages are off."
+                               : lz_store_card_state() == LZ_CARD_OTHER ? "This is a different SD card. Insert the first one again, or restart to use this one."
+                               : lz_store_card_state() != LZ_CARD_OK ? "The SD card does not answer. Your saved files are untouched."
+                               : "These files cannot be read. They are untouched, and new changes to them are not saved. "
+                                 "It is tried again from time to time.", LQ_INK_MUTED);
+            lv_obj_t *g = lq_group(body);
+            storage_row(g, 0, missing ? "Back" : "Try again", NULL, false);
+            if(missing) {
+                G.row[G.n++] = held;
+                storage_row(g, G.n, "I do not have the card any more", NULL, true);
+            } else if(lz_store_card_state() == LZ_CARD_OK) {
+                for(int i = 0; i < LOST_N; i++) {
+                    if(!(held & LOST[i].file)) continue;
+                    G.row[G.n++] = LOST[i].file;
+                    storage_row(g, G.n, LOST[i].title, "Cannot be read", true);
+                }
+            }
+            count = 1 + G.n;
+        }
+    }
+    const char *title = "SD card";
+    for(int i = 0; i < LOST_N; i++) if(!missing && LOST[i].file == G.ask) title = LOST[i].title;
+    lq_header(root, title, NULL, true);
+    lz_nav_set(1, count, count ? storage_activate : NULL);
 }
 
 /* ===== System ===== */

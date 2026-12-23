@@ -7,7 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-int cf_state, cf_restarts, cf_heal_after;
+int cf_state, cf_restarts, cf_heal_after, cf_rename_fails;
+unsigned cf_flash;
+bool cf_flash_on;
+unsigned lz_on_card_flash_load(void) { return cf_flash_on ? cf_flash : 0; }
+void lz_on_card_flash_save(unsigned files) { cf_flash = files; }
 static char g_name[40];
 static long g_at;
 static int  g_left;               /* opens still to hit */
@@ -21,7 +25,7 @@ void cf_set(const char *name, long at, int times)
     g_on = true;
 }
 
-void cf_clear(void) { g_on = false; cf_state = cf_restarts = cf_heal_after = 0; }
+void cf_clear(void) { g_on = false; cf_state = cf_restarts = cf_heal_after = cf_rename_fails = 0; }
 
 int lz_store_card_state(void) { return cf_state; }
 
@@ -50,6 +54,7 @@ int cf_rename(const char *from, const char *to)
 {
     struct stat st;
     if(cf_state) { errno = ENOENT; return -1; }
+    if(cf_rename_fails > 0) { cf_rename_fails--; errno = EIO; return -1; }
     if(stat(to, &st) == 0) { errno = EEXIST; return -1; }
     return rename(from, to);
 }

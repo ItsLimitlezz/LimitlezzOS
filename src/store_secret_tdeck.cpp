@@ -68,4 +68,22 @@ extern "C" void lz_clock_flash_save(uint64_t v)
     p.end();
 }
 
+/* services/store.c: which of name and keys are on a card. Written once per file. */
+extern "C" unsigned lz_on_card_flash_load(void)
+{
+    Preferences p;
+    if(!p.begin("lz_card", true)) return 0;
+    unsigned v = p.getUInt("has", 0);
+    p.end();
+    return v;
+}
+
+extern "C" void lz_on_card_flash_save(unsigned files)
+{
+    Preferences p;
+    if(!p.begin("lz_card", false)) return;
+    p.putUInt("has", files);
+    p.end();
+}
+
 #endif /* LZ_TARGET_TDECK */

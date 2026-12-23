@@ -419,6 +419,20 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
     S.draft[0] = 0; S.cal_step = 0;
     at(LZ_V_TOUCHCAL, 0); pump(40); shot("v-touch-calibration");
 
+    /* files on the card that cannot be read; no card at all */
+    static const unsigned HELD[] = { LZ_FILE_SETTINGS, LZ_FILE_IDENTITY, LZ_FILE_MC_KEY, LZ_FILE_MT_KEY,
+                                     LZ_FILE_THREADS, LZ_FILE_NODES, LZ_FILE_HOME };
+    for(int i = 0; i < 7; i++) lz_store_hold(HELD[i], true, "test");
+    at(LZ_V_LOCK, 0); pump(40); shot("v-storage-lock");
+    at(LZ_V_SETTINGS, 18); pump(40); shot("v-storage-settings");
+    for(int i = 0; i <= 7; i++) {
+        char nm[32]; snprintf(nm, sizeof nm, "v-storage-%d", i);
+        S.view = LZ_V_SETTINGS; lz_go(LZ_V_STORAGE);
+        if(i) { S.focus = i; lz_ui_key(LZ_K_ENTER, 0); }
+        pump(40); shot(nm);
+    }
+    for(int i = 0; i < 7; i++) lz_store_hold(HELD[i], false, "test");
+
     /* nothing saved, nothing heard */
     const lz_node_rt *ns; int nn = lz_svc_nodes(&ns);
     for(int i = 0; i < nn; i++) ((lz_node_rt *)&ns[i])->contact = false;

@@ -441,13 +441,23 @@ unsigned lz_store_held(void);
 void lz_store_hold(unsigned file, bool on, const char *name);
 void lz_store_damaged(unsigned file, const char *name);    /* the next save keeps it as <name>.bad */
 bool lz_store_aside_note(bool clear);                      /* a damaged file was found since the start */
+const char *lz_store_file_name(unsigned file);
+/* The user gives up on held files: renamed to <name>.bad, never deleted. Without a
+ * card at the start: new name and keys may be made. false = could not be renamed */
+bool lz_store_give_up(unsigned files);
 bool lz_store_card_again(void);                            /* start the card again; false = it does not answer */
+bool lz_store_card_works(void);
 /* from the platform (sd_bus.cpp, or sim/card_fault.c) */
 enum { LZ_CARD_OK, LZ_CARD_GONE, LZ_CARD_OTHER /* not the one from the start: left alone */ };
 int  lz_store_card_state(void);
 bool lz_store_card_restart(void);
-/* try to read held files again, and bring in what changed meanwhile */
+unsigned lz_on_card_flash_load(void);                      /* which of name and keys are on a card, in flash */
+void lz_on_card_flash_save(unsigned files);
+/* start the card again, read held files again, and bring in what changed meanwhile */
 bool lz_svc_storage_retry(void);
+bool lz_svc_storage_give_up(unsigned files);               /* lz_store_give_up(), then start these afresh */
+bool lz_svc_card_missing(void);                            /* name and keys are on a card, and there is none */
+void lz_svc_chat_closed(void);                             /* no screen shows a chat, or leads back to one */
 void lz_svc_set_storage_cb(void (*cb)(void));              /* the UI's share of that */
 const char *lz_svc_storage_note(void);                     /* one line for the user, NULL = all well */
 void lz_backend_keys_again(void);                          /* the backend's: load held keys */

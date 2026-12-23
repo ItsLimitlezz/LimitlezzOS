@@ -192,6 +192,14 @@ void lz_home_storage_ready(void)
 /* a card that failed may answer again. A layout cannot be merged: the saved one wins */
 void lz_home_storage_again(void) { if(H.l && !H.loaded && !H.edit) load(); }
 
+/* the saved one was given up: this one is saved instead */
+void lz_home_storage_fresh(void)
+{
+    if(!H.l || H.loaded) return;
+    if(H.dirty) { H.loaded = true; hl_save(H.l); }
+    else if(!H.edit) load();
+}
+
 static void changed(void) { H.l->custom = H.dirty = true; H.save_failed = false; }
 
 /* ===== drawing ===== */

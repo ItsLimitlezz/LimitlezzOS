@@ -115,6 +115,14 @@ void lz_tk_start(uint32_t newest)
     g_at_start = now;
 }
 
+void lz_tk_newest(uint32_t newest)
+{
+    uint32_t now = g_shown + up_s();
+    if(g_src != LZ_TIME_UNSET || newest < now || newest >= lz_tk_floor() + VOTE_AHEAD_S) return;
+    g_shown += newest + 1 - now;
+    g_at_start += newest + 1 - now;
+}
+
 void lz_tk_set(uint32_t epoch, lz_time_src_t src)
 {
     uint32_t up = up_s(), was = lz_tk_epoch();

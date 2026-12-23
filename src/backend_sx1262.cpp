@@ -898,6 +898,8 @@ static uint32_t g_last_nodeinfo;
 
 static void send_nodeinfo(uint32_t to, bool want_response)
 {
+    /* without our name or key on hand this would tell others we changed */
+    if(lz_store_held() & (LZ_FILE_IDENTITY | LZ_FILE_MT_KEY)) return;
     const lz_identity_t *id = lz_svc_identity();
     uint8_t user[112];
     int n = 0;

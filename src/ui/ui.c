@@ -266,6 +266,14 @@ static void radio_watch_cb(lv_timer_t *t)
     last_tx = st.tx_count; last_rx = st.rx_count; primed = true;
 }
 
+static void onboard_if_needed(void)
+{
+    if(!lz_svc_needs_onboarding() || S.view == LZ_V_ONBOARD) return;
+    S.view = LZ_V_ONBOARD;
+    S.nav_depth = S.focus = S.ob_step = 0;
+    S.draft[0] = 0;
+}
+
 /* The card answers again: the saved settings, with what the user changed since. */
 static void storage_again(void)
 {
@@ -286,7 +294,25 @@ static void storage_again(void)
         }
     }
     lz_home_storage_again();
-    if(lz_svc_needs_onboarding() && S.view != LZ_V_ONBOARD) S.view = LZ_V_ONBOARD;
+    /* the saved chats may need the place of the one that was open last */
+    if(lz_store_held() & LZ_FILE_THREADS) {
+        bool open = S.view == LZ_V_CONVO;
+        for(int i = 0; i < S.nav_depth; i++) open = open || S.nav_stack[i] == LZ_V_CONVO;
+        if(!open) { S.convo = NULL; lz_svc_chat_closed(); }
+    }
+    onboard_if_needed();
+}
+
+/* The user gives up on files that cannot be read: they start afresh. */
+bool lz_storage_give_up(unsigned files)
+{
+    unsigned was = lz_store_held();
+    bool ok = lz_svc_storage_give_up(files);
+    unsigned gone = was & ~lz_store_held();
+    if(gone & LZ_FILE_SETTINGS) lz_settings_save();
+    if(gone & LZ_FILE_HOME) lz_home_storage_fresh();
+    onboard_if_needed();
+    return ok;
 }
 
 /* storage is up: real settings, names and chats replace the first frame's defaults */
@@ -620,6 +646,7 @@ static void build_screen(void)
         case LZ_V_TOUCHCAL:   lz_scr_touchcal(g_root); break;
         case LZ_V_CONTROL:    lz_scr_control(g_root); break;
         case LZ_V_SEARCH:     lz_scr_search(g_root); break;
+        case LZ_V_STORAGE:    lz_scr_storage(g_root); break;
         default: break;
     }
     lq_build_lay(g_root);

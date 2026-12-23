@@ -255,15 +255,21 @@ extern "C" int lz_store_card_state(void)
     return g_other ? LZ_CARD_OTHER : g_on ? LZ_CARD_OK : LZ_CARD_GONE;
 }
 
-/* From the UI task, with no file open. Until it works again nothing is mounted. */
+/* From the UI task, with no file open. Until it works again nothing is mounted, so a
+ * card that was in use gets more than one go. */
 extern "C" bool lz_store_card_restart(void)
 {
     if(!g_cs) return false;
+    int goes = g_on ? 3 : 1;
     g_on = false;
     display_off_bus();
-    SD.end();
-    delay(20);
-    return card_begin();
+    for(int i = 0; i < goes; i++) {
+        SD.end();
+        delay(i ? 100 : 20);
+        if(card_begin()) return true;
+        if(g_other) break;
+    }
+    return false;
 }
 
 /* ---- bench ---- */

@@ -27,6 +27,7 @@ typedef enum {
     LZ_V_TOUCHCAL,
     LZ_V_CONTROL,
     LZ_V_SEARCH,
+    LZ_V_STORAGE,          /* files on the card that cannot be read */
     LZ_V_COUNT
 } lz_view_t;
 
@@ -179,6 +180,9 @@ bool lz_home_back(void);                     /* leaves the picker / edit mode; f
 bool lz_home_editing(void);
 void lz_home_storage_ready(void);            /* read the saved layout (again) */
 void lz_home_storage_again(void);
+void lz_home_storage_fresh(void);
+bool lz_storage_give_up(unsigned files);   /* LZ_FILE_*: held files the user gives up on */
+void lz_scr_storage(lv_obj_t *root);
 void lz_scr_messages(lv_obj_t *root);
 bool lz_messages_key(char c);             /* single-key shortcuts on Messages */
 bool lz_settings_key(char c);             /* Settings: letter jumps */

@@ -225,6 +225,326 @@ static void test_fault(long at, const char *what)
     check_merged(what);
 }
 
+/* ---- the clock is corrected after a late merge ---- */
+
+extern void lz_tk_test_restart(uint32_t build);
+extern uint32_t lz_storage_first_ms;
+
+static uint32_t ts_of(uint32_t num)
+{
+    for(int i = 0; i < lz_svc_thread_count_all(); i++) {
+        lz_thread_rt *t = lz_svc_thread_at(i);
+        if(t && t->node_num == num) return t->last_ts;
+    }
+    return 0;
+}
+
+static void test_late_clock(bool unset)
+{
+    char t[140];
+    uint32_t t0 = lz_svc_epoch(), me = lz_svc_identity()->num;
+    put_all_back();
+    cf_set(NULL, -1, 0);
+    if(unset) lz_tk_test_restart(t0 - 86400 * 3);
+    boot();
+    lz_core_on_text(0xA001, me, "hello from now", 0, -5.0f);
+    cf_clear();
+    lz_svc_storage_retry();
+    uint32_t old = ts_of(0x9002), oldn = lz_svc_node_by_num(0x9005)->last_heard;
+    snprintf(t, sizeof t, "late merge, clock %s: new chats are above the old ones", unset ? "unknown" : "known");
+    check(old && ts_of(0xA001) > (unset ? old : old - 1), t);
+    lz_svc_set_time(t0 + 500000);
+    lz_svc_flush();
+    static lz_thread_rt th[LZ_MAX_THREADS];
+    static lz_node_rt nd[LZ_MAX_NODES];
+    int c = lz_store_load_threads(th, LZ_MAX_THREADS), n = lz_store_load_nodes(nd, LZ_MAX_NODES);
+    bool same = ts_of(0x9002) == old && lz_svc_node_by_num(0x9005)->last_heard == oldn;
+    for(int i = 0; i < c; i++) same = same && (th[i].node_num != 0x9002 || th[i].last_ts == old);
+    for(int i = 0; i < n; i++) same = same && (nd[i].num != 0x9005 || nd[i].last_heard == oldn);
+    snprintf(t, sizeof t, "late merge, clock %s: setting the clock leaves the old times alone", unset ? "unknown" : "known");
+    check(same, t);
+    if(unset) check(ts_of(0xA001) + 100 > t0 + 500000, "late merge: and moves the new ones along");
+    lz_svc_set_time(t0);
+}
+
+/* ---- anything an older version could have written ---- */
+
+static const char *const ODD[] = {
+    "", "Plain", "\xF0\x9F\x9A\x97 \xF0\x9F\x94\xA7 car", "a\nb", "a\n|b", "\n", "\n\n|", "|", "|||||||||||", "a|b",
+    "\r", "a\r\nb|c", "\t\x01\x7F", "\xFF\xFE\xFD", "\n\xFF\xFF", "\n\xF8|\xF9", "v2|3", "\nv3|1|2", "#", "\n#|x",
+    "123456789012345678901234567", "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF",
+    "\xF0\x9F\x9A\x97\xF0\x9F\x9A\x97\xF0\x9F\x9A\x97\xF0\x9F\x9A\x97\xF0\x9F\x9A\x97\xF0\x9F\x9A\x97\xF0\x9F\x9A",
+};
+#define ODD_N ((int)(sizeof ODD / sizeof ODD[0]))
+
+static bool any_bad(void)
+{
+    for(int i = 0; i < N_FILES; i++) {
+        char n[40];
+        snprintf(n, sizeof n, "%s.bad", NAME[i]);
+        blob_t b = slurp(n);
+        free(b.b);
+        if(b.n >= 0) { printf("     %s\n", n); return true; }
+    }
+    return false;
+}
+
+static void test_old_files(void)
+{
+    /* the exact formats of the releases before */
+    put_all_back();
+    bool clean = true;
+    for(int k = 0; k < 2 * ODD_N; k++) {
+        FILE *f = fopen(DIR "/threads.idx", "wb"), *g = fopen(DIR "/nodes.db", "wb");
+        for(int i = 0; i < ODD_N; i++) {
+            char prev[72];
+            snprintf(prev, sizeof prev, "%s%s%s", ODD[(i + k) % ODD_N], k & 1 ? ODD[(i + 2 * k) % ODD_N] : "", k & 1 ? ODD[i] : "");
+            fprintf(f, "%s|%d|%u|%u|%d|%d|%s|%s|%s\n", "!00009001", 0, 0x9100u + i, 1700000000u, 0, 1, "direct", ODD[i], prev);
+            fprintf(g, "%s|%u|%s|%d|%s|%s|%d|%d|%u|%.1f|%s|%s|%s|%s|%u|%ld|%ld|%ld|%u|%u|%u|%u|%d|%u|%u|%u\n",
+                    "v2", 0x9100u + i, "!00009100", 0, "Client", "TBEAM", 50, 0, 1700000000u, -5.0, "-",
+                    ODD[(i + k) % ODD_N], ODD[i], "-", 0u, 0L, 0L, 0L, 0u, 0u, 0u, 0u, 0, 0u, 0u, 0u);
+        }
+        fclose(f); fclose(g);
+        boot();
+        clean = clean && !lz_svc_storage_note() && !lz_store_held();
+        if(k > 1) continue;
+        use_it();
+        lz_svc_flush();
+        clean = clean && !any_bad();
+    }
+    check(clean, "odd names and previews from an older version are not called damaged");
+
+    clean = true;
+    for(int i = 0; i < ODD_N; i++) {
+        put_all_back();
+        FILE *f = fopen(DIR "/identity.txt", "wb");
+        fprintf(f, "%s|%s\n", ODD[i], "ABC");
+        fclose(f);
+        boot();
+        clean = clean && !lz_svc_storage_note();
+        lz_svc_set_identity("Me", "ME");
+        clean = clean && !any_bad();
+        boot();
+        clean = clean && !lz_svc_needs_onboarding() && !strcmp(lz_svc_identity()->long_name, "Me");
+    }
+    check(clean, "an odd own name from an older version is not called damaged");
+
+    /* and now they are written so that they can be read */
+    put_all_back();
+    boot();
+    lz_core_on_nodeinfo(0xA002, "!0000a002", "Ev\nil|Name", "E\n|", 0, "TBEAM", -5.0f);
+    lz_core_on_text(0xA002, lz_svc_identity()->num, "one\ntwo|three", 0, -5.0f);
+    lz_svc_flush();
+    boot();
+    lz_node_rt *n = lz_svc_node_by_num(0xA002);
+    lz_thread_rt *t = NULL;
+    for(int i = 0; i < lz_svc_thread_count_all(); i++) if(lz_svc_thread_at(i)->node_num == 0xA002) t = lz_svc_thread_at(i);
+    check(n && !strcmp(n->name, "Ev il/Name") && !strcmp(n->shortcode, "E /") && t && !strcmp(t->name, "Ev il/Name") &&
+          !strcmp(t->last_text, "one two|three"), "a name with a line break or a bar in it survives a restart");
+}
+
+/* ---- more chats than fit ---- */
+
+static int saved_here(void)
+{
+    int k = 0;
+    for(int i = 0; i < lz_svc_thread_count_all(); i++) {
+        uint32_t u = lz_svc_thread_at(i)->node_num;
+        k += u > 0x9200 && u <= 0x9200 + LZ_MAX_THREADS;
+    }
+    return k;
+}
+
+static void full_card(void)
+{
+    put_all_back();
+    FILE *f = fopen(DIR "/threads.idx", "wb");
+    for(unsigned i = 1; i <= LZ_MAX_THREADS; i++)
+        fprintf(f, "!%08x|0|%u|%u|0|1|direct|Saved %u|text\n", 0x9200 + i, 0x9200 + i, 1700000000u + i, i);
+    fclose(f);
+    cf_set("threads.idx", 20, 0);
+    boot();
+    use_it();
+}
+
+static void test_full(void)
+{
+    full_card();
+    cf_clear();
+    lz_svc_storage_retry();
+    check(!lz_store_held() && saved_here() == LZ_MAX_THREADS, "a full chat list: all saved chats are back at once");
+    lz_svc_flush();
+    boot();
+    check(!lz_store_held() && saved_here() == LZ_MAX_THREADS, "a full chat list: and after a restart");
+
+    full_card();
+    lz_thread_rt *open = lz_svc_thread_for_node(lz_svc_node_by_num(0xA001));
+    S.view = LZ_V_MESSAGES; S.nav_depth = 0;
+    lz_open_convo(open);
+    cf_clear();
+    lz_svc_storage_retry();
+    check(open->node_num == 0xA001 && lz_store_held() == LZ_FILE_THREADS, "a full chat list: the open chat is not taken away");
+    S.view = LZ_V_HOME; S.nav_depth = 0;
+    lz_svc_storage_retry();
+    lz_svc_storage_retry();
+    check(!lz_store_held() && saved_here() == LZ_MAX_THREADS, "a full chat list: it is merged once the chat is closed");
+}
+
+/* ---- the rename at the end of a save fails ---- */
+
+static void test_rename(void)
+{
+    put_all_back();
+    boot();
+    uint32_t me = lz_svc_identity()->num;
+    lz_core_on_text(0x9001, me, "first", 0, -5.0f);
+    lz_settings_save();
+    lz_store_save_file("home.cfg", "first", 5);
+    static const int F[] = { THR, NOD, HOM, SET };
+    static const char *const T[] = { "threads.idx.tmp", "nodes.db.tmp", "home.cfg.tmp", "settings.cfg.tmp" };
+    cf_rename_fails = 100;
+    lz_svc_flush();
+    lz_store_save_file("home.cfg", "second", 6);
+    S.settings.tx = 1; lz_settings_save();
+    blob_t only[4];
+    bool ok = true;
+    for(int i = 0; i < 4; i++) { only[i] = slurp(T[i]); ok = ok && only[i].n > 0 && slurp(NAME[F[i]]).n < 0; }
+    check(ok, "failed renames: the .tmp files are the only copies");
+    lz_core_on_text(0x9002, me, "second", 0, -5.0f);
+    lz_core_on_nodeinfo(0xA003, "!0000a003", "Later", "LAT", 0, "TBEAM", -5.0f);
+    lz_svc_node_by_num(0x9004)->contact = false;
+    lz_svc_add_contact(lz_svc_node_by_num(0x9004));
+    lz_svc_flush();
+    lz_store_save_file("home.cfg", "third", 5);
+    S.settings.tx = 3; lz_settings_save();
+    for(int i = 0; i < 4; i++) {
+        char t[100];
+        snprintf(t, sizeof t, "failed renames: the next save leaves the only copy alone: %s", T[i]);
+        check(is(T[i], &only[i]), t);
+        free(only[i].b);
+    }
+    cf_clear();
+    lz_core_on_text(0x9002, me, "third", 0, -5.0f);
+    lz_svc_add_contact(lz_svc_node_by_num(0x9006));
+    lz_svc_flush();
+    lz_settings_save();
+    boot();
+    check(people_now() == 20 && lz_svc_node_by_num(0x9006)->contact && ts_of(0x9002) && S.settings.tx == 3 && !any_bad(),
+          "failed renames: once they work everything is saved");
+}
+
+/* ---- a file that never works again ---- */
+
+static void keys(lz_key_t a, lz_key_t b) { lz_ui_key(a, 0); if(b != a) lz_ui_key(b, 0); }
+
+static void test_give_up(void)
+{
+    put_all_back();
+    cf_set("nodes.db", 0, 0);
+    boot();
+    int before = cf_restarts;
+    lz_storage_first_ms = 20;
+    for(int i = 0; i < 150; i++) { lz_svc_loop(); SDL_Delay(10); }
+    lz_storage_first_ms = 10000;
+    check(cf_restarts == before && lz_store_held() == LZ_FILE_NODES, "one bad file: the card is not restarted over and over");
+    S.settings.tx = 1; lz_settings_save();
+    lz_user_settings_t s;
+    check(lz_store_load_settings(&s) && s.tx == 1, "one bad file: the others are saved as usual");
+
+    /* the user's way: Settings, last row; never set aside by just pressing on */
+    lz_core_on_nodeinfo(0xA001, "!0000a001", "Newcomer", "NEW", 0, "TBEAM", -5.0f);
+    S.view = LZ_V_SETTINGS; S.nav_depth = 0; S.focus = 18; lz_rebuild();
+    lz_ui_key(LZ_K_ENTER, 0);
+    check(S.view == LZ_V_STORAGE && S.focus == 0, "set aside: found at the end of Settings");
+    for(int i = 0; i < 4; i++) lz_ui_key(LZ_K_ENTER, 0);
+    check(is("nodes.db", &g_was[NOD]) && lz_store_held(), "set aside: pressing Enter again and again only tries again");
+    keys(LZ_K_DOWN, LZ_K_ENTER);
+    check(S.focus == 0, "set aside: the question starts at Keep waiting");
+    lz_ui_key(LZ_K_ENTER, 0);
+    check(is("nodes.db", &g_was[NOD]) && lz_store_held(), "set aside: Keep waiting changes nothing");
+    keys(LZ_K_DOWN, LZ_K_ENTER);
+    keys(LZ_K_DOWN, LZ_K_ENTER);
+    lz_svc_flush();
+    cf_clear();
+    check(is("nodes.db.bad", &g_was[NOD]) && !lz_store_held() && !lz_svc_storage_note(), "set aside: the file is kept as .bad and the note goes");
+    boot();
+    check(lz_svc_node_by_num(0xA001) && people_now() == 0 && ts_of(0x9002), "set aside: that file starts afresh, the others stay");
+
+    /* a second time: the first .bad stays */
+    blob_t second = slurp("nodes.db");
+    cf_set("nodes.db", 0, 0);
+    boot();
+    lz_storage_give_up(LZ_FILE_NODES);
+    cf_clear();
+    check(is("nodes.db.bad", &g_was[NOD]) && is("nodes.db.bad1", &second), "set aside twice: both are kept");
+    free(second.b);
+
+    /* name, keys, settings, chats and layout; and an unreadable .tmp */
+    put_all_back();
+    cf_set(NULL, 0, 0);
+    boot();
+    uint8_t k[32];
+    lz_store_load_mc_key(k); lz_store_load_mt_key(k);
+    unsigned all = lz_store_held();
+    bool ok = lz_storage_give_up(all) && all == 127;
+    cf_clear();
+    for(int i = 0; i < N_FILES; i++) {
+        char n[40];
+        snprintf(n, sizeof n, "%s.bad", NAME[i]);
+        ok = ok && is(n, &g_was[i]);
+    }
+    check(ok && !lz_store_held(), "all set aside: every file is kept as .bad");
+    lz_store_save_mc_key(g_other);
+    check(lz_svc_needs_onboarding() && S.view == LZ_V_ONBOARD && lz_store_load_mc_key(k) && !memcmp(k, g_other, 32),
+          "all set aside: the name is asked again and a new key is saved");
+    S.view = LZ_V_HOME;
+
+    put_all_back();
+    cf_set("nodes.db", 0, 0);
+    boot();
+    cf_rename_fails = 1;
+    check(!lz_storage_give_up(LZ_FILE_NODES) && lz_store_held() == LZ_FILE_NODES && is("nodes.db", &g_was[NOD]),
+          "set aside: if the card refuses, nothing changes");
+    cf_clear();
+}
+
+/* ---- no card at the start ---- */
+
+static void test_no_card(void)
+{
+    uint8_t k[32];
+    cf_flash_on = true;
+    cf_flash = 0;
+    put_all_back();
+    boot();
+    lz_store_load_mc_key(k); lz_store_load_mt_key(k);
+    unsigned kept = LZ_FILE_IDENTITY | LZ_FILE_MC_KEY | LZ_FILE_MT_KEY;
+    check(cf_flash == kept, "no card: flash knows that name and keys are on one");
+    lz_svc_init(NULL, false);
+    lz_ui_ready();
+    bool none = !lz_store_load_mc_key(k) && !lz_store_load_mt_key(k);
+    check(none && lz_store_held() == kept, "no card: no new keys are made");
+    check(!lz_svc_needs_onboarding() && S.view != LZ_V_ONBOARD && lz_svc_storage_note() && strstr(lz_svc_storage_note(), "missing"),
+          "no card: not a first start, and the user is told");
+    int before = cf_restarts;
+    lz_svc_storage_retry();
+    check(lz_store_held() == kept && cf_restarts == before, "no card: it needs a restart, so nothing else is tried");
+    S.view = LZ_V_SETTINGS; S.nav_depth = 0; S.focus = 18; lz_rebuild();
+    lz_ui_key(LZ_K_ENTER, 0);
+    keys(LZ_K_DOWN, LZ_K_ENTER);
+    keys(LZ_K_DOWN, LZ_K_ENTER);
+    check(!lz_store_held() && lz_svc_needs_onboarding() && S.view == LZ_V_ONBOARD, "no card: the user can go on without it");
+    boot();
+    check(!lz_svc_needs_onboarding() && cf_flash == LZ_FILE_IDENTITY && !strcmp(lz_svc_identity()->long_name, "Old Owner"),
+          "no card: with the card back everything is as before");
+    sim_reset_dir(DIR);
+    system("mkdir -p " DIR);
+    boot();
+    check(lz_svc_needs_onboarding() && !lz_store_held(), "a new, empty card is a first start");
+    cf_flash_on = false;
+    S.view = LZ_V_HOME;
+}
+
 int card_selftest(void)
 {
     lz_view_t view = S.view;
@@ -362,6 +682,14 @@ int card_selftest(void)
     boot();
     check(!lz_svc_storage_note() && people_now() >= 15, "damaged files: the next start is a normal one");
     for(int i = 0; i < 3; i++) free(bad[LONG[i]].b);
+
+    test_late_clock(false);
+    test_late_clock(true);
+    test_old_files();
+    test_full();
+    test_rename();
+    test_give_up();
+    test_no_card();
 
     /* nothing there: the normal first start */
     sim_reset_dir(DIR);

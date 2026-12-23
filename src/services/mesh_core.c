@@ -2746,12 +2746,26 @@ static void merge_node(const lz_node_rt *f)
     }
 }
 
+/* Saved entries turned up after the start. What came in meanwhile goes above them,
+ * as at a normal start, and no later change of the clock may move them. */
+static void newest_is(uint32_t newest)
+{
+    if(newest <= g_newest) return;
+    uint32_t was = now_epoch();
+    lz_tk_newest(newest);
+    time_changed(was);
+    g_newest = newest;
+}
+
 static void nodes_again(void)
 {
     lz_node_rt *f = (lz_node_rt *)lz_cold_calloc(LZ_MAX_NODES, sizeof *f);
     if(!f) return;
     int n = lz_store_load_nodes(f, LZ_MAX_NODES);
     if(!(lz_store_held() & LZ_FILE_NODES)) {
+        uint32_t newest = 0;
+        for(int i = 0; i < n; i++) if(f[i].last_heard > newest) newest = f[i].last_heard;
+        newest_is(newest);
         /* contacts first, they never have to make room */
         for(int i = 0; i < n; i++) if(f[i].contact) merge_node(&f[i]);
         for(int i = 0; i < n; i++) if(!f[i].contact) merge_node(&f[i]);
@@ -2761,34 +2775,67 @@ static void nodes_again(void)
     free(f);
 }
 
-static lz_thread_rt *thread_by_addr(const char *addr)
+static bool in_list(const lz_thread_rt *l, int n, const char *addr)
 {
-    for(int i = 0; i < g_thread_count; i++) if(strcmp(g_threads[i].addr, addr) == 0) return &g_threads[i];
-    return NULL;
+    for(int i = 0; i < n; i++) if(strcmp(l[i].addr, addr) == 0) return true;
+    return false;
 }
 
+/* the oldest chat of this session that is not a saved one: it can make room */
+static lz_thread_rt *thread_to_drop(const lz_thread_rt *saved, int n)
+{
+    lz_thread_rt *old = NULL;
+    for(int i = 0; i < g_thread_count; i++) {
+        lz_thread_rt *t = &g_threads[i];
+        if(t != g_open && !in_list(saved, n, t->addr) && (!old || t->last_ts < old->last_ts)) old = t;
+    }
+    return old;
+}
+
+static bool g_wait_chat;                 /* the merge waits until the open chat is closed */
+
+/* The saved chats all come back. New ones stay as far as there is room. The screen
+ * holds pointers to chats, so those stay where they are. */
 static void threads_again(void)
 {
     lz_thread_rt *f = (lz_thread_rt *)lz_cold_calloc(LZ_MAX_THREADS, sizeof *f);
     if(!f) return;
-    int n = lz_store_load_threads(f, LZ_MAX_THREADS), more = 0;
-    if(!(lz_store_held() & LZ_FILE_THREADS)) {
-        for(int i = 0; i < n; i++) more += !thread_by_addr(f[i].addr);
-        if(g_thread_count + more > LZ_MAX_THREADS) {
-            lz_store_hold(LZ_FILE_THREADS, true, "threads.idx (too many chats to merge)");
-        } else {
-            for(int i = 0; i < n; i++) {
-                lz_thread_rt *t = thread_by_addr(f[i].addr);
-                if(!t) { g_threads[g_thread_count++] = f[i]; continue; }
-                snprintf(t->name, sizeof t->name, "%s", f[i].name);
-                if(f[i].last_ts > t->last_ts) touch_thread_meta(t, f[i].last_text, f[i].last_ts, false);
-                if(t != g_open && f[i].unread > t->unread) t->unread = f[i].unread;
-            }
-            reorder_threads();
-            threads_save_now();
-        }
+    int n = lz_store_load_threads(f, LZ_MAX_THREADS);
+    g_wait_chat = false;
+    if(lz_store_held() & LZ_FILE_THREADS) { free(f); return; }
+    if(n == LZ_MAX_THREADS && g_open && !in_list(f, n, g_open->addr)) {
+        lz_store_hold(LZ_FILE_THREADS, true, "threads.idx (full, and a new chat is open)");
+        g_wait_chat = true;
+        free(f);
+        return;
     }
+    uint32_t newest = 0;
+    for(int i = 0; i < n; i++) if(f[i].last_ts > newest) newest = f[i].last_ts;
+    newest_is(newest);
+    for(int i = 0; i < n; i++) {
+        lz_thread_rt *t = find_thread_by_addr(f[i].addr);
+        if(t) {
+            snprintf(t->name, sizeof t->name, "%s", f[i].name);
+            if(f[i].last_ts > t->last_ts) touch_thread_meta(t, f[i].last_text, f[i].last_ts, false);
+            if(t != g_open && f[i].unread > t->unread) t->unread = f[i].unread;
+            continue;
+        }
+        if(g_thread_count < LZ_MAX_THREADS) t = &g_threads[g_thread_count++];
+        else if((t = thread_to_drop(f, n)) != NULL) {
+            lz_dbg_log(LZ_DBG_ERR, NULL, "store: chats are full, %s left the list. Its messages stay on the card", t->addr);
+            mark_dirty_now();            /* the screen may point to it */
+        } else continue;
+        *t = f[i];
+    }
+    reorder_threads();
+    threads_save_now();
     free(f);
+}
+
+void lz_svc_chat_closed(void)
+{
+    g_open = NULL;
+    g_tail_count = 0;
 }
 
 static void (*g_storage_cb)(void);
@@ -2797,12 +2844,17 @@ static int g_card_state;
 
 void lz_svc_set_storage_cb(void (*cb)(void)) { g_storage_cb = cb; }
 
-bool lz_svc_storage_retry(void)
+/* A restart leaves nothing mounted if it fails: not worth it for one bad file while
+ * the rest of the card works. */
+static bool storage_retry(bool restart)
 {
     unsigned held = lz_store_held();
     if(!held) return true;
-    if(g_nodes_writing) { g_nodes_writing = false; nodes_mark_dirty(LZ_NODES_SOON_MS); }
-    if(!lz_store_card_again()) return false;
+    if(!lz_store_file_root()) return false;            /* there was no card at the start */
+    if(restart || !lz_store_card_works()) {
+        if(g_nodes_writing) { g_nodes_writing = false; nodes_mark_dirty(LZ_NODES_SOON_MS); }
+        if(!lz_store_card_again()) return false;
+    }
     if(held & LZ_FILE_NODES) nodes_again();
     if(held & LZ_FILE_THREADS) threads_again();
     if(held & LZ_FILE_IDENTITY) {
@@ -2820,22 +2872,48 @@ bool lz_svc_storage_retry(void)
     return !lz_store_held();
 }
 
+bool lz_svc_storage_retry(void) { return storage_retry(true); }
+
+/* The user has decided: these start afresh, with what there is in memory. */
+bool lz_svc_storage_give_up(unsigned files)
+{
+    unsigned was = lz_store_held();
+    bool ok = lz_store_give_up(files);
+    unsigned gone = was & ~lz_store_held();
+    if(gone & LZ_FILE_NODES) { g_nodes_writing = false; nodes_mark_dirty(0); }
+    if(gone & LZ_FILE_THREADS) threads_save_now();
+    if((gone & LZ_FILE_IDENTITY) && g_have_identity) lz_svc_set_identity(g_id.long_name, g_id.short_name);
+    if(gone & (LZ_FILE_MC_KEY | LZ_FILE_MT_KEY)) lz_backend_keys_again();
+    mark_dirty_now();
+    return ok;
+}
+
+#ifdef LZ_TARGET_SIM
+uint32_t lz_storage_first_ms = 10000;    /* the selftest does not wait that long */
+#else
+#define lz_storage_first_ms 10000
+#endif
+
 static void storage_poll(void)
 {
     int st = lz_store_card_state();
     if(st != g_card_state) { g_card_state = st; mark_dirty(); }     /* the note changes */
-    if(!lz_store_held()) { g_retry_gap = 0; return; }
-    if(!g_retry_gap) { g_retry_gap = 10000; g_retry_at = lz_tick_ms() + g_retry_gap; }
+    if(!lz_store_held() || !lz_store_file_root()) { g_retry_gap = 0; return; }
+    if(!g_retry_gap) { g_retry_gap = lz_storage_first_ms; g_retry_at = lz_tick_ms() + g_retry_gap; }
     if(!save_due(g_retry_at)) return;
-    lz_svc_storage_retry();
-    if(g_retry_gap < 60000) g_retry_gap *= 2;
+    storage_retry(false);
+    uint32_t most = lz_store_card_works() ? 600000 : 120000;
+    g_retry_gap = g_wait_chat ? lz_storage_first_ms : g_retry_gap * 2 < most ? g_retry_gap * 2 : most;
     g_retry_at = lz_tick_ms() + g_retry_gap;
 }
+
+bool lz_svc_card_missing(void) { return lz_store_held() && !lz_store_file_root(); }
 
 const char *lz_svc_storage_note(void)
 {
     if(lz_store_card_state() == LZ_CARD_OTHER) return "Different SD card. Restart to use it";
-    if(lz_store_held()) return "SD card trouble. Your saved data is untouched";
+    if(lz_svc_card_missing()) return "SD card missing. Insert it and restart";
+    if(lz_store_held()) return "SD card trouble. See the end of Settings";
     if(lz_store_aside_note(false)) return "A damaged file was found and kept";
     return NULL;
 }
@@ -2860,12 +2938,13 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
 
     g_have_identity = g_id_new = false;
     g_retry_gap = 0;
+    g_wait_chat = false;
     for(int i = 0; i < 3; i++) {
         if(i) lz_store_card_again();
         load_identity();                  /* absent -> UI shows onboarding first */
         g_node_count = lz_store_load_nodes(g_nodes, LZ_MAX_NODES);
         g_thread_count = lz_store_load_threads(g_threads, LZ_MAX_THREADS);
-        if(!lz_store_held()) break;
+        if(!lz_store_held() || !lz_store_file_root()) break;
     }
     g_threads_saved_n = g_thread_count;
     g_newest = 0;
