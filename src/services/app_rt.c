@@ -13,7 +13,7 @@
 #include <sys/stat.h>
 
 #define EVENTS_MAX    32
-#define STACK_MARGIN  4096          /* kept free for C functions and error messages */
+#define STACK_MARGIN  5120          /* kept free for C functions and error messages: the worst case needs 4 KB */
 #define STACK_USABLE  (LZ_RT_STACK_BYTES - STACK_MARGIN)
 #ifdef __has_feature
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
