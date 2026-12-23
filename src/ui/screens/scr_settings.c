@@ -557,13 +557,14 @@ void lz_scr_settime(lv_obj_t *root)
     lv_obj_set_style_pad_column(time_row, 8, 0);
     int tvals[2] = { st_h, st_mi };
     for(int f = 0; f < 2; f++) {
-        if(f == 1) lq_label(time_row, ":", LQ_F_HERO, LQ_INK_MUTED);
+        if(f == 1) lv_obj_set_style_pad_bottom(lq_label(time_row, ":", LQ_F_HERO, LQ_INK_MUTED), 5, 0);   /* mid-digit */
         int field = (f == 0) ? 3 : 4;
         bool focused = (st_field == field);
         char v[4]; snprintf(v, sizeof v, "%02d", tvals[f]);
         lv_obj_t *cell = lq_glass(time_row, focused ? LQ_GLASS_LIGHT : LQ_GLASS_DARK, LQ_R_CARD);
         lv_obj_set_size(cell, 54, 48);
         lv_obj_t *t = lq_label(cell, v, LQ_F_HERO, LQ_INK_PRIMARY);
+        lv_obj_set_style_pad_bottom(t, 1, 0);   /* the 22 px digits sit a pixel low in their line */
         lv_obj_center(t);
         if(focused) lq_lens_target(cell, LQ_R_CARD);
     }
