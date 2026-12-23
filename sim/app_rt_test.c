@@ -4,6 +4,7 @@
 #include "services/app_rt.h"
 #include "sim_fs.h"
 #include "sim_radio.h"
+#include "card_fault.h"
 #include "tlsf.h"
 #include <SDL.h>
 #include <stdio.h>
@@ -361,7 +362,7 @@ static void test_errors(void)
     bad("callback that is not a function", ALL, "on_frame must be a function", "on_frame = 5");
     bad("bad drawing arguments", ALL, "bad argument #1 to 'rect'", "gfx.rect('left', 1, 1, 1, 1)");
     bad("damaged picture", ALL, "is not a BMP image", "gfx.image('main.lua')");
-    bad("missing picture", ALL, "cannot read none.bmp", "gfx.image('none.bmp')");
+    bad("missing picture", ALL, "cannot read none.bmp: there is no such file", "gfx.image('none.bmp')");
     /* pictures with lengths and sizes that lie */
     uint8_t bmp[54 + 16];
     memset(bmp, 0, sizeof bmp);
@@ -424,6 +425,169 @@ static void test_storage(void)
     snprintf(b, sizeof b, "%s.new", data);
     rename(a, b);
     good("storage after power loss while saving", ALL, "assert(storage.get('n') == 41) app.exit()");
+}
+
+/* ---- the card fails, is pulled out, or has to be started again ---- */
+
+#define BEST DIR_PKG "/data/best"
+
+/* The value that an app finds from now on, "" = none */
+static const char *saved(void)
+{
+    static char v[LZ_RT_VALUE_MAX + 1];
+    FILE *f = fopen(BEST ".kv", "rb");
+    if(!f) f = fopen(BEST ".new", "rb");
+    size_t n = f ? fread(v, 1, sizeof v - 1, f) : 0;
+    if(f) fclose(f);
+    v[n] = 0;
+    return v;
+}
+
+static void spin(void)                     /* tick() without a rest */
+{
+    lv_area_t d[LZ_APP_DIRTY_MAX];
+    lz_rt_poll();
+    lz_rt_take_dirty(d, LZ_APP_DIRTY_MAX);
+    lz_rt_frame_shown();
+    SDL_Delay(0);
+}
+
+static char g_xs[3501], g_ys[3801];
+static const struct {
+    const char *what, *kv, *nw;            /* what is on the card before: best.kv, best.new */
+    const char *src;
+    const char *was, *now;                 /* the value before, and after a run without an error */
+} CASES[] = {
+    { "a value is read", "n100", NULL, "assert(storage.get('best', 'none') == 100, 'LOST') app.exit()", "n100", "n100" },
+    { "a value is read after an interrupted save", NULL, "n100", "assert(storage.get('best', 'none') == 100, 'LOST') app.exit()", "n100", "n100" },
+    { "a lower score comes", "n100", NULL, "if 50 > storage.get('best', 0) then storage.set('best', 50) end app.exit()", "n100", "n100" },
+    { "a better score is saved", "n100", NULL, "if 200 > storage.get('best', 0) then storage.set('best', 200) end app.exit()", "n100", "n200" },
+    { "a score is saved after an interrupted save", NULL, "n100", "storage.set('best', 200) app.exit()", "n100", "n200" },
+    { "a score is saved over a leftover", "n100", "n1", "storage.set('best', 200) app.exit()", "n100", "n200" },
+    { "the first score is saved", NULL, NULL, "storage.set('best', 200) app.exit()", "", "n200" },
+    { "a long value is saved", g_xs, NULL, "storage.set('best', ('y'):rep(3799)) app.exit()", g_xs, g_ys },
+    { "a value is deleted", "n100", "n1", "storage.set('best', nil) app.exit()", "n100", "" },
+    { "a file of the app is read", "n100", NULL, "assert(#app.read('big.txt') == 9000, 'LOST') app.exit()", "n100", "n100" },
+};
+#define CASE_N ((int)(sizeof CASES / sizeof CASES[0]))
+
+static void card_case(int c)
+{
+    remove(BEST ".kv");
+    remove(BEST ".new");
+    if(CASES[c].kv) put_file(BEST ".kv", CASES[c].kv, strlen(CASES[c].kv));
+    if(CASES[c].nw) put_file(BEST ".new", CASES[c].nw, strlen(CASES[c].nw));
+}
+
+/* until the app is gone. `again`: at every step somebody wants to start the card again */
+static bool card_run(const char *src, bool again, int *refused, int *restarted)
+{
+    static char text[4096];                /* more than one step to load */
+    int n = snprintf(text, sizeof text, "%s\n--", src);
+    memset(text + n, 'x', 3000);
+    text[n + 3000] = 0;
+    start(text, ALL);
+    for(uint32_t t = SDL_GetTicks(); lz_rt_state() != LZ_RT_ENDED && SDL_GetTicks() - t < 8000; ) {
+        spin();
+        if(!again) continue;
+        int r = lz_store_card_again();
+        if(r < 0) ++*refused; else ++*restarted;
+    }
+    bool ended = lz_rt_state() == LZ_RT_ENDED;
+    lz_rt_stop();
+    while(lz_rt_state() != LZ_RT_OFF) spin();
+    return ended;
+}
+
+/* What went wrong, or NULL */
+static const char *card_wrong(int c, bool ended, bool fault)
+{
+    const char *e = lz_rt_error(), *v = saved();
+    if(!ended) return "it never ended";
+    if(strstr(e, "LOST")) return "a value counted as missing";
+    if(e[0] && !strstr(e, "SD card") && !strstr(e, "cannot be read") && !strstr(e, "not be deleted")) return "the message does not name the card";
+    if(e[0] && !fault) return "it stopped";
+    if(!e[0] && strcmp(v, CASES[c].now) != 0) return "told that it is saved, but it is not";
+    if(strcmp(v, CASES[c].now) != 0 && strcmp(v, CASES[c].was) != 0) return "the value is lost";
+    if(cf_broken) return cf_broken_why;
+    if(cf_open_files() || lz_card_in_use()) return "a file is still open";
+    return lz_rt_sim_blocks ? "memory is not given back" : NULL;
+}
+
+static void test_card(void)
+{
+    static const struct { int plan; const char *what; } FAULTS[] = {
+        { CF_READ, "one read fails" }, { CF_READS, "nothing can be read any more" }, { CF_WRITE, "one write fails" },
+        { CF_LATE, "one write is done, but reports an error" }, { CF_PULL, "the card is pulled out" },
+        { CF_PULL, "the card is pulled out, and started again without it" },
+    };
+    char t[200], big[9000];
+    memset(big, 'b', sizeof big);
+    put_file(DIR_PKG "/big.txt", big, sizeof big);
+    memset(g_xs, 'x', sizeof g_xs - 1); g_xs[0] = 's';
+    memset(g_ys, 'y', sizeof g_ys - 1); g_ys[0] = 's';
+    cf_clear();
+    cf_broken = 0;
+    for(int c = 0; c < CASE_N; c++) {
+        int refused = 0, restarted = 0;
+        card_case(c);
+        bool ended = card_run(CASES[c].src, true, &refused, &restarted);
+        const char *wrong = card_wrong(c, ended, false);
+        if(!wrong && (!refused || !restarted)) wrong = "nothing was tried";
+        snprintf(t, sizeof t, "%s, and the card is wanted at every step: %s", CASES[c].what, wrong ? wrong : "");
+        check(!wrong, t);
+        cf_broken = 0;
+        for(unsigned f = 0; f < sizeof FAULTS / sizeof FAULTS[0]; f++) {
+            bool gone = f == sizeof FAULTS / sizeof FAULTS[0] - 1;
+            wrong = NULL;
+            int n = 1;
+            for(; !wrong && n < 200; n++) {
+                card_case(c);
+                cf_plan(FAULTS[f].plan, n);
+                ended = card_run(CASES[c].src, false, NULL, NULL);
+                bool hit = cf_plan_hit();
+                if(gone) lz_store_card_again();         /* fails: nothing is mounted now */
+                cf_clear();
+                if(gone && lz_store_card_again() <= 0) wrong = "the card does not start again";
+                if(!wrong) wrong = card_wrong(c, ended, true);
+                cf_broken = 0;
+                if(!hit) break;
+            }
+            snprintf(t, sizeof t, "%s, and %s, step %d: %s", CASES[c].what, FAULTS[f].what, n, wrong ? wrong : "");
+            check(!wrong, t);
+        }
+    }
+
+    /* a script that takes an error for "no value": what cannot be read is not replaced */
+    card_case(0);
+    cf_set("best.kv", -1, 0);
+    bool ended = card_run("local ok, v = pcall(storage.get, 'best', 0) if not ok then v = 0 end\n"
+                          "local set, e = pcall(storage.set, 'best', 50) assert(not ok and not set and e:find('cannot be read'), e) app.exit()", false, NULL, NULL);
+    cf_clear();
+    check(ended && !lz_rt_error()[0] && !strcmp(saved(), "n100"), "a value that cannot be read is not replaced");
+#ifndef _WIN32
+    cf_set("best.kv", 0, 0);               /* it can be opened, but gives nothing */
+    ended = card_run("assert(not pcall(storage.get, 'best')) assert(not pcall(storage.set, 'best', 50)) app.exit()", false, NULL, NULL);
+    cf_clear();
+    check(ended && !lz_rt_error()[0] && !strcmp(saved(), "n100"), "also when it only fails while it is read");
+#endif
+    cf_set("best.kv", 0, 0);
+    ended = card_run("storage.set('best', nil) assert(storage.get('best') == nil) app.exit()", false, NULL, NULL);
+    cf_clear();
+    check(ended && !lz_rt_error()[0] && !saved()[0], "but the script can delete it");
+    cf_set("big.txt", -1, 0);
+    bad("a file of the app that cannot be read says why", ALL, "big.txt: the SD card cannot be read", "app.read('big.txt')");
+    cf_clear();
+
+    /* loop() waits for the card for longer than a frame may take: that is not the script's time */
+    start("function on_frame() if done then app.exit() end done = true storage.set('a', 1) end", ALL);
+    while(!lz_rt_sim_saving(1)) tick();
+    cf_restart_ms = LZ_RT_LIMIT_FRAME_MS + 500;
+    check(lz_store_card_again() == 1, "the card is started again before a save");
+    cf_restart_ms = 0;
+    check(run_for(3000) && !lz_rt_error()[0], "and the app is not stopped for it");
+    stop_ms();
+    cf_clear();
 }
 
 static void test_drawing(void)
@@ -509,6 +673,8 @@ static void ui_tick(void)
 }
 static void ui_run(unsigned ms) { for(uint32_t t = SDL_GetTicks(); SDL_GetTicks() - t < ms; ) ui_tick(); }
 
+static const char *g_more;                 /* a few lines for the end of its program */
+
 static bool open_sample(const char *datadir, const char *folder, const char *id)
 {
     char dir[160], from[200], to[200];
@@ -519,6 +685,8 @@ static bool open_sample(const char *datadir, const char *folder, const char *id)
         snprintf(from, sizeof from, "examples/local-apps/%s/%s", folder, files[i]);
         snprintf(to, sizeof to, "%s/%s", dir, files[i]);
         copy_file(from, to);
+        FILE *f = !i && g_more ? fopen(to, "ab") : NULL;
+        if(f) { fputs(g_more, f); fclose(f); }
     }
     lz_svc_apps_rescan();
     lz_local_app_t *l = lz_app_lists()->apps;
@@ -620,13 +788,64 @@ static void test_samples(const char *datadir, void (*bmp)(const char *), const c
     check(S.view == LZ_V_HOME && lz_rt_sim_blocks == 0, "nothing left behind");
 }
 
+#ifndef _WIN32
+/* The best score is 100 and cannot be read. A game with one ball begins with `score`. */
+static void bricks(const char *datadir, int score, bool heals, bool saves, const char *what)
+{
+    char path[200], more[400], v[16] = "";
+    snprintf(more, sizeof more, "\nscore, lives, level, pad_w = %d, 1, 40, 2\nlocal f, n = on_frame, 0\n"
+             "function on_frame(dt) f(dt) n = n + 1\n  if state == 'serve' and n > 60 then on_key('ok') move_to(400) end\n"
+             "  if state == 'over' then app.exit() end\nend\n", score);
+    snprintf(path, sizeof path, "%s/apps/brick-out/data/best.kv", datadir);
+    put_file(path, "n100", 4);
+    cf_clear();
+    cf_set("best.kv", 0, 0);
+    g_more = more;
+    check(open_sample(datadir, "brick-out", "bricks.game") && lz_rt_canvas(), "Brick Out opens without its best score");
+    g_more = NULL;
+    if(heals) cf_clear();
+    for(uint32_t t = SDL_GetTicks(); S.view != LZ_V_HOME && SDL_GetTicks() - t < 6000; ) ui_tick();
+    cf_clear();
+    FILE *f = fopen(path, "rb");
+    if(f) { v[fread(v, 1, sizeof v - 1, f)] = 0; fclose(f); }
+    check(S.view == LZ_V_HOME && v[0] == 'n' && (saves ? atoi(v + 1) >= score : !strcmp(v, "n100")), what);
+}
+
+static void test_samples_card(const char *datadir)
+{
+    bricks(datadir, 500, false, false, "Brick Out: a best score that cannot be read is not replaced");
+    bricks(datadir, -900, true, false, "Brick Out: nor by a lower one when the card works again");
+    bricks(datadir, 500, true, true, "Brick Out: a better one is saved then");
+
+    char path[200], v[16] = "";
+    snprintf(path, sizeof path, "%s/apps/pocket-calc/data/last.kv", datadir);
+    put_file(path, "s-20", 4);
+    cf_set("last.kv", 0, 0);
+    check(open_sample(datadir, "pocket-calc", "calc.pocket") && lz_rt_canvas(), "Pocket Calc opens without its last result");
+    typed("1+1");
+    lz_ui_key(LZ_K_ENTER, 0);
+    ui_run(200);
+    check(S.view == LZ_V_LOCALAPP_RUN && lz_rt_state() == LZ_RT_RUNNING, "and calculates");
+    lz_lock();
+    ui_run(200);
+    cf_clear();
+    FILE *f = fopen(path, "rb");
+    if(f) { v[fread(v, 1, sizeof v - 1, f)] = 0; fclose(f); }
+    check(!strcmp(v, "s-20"), "and leaves the last one alone");
+}
+#endif
+
 int app_rt_selftest(const char *datadir, void (*bmp)(const char *), const char *shot_dir)
 {
+    bool card_only = getenv("LZ_CARD_ONLY") != NULL;       /* a quick look at what a failing card does */
     if(!bmp) {
         sim_reset_dir(DIR_ROOT);
         mkdir(DIR_PKG, 0755);
         mkdir(DIR_PKG "/data", 0755);
         put_file(DIR_ROOT "/secret.txt", "secret", 6);
+        test_card();
+    }
+    if(!bmp && !card_only) {
         test_sandbox();
         test_permissions();
         test_limits();
@@ -639,9 +858,12 @@ int app_rt_selftest(const char *datadir, void (*bmp)(const char *), const char *
         test_drawing();
         test_input();
         test_repeat();
-        sim_reset_dir(DIR_ROOT);
     }
+    if(!bmp) sim_reset_dir(DIR_ROOT);
     test_samples(datadir, bmp, shot_dir);
+#ifndef _WIN32
+    if(!bmp) test_samples_card(datadir);
+#endif
     printf(fails ? "\nAPP RUNTIME: %d of %d FAILED\n" : "\nAPP RUNTIME: all passed (%2$d checks)\n", fails, checks);
     return fails;
 }

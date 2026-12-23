@@ -12,7 +12,9 @@ local pad, old_pad = 132, 132        -- left edge
 local bx, by, vx, vy                 -- ball center, pixels per second
 local ox, oy                         -- where the ball was drawn
 local bricks, left
-local score, best, lives, level = 0, 0, 3, 1
+local score, lives, level = 0, 3, 1
+local best                           -- nil: not known, the SD card did not answer
+local unsaved                        -- the best score could not be saved
 local state = "serve"                -- serve, play, over
 
 local ball = gfx.sprite({
@@ -42,7 +44,7 @@ end
 local function draw_top()
   gfx.rect(0, 0, gfx.W, 22, 0x151A2B)
   gfx.text(8, 3, "Score " .. score, 0xF2F4F6, 14)
-  center(4, "Level " .. level .. "   Best " .. best, 0x8B93B0, 12)
+  center(4, "Level " .. level .. "   Best " .. (best or "?"), 0x8B93B0, 12)
   for i = 1, lives do gfx.draw(heart, gfx.W - 22 * i, 5, 2) end
 end
 
@@ -61,6 +63,7 @@ local function draw_message()
   elseif state == "over" then
     center(114, "Game over", 0xF2F4F6, 20)
     center(142, "Tap or click to play again", 0xC8CEDC, 14)
+    if unsaved then center(160, "SD card problem: this score is not saved", 0xE08A2E, 12) end
   end
 end
 
@@ -105,7 +108,7 @@ end
 
 local function serve()
   if state == "over" then
-    score, lives, level = 0, 3, 1
+    score, lives, level, unsaved = 0, 3, 1, false
     new_level()
   elseif state == "serve" then
     state = "play"
@@ -116,11 +119,23 @@ local function serve()
   end
 end
 
+-- An unknown best score is not 0: saving over it could replace a better one.
+local function read_best()
+  local ok, v = pcall(storage.get, "best", 0)
+  if ok then best = v end
+end
+
+local function keep_best()
+  if not best then read_best() end
+  if best and score <= best then return end
+  if best and pcall(storage.set, "best", score) then best = score else unsaved = true end
+end
+
 local function lose_ball()
   lives = lives - 1
   if lives == 0 then
     state = "over"
-    if score > best then best = score; storage.set("best", best) end
+    keep_best()
   else
     state = "serve"
     hold_ball()
@@ -165,7 +180,7 @@ local function move_to(x)
 end
 
 function on_start()
-  best = storage.get("best", 0)
+  read_best()
   app.fps(60)
   new_level()
 end

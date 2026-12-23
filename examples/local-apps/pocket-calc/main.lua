@@ -111,7 +111,7 @@ local function press(k)
     local ok, v = pcall(evaluate, expr)
     if ok then
       note, expr, fresh = expr .. " =", string.format("%.12g", v), true
-      storage.set("last", expr)
+      pcall(storage.set, "last", expr)                 -- it calculates without the card, too
     else
       note, failed = v, true
     end
@@ -130,8 +130,8 @@ end
 function on_start()
   gfx.clear(BG)
   for i = 1, #keys do draw_key(i) end
-  local last = storage.get("last")
-  if last then note = "Last result: " .. last end
+  local ok, last = pcall(storage.get, "last")
+  if not ok then note = "The last result cannot be read" elseif last then note = "Last result: " .. last end
   draw_show()
   app.fps(20)
 end

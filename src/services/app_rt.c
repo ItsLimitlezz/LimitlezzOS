@@ -6,6 +6,7 @@
 #include "lualib.h"
 #include "tlsf.h"
 #include <dirent.h>
+#include <errno.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,6 +70,7 @@ typedef struct {
     int      log_n;
     char     err[200];
     bool     oom;
+    uint32_t back_ms;               /* when the script's turn ended */
 
     /* app side only */
     size_t   used, peak;
@@ -79,7 +81,8 @@ typedef struct {
     lz_rt_state_t state;
     event_t  q[EVENTS_MAX];
     int      qn;
-    FILE    *f;
+    FILE    *f;                     /* see file_open() */
+    char     old[FILE_STEP];
     int      step;
     size_t   pos, old_size;
     size_t   data_used;
@@ -166,6 +169,7 @@ static void host_call(int req)
 {
     R->req = req;
     R->ok = false;
+    R->back_ms = lz_tick_ms();
     turn_set(TURN_HOST);
     while(turn_get() != TURN_APP) lz_rt_port_wait();
     paused();
@@ -217,7 +221,7 @@ static char *package_file(lua_State *L, size_t *len)
                   1, "not a file name inside this app");
     strcpy(R->name, path);
     host_call(REQ_STAT);
-    if(!R->ok) luaL_error(L, "cannot read %s", path);
+    if(!R->ok) luaL_error(L, "cannot read %s: %s", path, R->io);
     if(R->len > LZ_RT_FILE_MAX) luaL_error(L, "%s is larger than 256 KB", path);
     size_t size = R->len;
     char *buf = lua_newuserdatauv(L, size + 1, 0);
@@ -225,7 +229,7 @@ static char *package_file(lua_State *L, size_t *len)
     R->buf = buf;
     R->cap = size;
     host_call(REQ_READ);
-    if(!R->ok) luaL_error(L, "cannot read %s", path);
+    if(!R->ok) luaL_error(L, "cannot read %s: %s", path, R->io);
     *len = R->len;
     return buf;
 }
@@ -293,7 +297,8 @@ static int s_battery(lua_State *L)
 }
 
 /* ---- storage ----
- * One file per key in the app's data folder: a type letter, then the value. */
+ * One file per key in the app's data folder: a type letter, then the value. A value that
+ * cannot be read is an error, never "no value": the app would start afresh and save over it. */
 static void storage_key(lua_State *L)
 {
     size_t n;
@@ -308,7 +313,8 @@ static int st_get(lua_State *L)
 {
     storage_key(L);
     host_call(REQ_GET);
-    if(!R->ok || R->len == 0) {
+    if(!R->ok) return luaL_error(L, "storage.get: %s", R->io);
+    if(R->len == 0) {
         if(lua_isnoneornil(L, 2)) lua_pushnil(L); else lua_pushvalue(L, 2);
         return 1;
     }
@@ -509,6 +515,7 @@ static void app_task(void)
     }
     lz_lua_check = NULL;
     R->req = REQ_END;
+    R->back_ms = lz_tick_ms();
     turn_set(TURN_HOST);
 }
 
@@ -519,12 +526,30 @@ const char   *lz_rt_error(void) { return g_err; }
 unsigned      lz_rt_run_id(void) { return g_run; }
 const lv_color_t *lz_rt_canvas(void) { return R && R->state == LZ_RT_RUNNING ? R->px : NULL; }
 
+/* R->f stays open over several polls, so while it is the card must not be started again */
+static bool file_open(const char *path, const char *mode)
+{
+    if(!lz_card_use()) return false;          /* cannot happen: the restart runs on this task too */
+    R->f = fopen(path, mode);
+    if(R->f) setvbuf(R->f, NULL, _IONBF, 0);
+    else lz_card_done();
+    return R->f != NULL;
+}
+
+static bool file_close(void)
+{
+    bool ok = fclose(R->f) == 0;
+    R->f = NULL;
+    lz_card_done();
+    return ok;
+}
+
 static void rt_free(void)
 {
     if(!R) return;
     g_stats.mem_used = (uint32_t)R->used;
     g_stats.mem_peak = (uint32_t)R->peak;
-    if(R->f) fclose(R->f);
+    if(R->f) file_close();
     lz_rt_port_free(R->arena);
     lz_rt_port_free(R->px);
     lz_rt_port_free(R->src);
@@ -561,27 +586,25 @@ static void join(char *out, size_t n, const char *dir, const char *name, const c
     snprintf(out, n, "%s/%s%s", dir, name, ext);
 }
 
-static long file_size(const char *path)
-{
-    struct stat st;
-    return stat(path, &st) == 0 && !S_ISDIR(st.st_mode) ? (long)st.st_size : -1;
-}
-
 static bool ends_with(const char *s, const char *end)
 {
     size_t n = strlen(s), m = strlen(end);
     return n >= m && strcmp(s + n - m, end) == 0;
 }
 
-static void count_keys(void)
+static bool count_keys(void)
 {
     DIR *d = opendir(R->data);
-    if(!d) return;
+    if(!d) return false;
     struct dirent *e;
+    errno = 0;                                /* readdir() says "the end" and "an error" the same way */
     while((e = readdir(d)) != NULL) {
         if(ends_with(e->d_name, ".kv")) R->data_keys++;
+        errno = 0;
     }
+    bool ok = errno == 0;
     closedir(d);
+    return ok;
 }
 
 bool lz_rt_start(const lz_local_app_t *app, const char *data_path, uint32_t data_used)
@@ -606,17 +629,17 @@ bool lz_rt_start(const lz_local_app_t *app, const char *data_path, uint32_t data
     snprintf(R->data, sizeof R->data, "%s", data_path ? data_path : "");
     char path[176];
     join(path, sizeof path, R->dir, R->entry, "");
-    long n = file_size(path);
-    if(n <= 0) { rt_fail("Its program file is missing or empty."); return false; }
-    if(n > (long)LZ_RT_SOURCE_MAX) { rt_fail("Its program file is larger than 96 KB."); return false; }
-    R->src_cap = (size_t)n;
-    R->src = lz_rt_port_alloc((size_t)n + 1);
+    uint32_t n;
+    int at = lz_store_look(path, &n);
+    if(at == LZ_AT_ERROR) { rt_fail("Its program file cannot be read from the SD card."); return false; }
+    if(!n) { rt_fail("Its program file is missing or empty."); return false; }
+    if(n > LZ_RT_SOURCE_MAX) { rt_fail("Its program file is larger than 96 KB."); return false; }
+    R->src_cap = n;
+    R->src = lz_rt_port_alloc(n + 1);
     R->arena = lz_rt_port_alloc(LZ_RT_ARENA_BYTES);
     R->px = lz_rt_port_alloc(LZ_APP_W * LZ_APP_H * sizeof(lv_color_t));
-    R->f = fopen(path, "rb");
     if(!R->src || !R->arena || !R->px) { rt_fail("Not enough free memory for an app."); return false; }
-    if(!R->f) { rt_fail("Its program file cannot be read."); return false; }
-    setvbuf(R->f, NULL, _IONBF, 0);
+    if(!file_open(path, "rb")) { rt_fail("Its program file cannot be read from the SD card."); return false; }
     memset(R->px, 0, LZ_APP_W * LZ_APP_H * sizeof(lv_color_t));
     R->heap = tlsf_create_with_pool(R->arena, LZ_RT_ARENA_BYTES);
     lz_gfx_init(&R->gfx, R->px);
@@ -660,56 +683,61 @@ static void snapshot(void)          /* what sys.* will say during this frame */
     d[6] = d[1] >= 1 && d[1] <= 12 ? (y + y / 4 - y / 100 + y / 400 + t[d[1] - 1] + d[2]) % 7 + 1 : 1;
 }
 
-/* Two steps of reading R->name (or the program) into buf. 0 = more to do. */
+/* Two steps of reading R->name (or the program) into buf; NULL = only to see whether it
+ * can be read. 0 = more to do, -1 = it cannot. */
 static int read_steps(char *buf, size_t cap)
 {
     for(int i = 0; i < 2; i++) {
         size_t want = cap - R->pos;
         if(want > FILE_STEP) want = FILE_STEP;
-        size_t n = want ? fread(buf + R->pos, 1, want, R->f) : 0;
+        size_t n = want ? fread(buf ? buf + R->pos : R->old, 1, want, R->f) : 0;
         R->pos += n;
         if(n < want || R->pos == cap) {
             bool bad = ferror(R->f);
-            fclose(R->f);
-            R->f = NULL;
+            file_close();
             return bad ? -1 : 1;
         }
     }
     return 0;
 }
 
-static void open_read(const char *dir, const char *ext)
+static const char UNREADABLE[] = "the SD card cannot be read";
+
+/* no: the script gets an error with this text */
+static void refuse(const char *msg)
 {
-    char path[200];
-    join(path, sizeof path, dir, R->name, ext);
-    R->f = file_size(path) >= 0 ? fopen(path, "rb") : NULL;
-    if(R->f) setvbuf(R->f, NULL, _IONBF, 0);
+    if(R->f) file_close();
+    snprintf(R->io, sizeof R->io, "%s", msg);
+    lz_dbg_log(LZ_DBG_ERR, "APP ", "%s: %.60s", R->name, msg);
+    answer(false);
 }
 
 static void do_get(void)
 {
     if(R->step == 0) {
-        open_read(R->data, ".kv");
-        if(!R->f) open_read(R->data, ".new");     /* power was lost between the two steps of a save */
-        if(!R->f) { answer(false); return; }
+        char path[200];
+        join(path, sizeof path, R->data, R->name, ".kv");
+        int at = lz_store_look(path, NULL);
+        if(at == LZ_AT_NOTHING) {             /* power was lost between the two steps of a save? */
+            join(path, sizeof path, R->data, R->name, ".new");
+            at = lz_store_look(path, NULL);
+        }
+        if(at == LZ_AT_NOTHING) { R->len = 0; answer(true); return; }
+        if(at != LZ_AT_FILE || !file_open(path, "rb")) { refuse(UNREADABLE); return; }
         R->step = 1;
         return;
     }
     int r = read_steps(R->io, LZ_RT_VALUE_MAX);
     if(!r) return;
+    if(r < 0) { refuse(UNREADABLE); return; }
     R->len = R->pos;
-    answer(r > 0);
+    answer(true);
 }
 
-static void set_fail(const char *msg)
-{
-    if(R->f) { fclose(R->f); R->f = NULL; }
-    snprintf(R->io, sizeof R->io, "%s", msg);
-    lz_dbg_log(LZ_DBG_ERR, "APP ", "storage: %.60s", msg);
-    answer(false);
-}
+static bool deleted(const char *path) { return remove(path) == 0 || lz_store_look(path, NULL) == LZ_AT_NOTHING; }
 
-/* save under a new name, then swap: a crash leaves the old or the new value */
+/* Save under a new name, then swap: a crash leaves the old or the new value. A value that
+ * cannot be read is not replaced, only deleted if the script says so. */
 static void do_set(void)
 {
     char kv[200], nw[200];
@@ -718,44 +746,58 @@ static void do_set(void)
     switch(R->step) {
     case 0: {
         if(R->wrote && lz_tick_ms() - R->last_write_ms < LZ_RT_WRITE_GAP_MS && R->state != LZ_RT_STOPPING) return;
-        long old = file_size(kv);
-        R->old_size = old < 0 ? 0 : (size_t)old;
+        uint32_t size;
+        int at = lz_store_look(kv, &size);
+        if(at == LZ_AT_NOTHING && R->len) {   /* is the last save still under its other name? then that is the value */
+            at = lz_store_look(nw, &size);
+            if(at == LZ_AT_FILE && size) {
+                if(rename(nw, kv) != 0) { refuse("the SD card cannot be written"); return; }
+                R->data_keys++;
+            } else if(at == LZ_AT_FILE) at = LZ_AT_NOTHING;
+        }
+        if(at != LZ_AT_FILE && at != LZ_AT_NOTHING) { refuse(UNREADABLE); return; }
+        bool old = at == LZ_AT_FILE;
+        R->old_size = size;
         if(R->len == 0) {
-            remove(nw);
-            if(old >= 0 && remove(kv) != 0) { set_fail("could not delete"); return; }
-            if(old >= 0) { R->data_used -= LV_MIN(R->data_used, R->old_size); R->data_keys--; }
+            if(!deleted(nw) || !deleted(kv)) { refuse("it could not be deleted"); return; }      /* in this order: the other one would come back */
+            if(old) { R->data_used -= LV_MIN(R->data_used, R->old_size); R->data_keys--; }
             R->wrote = true;
             R->last_write_ms = lz_tick_ms();
             answer(true);
             return;
         }
-        if(old < 0 && R->data_keys >= LZ_RT_KEYS_MAX) { set_fail("this app already stores 64 values"); return; }
+        if(!old && R->data_keys >= LZ_RT_KEYS_MAX) { refuse("this app already stores 64 values"); return; }
         if(R->data_used - LV_MIN(R->data_used, R->old_size) + R->len > LZ_LOCAL_APP_DATA_QUOTA_BYTES) {
-            set_fail("this app's 64 KB of storage are full");
+            refuse("this app's 64 KB of storage are full");
             return;
         }
-        if(old < 0) R->old_size = SIZE_MAX;      /* marks a new key */
-        R->f = fopen(nw, "wb");
-        if(!R->f) { set_fail("the card cannot be written"); return; }
-        setvbuf(R->f, NULL, _IONBF, 0);
-        R->step = 1;
+        if(old && !file_open(kv, "rb")) { refuse(UNREADABLE); return; }
+        if(!old) R->old_size = SIZE_MAX;         /* marks a new key */
+        R->step = old ? 1 : 2;
         return; }
     case 1: {
+        int r = read_steps(NULL, LZ_RT_VALUE_MAX);
+        if(r < 0) { refuse("the value saved before cannot be read, so it is not replaced"); return; }
+        if(r) { R->pos = 0; R->step = 2; }
+        return; }
+    case 2:
+        if(!file_open(nw, "wb")) { refuse("the SD card cannot be written"); return; }
+        R->step = 3;
+        return;
+    case 3: {
         size_t n = R->len - R->pos;
         if(n > FILE_STEP) n = FILE_STEP;
-        if(fwrite(R->io + R->pos, 1, n, R->f) != n) { set_fail("the card is full or failed"); remove(nw); return; }
+        if(fwrite(R->io + R->pos, 1, n, R->f) != n) { refuse("the SD card is full or failed"); remove(nw); return; }
         R->pos += n;
-        if(R->pos == R->len) R->step = 2;
+        if(R->pos == R->len) R->step = 4;
         return; }
-    case 2: {
-        int bad = fclose(R->f);
-        R->f = NULL;
-        if(bad) { set_fail("the card is full or failed"); remove(nw); return; }
-        R->step = 3;
-        return; }
+    case 4:
+        if(!file_close()) { refuse("the SD card is full or failed"); remove(nw); return; }
+        R->step = 5;
+        return;
     default:
         remove(kv);
-        if(rename(nw, kv) != 0) { set_fail("the card cannot be written"); return; }
+        if(rename(nw, kv) != 0) { refuse("the SD card cannot be written"); return; }
         if(R->old_size == SIZE_MAX) { R->data_keys++; R->old_size = 0; }
         R->data_used = R->data_used - LV_MIN(R->data_used, R->old_size) + R->len;
         R->wrote = true;
@@ -773,12 +815,12 @@ static void do_load(void)
 {
     if(R->step == 0) {
         int r = read_steps(R->src, R->src_cap);
-        if(r < 0) { rt_fail("Its program file cannot be read."); return; }
+        if(r < 0) { rt_fail("Its program file cannot be read from the SD card."); return; }
         if(r == 0) return;
         R->src_len = R->pos;
         R->pos = 0;
         R->step = 1;
-        if(R->data[0]) count_keys();
+        if(R->data[0] && !count_keys()) rt_fail("Its saved data cannot be read from the SD card.");
         return;
     }
     R->step = 0;
@@ -883,7 +925,7 @@ void lz_rt_poll(void)
     }
     if(R->away) {                          /* it just handed over */
         R->away = false;
-        R->ran_ms += lz_tick_ms() - R->given_ms;
+        R->ran_ms += R->back_ms - R->given_ms;     /* not until now: loop() may have waited for the card */
         if(R->req != REQ_FRAME && R->req != REQ_END) check_limit(R->ran_ms);
         for(int i = 0; i < R->log_n; i++) lz_dbg_log(LZ_DBG_UI, "APP ", "%s", R->log[i]);
         R->log_n = 0;
@@ -903,20 +945,24 @@ void lz_rt_poll(void)
         case REQ_STAT: {
             char path[200];
             join(path, sizeof path, R->dir, R->name, "");
-            long n = file_size(path);
-            R->len = n < 0 ? 0 : (size_t)n;
-            answer(n >= 0);
+            uint32_t n;
+            int at = lz_store_look(path, &n);
+            if(at != LZ_AT_FILE) { refuse(at == LZ_AT_ERROR ? UNREADABLE : "there is no such file"); break; }
+            R->len = n;
+            answer(true);
             break; }
         case REQ_READ: {
             if(R->step == 0) {
-                open_read(R->dir, "");
-                if(!R->f) { answer(false); break; }
+                char path[200];
+                join(path, sizeof path, R->dir, R->name, "");
+                if(!file_open(path, "rb")) { refuse(UNREADABLE); break; }
                 R->step = 1;
             }
             int r = read_steps(R->buf, R->cap);
             if(!r) break;
+            if(r < 0) { refuse(UNREADABLE); break; }
             R->len = R->pos;
-            answer(r > 0);
+            answer(true);
             break; }
         case REQ_END:   do_end(); break;
     }
