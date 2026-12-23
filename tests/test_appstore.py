@@ -28,7 +28,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import appstore  # noqa: E402
 
-PROGRAM = next((p for p in (ROOT / ".pio/build/native").glob("program*") if p.suffix in ("", ".exe")), None)
+PROGRAM = os.environ.get("LZ_PROGRAM") or \
+    next((p for p in (ROOT / ".pio/build/native").glob("program*") if p.suffix in ("", ".exe")), None)
 SEED = hashlib.sha256(b"a test key, not a secret").digest()
 PUB = appstore.public_key(SEED).hex()
 SEED2 = hashlib.sha256(b"somebody else").digest()
@@ -126,6 +127,16 @@ def drop_after(n):
     return fault
 
 
+def trickle(h, data, start):
+    """4 KB per second"""
+    h.send_response(200)
+    h.send_header("Content-Length", str(len(data)))
+    h.end_headers()
+    for i in range(0, len(data), 200):
+        h.wfile.write(data[i:i + 200])
+        time.sleep(0.05)
+
+
 @unittest.skipUnless(PROGRAM, "build the simulator first: pio run -e native")
 class AppStoreTest(unittest.TestCase):
     def setUp(self):
@@ -141,11 +152,14 @@ class AppStoreTest(unittest.TestCase):
 
     # ---- helpers
 
-    def run_store(self, *args, card=None, **env):
+    def program(self, *args, card=None, **env):
         e = {**os.environ, "SDL_VIDEODRIVER": "dummy", "LZ_APPSTORE_URL": self.site.url, "LZ_APPSTORE_KEY": PUB,
              "LZ_STORE_FAST": "1", **{k: str(v) for k, v in env.items()}}
-        r = subprocess.run([PROGRAM, "--store", card or self.card, *args], env=e, cwd=self.tmp,
-                           capture_output=True, text=True, timeout=60)
+        return subprocess.run([PROGRAM, "--store", card or self.card, *args], env=e, cwd=self.tmp,
+                              capture_output=True, text=True, timeout=60)
+
+    def run_store(self, *args, card=None, **env):
+        r = self.program(*args, card=card, **env)
         self.assertIn(r.returncode, (0, 1, CUT), r.stderr[-500:])
         self.stderr = r.stderr
         return r.returncode, r.stdout
@@ -720,6 +734,74 @@ class AppStoreTest(unittest.TestCase):
             if rc != CUT:
                 return
         self.fail("never finished")
+
+    # ---- a card that fails, is pulled out, or has to be started again
+
+    def card_everywhere(self, what, versions, final, sick=False):
+        """`what` happens at access 1, 2, 3... to the card while the app is got; look, then get it again.
+        sick: the main loop wants to start the card again all the time"""
+        def one(n):
+            card, step = self.tmp / f"{what}{n}", f"{what}, access {n}"
+            shutil.copytree(self.card, card)
+            had_data = (card / "apps/test.app/data/save").exists()
+            r = self.program("get", "test.app", card=card, LZ_CARD=f"{what}:{n}", **({"LZ_CARD_SICK": 1} if sick else {}))
+            hit = "card hit" in r.stderr
+            self.assertIn(r.returncode, (0, 1), f"{step}: {r.stdout}{r.stderr[-500:]}")     # 78: files were open
+            if sick:
+                self.assertRegex(r.stderr, r"held 0 restarts [1-9]", step)
+            if r.returncode:            # a card that fails is not a bad list, a bad package or another publisher's app
+                self.assertRegex(r.stdout, rf"^error {CARD} ", step)
+            if not hit or what == "hold":
+                self.assertEqual(r.returncode, 0, f"{step}: {r.stdout}{r.stderr[-500:]}")
+            found = self.state(card)
+            self.assertIn(found, versions if r.returncode else [final], step)
+            self.assertFalse(had_data and not self.data_ok(card), step)
+            rc, out = self.run_store("get", "test.app", card=card)
+            self.assertEqual((rc, self.state(card), self.leftovers(card)), (0, final, []), f"{step}, second try: {out}")
+            self.assertFalse(had_data and not self.data_ok(card), f"{step}, second try")
+            shutil.rmtree(card)
+            return hit, found
+
+        hits, n, seen = 0, 1, set()
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            while hits == n - 1:
+                for hit, found in pool.map(one, range(n, n + 32)):
+                    seen.add(found)
+                    hits += hit
+                n += 32
+                self.assertLess(n, 1000)
+        print(f"  {what}: {hits} accesses", flush=True)
+        self.assertGreater(hits, 20)
+        self.assertEqual(seen, {final} if what == "hold" else set(versions))
+
+    def test_card_trouble_during_install(self):
+        self.site.publish(good_package("1.0", 1500), manifest())
+        self.expect(0, "list")
+        for what in ("read", "reads", "write", "late", "pull", "hold"):
+            with self.subTest(what):
+                self.card_everywhere(what, (None, "1.0"), "1.0", sick=what in ("pull", "hold"))
+
+    def test_card_trouble_during_update(self):
+        self.install_v1()
+        self.site.publish(good_package("2.0", 1500), manifest("2.0"), serial=200)
+        for what in ("read", "reads", "write", "late", "pull", "hold"):
+            with self.subTest(what):
+                self.card_everywhere(what, ("1.0", "2.0"), "2.0", sick=what in ("pull", "hold"))
+
+    def test_card_does_not_wait_for_ever(self):
+        """a download that takes too long is stopped, then the card is started again"""
+        self.install_v1()
+        self.site.publish(good_package("2.0", 60_000), manifest("2.0"), serial=200)
+        self.site.faults["p.lzapp"] = trickle
+        t0 = time.monotonic()
+        r = self.program("get", "test.app", LZ_CARD_SICK=1, LZ_CARD_WAIT=1000)
+        self.assertLess(time.monotonic() - t0, 8)
+        self.assertRegex(r.stdout, rf"^error {CARD} ")
+        self.assertRegex(r.stderr, r"held 0 restarts 1\n")
+        self.assertEqual((r.returncode, self.state(), self.data_ok()), (1, "1.0", True))
+        self.site.faults.clear()
+        self.expect(0, "get", "test.app")
+        self.assertEqual((self.state(), self.data_ok(), self.leftovers()), ("2.0", True, []))
 
     # ---- with keys and screens
 

@@ -28,6 +28,9 @@ static const lz_local_app_t *installed(const char *id)
     return NULL;
 }
 
+/* who made it cannot be read from the card */
+static bool unknown(const lz_local_app_t *a) { return a->from.source == LZ_APP_SOURCE_UNKNOWN; }
+
 static bool online(void) { return lz_wifi_status() == LZ_WIFI_CONNECTED; }
 static bool local_only(void) { return S.settings.app_source == LZ_APP_SOURCE_LOCAL_ONLY; }
 
@@ -178,7 +181,7 @@ static lv_obj_t *list_row(lv_obj_t *parent, int i)
                 if(col) g_pct_label = lv_obj_get_child(col, 1);
             }
             else if(update && !a->too_new) lq_row_pill(row, "Update", LQ_INK_MESH);
-            else if(have) lq_row_value(row, foreign ? "Name in use" : "Installed");
+            else if(have) lq_row_value(row, unknown(have) ? "SD card problem" : foreign ? "Name in use" : "Installed");
             else if(!a->too_new) lq_row_pill(row, "Get", LQ_INK_MESH);
             break;
         }
@@ -401,7 +404,7 @@ void lz_scr_store_app(lv_obj_t *root)
     lz_as_err_t err = busy ? LZ_AS_OK : lz_as_app_error(a->id);
     if(err == LZ_AS_E_NO_WIFI && online()) err = LZ_AS_OK;
     if(a->too_new && !have) err = LZ_AS_E_TOO_NEW;
-    if(foreign) err = LZ_AS_E_OTHER_APP;
+    if(foreign) err = unknown(have) ? LZ_AS_E_CARD : LZ_AS_E_OTHER_APP;
 
     static const char *const LABEL[] = { "", "Get", "Update", "Open", "Cancel", "Wi-Fi" };
     g_button = busy ? (lz_as_phase() == LZ_AS_INSTALL || lz_as_cancelling() ? B_NONE : B_CANCEL)

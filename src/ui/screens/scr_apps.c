@@ -312,7 +312,8 @@ void lz_scr_local_app(lv_obj_t *root)
     }
 
     char source[40];
-    if(a->from.source == LZ_APP_SOURCE_LOCAL_ONLY) snprintf(source, sizeof source, "Copied to the SD card by hand");
+    if(a->from.source == LZ_APP_SOURCE_UNKNOWN) snprintf(source, sizeof source, "Not known, the SD card cannot be read");
+    else if(a->from.source == LZ_APP_SOURCE_LOCAL_ONLY) snprintf(source, sizeof source, "Copied to the SD card by hand");
     else snprintf(source, sizeof source, "%s, key %02x%02x%02x%02x", lz_app_source_label(a->from.source),
                   a->from.key[0], a->from.key[1], a->from.key[2], a->from.key[3]);
     const char *ks[9] = { "Source", "Status", "API", "Permissions", "Access", "Storage", "App ID", "Entry", "Folder" };

@@ -444,8 +444,28 @@ int appstore_selftest(void)
  *   race            the user's own list is still loading when Official is chosen; then
  *                   "get" of the first app shown
  *   tests           the ones of --selftest that are in this file
- * Prints "error <n> <title>" and exits 1 when something went wrong. */
+ * Prints "error <n> <title>" and exits 1 when something went wrong.
+ *
+ * LZ_CARD=<read|reads|write|late|pull|hold>:<n>   something happens at the n-th access to
+ *                   the card, see card_fault.h
+ * LZ_CARD_SICK=1    a file is held and the card has to be started again for it. The main
+ *                   loop runs, and at "hold" somebody presses "Try again" as well. In the
+ *                   end the card is put back
+ * LZ_CARD_WAIT=ms   how long the restart waits for the store
+ * Exits 78 if the card was started again with a file open. */
 extern uint32_t lz_tick_ms(void);
+extern uint32_t lz_storage_first_ms, lz_storage_wait_ms;
+static bool g_sick;
+
+static void sick_loop(void)
+{
+    lz_svc_loop();
+    if(!cf_holding()) return;
+    for(int i = 0; i < 5; i++) lz_svc_loop();
+    if(lz_as_installing(NULL)) lz_svc_storage_retry();
+    lz_svc_loop();
+    cf_release();
+}
 
 static void wait_job(void)
 {
@@ -453,6 +473,7 @@ static void wait_job(void)
     while(lz_as_phase() != LZ_AS_IDLE) {
         if(cancel_at >= 0 && lz_as_installing(NULL) &&
            ((int)lz_as_phase() > LZ_AS_DOWNLOAD || lz_as_percent() >= cancel_at)) lz_as_cancel();
+        if(g_sick) sick_loop();
         SDL_Delay(1);
         lz_as_poll();
     }
@@ -465,13 +486,50 @@ static int outcome(lz_as_err_t e)
     return 1;
 }
 
+static void card_begin(const char *dir)
+{
+    static const struct { const char *name; int plan; } WHAT[] = {
+        { "read:", CF_READ }, { "reads:", CF_READS }, { "write:", CF_WRITE }, { "late:", CF_LATE }, { "pull:", CF_PULL }, { "hold:", CF_HOLD },
+    };
+    const char *what = getenv("LZ_CARD"), *s = strrchr(dir, '/');
+    for(unsigned i = 0; what && i < sizeof WHAT / sizeof *WHAT; i++)
+        if(strncmp(what, WHAT[i].name, strlen(WHAT[i].name)) == 0) cf_plan(WHAT[i].plan, atoi(strchr(what, ':') + 1));
+    if(!(g_sick = getenv("LZ_CARD_SICK") != NULL)) return;
+    lz_store_hold(LZ_FILE_NODES, true, "nodes.db");
+    cf_set(s ? s : dir, -1, 0);
+    cf_heal_after = 1;
+    lz_storage_first_ms = 1;
+    if(getenv("LZ_CARD_WAIT")) lz_storage_wait_ms = (uint32_t)atoi(getenv("LZ_CARD_WAIT"));
+}
+
+static int card_end(int rc)
+{
+    if(getenv("LZ_CARD")) fprintf(stderr, "card %s\n", cf_plan_hit() ? "hit" : "missed");
+    if(g_sick) {
+        cf_insert();
+        for(int i = 0; i < 3000 && lz_store_held(); i++) { lz_svc_loop(); SDL_Delay(1); }
+        fprintf(stderr, "held %x restarts %d\n", lz_store_held(), cf_restarts);
+    }
+    if(!cf_broken) return rc;
+    fprintf(stderr, "broken: %s\n", cf_broken_why);
+    return 78;
+}
+
+static int run_command(int argc, char **argv);
+
 int appstore_cli(int argc, char **argv)
 {
     if(argc < 2) { fprintf(stderr, "--store <folder> list|get <id>|offline|apps|remove <id> [keep]|kept|drop <id>|race|tests\n"); return 2; }
+    if(strcmp(argv[1], "tests") == 0) return appstore_selftest() != 0;
+    if(getenv("LZ_CARD_SICK")) lz_svc_init(argv[0], false); else lz_store_init(argv[0]);
+    card_begin(argv[0]);
+    return card_end(run_command(argc, argv));
+}
+
+static int run_command(int argc, char **argv)
+{
     const char *cmd = argv[1], *id = argc > 2 ? argv[2] : "";
-    if(strcmp(cmd, "tests") == 0) return appstore_selftest() != 0;
     int source = getenv("LZ_STORE_SOURCE") ? atoi(getenv("LZ_STORE_SOURCE")) : LZ_APP_SOURCE_OFFICIAL;
-    lz_store_init(argv[0]);
 #ifndef _WIN32
     if(getenv("LZ_STORE_FULL")) {           /* the card refuses to grow a file past this */
         struct rlimit r = { (rlim_t)atol(getenv("LZ_STORE_FULL")), RLIM_INFINITY };
