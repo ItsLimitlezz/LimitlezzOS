@@ -383,6 +383,7 @@ int  lz_svc_tail(const lz_msg_rt **out);                /* tail of the open thre
 int  lz_svc_heard_count(const lz_thread_rt *t);   /* relays heard for our last MT send in t; -1 = none tracked */
 int  lz_svc_heard_selftest(char *buf, int n);     /* 0 = ok */
 bool lz_svc_send_text(lz_thread_rt *t, const char *text);
+uint32_t lz_svc_packet_id(void);              /* a new Meshtastic packet id: random, never 0 */
 bool lz_svc_resend(int tail_idx);     /* retry a failed sent DM (long-press) */
 const char *lz_svc_delivery_fail_label(uint8_t reason);
 int  lz_svc_delivery_diag(char *buf, int n);  /* serial: pending DM ACK state */
@@ -532,10 +533,10 @@ void lz_core_on_position(uint32_t from, int32_t lat_i, int32_t lon_i,
                          bool has_alt, int32_t alt_m, uint32_t pos_time,
                          uint8_t precision_bits, float snr);
 void lz_core_on_telemetry(uint32_t from, const lz_node_telemetry_t *telem, float snr);
-void lz_core_on_ack(uint32_t request_id);
+void lz_core_on_ack(uint32_t from, uint32_t request_id);
 void lz_core_on_tx_failed(uint32_t pkt_id);   /* queued MT message could not be sent */
 void lz_core_on_tx_sent(uint32_t pkt_id);     /* it has left the antenna */
-void lz_core_on_nak(uint32_t request_id, bool no_key);   /* received, but they cannot read it */
+void lz_core_on_nak(uint32_t from, uint32_t request_id, bool no_key);   /* received, but they cannot read it */
 void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node);   /* a neighbour rebroadcast our packet */
 /* MeshCore: learn a node from a (signed, unencrypted) ADVERT.
  * adv_type: 1=Chat 2=Repeater 3=Room 4=Sensor */

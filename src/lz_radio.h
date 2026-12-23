@@ -121,8 +121,9 @@ public:
      * clears that (found by Meshtastic). Warm sleep, full calibration, then put back
      * the registers that sleep or calibration may have cleared: current limit, receive
      * gain, PA clamping, IQ, sensitivity patch. Call it with step 0, 1, 2 ... from
-     * standby or receive; returns the us to wait before the next step, 0 = done. The
-     * chip is then in crystal standby and must be tuned again. */
+     * standby or receive; returns the us to wait before the next step, 0 = done: then
+     * napGood() tells whether the chip is all right. It is then in crystal standby and
+     * must be tuned again. */
     uint32_t nap(int step)
     {
         static const uint16_t R[5] = { RADIOLIB_SX126X_REG_OCP_CONFIGURATION, RADIOLIB_SX126X_REG_RX_GAIN,
@@ -131,8 +132,10 @@ public:
         SPI.beginTransaction(SPISettings(LZ_SPI_SLOW, MSBFIRST, SPI_MODE0));    /* these settings must be right */
         switch(step) {
             case 0:
+                napOk = false;
                 for(int i = 0; i < 5; i++) _keep[i] = peek(R[i]);
                 put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_RC);
+                put(RADIOLIB_SX126X_CMD_CLEAR_DEVICE_ERRORS, 0, 0);
                 put(RADIOLIB_SX126X_CMD_SET_SLEEP, RADIOLIB_SX126X_SLEEP_START_WARM);
                 wait = 1000;                            /* 500 us to save its settings */
                 break;
@@ -161,12 +164,20 @@ public:
                 put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_XOSC);
                 wait = LZ_WARM_US;
                 break;
-            default: break;
+            default: {                                  /* what went wrong since step 0 */
+                uint8_t *b = ask(RADIOLIB_SX126X_CMD_GET_DEVICE_ERRORS, 2);
+                napErr = dead ? 0xFFFF : (uint16_t)(b[2] << 8 | b[3]);
+                break;
+            }
         }
         close();
         return dead ? 0 : wait;
     }
-    bool napOk = false;                 /* the registers are back */
+    /* the chip kept its mode, the registers are back, and calibration, PLL and crystal
+     * report no error */
+    bool napGood(void) { return !dead && napOk && !napErr && isLora(); }
+    bool     napOk = false;
+    uint16_t napErr = 0;                /* datasheet table 13-86; 0xFFFF = no answer */
 
     /* the chip's whole packet buffer as it is now (test: `rf peek`) */
     void peekBuffer(uint8_t *dst)
@@ -241,27 +252,33 @@ public:
         close();
     }
 
-    /* send on the profile that is tuned now; DIO1 rises when it is done */
+    /* Send on the profile that is tuned now; DIO1 rises when it is done. false = not
+     * sent: the chip does not answer, or does not hold what we wrote to it. */
     bool fastTx(const hop_rf_t &f, const uint8_t *data, uint8_t len)
     {
         open();
         put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_XOSC);
         packetParams(f, len);
         irqParams(RADIOLIB_SX126X_IRQ_TX_DONE);
-        for(int k = 0; k < 2; k++) {
+        put(RADIOLIB_SX126X_CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF);
+        bool right = false;
+        for(int k = 0; k < 4 && !dead; k++) {
             uint8_t *b = raw();
             b[0] = RADIOLIB_SX126X_CMD_WRITE_BUFFER; b[1] = 0;
             memcpy(b + 2, data, len);
             xfer(2 + len);
             b[0] = RADIOLIB_SX126X_CMD_READ_BUFFER; b[1] = 0;
             memset(b + 2, 0, len + 1);
-            if(!xfer(3 + len) || memcmp(b + 3, data, len) == 0 || !goSlow()) break;
+            right = xfer(3 + len) && memcmp(b + 3, data, len) == 0;
+            if(right) break;
+            goSlow();
             close(); open();                            /* once more, slower */
             put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_XOSC);
             packetParams(f, len);
             irqParams(RADIOLIB_SX126X_IRQ_TX_DONE);
+            put(RADIOLIB_SX126X_CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF);
         }
-        put(RADIOLIB_SX126X_CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF);
+        if(!right) { close(); return false; }
         /* datasheet 15.1: modulation quality with 500 kHz bandwidth */
         uint8_t s = peek(RADIOLIB_SX126X_REG_SENSITIVITY_CONFIG);
         uint8_t w[3] = { RADIOLIB_SX126X_REG_SENSITIVITY_CONFIG >> 8, RADIOLIB_SX126X_REG_SENSITIVITY_CONFIG & 0xFF,

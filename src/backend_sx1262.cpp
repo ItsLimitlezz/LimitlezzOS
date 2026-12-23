@@ -264,12 +264,17 @@ static void parse_user(const uint8_t *b, int len, uint32_t from, float snr)
  * or reconfigures the radio until it finishes or times out. */
 #define TXQ_N            12
 #define TXQ_BG_RESERVE   4        /* slots background traffic must leave for user sends and ACKs */
-#define TX_BUSY_MAX_MS   4000     /* channel busy for this long: send anyway, as MeshCore does */
+#define TX_BUSY_MAX_MS   4000     /* MeshCore: channel busy for this long: send anyway, as its own firmware does */
 #define TX_HW_TRIES      2        /* attempts when the radio itself fails */
 #define TX_PART_GAP_MS   400      /* end of one multipart frame -> start of the next */
 #define TX_HOLD_MS       450      /* keep a slot for a frame due this soon (>= every not-before delay) */
 #define TX_OTHER_WAIT_MS 3000     /* a frame for the other profile goes first after waiting this long */
-#define TX_RELAY_MAX_MS  5000     /* a relay this long overdue is useless: drop it */
+/* A frame this long overdue is dropped (busy channel, radio out of order), and
+ * the user is told if it was a message. */
+#define TX_RELAY_MAX_MS  5000
+#define TX_ACK_MAX_MS    10000    /* the sender has repeated its packet by then, and gets a new one */
+#define TX_MSG_MAX_MS    60000
+#define RELAY_SLOTS_MS   3000     /* both networks on in slots: relays wait this much longer (relay_delay_ms) */
 
 enum { TXF_BG = 1,      /* background: refused when the queue is nearly full */
        TXF_RELAY = 2,   /* only sent while its own profile has the radio; expires */
@@ -277,7 +282,7 @@ enum { TXF_BG = 1,      /* background: refused when the queue is nearly full */
        TXF_ACK = 8,     /* somebody repeats a packet until this arrives: goes first */
        TXF_NEXTHOP = 16 };   /* a relay we were asked for by name: never cancelled */
 /* who to tell when a queued frame could not be sent */
-enum { TXK_NONE = 0, TXK_MT_MSG, TXK_MT_ACK, TXK_MT_NODEINFO, TXK_MC_PUBLIC, TXK_MC_DM, TXK_MC_LOGIN, TXK_MC_CLI, TXK_MC_ADVERT };
+enum { TXK_NONE = 0, TXK_MT_MSG, TXK_MT_ACK, TXK_MT_NODEINFO, TXK_MC_PUBLIC, TXK_MC_DM, TXK_MC_LOGIN, TXK_MC_CLI, TXK_MC_ADVERT, TXK_MC_ACK };
 
 typedef struct {
     bool     used;
@@ -316,7 +321,9 @@ static bool time_reached(uint32_t now, uint32_t t) { return (int32_t)(now - t) >
 /* How long a relay waits before it goes out, as in firmware 2.7.26 (RadioInterface::
  * getTxDelayMsecWeighted, CLIENT role): 16 slots for routers to go first, then a
  * random part of a window that grows with the SNR, so the farthest node relays
- * first and those close to the sender hear it and stay silent. 0.45-7.6 s. */
+ * first and those close to the sender hear it and stay silent. 0.45-7.6 s. In slots
+ * we miss a good part of the others' relays, so give them time for more of them. */
+static bool in_slots(void);              /* fwd */
 static uint32_t relay_delay_ms(int snr)
 {
     const rf_prof_t *p = &g_prof[PROF_MT];
@@ -324,7 +331,7 @@ static uint32_t relay_delay_ms(int snr)
     if(snr < -20) snr = -20;
     if(snr > 10)  snr = 10;
     int cw = 3 + (snr + 20) * 5 / 30;                                 /* 3..8 */
-    return 2 * 8 * slot + (esp_random() % (1UL << cw)) * slot;
+    return 2 * 8 * slot + (esp_random() % (1UL << cw)) * slot + (in_slots() ? RELAY_SLOTS_MS : 0);
 }
 
 /* wait after finding the channel busy */
@@ -334,12 +341,16 @@ static uint32_t tx_backoff_ms(const txq_t *e)
                                                            : 50 + (esp_random() & 0xFF);
 }
 
-/* Listen before talk: skip it once a frame has waited too long */
-static bool tx_forced(const txq_t *e, uint32_t now) { return e->busy_ms && now - e->busy_ms > TX_BUSY_MAX_MS; }
-static void tx_busy(txq_t *e, uint32_t now)
+/* A check found the channel busy: try again later. true = send it anyway, only on
+ * MeshCore and only when all checks for that long said busy. Meshtastic frames
+ * always wait for a free channel (or until tx_expire). */
+static bool tx_busy(txq_t *e, uint32_t now)
 {
-    if(!e->busy_ms) e->busy_ms = (now - 1) | 1u;
+    bool first = !e->busy_ms || (int32_t)(now - e->not_before) > TX_BUSY_MAX_MS;     /* or not checked for long */
+    if(first) e->busy_ms = (now - 1) | 1u;
+    else if(e->prof == PROF_MC && now - e->busy_ms > TX_BUSY_MAX_MS) { e->busy_ms = 0; return true; }
     e->not_before = now + tx_backoff_ms(e);
+    return false;
 }
 
 /* Noise floor per network in dBm (0 = not measured): follows quiet readings at once
@@ -357,8 +368,24 @@ static bool chan_loud(int p, float dbm) { return dbm >= (g_floor[p] < 0 ? g_floo
 static volatile bool g_cad_on = true;                      /* `rf cad` */
 
 static struct { uint32_t queued, sent, cancelled, expired, better; } g_relays;   /* `rf` */
+static uint32_t g_tx_expired;
+
+/* The search for LoRa symbols is over, or took too long: may the frame go out? */
+static bool cad_clear(txq_t *e, uint16_t irq, uint32_t now);
 
 #include "radio_hop.h"
+
+static bool cad_clear(txq_t *e, uint16_t irq, uint32_t now)
+{
+    if(irq & RADIOLIB_SX126X_IRQ_CAD_DETECTED) g_hs.cad_busy++;
+    else if(irq & RADIOLIB_SX126X_IRQ_CAD_DONE) return true;
+    else { g_hs.cad_late++; if(e->prof == PROF_MC) return true; }      /* Meshtastic: no answer is no free channel */
+    if(!tx_busy(e, now)) return false;
+    g_hs.forced++;
+    return true;
+}
+
+static bool in_slots(void) { return g_hop_on && H.slots; }
 
 #if defined(ESP32)
 ICACHE_RAM_ATTR
@@ -507,21 +534,28 @@ static void relay_cancel(uint32_t from, uint32_t id, const char *why)
     if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "relay 0x%08x cancelled: %s", (unsigned)id, why);
 }
 
-/* our own message was answered: a repeat of it need not go out */
-static void msg_cancel(uint32_t id)
+/* node `from` answered our message: a repeat of it need not go out */
+static void msg_cancel(uint32_t id, uint32_t from)
 {
+    mt_frame_t f;
     if(g_txq) for(int i = 0; i < TXQ_N; i++)
-        if(g_txq[i].used && g_txq[i].kind == TXK_MT_MSG && g_txq[i].pkt_id == id) tx_withdraw(i, millis());
+        if(g_txq[i].used && g_txq[i].kind == TXK_MT_MSG && g_txq[i].pkt_id == id &&
+           mt_header_read(g_txq[i].frame, g_txq[i].len, &f) && f.to == from) tx_withdraw(i, millis());
 }
 
-/* drop relays nobody needs any more */
-static void relay_expire(uint32_t now)
+/* Drop what is too old to be sent. Runs whatever state the radio is in. */
+static void tx_expire(uint32_t now)
 {
-    for(int i = 0; i < TXQ_N; i++) {
-        if(!g_txq[i].used || !(g_txq[i].flags & TXF_RELAY) || !time_reached(now, g_txq[i].due_ms + TX_RELAY_MAX_MS)) continue;
+    if(g_txq) for(int i = 0; i < TXQ_N; i++) {
+        txq_t *e = &g_txq[i];
+        if(!e->used) continue;
+        bool relay = e->flags & TXF_RELAY, ack = (e->flags & TXF_ACK) || e->kind == TXK_MC_ACK;
+        if(!time_reached(now, e->due_ms + (relay ? TX_RELAY_MAX_MS : ack ? TX_ACK_MAX_MS : TX_MSG_MAX_MS))) continue;
         if(!tx_withdraw(i, now)) continue;
-        g_relays.expired++;
-        if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "relay expired");
+        if(relay) g_relays.expired++;
+        else g_tx_expired++;
+        lz_dbg_log(relay || ack ? LZ_DBG_RADIO : LZ_DBG_ERR, NULL, "%s not sent in time, dropped", relay ? "relay" : ack ? "ack" : "frame");
+        if(!relay) tx_failed(e);                /* the slot is free, its content still there */
     }
 }
 
@@ -589,13 +623,10 @@ static void tx_poll(uint32_t now)
     if(g_tx_cad) {
         uint16_t irq = radio.getIrqStatus();
         if(!(irq & RADIOLIB_SX126X_IRQ_CAD_DONE) && !late) return;
-        if(irq & RADIOLIB_SX126X_IRQ_CAD_DETECTED) {
-            g_hs.cad_busy++;
-            tx_busy(&g_txq[g_tx_cur], now);
-            g_tx_cur = -1;
-            g_tx_cad = false;
-            rx_start();
-        } else tx_start(now);
+        if(cad_clear(&g_txq[g_tx_cur], irq, now)) { tx_start(now); return; }
+        g_tx_cur = -1;
+        g_tx_cad = false;
+        rx_start();
         return;
     }
     if(radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_TX_DONE) tx_finish(RADIOLIB_ERR_NONE, now);
@@ -620,7 +651,6 @@ static void tx_go_home(uint32_t now)
 static void tx_service(uint32_t now)
 {
     if(!g_txq || g_tx_cur >= 0) return;
-    relay_expire(now);
 
     int i = tx_pick(now);
     if(i < 0) { tx_go_home(now); return; }
@@ -646,18 +676,20 @@ static void tx_service(uint32_t now)
 
     /* Listen before talk: signal strength, then a search for LoRa symbols, which
      * also finds packets far below the noise. Busy = try again after a random wait. */
-    bool force = tx_forced(e, now);
-    if(force) g_hs.forced++;
-    else if(chan_loud(g_active, radio.getRSSI(false))) { g_hs.busy++; tx_busy(e, now); return; }
+    bool force = false;
+    if(chan_loud(g_active, radio.getRSSI(false))) {
+        g_hs.busy++;
+        force = tx_busy(e, now);
+        if(!force) return;
+        g_hs.forced++;
+    }
     g_tx_cur = i;
     g_listening = false;
-    if(!force && g_cad_on && radio.startChannelScan() == RADIOLIB_ERR_NONE) {
-        g_hs.cad_n++;
-        g_tx_cad = true;
-        g_tx_deadline = millis() + (uint32_t)(4 * prof_tsym_ms(&g_prof[g_active])) + 30;
-        return;
-    }
-    tx_start(now);
+    if(force || !g_cad_on) { tx_start(now); return; }
+    g_hs.cad_n++;
+    g_tx_cad = true;
+    /* could not be started: then there will be no result either */
+    g_tx_deadline = millis() + (radio.startChannelScan() == RADIOLIB_ERR_NONE ? (uint32_t)(4 * prof_tsym_ms(&g_prof[g_active])) + 30 : 0);
 }
 
 /* ---- both networks on: the hopper sends, this side picks the frames ---- */
@@ -711,7 +743,6 @@ static void hop_service(uint32_t now)
         fell = g_hop_fell;
         lz_dbg_log(fell ? LZ_DBG_ERR : LZ_DBG_RADIO, NULL, fell ? "radio: hopping too slow, using slots" : "radio: trying to hop again");
     }
-    relay_expire(now);
     hand_out(millis());
 }
 
@@ -975,12 +1006,14 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
                 if(lz_dbg_on(LZ_DBG_RADIO))
                     lz_dbg_log(LZ_DBG_RADIO, NULL, "ack for 0x%08x from !%08x error %d",
                                (unsigned)d.request_id, (unsigned)f.from, err);
-                if(err == MT_ROUTE_NONE) lz_core_on_ack(d.request_id);   /* delivered */
+                /* `from` stays that of the receiver when others relay its answer. The core
+                 * checks that it is the node the message went to. */
                 if(f.to == me && (err == MT_ROUTE_NONE || err == MT_ROUTE_NO_CHANNEL ||
                                   err == MT_ROUTE_PKI_FAILED || err == MT_ROUTE_PKI_UNKNOWN_PUBKEY)) {
-                    msg_cancel(d.request_id);       /* a repeat may be waiting to go out */
+                    msg_cancel(d.request_id, f.from);       /* a repeat may be waiting to go out */
                     if(err == MT_ROUTE_PKI_UNKNOWN_PUBKEY) send_nodeinfo(f.from, false);   /* they lack our key */
-                    if(err != MT_ROUTE_NONE) lz_core_on_nak(d.request_id, err == MT_ROUTE_PKI_UNKNOWN_PUBKEY);
+                    if(err == MT_ROUTE_NONE) lz_core_on_ack(f.from, d.request_id);         /* delivered */
+                    else lz_core_on_nak(f.from, d.request_id, err == MT_ROUTE_PKI_UNKNOWN_PUBKEY);
                 }
             }
         }
@@ -1159,7 +1192,7 @@ static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id, 
     uint8_t plain[128];
     int pn = mt_data_encode(plain, sizeof plain, &d);
     if(pn < 0) return false;
-    uint32_t pid = (uint32_t)(esp_random() | 1);
+    uint32_t pid = lz_svc_packet_id();
     mt_crypt(plain, pn, id->num, pid);
 
     mt_frame_t f;
@@ -1220,7 +1253,7 @@ static void send_routing(uint32_t to, uint32_t req_id, int error, uint8_t hop_li
     uint8_t plain[64];
     int pn = mt_data_encode(plain, sizeof plain, &d);
     if(pn < 0) return;
-    uint32_t pid = (uint32_t)(esp_random() | 1);
+    uint32_t pid = lz_svc_packet_id();
     mt_crypt(plain, pn, id->num, pid);
 
     mt_frame_t f;
@@ -1476,7 +1509,8 @@ static void send_mc_ack(const uint8_t ack4[4])
     memcpy(frame + fl, ack4, 4); fl += 4;
     frame[fl++] = 0x00;                               /* extended-attempt byte (v1.19 6-byte ACK) */
     frame[fl++] = (uint8_t)(esp_random() & 0xFF);     /* random: keeps repeat ACKs' packet hash unique */
-    tx_frame(PROF_MC, frame, fl, 200);                /* TXT_ACK_DELAY */
+    txq_t *e = tx_frame(PROF_MC, frame, fl, 200);     /* TXT_ACK_DELAY */
+    if(e) e->kind = TXK_MC_ACK;
 }
 
 /* ---- remote admin: login sessions (RAM) + a ring of output lines for the Terminal ---- */
@@ -1878,6 +1912,11 @@ static bool chip_service(uint32_t now)          /* true = the radio is not usabl
         g_listening = false;
         g_fix.st = FIX_WAIT;
         g_fix.at = now + backoff[g_fix.fails];
+        static bool told;
+        if(g_agc.failed && !told) {
+            told = true;
+            lz_dbg_log(LZ_DBG_ERR, NULL, "radio: gain control reset failed (chip errors 0x%04x), off until the restart", g_agc.err);
+        }
         lz_dbg_log(LZ_DBG_ERR, NULL, "radio: SX1262 %s, resetting it", radio.dead ? "hangs" : "lost its settings");
         return true;
     }
@@ -1933,7 +1972,8 @@ static bool agc_service(uint32_t now)
     static uint32_t at;
     static bool on;
     if(!on) {
-        if(!g_agc_on || !g_listening || now - g_agc.ms < AGC_QUIET_MS || now - g_rx_ms < AGC_QUIET_MS || txq_free() != TXQ_N) return false;
+        bool due = g_agc_on && now - g_agc.ms >= AGC_QUIET_MS && now - g_rx_ms >= AGC_QUIET_MS;
+        if(!(g_agc.now || due) || !g_listening || txq_free() != TXQ_N) return false;
         if((g_pre_ms && now - g_pre_ms < 2000) || (radio.getIrqStatus() & RADIOLIB_SX126X_IRQ_HEADER_VALID)) return false;
         on = true; at = now;
         g_agc.step = 0;
@@ -1944,8 +1984,7 @@ static bool agc_service(uint32_t now)
     uint32_t w = radio.nap(g_agc.step++);
     if(w) { at = now + w / 1000 + 1; return true; }
     on = false;
-    if(radio.dead || !radio.napOk || !radio.isLora()) { g_chip_lost = true; return true; }
-    agc_done();
+    if(!agc_done()) return true;
     apply_profile(g_active);
     return false;
 }
@@ -1962,7 +2001,7 @@ static void learn_load(void)
 {
     Preferences p;
     if(!p.begin("lzhop", false)) return;
-    if(p.getBytes("learn", &g_learn, sizeof g_learn) != sizeof g_learn) memset(&g_learn, 0, sizeof g_learn);
+    if(p.getBytes("learn2", &g_learn, sizeof g_learn) != sizeof g_learn) memset(&g_learn, 0, sizeof g_learn);
     p.end();
 }
 
@@ -1976,7 +2015,7 @@ static void learn_save(uint32_t now)
     g_learn_new = false; last = now; saved_n = n;
     Preferences p;
     if(!p.begin("lzhop", false)) return;
-    p.putBytes("learn", &g_learn, sizeof g_learn);
+    p.putBytes("learn2", &g_learn, sizeof g_learn);
     p.end();
 }
 
@@ -2019,6 +2058,7 @@ void lz_backend_loop(void)
     mc_admin_expire(millis());
 
     uint32_t now = millis();
+    tx_expire(now);
 
     if(g_chip_lost) {
         if(g_hop_on) { hand_out(now); hop_drain(); }        /* book what the hopper did last */
@@ -2266,7 +2306,19 @@ extern "C" void lz_backend_rf_ndet(float sym) { g_hop_ndet_user = sym <= 0 ? 0 :
 /* learn the symbols needed from scratch */
 extern "C" void lz_backend_rf_relearn(void) { hop_learn_reset(0); hop_learn_reset(1); g_learn_new = true; }
 extern "C" void lz_backend_rf_cad(bool on) { g_cad_on = on; }
-extern "C" void lz_backend_rf_agc(bool on) { g_agc_on = on; }
+/* false = refused: it failed once since the restart */
+extern "C" bool lz_backend_rf_agc(bool on)
+{
+    g_agc_on = on && !g_agc.failed;
+    return !on || !g_agc.failed;
+}
+/* one gain control reset now, whatever the traffic */
+extern "C" bool lz_backend_rf_agc_now(void)
+{
+    if(g_agc.failed) return false;
+    g_agc.now = true;
+    return true;
+}
 
 /* `rf peek`: show the results so far; start a new round when none is running */
 extern "C" int lz_backend_rf_peek(char *buf, int n)
@@ -2297,6 +2349,7 @@ extern "C" void lz_backend_rf_reset(void)
     memset(g_tx_n, 0, sizeof g_tx_n);
     memset(g_crc_n, 0, sizeof g_crc_n);
     memset(&g_relays, 0, sizeof g_relays);
+    g_tx_expired = 0;
     g_hs_since = millis();
 }
 
@@ -2329,6 +2382,9 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
     if(g_mc_adv.flood_ts && t >= g_mc_adv.flood_ts)
         snprintf(adv, sizeof adv, "%lu min ago", (unsigned long)(t - g_mc_adv.flood_ts) / 60);
     else if(g_mc_adv.flood_ts) snprintf(adv, sizeof adv, "before the restart");      /* clock not set yet */
+    char agc[64] = "";
+    if(g_agc.failed) snprintf(agc, sizeof agc, " (FAILED, chip errors 0x%04x: off until the restart)", g_agc.err);
+    else if(!g_agc_on) snprintf(agc, sizeof agc, " (off)");
     int k = snprintf(buf, n,
         "mode: %s\n"
         "dwell: Meshtastic %lums / MeshCore %lums\n"
@@ -2338,7 +2394,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         "relays: queued %lu sent %lu, not needed %lu, too late %lu, better copy %lu\n"
         "last MeshCore advert to all: %s\n"
         "radio chip: %s, reset %lu times, last setup took %lu ms\n"
-        "before sending: channel loud %lu, LoRa heard %lu of %lu checks%s, sent anyway %lu | noise floor %.0f / %.0f dBm\n"
+        "before sending: channel loud %lu, LoRa heard %lu of %lu checks%s, no result %lu, sent anyway (MeshCore) %lu | too old to send %lu | noise floor %.0f / %.0f dBm\n"
         "gain control resets: %lu%s, noise floor before the last one %.0f / %.0f dBm\n"
         "switches: %lu",
         mode, (unsigned long)w[0], (unsigned long)w[1],
@@ -2351,9 +2407,9 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         (unsigned long)g_relays.queued, (unsigned long)g_relays.sent, (unsigned long)g_relays.cancelled,
         (unsigned long)g_relays.expired, (unsigned long)g_relays.better,
         adv, g_chip_lost ? "NOT ANSWERING" : "ok", (unsigned long)g_fix.n, (unsigned long)g_fix.ms,
-        (unsigned long)s.busy, (unsigned long)s.cad_busy, (unsigned long)s.cad_n, g_cad_on ? "" : " (off)", (unsigned long)s.forced,
+        (unsigned long)s.busy, (unsigned long)s.cad_busy, (unsigned long)s.cad_n, g_cad_on ? "" : " (off)", (unsigned long)s.cad_late, (unsigned long)s.forced, (unsigned long)g_tx_expired,
         (double)g_floor[0], (double)g_floor[1],
-        (unsigned long)g_agc.n, g_agc_on ? "" : " (off)", (double)g_agc.before[0], (double)g_agc.before[1],
+        (unsigned long)g_agc.n, agc, (double)g_agc.before[0], (double)g_agc.before[1],
         (unsigned long)s.hops);
     if(!g_hop_on || k >= n) return k;
 
@@ -2379,12 +2435,17 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
             avg_ms(s.lead_us[i], s.lead_n[i]), s.lead_max_us[i] / 1000.0, (unsigned long)s.stays[i], (unsigned long)s.stay_hit[i]);
     for(int i = 0; i < 2; i++) {
         const uint8_t *hs[2] = { g_learn.net[i].hist, g_hop_hist[i] };
+        /* packets the window is too short for are never heard while hopping, so this
+         * is only as good as the number of packets measured */
+        char est[24] = "not known yet";
+        if(!slots && g_hop_est[i] >= 0 && hist_n(hs[0]) >= HOP_LEARN_MIN)
+            snprintf(est, sizeof est, "at least %d%%", (int)(g_hop_est[i] * (100 - hop_missed(i)) / 100));
         if(k < n)
-            k += snprintf(buf + k, n - k, "%s%s: chip needs %.2f preamble symbols (%s), window %.1f ms, expected catch %d%%\n  packets by symbols needed:",
+            k += snprintf(buf + k, n - k, "%s%s: chip needs %.2f preamble symbols (%s), window %.1f ms, expected catch %s (%d packets measured, %lu with a short preamble)\n  packets by symbols needed:",
                           i ? "\n" : "", i ? "MC" : "MT", (double)hop_ndet(i), g_hop_ndet_user > 0 ? "set by hand" : g_learn.net[i].need ? "measured" : "assumed",
-                          g_hrf[i].sniff_us / 1000.0, g_hop_est[i]);
+                          g_hrf[i].sniff_us / 1000.0, est, hist_n(hs[0]), (unsigned long)g_need_odd[i]);
         for(int m = 0; m < 2; m++) {
-            if(k < n) k += snprintf(buf + k, n - k, m ? " | while hopping" : " slots");
+            if(k < n) k += snprintf(buf + k, n - k, m ? " | normal windows" : " long windows");
             for(int j = 0; j < NEED_BINS && k < n; j++)
                 if(hs[m][j]) k += snprintf(buf + k, n - k, " %.2f:%u", j / 4.0, hs[m][j]);
         }

@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #ifdef LZ_TARGET_TDECK
 #include "esp_heap_caps.h"        /* node DB lives in PSRAM to save internal DRAM */
+#include "esp_random.h"
+#include "bootloader_random.h"
 #endif
 
 /* store.c */
@@ -78,7 +80,6 @@ static lz_msg_rt     g_tail[LZ_TAIL_MAX];
 static int           g_tail_count;
 static lz_thread_rt *g_open;
 static void        (*g_dirty)(void);
-static uint32_t      g_pkt_seq;
 static bool          g_nodes_dirty;        /* node DB has unsaved high-freq fields */
 static uint32_t      g_nodes_due;          /* tick when they should be saved */
 static bool          g_nodes_writing;      /* a sliced nodes.db save is running */
@@ -120,6 +121,7 @@ static char          g_tz_dst_ab[6] = "UTC";     /* abbrev in daylight time */
 #define LZ_DELIVERY_ECHO_MS   20000u    /* a neighbour relays it: the way is longer */
 #define LZ_DELIVERY_NAK_MS    5000u     /* our key goes out first */
 #define LZ_DELIVERY_QUEUED_MS 240000u   /* the backend never reported it sent (it asks for keys for 3 min) */
+#define LZ_DELIVERY_RESUME_S  600       /* after a restart: older ones are not sent again */
 #define LZ_DELIVERY_LATE_MS   600000u   /* failed, but a late answer still counts */
 static struct {
     bool used, aired, echoed, nak, over;
@@ -238,14 +240,39 @@ static bool local_app_expand_session(lz_local_app_session_t *s)
     return lz_local_app_runtime_within_budget(s);
 }
 
-static uint32_t next_packet_id(void)
+/* ---- packet ids ----
+ * The id is part of the nonce of the encryption, so it must never repeat, also not
+ * after a restart. esp_random() is only truly random while Wi-Fi or Bluetooth is
+ * on or while the bootloader's noise source feeds it. That source can only run
+ * before the ADC, Wi-Fi and Bluetooth are used, so take a seed from it at the
+ * start of the boot and mix it into every number. */
+static uint64_t g_rng;
+
+static void rng_seed(void)
 {
-    uint32_t pid = lz_tick_ms();
-    if(!pid) pid = 1;
-    if(pid <= g_pkt_seq) pid = g_pkt_seq + 1;
-    if(!pid) pid = 1;
-    g_pkt_seq = pid;
-    return pid;
+#ifdef LZ_TARGET_TDECK
+    static bool done;
+    if(done) return;
+    done = true;
+    bootloader_random_enable();
+    for(int i = 0; i < 8; i++) g_rng = (g_rng << 8 | g_rng >> 56) ^ ((uint64_t)esp_random() << 32 | esp_random());
+    bootloader_random_disable();
+#else
+    static uint32_t n;
+    g_rng ^= ((uint64_t)time(NULL) << 32) ^ ((uint64_t)clock() << 8) ^ (uintptr_t)&g_rng ^ ++n;
+#endif
+}
+
+static uint32_t rng_next(void)                   /* splitmix64 */
+{
+    uint64_t z = g_rng += 0x9E3779B97F4A7C15ull;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+#ifdef LZ_TARGET_TDECK
+    z ^= esp_random();
+#endif
+    return (uint32_t)z;
 }
 
 static int delivery_find(uint32_t pkt_id)
@@ -253,6 +280,17 @@ static int delivery_find(uint32_t pkt_id)
     for(int i = 0; pkt_id && i < LZ_DELIVERY_PEND; i++)
         if(g_delivery[i].used && g_delivery[i].pkt_id == pkt_id) return i;
     return -1;
+}
+
+uint32_t lz_svc_packet_id(void)
+{
+    for(;;) {
+        uint32_t id = rng_next();
+        if(!id || delivery_find(id) >= 0) continue;
+        bool taken = false;
+        for(int i = 0; i < g_tail_count; i++) taken |= g_tail[i].pkt_id == id;
+        if(!taken) return id;
+    }
 }
 
 /* Follow a DM. `saved` = read back from the card: it is not in the radio's queue. */
@@ -1310,19 +1348,39 @@ static bool load_queued_delivery(const char *addr, uint32_t pkt_id, lz_msg_rt *o
     return lz_store_find_delivery(addr, pkt_id, out);
 }
 
+/* A saved DM that was still waiting for its answer: go on with it, unless it is too
+ * old or nobody knows how old (no clock yet, as after most restarts). To send it now
+ * would surprise both sides, so it has failed and the user can send it again. false =
+ * failed; a late answer still counts. */
+static bool delivery_resume(const char *addr, const lz_msg_rt *m)
+{
+    if(delivery_find(m->pkt_id) >= 0) return true;
+    int32_t age = (int32_t)(now_epoch() - m->ts);            /* s; a little negative: the clock was corrected */
+    if(g_time_synced && age > -60 && age <= LZ_DELIVERY_RESUME_S) {
+        delivery_track(addr, m->pkt_id, m->retries, true);
+        return true;
+    }
+    for(int i = 0; i < LZ_DELIVERY_PEND; i++)
+        if(!g_delivery[i].used) {
+            delivery_track(addr, m->pkt_id, m->retries, true);
+            g_delivery[i].over = true;
+            break;
+        }
+    lz_store_update_delivery(addr, m->pkt_id, m->pkt_id, LZ_MSG_FAILED, m->retries, LZ_FAIL_ACK_TIMEOUT);
+    if(g_open && strcmp(g_open->addr, addr) == 0)
+        tail_mark_delivery(m->pkt_id, m->pkt_id, LZ_MSG_FAILED, m->retries, LZ_FAIL_ACK_TIMEOUT);
+    lz_dbg_log(LZ_DBG_RADIO, NULL, "dm 0x%08x: old, not sent again", (unsigned)m->pkt_id);
+    return false;
+}
+
 static void track_loaded_delivery(lz_thread_rt *t)
 {
     if(!t) return;
-    for(int i = 0; i < g_tail_count; i++) {
-        if(!g_tail[i].self || !g_tail[i].pkt_id) continue;
-        /* keep newly-minted ids ahead of any reloaded one so a fresh DM cannot
-         * reuse a still-tracked pkt_id (which would mis-route its ACK/timeout) */
-        if(g_tail[i].pkt_id > g_pkt_seq) g_pkt_seq = g_tail[i].pkt_id;
-        if(g_tail[i].status == LZ_MSG_SENDING) {
+    for(int i = 0; i < g_tail_count; i++)
+        if(g_tail[i].self && g_tail[i].pkt_id && g_tail[i].status == LZ_MSG_SENDING) {
             g_tail[i].sent_ms = lz_tick_ms();     /* lz_store_load_tail() zeroes it */
-            delivery_track(t->addr, g_tail[i].pkt_id, g_tail[i].retries, true);
+            delivery_resume(t->addr, &g_tail[i]);
         }
-    }
 }
 
 /* one saved DM chat per call; false = all done */
@@ -1342,19 +1400,14 @@ bool lz_svc_init_history_step(void)
         g_threads_dirty = true;
         moved = true;
     }
-    for(int i = 0; i < n; i++) {
-        if(!ring[i].self || !ring[i].pkt_id) continue;
-        if(ring[i].pkt_id > g_pkt_seq) g_pkt_seq = ring[i].pkt_id;
-        if(ring[i].status == LZ_MSG_SENDING)
-            delivery_track(g_threads[t].addr, ring[i].pkt_id,
-                           ring[i].retries, true);
-    }
+    for(int i = 0; i < n; i++)
+        if(ring[i].self && ring[i].pkt_id && ring[i].status == LZ_MSG_SENDING) delivery_resume(g_threads[t].addr, &ring[i]);
     if(moved) { reorder_threads(); mark_dirty(); }
     return true;
 }
 
-/* A message sent while the device is still booting: packet ids need the saved
- * history and sending needs the radio, so finish those steps first. */
+/* A message sent while the device is still booting: sending needs the radio, so
+ * finish the steps up to that first. */
 static void init_finish(void)
 {
     if(g_radio_up) return;
@@ -1393,7 +1446,7 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
         return lz_backend_mc_dm && lz_backend_mc_dm(t->name, text);
     }
     uint32_t ts = now_epoch();
-    uint32_t pid = next_packet_id();
+    uint32_t pid = lz_svc_packet_id();
     if(lz_dbg_on(LZ_DBG_RADIO))
         lz_dbg_log(LZ_DBG_RADIO, NULL, "send mt %s id 0x%08x len %d",
                    t->is_channel ? "channel" : "dm", (unsigned)pid, (int)strlen(text));
@@ -1454,7 +1507,7 @@ bool lz_svc_resend(int tail_idx)
     lz_msg_rt *m = &g_tail[tail_idx];
     if(!m->self || m->status != LZ_MSG_FAILED) return false;
     init_finish();
-    uint32_t old_pid = m->pkt_id, pid = next_packet_id();
+    uint32_t old_pid = m->pkt_id, pid = lz_svc_packet_id();
     uint8_t st = g_open->is_channel ? LZ_MSG_NONE : LZ_MSG_SENDING;      /* nobody answers a channel message */
     m->pkt_id = pid; m->sent_ms = lz_tick_ms(); m->status = st;
     m->retries = 0; m->fail_reason = LZ_FAIL_NONE;
@@ -2415,8 +2468,17 @@ bool lz_svc_node_pubkey(uint32_t num, uint8_t out32[32])
     return true;
 }
 
-/* a ROUTING ack came back for one of our sent DMs -> mark it delivered */
-void lz_core_on_ack(uint32_t request_id)
+/* Only the node a DM went to can say what became of it. (A relay repeats the
+ * receiver's answer under the receiver's number. That a neighbour relays our own
+ * message is no answer, see lz_core_on_echo().) */
+static bool delivery_is_for(const char *addr, uint32_t node)
+{
+    lz_thread_rt *t = find_thread_by_addr(addr);
+    return t && !t->is_channel && t->node_num == node;
+}
+
+/* a ROUTING ack for one of our sent DMs came from node `from` -> mark it delivered */
+void lz_core_on_ack(uint32_t from, uint32_t request_id)
 {
     if(!request_id) return;
     for(int i = 0; i < LZ_DELIVERY_PEND; i++)       /* it answers what we sent before the user tried again */
@@ -2429,7 +2491,7 @@ void lz_core_on_ack(uint32_t request_id)
         lz_msg_rt probe;
         if(tail_find_delivery(request_id, &probe)) addr = g_open->addr;
     }
-    if(!addr) {                  /* not a message we are tracking -> ignore */
+    if(!addr || !delivery_is_for(addr, from)) {     /* not a message we are tracking, or not its receiver -> ignore */
         if(lz_dbg_on(LZ_DBG_RADIO))
             lz_dbg_log(LZ_DBG_RADIO, NULL, "ack 0x%08x ignored", request_id);
         return;
@@ -2499,10 +2561,10 @@ void lz_core_on_tx_sent(uint32_t pkt_id)
 /* The receiver got it but cannot read it. It remembers the id and might confirm a
  * repeat of it unread, so never repeat it. If it only lacked our key (the backend
  * sends that now), send the text once more as a new packet. */
-void lz_core_on_nak(uint32_t request_id, bool no_key)
+void lz_core_on_nak(uint32_t from, uint32_t request_id, bool no_key)
 {
     int d = delivery_find(request_id);
-    if(d < 0 || g_delivery[d].over) return;
+    if(d < 0 || g_delivery[d].over || !delivery_is_for(g_delivery[d].addr, from)) return;
     if(!no_key || g_delivery[d].retries >= g_delivery[d].limit) { delivery_fail(d, LZ_FAIL_REFUSED); return; }
     g_delivery[d].nak = g_delivery[d].aired = true;
     g_delivery[d].limit = g_delivery[d].retries + 1;
@@ -2532,7 +2594,7 @@ static void age_sent_status(void)
             delivery_fail(i, LZ_FAIL_ACK_TIMEOUT);
             continue;
         }
-        if(g_delivery[i].nak) pid = next_packet_id();
+        if(g_delivery[i].nak) pid = lz_svc_packet_id();
         g_delivery[i].aired = false;          /* before sending: the backend may report at once */
         g_delivery[i].since = now;
         g_delivery[i].retries++;
@@ -2550,7 +2612,7 @@ static void age_sent_status(void)
     for(int i = 0; g_open && i < g_tail_count; i++) {
         if(!g_tail[i].self || g_tail[i].status != LZ_MSG_SENDING || !g_tail[i].pkt_id || delivery_find(g_tail[i].pkt_id) >= 0) continue;
         for(int k = 0; k < LZ_DELIVERY_PEND; k++)
-            if(!g_delivery[k].used || g_delivery[k].over) { delivery_track(g_open->addr, g_tail[i].pkt_id, g_tail[i].retries, true); break; }
+            if(!g_delivery[k].used || g_delivery[k].over) { delivery_resume(g_open->addr, &g_tail[i]); break; }
     }
 }
 
@@ -2574,6 +2636,7 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
         if(!g_nodes) g_nodes = (lz_node_rt *)calloc(LZ_MAX_NODES, sizeof(lz_node_rt));
     }
 
+    rng_seed();
     lz_store_init(datadir);
     g_nodes_dirty = g_nodes_writing = g_threads_dirty = false;
 
@@ -2599,6 +2662,7 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
     if(seed_demo && g_thread_count == 0) lz_seed_demo();
     lz_svc_channel_thread();              /* LongFast always present, even on a clean device */
     if(LZ_MESHCORE_ENABLED) lz_svc_mc_channel_thread();   /* MeshCore Public always in Channels too */
+    memset(g_delivery, 0, sizeof g_delivery);
     g_history_i = 0;
     g_radio_up = false;
     g_open = NULL;

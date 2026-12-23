@@ -268,7 +268,7 @@ static void mt_rx_frame(const uint8_t *buf, int len, float snr)
             lz_core_on_telemetry(f.from, &tel, snr);
         }
     } else if(d.portnum == MT_PORT_ROUTING && d.request_id) {
-        lz_core_on_ack(d.request_id);
+        lz_core_on_ack(f.from, d.request_id);
     }
 }
 
@@ -836,7 +836,7 @@ int sim_scenario_run(void)
                  "ACK: delivery diagnostics clear pending after ACK");
         ST_CHECK(strstr(diag, "open thread failures") == NULL,
                  "ACK: delivered DM does not appear as a failure");
-        lz_core_on_ack(0x0badcafe);       /* unrelated late ACK must be ignored */
+        lz_core_on_ack(0x42, 0x0badcafe);       /* unrelated late ACK must be ignored */
         lz_svc_delivery_diag(diag, sizeof diag);
         ST_CHECK(strstr(diag, "no pending sent DMs") != NULL,
                  "ACK: unrelated ACK leaves diagnostics unchanged");

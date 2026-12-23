@@ -806,6 +806,33 @@ static int codec_selftest(void)
     #define CHECK(cond, msg) do { if(!(cond)) { printf("FAIL: %s\n", msg); fails++; } \
                                   else printf("ok  : %s\n", msg); } while(0)
 
+    /* 0. first, while nobody has set the clock: a DM that was waiting for its answer
+     * when the device was switched off must not go out again, however long that was */
+    {
+        extern void sim_backend_mute(bool on);
+        extern int  sim_backend_sends(uint32_t *last_id);
+        const char *dir = "lzdata_saves";
+        const lz_msg_rt *tl; uint32_t pid; int k;
+        sim_reset_dir(dir); sim_mkdirs(dir);
+        lz_svc_init(dir, false);
+        lz_core_on_text(0x42, lz_svc_identity()->num, "hi", 0, -5.0f);
+        sim_backend_mute(true);
+        lz_svc_send_text(lz_svc_thread_for_node(lz_svc_node_by_num(0x42)), "old news");
+        sim_backend_sends(&pid);
+        lz_svc_flush();
+        lz_svc_init(dir, false);
+        sim_backend_mute(true);
+        for(int i = 0; i < 3; i++) { g_tick_skip += 60000; lz_svc_loop(); }
+        lz_svc_open_thread(lz_svc_thread_for_node(lz_svc_node_by_num(0x42)));
+        g_tick_skip += 60000; lz_svc_loop();
+        k = lz_svc_tail(&tl);
+        CHECK(!lz_svc_time_synced() && k == 2 && tl[1].status == LZ_MSG_FAILED && sim_backend_sends(NULL) == 0,
+              "dm: restart, clock not set: failed, not sent again");
+        lz_core_on_ack(0x42, pid);
+        CHECK(tl[1].status == LZ_MSG_DELIVERED, "dm: ...a late answer still counts");
+        sim_backend_mute(false);
+    }
+
     /* 1. default LongFast channel hash must be 0x08 */
     CHECK(mt_channel_hash() == 0x08, "channel hash(LongFast,defaultPSK) == 0x08");
 
@@ -2567,7 +2594,7 @@ static int codec_selftest(void)
         lz_svc_send_text(t, "early");
         {
             int k = lz_store_load_tail(peer, ring, LZ_TAIL_MAX);
-            CHECK(k > 0 && strcmp(ring[k - 1].text, "early") == 0 && ring[k - 1].pkt_id == 0x70000001,
+            CHECK(k > 0 && strcmp(ring[k - 1].text, "early") == 0 && ring[k - 1].pkt_id && ring[k - 1].pkt_id != 0x70000000,
                   "boot steps: an early message still gets a fresh packet id");
             CHECK(t->unread == 0, "boot steps: an open chat stays read");
         }
@@ -2605,14 +2632,14 @@ static int codec_selftest(void)
             PASS(300);   CHECK(DM_STATE() == LZ_MSG_FAILED && tl[k - 1].fail_reason == LZ_FAIL_RETRY_LIMIT && sim_backend_sends(NULL) == 3,
                                "dm: failed after three sends, 29 s");
             lz_svc_open_thread(lz_svc_channel_thread());
-            lz_core_on_ack(first);
+            lz_core_on_ack(0x42, first);
             lz_svc_open_thread(t);
             CHECK(DM_STATE() == LZ_MSG_DELIVERED, "dm: an answer after giving up still counts, also with the chat closed");
 
             sim_backend_mute(true);
             lz_svc_send_text(t, "two");
             sim_backend_sends(&first);
-            PASS(8400); lz_core_on_ack(first); PASS(60000);
+            PASS(8400); lz_core_on_ack(0x42, first); PASS(60000);
             CHECK(DM_STATE() == LZ_MSG_DELIVERED && sim_backend_sends(NULL) == 2, "dm: late answer to the first try ends it");
 
             sim_backend_mute(true);
@@ -2624,27 +2651,56 @@ static int codec_selftest(void)
             lz_core_on_echo(first, 0x77);
             PASS(20500); CHECK(sim_backend_sends(NULL) == 2 && DM_STATE() == LZ_MSG_FAILED, "dm: ...and only one");
             CHECK(lz_svc_resend(k - 1) && sim_backend_sends(&id) == 3 && id != first && tl[k - 1].retries == 0, "dm: sent again by hand: new packet id");
-            lz_core_on_ack(first);
+            lz_core_on_ack(0x42, first);
             CHECK(DM_STATE() == LZ_MSG_DELIVERED, "dm: an answer to the packet before that counts");
 
             sim_backend_mute(true);
             lz_svc_send_text(t, "four");
             sim_backend_sends(&first);
-            lz_core_on_nak(first, true);
+            lz_core_on_nak(0x42, first, true);
             PASS(5100); CHECK(sim_backend_sends(&id) == 2 && id != first, "dm: receiver lacked our key: once more, as a new packet");
-            lz_core_on_nak(id, true);
+            lz_core_on_nak(0x42, id, true);
             CHECK(DM_STATE() == LZ_MSG_FAILED && tl[k - 1].fail_reason == LZ_FAIL_REFUSED, "dm: ...then failed");
             lz_svc_send_text(t, "five");
             sim_backend_sends(&id);
-            lz_core_on_nak(id, false);
+            lz_core_on_nak(0x42, id, false);
             PASS(60000);
             CHECK(DM_STATE() == LZ_MSG_FAILED && sim_backend_sends(NULL) == 3, "dm: receiver cannot decrypt it: not repeated");
 
-            lz_svc_send_text(t, "six");             /* restart while it waits */
+            lz_svc_send_text(t, "whose");           /* only the receiver can confirm it */
             sim_backend_sends(&first);
-            lz_svc_init(dir, false);
-            sim_backend_mute(true);
-            PASS(8300); CHECK(sim_backend_sends(&id) == 1 && id == first, "dm: repeated with the same id after a restart");
+            lz_core_on_ack(0x43, first);
+            CHECK(DM_STATE() == LZ_MSG_SENDING, "dm: an answer from another node does not make it delivered");
+            lz_core_on_nak(0x43, first, false);
+            CHECK(DM_STATE() == LZ_MSG_SENDING, "dm: ...nor failed");
+            lz_core_on_ack(0x42, first);
+            CHECK(DM_STATE() == LZ_MSG_DELIVERED, "dm: the receiver's answer does");
+
+            /* restart while it waits: go on only if it is known to be recent */
+            #define RESTART() do { lz_svc_init(dir, false); sim_backend_mute(true); t = lz_svc_thread_for_node(lz_svc_node_by_num(0x42)); } while(0)
+            lz_svc_send_text(t, "seven");
+            sim_backend_sends(&first);
+            RESTART();
+            PASS(8300); CHECK(sim_backend_sends(&id) == 1 && id == first, "dm: restart, sent a moment ago: repeated with the same id");
+            lz_svc_open_thread(t);
+            lz_svc_send_text(t, "eight");
+            sim_backend_sends(&first);
+            lz_svc_set_time(lz_svc_epoch() + 3 * 86400);
+            RESTART();
+            PASS(60000); lz_svc_open_thread(t); PASS(60000);
+            CHECK(sim_backend_sends(NULL) == 0 && DM_STATE() == LZ_MSG_FAILED && tl[k - 2].status == LZ_MSG_FAILED,
+                  "dm: restart three days later: failed, not sent again");
+            #undef RESTART
+
+            static uint32_t ids[2000];              /* packet ids: part of the encryption nonce */
+            int same = 0, close = 0, zero = 0;
+            for(int i = 0; i < 2000; i++) {
+                ids[i] = lz_svc_packet_id();
+                zero += !ids[i];
+                if(i) { uint32_t d = ids[i] - ids[i - 1]; close += d < 65536 || d > 0xFFFF0000u; }
+                for(int j = 0; j < i; j++) same += ids[j] == ids[i];
+            }
+            CHECK(!same && !zero && close < 5, "packet ids: random, never 0, no repeats");
             sim_backend_mute(false);
             #undef DM_STATE
             #undef PASS

@@ -352,7 +352,7 @@ static void send_local_packet(const mt_data_t *d)
     mt_api_packet_t &p = g_w->tx;
     memset(&p, 0, sizeof p);
     p.from = p.to = g_self.num;
-    p.id = (uint32_t)(esp_random() | 1);
+    p.id = lz_svc_packet_id();
     p.rx_time = lz_svc_epoch();
     p.data = *d;
     emit(mt_api_packet(next_fromradio_id(), &p, g_w->pb, sizeof g_w->pb));
@@ -550,7 +550,7 @@ extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float 
 {
     if(d->portnum == MT_PORT_ROUTING && d->request_id && f->to == lz_svc_identity()->num) {
         mtc_pend_t *e = pend_find(d->request_id);        /* ack or error: stop repeating */
-        if(e) {
+        if(e && (e->pkt.to == f->from || e->pkt.to == MT_BROADCAST)) {      /* not somebody else's */
             e->used = false;
             if(mt_routing_error(d->payload, d->plen) != MT_ROUTE_NONE) recent_forget(d->request_id);
         }
@@ -611,7 +611,7 @@ static void app_local_packet(const mt_api_packet_t *p)
 static void app_packet(mt_api_packet_t *p)
 {
     if(!p->has_data) return;                             /* already encrypted: not supported */
-    if(!p->id) p->id = (uint32_t)(esp_random() | 1);
+    if(!p->id) p->id = lz_svc_packet_id();
     g_self.num = lz_svc_identity()->num;
     if(recent_seen(p->id)) { send_queue_status(0, p->id); return; }
     if(p->to == g_self.num) { app_local_packet(p); return; }

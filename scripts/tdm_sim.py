@@ -159,6 +159,8 @@ class Config:
     hold: str = "preamble"       # none | header | preamble
     n_det: float = 6.0
     n_lock: float = 6.0
+    need_sd: float = 0.0         # spread of the symbols needed, packet by packet (standard deviation)
+    false_rate: float = 0.0      # false preambles per second of listening; each holds the radio for a header time
     proc: float = 2.0            # read and handle a received frame
     traffic: tuple = (Traffic(), Traffic())
     own: tuple = (OwnTx(), OwnTx())
@@ -247,6 +249,8 @@ class Sim:
             self.st[n], self.en[n], self.mid[n], self.res.msgs[n] = make_traffic(
                 self.rng, PROF[n], cfg.traffic[n], self.end)
             self.res.offered[n] = len(self.st[n])
+        self.more = [[self.rng.gauss(0.0, cfg.need_sd) * PROF[n].tsym for _ in self.st[n]] if cfg.need_sd else None
+                     for n in (MT, MC)]
         self.maxair = [PROF[n].airtime(255) for n in (MT, MC)]
         self.idx = [0, 0]
         self.t = 0.0
@@ -298,10 +302,14 @@ class Sim:
         self.last_end[n] = self.t
 
     # ---- receiving -------------------------------------------------------
+    def lock_by(self, n: int, i: int) -> float:
+        """The latest instant from which packet i can still be received."""
+        more = self.more[n][i] if self.more[n] else 0.0
+        return self.st[n][i] + PROF[n].preamble_ms - max(0.0, self.cfg.n_lock * PROF[n].tsym + more)
+
     def listen(self, n: int, until: float, hold: str, stop_on_rx: bool = False):
         """Listen on n from self.t to `until`. Returns (exclusive ms, packets)."""
         cfg, prof = self.cfg, PROF[n]
-        lock = cfg.n_lock * prof.tsym
         det = cfg.n_det * prof.tsym
         st, en = self.st[n], self.en[n]
         i = self.idx[n]
@@ -309,13 +317,13 @@ class Sim:
         charged = 0.0
         count = 0
         while True:
-            while i < len(st) and st[i] + prof.preamble_ms - lock < u:
+            while i < len(st) and self.lock_by(n, i) < u:
                 i += 1                                  # preamble can no longer be locked
             if i >= len(st) or st[i] >= until:
                 break
             s = st[i]
             if hold == "preamble":
-                decided = max(u, s) + det
+                decided = max(u, s) + max(0.0, det + (self.more[n][i] if self.more[n] else 0.0))
             elif hold == "header":
                 decided = s + prof.header_ms
             else:
@@ -360,6 +368,8 @@ class Sim:
         self.begin_listen(n)
         start = self.t
         until = self.t + listen_ms + self.rng.uniform(0.0, self.cfg.late)
+        if self.cfg.false_rate and self.rng.random() < self.cfg.false_rate * listen_ms / 1000.0:
+            until += PROF[n].header_ms
         charged, _ = self.listen(n, until, self.cfg.hold)
         self.end_listen(n, start, charged)
 
@@ -429,8 +439,7 @@ class Sim:
         nxt = self.end
         for n in (MT, MC):
             i, st = self.idx[n], self.st[n]
-            lock = self.cfg.n_lock * PROF[n].tsym
-            while i < len(st) and st[i] + PROF[n].preamble_ms - lock < self.t:
+            while i < len(st) and self.lock_by(n, i) < self.t:
                 i += 1
             self.idx[n] = i
             if i < len(st):
@@ -524,9 +533,10 @@ def sniff_windows(n: float, retune: float, margin: float = 3.0):
 
 def firmware_windows(need: float, retune: float = RETUNE):
     """The rule in the firmware (hop_windows() in src/radio_hop.h). `need` is the measured
-    number of preamble symbols; each window allows half a symbol more. If the MeshCore
+    number of preamble symbols, never taken as less than 6; each window allows half a symbol more. If the MeshCore
     window fits into Meshtastic's spare preamble it takes just that and Meshtastic misses
     nothing; otherwise both get the same catch rate."""
+    need = max(need, 6.0)
     least = [(need + 0.5) * PROF[i].tsym + 1.0 for i in (MT, MC)]
     spare = [spare_preamble(PROF[i], need, need) for i in (MT, MC)]
     l_mt, l_mc = least[MT], spare[MT] - 2 * retune - LATE
@@ -750,7 +760,7 @@ def report_windows(packets: int, seed: int) -> None:
     section("7. The windows the firmware uses, by the preamble symbols the chip needs")
     print(f"{'needs':>6}{'windows ms':>14}{'catch % Meshtastic/MeshCore':>30}{'windows for 6':>18}{'for 8':>14}")
     rate = 0.004
-    for need in (4, 5, 6, 6.5, 7, 8, 9):
+    for need in (4, 6, 6.5, 7, 8, 9):
         cells = []
         for win in (firmware_windows(need), firmware_windows(6), firmware_windows(8)):
             res = []
@@ -762,6 +772,29 @@ def report_windows(packets: int, seed: int) -> None:
         w = firmware_windows(need)
         print(f"{need:6g}{f'{w[MT]:.0f}/{w[MC]:.0f}':>14}{cells[0]:>30}{cells[1]:>18}{cells[2]:>14}")
     print("Windows shorter than the chip needs hear nothing in this model (last two columns).")
+
+
+def harsh(n: int, need: float, sd: float, false_rate: float, duration_s: float, seed: int) -> float:
+    """Catch rate when the need varies from packet to packet: windows for its 97th percentile."""
+    win = firmware_windows(need + 1.88 * sd)
+    cfg = Config(probe=(("rx", win[MT]), ("rx", win[MC])), retune=RETUNE, late=2 * LATE, n_det=need, n_lock=need,
+                 need_sd=sd, false_rate=false_rate, traffic=isolated(n, 40, 0.004))
+    return simulate(cfg, duration_s, seed).catch(n)
+
+
+def report_harsh(packets: int, seed: int) -> None:
+    section("9. The same with a chip and a band that are less kind")
+    print("The symbols needed vary from packet to packet (standard deviation, windows for the 97th")
+    print("percentile), and noise looks like a preamble (per second of listening). Catch % Meshtastic/MeshCore.")
+    print(f"{'needs':>6}{'spread':>8}" + "".join(f"{f'{f:g} false/s':>16}" for f in (0, 0.1, 0.5, 2)))
+    for need in (5, 6, 7):
+        for sd in (0, 0.5, 1.0, 1.5):
+            row = ""
+            for f in (0, 0.1, 0.5, 2):
+                r = [harsh(n, need, sd, f, packets / 4 / 0.004, seed) for n in (MT, MC)]
+                row += f"{f'{pct(r[MT]).strip()}/{pct(r[MC]).strip()}':>16}"
+            print(f"{need:6g}{sd:8g}{row}")
+    print("Missed channel checks, waiting for BUSY and own traffic come on top; see the design document.")
 
 
 def report_airtime(hours: float, seed: int) -> None:
@@ -807,10 +840,16 @@ def selftest(seed: int) -> int:
                 ok = False
     print("airtime against RadioLib getTimeOnAir():", "agree" if ok else "MISMATCH")
     # the firmware's windows (docs/dual-mesh-radio-design.md, "As built")
-    for need, a, b in ((4, 38, 62), (5, 46, 46), (6, 54, 29), (7, 64, 44), (8, 73, 40), (9, 81, 36)):
+    for need, a, b in ((4, 54, 29), (5, 54, 29), (6, 54, 29), (7, 64, 44), (8, 73, 40), (9, 81, 36)):
         w = firmware_windows(need)
         if abs(w[MT] - a) > 1.0 or abs(w[MC] - b) > 1.0:
             print(f"windows for {need} symbols: {w[MT]:.1f}/{w[MC]:.1f} ms, the firmware uses {a}/{b}")
+            ok = False
+    # less kind conditions cost packets, never gain any
+    for n in (MT, MC):
+        kind, spread, both = (harsh(n, 6, *x, 1.5e6, seed) for x in ((0, 0), (1.0, 0), (1.0, 2.0)))
+        if not kind > spread > both > 0.3:
+            print(f"{NAMES[n]}: {kind:.3f} without spread, {spread:.3f} with, {both:.3f} with false preambles")
             ok = False
     # relays: every message heard gives exactly one relay or one cancelled relay
     w = firmware_windows(6)
@@ -849,6 +888,7 @@ def main() -> int:
     report_load(hours, args.seed)
     report_windows(packets, args.seed)
     report_airtime(hours, args.seed)
+    report_harsh(packets, args.seed)
     return 0 if ok else 1
 
 
