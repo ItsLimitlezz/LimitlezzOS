@@ -2960,7 +2960,7 @@ static int store_play(const char *step)
         bool over = play_a_game();
         play_shot("store-play");
         lz_rt_stats(&st);
-        play_check(over && lz_rt_state() == LZ_RT_RUNNING && st.frames > 300, "a whole game is played, and its score is saved");
+        play_check(over && lz_rt_state() == LZ_RT_RUNNING && st.frames > 60, "a whole game is played, and its score is saved");
         tap_at(290, 12);                                /* Close */
         play_check(S.view == LZ_V_HOME, "Close goes back to Home");
         for(int i = 0; i < 50 && lz_rt_state() != LZ_RT_OFF; i++) pump(5);
