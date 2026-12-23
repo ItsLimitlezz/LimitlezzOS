@@ -35,7 +35,7 @@ static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v;
 /* window of items to keep alive for a given scroll offset */
 static void compute_window(int scroll_y, int *out_first, int *out_last)
 {
-    int view_h = lv_obj_get_height(VL.body);
+    int view_h = lq_building() ? lv_obj_get_style_height(VL.body, 0) : lv_obj_get_height(VL.body);
     if(view_h <= 0) view_h = 200;
     int first = (scroll_y - VL.header_h) / VL.stride - VL_BUFFER;
     int last  = (scroll_y + view_h - VL.header_h) / VL.stride + VL_BUFFER;
@@ -52,7 +52,10 @@ static void build_row(int i)
     if(VL.rows[i]) return;
     int y = VL.header_h + i * VL.stride;
     bool focused = (S.focus == VL.focus_base + i);
+    bool screen = lq_building();       /* the whole screen is being built: laid out at its end */
+    if(!screen) lq_build_begin();
     VL.rows[i] = VL.cb(VL.content, i, y, focused, VL.ctx);
+    if(!screen) { lq_build_lay(VL.rows[i]); lq_build_end(); }
 }
 
 /* delete rows that left the window, create rows that entered it — in place,
@@ -176,8 +179,10 @@ lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
     lv_obj_set_width(content, lv_pct(100));
     lv_obj_set_height(content, content_h);
 
-    lv_obj_update_layout(body);
-    int max = lv_obj_get_scroll_top(body) + lv_obj_get_scroll_bottom(body);
+    /* where the list was: the content is as tall as it will be, but nothing is
+     * laid out yet, and laying out a half-built screen costs as much as building it */
+    int max = lv_obj_get_style_pad_top(body, 0) + content_h + lv_obj_get_style_pad_bottom(body, 0)
+              - lv_obj_get_style_height(body, 0);
     int sc = clampi(lz_nav_kept_scroll(), 0, max > 0 ? max : 0);
 
     int nf, nl;
@@ -187,7 +192,6 @@ lv_obj_t *lz_vlist(lv_obj_t *body, int header_h, int count, int stride,
     VL.win_last  = nl;
 
     lv_obj_add_event_cb(body, vl_scroll_cb, LV_EVENT_SCROLL, NULL);
-    if(sc > 0) lv_obj_scroll_to_y(body, sc, LV_ANIM_OFF);
 
     return content;
 }

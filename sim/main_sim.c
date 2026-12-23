@@ -27,6 +27,8 @@
  *
  * `--shots <dir> [look]` renders every screen headless and dumps BMPs
  *                (look: 0 Glass, 1 Solid, 2 Outdoor).
+ * `--vcheck <dir> [look]` takes the same pictures and more, and fails if anything
+ * in them is off centre in its bar, button or row, or cut off (see vcheck.c).
  * `--gallery <dir>` renders the Liquid UI component gallery in all three looks.
  * `--simtest`    runs a deterministic radio scenario and asserts the resulting
  *                inbox state (threads/decode/dedup/self-echo/ACK/TDM), then
@@ -57,6 +59,8 @@
 #include "services/mc_x25519.h"
 #include "sim_fs.h"
 #include "sim_radio.h"
+#include "ui/pix/lz_pix.h"
+#include "ui/perf/lz_perf.h"
 #include <SDL.h>
 #include <dirent.h>
 #include <errno.h>
@@ -372,10 +376,16 @@ static void sc_monitor(lv_disp_drv_t *d, uint32_t ms, uint32_t px)
     lz_sc_time(LZ_SC_T_LVGL, ms * 1000);
     lz_sc_lvgl_frame();
 }
+void vcheck_init(void);
+void vcheck_scan(const char *shot);
+void vcheck_states(void (*pump)(int), void (*shot)(const char *));
+int  vcheck_report(void);
+static const char *g_vcheck;     /* --vcheck: the directory for the pictures */
 
 static void write_bmp(const char *path)
 {
     lv_refr_now(NULL);          /* force a synchronous redraw into fb */
+    if(g_vcheck) vcheck_scan(strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
     /* RGB565 -> 24-bit BMP */
     FILE *f = fopen(path, "wb");
     if(!f) {
@@ -432,6 +442,8 @@ static void pump(int ms)
     }
 }
 
+static void sim_finger(int x, int y, bool down) { m_x = x; m_y = y; m_down = down; }
+
 /* synthetic tap through the real LVGL pointer pipeline */
 static void tap_at(int x, int y)
 {
@@ -440,6 +452,13 @@ static void tap_at(int x, int y)
     pump(90);
     m_down = false;
     pump(150);
+}
+
+static void vcheck_shot(const char *name)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.bmp", g_vcheck, name);
+    write_bmp(path);
 }
 
 static int shots(const char *dir)
@@ -498,7 +517,7 @@ static int shots(const char *dir)
     lz_node_rt *ava = lz_svc_node_by_name("Ava Reyes");
     for(unsigned i = 0; i < sizeof(SHOTS) / sizeof(SHOTS[0]); i++) {
         S.view = SHOTS[i].v;
-        S.focus = 0;
+        S.focus = SHOTS[i].v == LZ_V_HOME ? LZ_HOME_FOCUS : 0;
         if(SHOTS[i].v == LZ_V_HOME) S.home_page = 0;
         if(SHOTS[i].v == LZ_V_CONVO) { S.convo = lz_svc_thread_at(0);   /* newest = Ava */
                                        lz_svc_open_thread(S.convo); S.draft[0] = 0; }
@@ -512,7 +531,7 @@ static int shots(const char *dir)
 
     S.view = LZ_V_HOME;
     S.home_page = 0;
-    S.focus = 3;
+    S.focus = 7;
     lz_rebuild();
     pump(60);
     lz_ui_key(LZ_K_RIGHT, 0);
@@ -579,30 +598,30 @@ static int shots(const char *dir)
     /* input regression: the Home grid is the launcher users hit most with the
      * trackball. Assert state transitions so the CI screenshot pass also fails
      * on focus/page regressions instead of only producing changed bitmaps. */
-    /* page 1 grid: MeshCore (disabled), App Store, Files, first local app;
-     * the fixed dock (Messages, Meshtastic, Contacts, Settings) is 4..7 */
-    S.view = LZ_V_HOME; S.home_page = 0; S.focus = 1; lz_rebuild(); pump(30);
+    /* page 1: two widgets (0, 2); MeshCore (4, disabled), App Store, Files, first
+     * local app; then the dock (Messages, Meshtastic, Contacts, Settings), 8..11 */
+    S.view = LZ_V_HOME; S.home_page = 0; S.focus = 5; lz_rebuild(); pump(30);
+    lz_ui_key(LZ_K_UP, 0); lz_ui_key(LZ_K_UP, 0); pump(30);
+    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 0,
+               "INPUT: Home up reaches the widget and clamps there");
+
+    S.focus = 4; lz_rebuild(); pump(30);
+    SHOT_CHECK(S.focus == 8, "INPUT: Home focus never rests on disabled MeshCore");
+
+    S.focus = 9; lz_rebuild(); pump(30);
     lz_ui_key(LZ_K_UP, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 1,
-               "INPUT: Home up clamps at the top row");
+    SHOT_CHECK(S.view == LZ_V_HOME && S.focus == 5, "INPUT: Home up from dock enters the grid");
 
-    S.focus = 0; lz_rebuild(); pump(30);
-    SHOT_CHECK(S.focus == 4, "INPUT: Home focus never rests on disabled MeshCore");
-
-    S.focus = 5; lz_rebuild(); pump(30);
-    lz_ui_key(LZ_K_UP, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.focus == 1, "INPUT: Home up from dock enters the grid");
-
-    S.focus = 3; lz_rebuild(); pump(30);
+    S.focus = 7; lz_rebuild(); pump(30);
     lz_ui_key(LZ_K_RIGHT, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 1 && S.focus == 0,
+    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 1 && S.focus == 4,
                "INPUT: Home right pages from row edge");
     lz_ui_key(LZ_K_LEFT, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 3,
+    SHOT_CHECK(S.view == LZ_V_HOME && S.home_page == 0 && S.focus == 7,
                "INPUT: Home left pages back from first column");
 
-    lz_ui_key(LZ_K_DOWN, 0); pump(30);
-    SHOT_CHECK(S.view == LZ_V_HOME && S.focus == 7, "INPUT: Home down from grid enters the dock");
+    lz_ui_key(LZ_K_DOWN, 0); lz_ui_key(LZ_K_DOWN, 0); lz_ui_key(LZ_K_RIGHT, 0); pump(30);
+    SHOT_CHECK(S.view == LZ_V_HOME && S.focus == 11, "INPUT: Home down from grid enters the dock");
     lz_ui_key(LZ_K_ENTER, 0); pump(30);
     SHOT_CHECK(S.view == LZ_V_SETTINGS,
                "INPUT: Home Enter opens the focused tile");
@@ -661,7 +680,7 @@ static int shots(const char *dir)
 
     /* regression: home must render its grid after a flex-layout screen
      * (screens style the root; rebuild has to fully reset it) */
-    S.view = LZ_V_HOME; S.focus = 0; lz_rebuild();
+    S.view = LZ_V_HOME; S.focus = LZ_HOME_FOCUS; lz_rebuild();
     lz_go(LZ_V_SETTINGS);
     pump(30);
     lz_ui_key(LZ_K_BACK, 0);          /* Esc back to home, the real path */
@@ -762,7 +781,7 @@ static int shots(const char *dir)
 
     /* Home in the Outdoor look (white, high contrast, for sunlight) */
     { int prev = S.settings.look; S.settings.look = 2; lq_set_look(LQ_LOOK_OUTDOOR);
-      S.view = LZ_V_HOME; S.focus = 0; lz_rebuild(); pump(40);
+      S.view = LZ_V_HOME; S.focus = LZ_HOME_FOCUS; lz_rebuild(); pump(40);
       snprintf(path, sizeof path, "%s/39-home-outdoor.bmp", dir); write_bmp(path);
       printf("wrote %s\n", path);
       S.settings.look = prev; lq_set_look((lq_look_t)prev); lz_rebuild(); pump(10); }
@@ -848,6 +867,44 @@ static int shots(const char *dir)
       }
       SHOT_CHECK(masked && !leaked, "debug: letters typed on Lock are masked"); }
 
+    /* Home edit mode, a carried tile, the picker and all widgets, in every look */
+    int look0 = S.settings.look;
+    for(int look = 0; look < 3; look++) {
+        static const char *const LOOKS[] = { "glass", "solid", "outdoor" };
+        remove("lzdata_shots/home.cfg");
+        lz_home_storage_ready();
+        S.settings.look = look; lq_set_look((lq_look_t)look);
+        S.view = LZ_V_HOME; S.home_page = 0; S.focus = 5; S.nav_depth = 0;
+        lz_rebuild(); pump(300);
+        #define HOME_SHOT(name) do { pump(60); snprintf(path, sizeof path, "%s/45-home-%s-%s.bmp", dir, name, LOOKS[look]); \
+                                     write_bmp(path); printf("wrote %s\n", path); } while(0)
+        #define KEYS(str) for(const char *k = str; *k; k++) \
+            lz_ui_key(*k == '^' ? LZ_K_UP : *k == '_' ? LZ_K_DOWN : *k == '<' ? LZ_K_LEFT : *k == '>' ? LZ_K_RIGHT : \
+                      *k == '\n' ? LZ_K_ENTER : LZ_K_CHAR, *k)
+        HOME_SHOT("a-focus");
+        KEYS("?"); HOME_SHOT("b-hints"); KEYS("?");
+        KEYS("2"); HOME_SHOT("c-edit");
+        KEYS("\n>_"); HOME_SHOT("d-carry");
+        KEYS("^^^"); HOME_SHOT("e-remove");
+        KEYS("\n"); HOME_SHOT("f-removed");
+        KEYS("a"); HOME_SHOT("g-picker");
+        KEYS("\n"); HOME_SHOT("h-added");
+        KEYS("a\na\n"); pump(20);                 /* the widgets that are left */
+        SHOT_CHECK(lz_home_editing() && S.view == LZ_V_HOME, "home: still editing after three widgets");
+        KEYS("\n"); HOME_SHOT("i-carry-widget");
+        lz_ui_key(LZ_K_BACK, 0); pump(10);
+        lz_ui_key(LZ_K_BACK, 0); pump(200);
+        SHOT_CHECK(!lz_home_editing(), "home: back leaves edit mode");
+        HOME_SHOT("j-widgets");
+        m_x = 200; m_y = 120; m_down = true; pump(60);
+        m_x = 90; pump(60);
+        HOME_SHOT("k-swipe");
+        m_down = false; pump(300);
+        #undef HOME_SHOT
+        #undef KEYS
+    }
+    S.settings.look = look0; lq_set_look((lq_look_t)look0);
+
     #undef SHOT_CHECK
     return fails;
 }
@@ -911,6 +968,8 @@ static int codec_selftest(void)
     int fails = 0;
     #define CHECK(cond, msg) do { if(!(cond)) { printf("FAIL: %s\n", msg); fails++; } \
                                   else printf("ok  : %s\n", msg); } while(0)
+
+    { extern int home_layout_selftest(void); fails += home_layout_selftest(); }
 
     /* 1. default LongFast channel hash must be 0x08 */
     CHECK(mt_channel_hash() == 0x08, "channel hash(LongFast,defaultPSK) == 0x08");
@@ -2774,6 +2833,35 @@ static int codec_selftest(void)
     return fails;
 }
 
+static void pix_line(const char *l) { puts(l); }
+
+/* `perf empty` may send nothing while it runs, and must leave drawing as it was */
+static int perf_selftest(void)
+{
+    static lv_color_t was[LZ_W * LZ_H];
+    lv_refr_now(NULL);
+    memcpy(was, fb, sizeof fb);
+    unsigned long sent = flushed_px;
+    lz_perf_empty(3, pix_line);
+    bool quiet = flushed_px == sent;
+    memset(fb, 0xA5, sizeof fb);
+    lv_refr_now(NULL);
+    bool ok = quiet && !memcmp(was, fb, sizeof fb);
+    puts(ok ? "perf empty: PASS" : "perf empty: FAIL");
+    /* the stages must add up to the whole frame (only our own renderer has
+     * markers here: LVGL's stages need the T-Deck's linker) */
+    lz_perf_frame("on", pix_line);
+    lz_prof_frame(LZ_W * LZ_H);                      /* a pause: not counted */
+    for(int i = 0; i < 20; i++) {
+        lv_obj_invalidate(lv_scr_act());
+        lv_refr_now(NULL);
+        lz_prof_frame(i == 7 ? 100 : LZ_W * LZ_H);
+    }
+    lz_perf_frame("", pix_line);
+    lz_perf_frame("off", pix_line);
+    return !ok;
+}
+
 int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
@@ -2786,7 +2874,7 @@ int main(int argc, char **argv)
     uitest = true;                             /* the only thing this build does */
 #endif
     bool gallery = argc >= 3 && strcmp(argv[1], "--gallery") == 0;
-    bool headless = uitest || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || gallery));
+    bool headless = uitest || (argc >= 3 && (strcmp(argv[1], "--shots") == 0 || strcmp(argv[1], "--vcheck") == 0 || gallery));
     g_headless = headless;
     g_device = argc >= 2 && strcmp(argv[1], "--device") == 0;
     if(headless) lq_lens_set_animate(false);   /* screenshots show the lens settled */
@@ -2870,8 +2958,14 @@ int main(int argc, char **argv)
     if(uitest) {
         extern int focus_selftest(const lv_color_t *fb, const unsigned long *flushed);
         extern int scroll_selftest(const lv_color_t *fb, bool prepared);
-        int bad = scrolltest ? 0 : focus_selftest(fb, &flushed_px);
-        return bad + scroll_selftest(fb, !scrolltest);
+        extern int home_touch_test(void (*finger)(int x, int y, bool down));
+        if(scrolltest) return scroll_selftest(fb, false);
+        int bad = strcmp(argv[1], "--selftest") == 0 ? lz_pix_selftest(4000, pix_line) + perf_selftest() : 0;
+        unsigned sc = lz_sc_frames();
+        bad += home_touch_test(sim_finger);
+        if(lz_sc_frames() != sc) { printf("FAIL: scroll: Home's page swipes went through the list compositor\n"); bad++; }
+        bad += focus_selftest(fb, &flushed_px);
+        return bad + scroll_selftest(fb, true);
     }
     if(gallery) {
         extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));
@@ -2879,6 +2973,13 @@ int main(int argc, char **argv)
     }
     if(headless) {
         if(argc >= 4) { S.settings.look = atoi(argv[3]); lq_set_look((lq_look_t)S.settings.look); }
+        if(strcmp(argv[1], "--vcheck") == 0) {
+            g_vcheck = argv[2];
+            vcheck_init();
+            int fails = shots(argv[2]);
+            vcheck_states(pump, vcheck_shot);
+            return vcheck_report() || fails;
+        }
         return shots(argv[2]);
     }
 

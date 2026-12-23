@@ -93,6 +93,11 @@ static void lead(lv_obj_t *row, const lz_search_result_t *r)
         case LZ_SR_APP:
             lq_row_lead_tile(row, LZ_APPS[r->ival].icon, lq_tile_for_hue(LZ_APPS[r->ival].hue));
             break;
+        case LZ_SR_LOCAL: {
+            const lz_local_app_t *a = &lz_app_lists()->apps[r->ival];
+            lq_row_lead_tile(row, lz_app_icon_glyph(a->icon), lq_tile_for_hue(a->hue));
+            break;
+        }
         case LZ_SR_SETTING:
             if(!strcmp(r->title, "Wi-Fi"))         lq_row_lead_tile(row, LZ_I_WIFI, LQ_TILE_BLUE);
             else if(!strcmp(r->title, "Battery")) lq_row_lead_tile(row, LZ_I_BOLT, LQ_TILE_GREEN);
@@ -126,7 +131,7 @@ void lz_scr_search(lv_obj_t *root)
              empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
 
     lv_obj_t *caret = lq_obj(f);
-    lv_obj_set_size(caret, 2, 16);
+    lv_obj_set_size(caret, 2, 15);          /* odd, like the 31 px inside the field */
     lv_obj_set_style_bg_color(caret, lq_ink(LQ_INK_MESH), 0);
     lv_obj_set_style_bg_opa(caret, LV_OPA_COVER, 0);
 
@@ -172,7 +177,7 @@ void lz_scr_search(lv_obj_t *root)
             row = lq_row(g2, g_res[i].title, g_res[i].sub, S.focus == i, false);
             hl_title(row, &g_res[i]);
             lead(row, &g_res[i]);
-            if(g_res[i].kind == LZ_SR_APP || g_res[i].kind == LZ_SR_SETTING)
+            if(g_res[i].kind == LZ_SR_APP || g_res[i].kind == LZ_SR_LOCAL || g_res[i].kind == LZ_SR_SETTING)
                 lq_row_chevron(row);
             lz_nav_track_lens(row, i, LQ_R_ROW);
         }

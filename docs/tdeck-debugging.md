@@ -21,6 +21,12 @@ python3 scripts/tdeck_mirror.py --shot now.png   # one screenshot, prints the pa
 
 `--sim` and `--compare` need the simulator: `pio run -e native`.
 
+- **One tab, for good.** The link never changes: bookmark it, or just type
+  `http://127.0.0.1:8787/` on the same computer. The page reconnects by itself
+  when the script restarts, the T-Deck restarts, or new firmware is flashed, and
+  says what it is waiting for. A tab is opened only if none was open in the last
+  10 minutes, and never with `--no-open`. Starting the script again while it runs
+  only prints the link.
 - **The picture is exact.** The firmware sends every changed part of the image it
   gives the display, with checksums. The window says "exact copy"
   only when the checksum of the whole screen matches. It shows what the firmware
@@ -34,11 +40,55 @@ python3 scripts/tdeck_mirror.py --shot now.png   # one screenshot, prints the pa
 - **Everything is recorded** to `logs/mirror-<time>.log`, including messages that
   were on screen. Check it before you share it. `--no-log` turns recording off.
 - **"Not answering"** means no data for 3 seconds: the T-Deck is frozen,
-  restarting, or in companion mode, where an app owns the USB port.
-- Only one program can use the port, so close `tdeck_monitor.py` first.
+  restarting, or in companion mode, where an app owns the USB port. After a flash
+  or a lost connection the page says "Restarting..." for the first 20 seconds.
+- Only one program can use the port, so close `tdeck_monitor.py` first, or lend it
+  the port (see below).
 - While the mirror runs, the UI is a little slower. Turn it off to measure speed.
 
 The protocol is described in `src/services/debug_mirror.h`.
+
+### Leave It Running
+
+Do not stop the mirror to flash or measure. `tdeck_flash.py` and `tdeck_bench.py`
+borrow the serial port from it and give it back. For any other program:
+
+```
+python3 scripts/tdeck_mirror.py --release "Reading the logs..."   # the page shows this text
+python3 scripts/tdeck_mirror.py --resume
+```
+
+`--release` returns when the port is free. After 5 minutes the mirror takes the port
+back by itself; `--for SECONDS` changes that, and repeating `--release` starts the
+time again. Both also succeed when no mirror runs. The recording goes on in the same
+file, with a line where the gap starts and ends; a replay skips the gap.
+
+### Who Can Open The Page
+
+The page controls a real T-Deck, so every request needs the key from the link. The
+key is in `~/.config/limitlezz/mirror-key`, readable only by you. Delete the file and
+restart the mirror to get a new one.
+
+The address without the key leads to the link only when the mirror listens on this
+computer alone (the default), the request is addressed to `127.0.0.1` or `localhost`,
+and the browser reports that no other web page caused it. Other programs on this
+computer could imitate such a browser, also those of another user account. Anybody
+else gets a help text.
+
+## Flash The Firmware
+
+```
+python3 scripts/tdeck_flash.py               # build and flash tdeck-meshcore
+python3 scripts/tdeck_flash.py --env tdeck
+python3 scripts/tdeck_flash.py --no-build    # flash the last build
+python3 scripts/tdeck_flash.py --dry-run     # show the commands only
+```
+
+It finds the T-Deck by its USB ID (or use `--port`), lets a running mirror go on
+afterwards, and starts one if there is none. Settings, messages and apps stay: it
+stops if an image would reach into another partition. Exit code 3 means that the
+firmware was written but the T-Deck waits for a download: switch it off, unplug it,
+and switch it on without touching the trackball.
 
 ## Measure The Speed
 
@@ -52,7 +102,8 @@ python3 scripts/tdeck_bench.py --json after.json --compare before.json
 python3 scripts/tdeck_bench.py --sim        # dry run, no hardware
 ```
 
-Close the monitor and the mirror first, and do not touch the T-Deck while it runs.
+Close the monitor first, and do not touch the T-Deck while it runs. The mirror can
+stay open: it lets go of the T-Deck during the test.
 
 | Column       | Meaning                                                              |
 |--------------|----------------------------------------------------------------------|
@@ -79,6 +130,25 @@ Close the monitor and the mirror first, and do not touch the T-Deck while it run
   loop, so it also finds stalls shorter than 200 ms. The questions keep the screen awake.
 - `--rounds N` repeats the tour (default 2) and reports the median, but the worst
   value for `max ms` and `stall ms`.
+
+### Where A Frame's Time Goes
+
+On the console, with Wi-Fi and the mirror off:
+
+```
+perf frame        # starts counting; now scroll a list for a few seconds
+perf frame        # the average frame, stage by stage; starts over
+perf frame off
+perf empty        # redraws this screen 50 times with parts of the drawing left out
+```
+
+`perf frame` measures from the end of one refresh to the end of the next. The stages
+add up to that. Frames smaller than a quarter of the screen, and the first one
+after a pause, are left out. `perf empty` sends nothing to the panel: "nothing
+drawn" is what the object tree, the styles and the text layout cost by themselves.
+
+The cache misses are counted by the chip, for both cores together. "about ms" is
+calculated: 1.05 us for a line from flash, 0.45 us from PSRAM.
 
 ## What The Trace Is
 

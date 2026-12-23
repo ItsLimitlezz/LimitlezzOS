@@ -34,6 +34,7 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
                   bool focused, int badge, bool soon)
 {
     lv_obj_t *cell = lq_obj(parent);
+    lv_obj_add_flag(cell, LV_OBJ_FLAG_OVERFLOW_VISIBLE);   /* or the cell cuts the badge off */
     if (label) {
         lv_obj_set_size(cell, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_obj_set_style_min_width(cell, size, 0);
@@ -71,7 +72,7 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
             lv_obj_t *hl = lq_obj(tile);
             lv_obj_set_size(hl, size - 2 * r, 1);
             lv_obj_set_style_bg_color(hl, LQ_C_WHITE, 0);
-            lv_obj_set_style_bg_opa(hl, 204, 0);         /* 80% */
+            lv_obj_set_style_bg_opa(hl, 48, 0);          /* 19% */
             lv_obj_align(hl, LV_ALIGN_TOP_MID, 0, 1);
         }
     }
@@ -88,8 +89,12 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
 
     /* badge */
     if (badge > 0) {
+        char buf[12];
+        if (badge > 99) snprintf(buf, sizeof buf, "99+");
+        else            snprintf(buf, sizeof buf, "%d", badge);
+        lv_coord_t bw = lv_txt_get_width(buf, (uint32_t)strlen(buf), LQ_F_LABEL, 0, 0) + 6;
         lv_obj_t *b = lq_obj(tile);
-        lv_obj_set_size(b, 11, 11);
+        lv_obj_set_size(b, bw > 11 ? bw : 11, 11);         /* grows to the left */
         lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(b, LQ_C_BADGE, 0);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
@@ -98,8 +103,6 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
         lv_obj_set_style_border_opa(b, LV_OPA_COVER, 0);
         lv_obj_align(b, LV_ALIGN_TOP_RIGHT, 4, -4);
 
-        char buf[12];
-        snprintf(buf, sizeof buf, "%d", badge);
         lv_obj_t *bl = lq_label(b, buf, LQ_F_LABEL, LQ_INK_PRIMARY);
         lv_obj_set_style_text_color(bl, lv_color_white(), 0);   /* white on red in every look */
         lv_obj_center(bl);
@@ -197,12 +200,12 @@ lv_obj_t *lq_row(lv_obj_t *group, const char *title, const char *subtitle, bool 
 
     lv_obj_t *tl = lq_label(col, title ? title : "", LQ_F_ROW, LQ_INK_PRIMARY);
     lv_obj_set_style_width(tl, lv_pct(100), 0);
-    lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
+    lq_label_dots(tl);
 
     if (subtitle) {
         lv_obj_t *sl = lq_label(col, subtitle, LQ_F_META, LQ_INK_MUTED);
         lv_obj_set_style_width(sl, lv_pct(100), 0);
-        lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT);
+        lq_label_dots(sl);
     }
 
     if (focused)
@@ -260,17 +263,17 @@ void lq_row_pill(lv_obj_t *row, const char *text, lq_ink_t ink)
     lv_obj_set_style_border_width(p, 1, 0);
     lv_obj_set_style_border_opa(p, 120 * 255 / 255, 0);
 
-    lq_label(p, text, LQ_F_LABEL, ink);
+    lv_obj_center(lq_label(p, text, LQ_F_LABEL, ink));
 }
 
 void lq_row_time_badge(lv_obj_t *row, const char *time, int unread)
 {
     lv_obj_t *tc = lq_obj(row);
-    /* explicit height: LVGL 8.3 under-measures this content-sized column */
-    lv_obj_set_size(tc, LV_SIZE_CONTENT, unread > 0 ? 23 : LV_SIZE_CONTENT);
+    /* explicit height: LVGL 8.3 under-measures this content-sized column. As high
+     * as title + subtitle, so the time is level with the title and the badge fits */
+    lv_obj_set_size(tc, LV_SIZE_CONTENT, unread > 0 ? 26 : LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(tc, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(tc, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_row(tc, 2, 0);
 
     lq_label(tc, time ? time : "", LQ_F_META, LQ_INK_MUTED);
 
@@ -511,6 +514,9 @@ lv_obj_t *lq_keycap(lv_obj_t *parent, const char *key)
 
     lv_obj_t *kl = lq_label(k, key ? key : "", LQ_F_LABEL, LQ_INK_PRIMARY);
     lv_obj_set_style_text_align(kl, LV_TEXT_ALIGN_CENTER, 0);
+    /* centred on the face, above the bottom edge. Not a y offset: LVGL then leaves
+     * the label out of the keycap's width */
+    lv_obj_set_style_pad_bottom(kl, 1, 0);
     lv_obj_center(kl);
 
     return k;
@@ -532,6 +538,8 @@ lv_obj_t *lq_hint_badge(lv_obj_t *target, const char *key, lv_align_t align)
      * target's top-right corner on the top layer, so it neither covers the
      * label nor gets clipped by a small target; it dies with the target. */
     bool inside = (align == LV_ALIGN_LEFT_MID);
+    bool building = !inside && lq_building();
+    if(building) lq_build_end();                  /* it needs the target's place right away */
     lv_obj_t *k = lq_keycap(inside ? target : lv_layer_top(), key);
     lv_obj_add_flag(k, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
     lv_obj_clear_flag(k, LV_OBJ_FLAG_CLICKABLE);
@@ -556,6 +564,7 @@ lv_obj_t *lq_hint_badge(lv_obj_t *target, const char *key, lv_align_t align)
         if(y < 0) y = 0;
         lv_obj_set_pos(k, x, y);
         lv_obj_add_event_cb(target, hint_badge_owner_deleted, LV_EVENT_DELETE, k);
+        if(building) lq_build_begin();
     }
     return k;
 }
@@ -623,7 +632,7 @@ lv_obj_t *lq_avatar(lv_obj_t *parent, const char *tag, lq_net_t net, lv_coord_t 
 {
     lv_obj_t *outer = lq_obj(parent);
     lv_obj_set_size(outer, size, size);
-    /* no clip */
+    lv_obj_add_flag(outer, LV_OBJ_FLAG_OVERFLOW_VISIBLE);   /* the net dot sits past the corner */
 
     lv_obj_t *circle = lq_obj(outer);
     lv_obj_set_size(circle, size, size);
@@ -652,7 +661,8 @@ lv_obj_t *lq_avatar(lv_obj_t *parent, const char *tag, lq_net_t net, lv_coord_t 
         lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(dot, LQ_C_GLASS_DARK, 0);
         lv_obj_set_style_border_width(dot, 1, 0);
-        lv_obj_align(dot, LV_ALIGN_BOTTOM_RIGHT, 1, 1);
+        lv_coord_t out = 1 - (size - LQ_AVATAR) * 15 / 100;   /* a bigger circle leaves more of its corner empty */
+        lv_obj_align(dot, LV_ALIGN_BOTTOM_RIGHT, out, out);
     }
 
     return outer;

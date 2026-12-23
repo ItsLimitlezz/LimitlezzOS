@@ -30,6 +30,7 @@ roadmap are the authority for current release status.
 - Space on Home: open Control Center. You can also tap the status pill at the
   top right.
 - Type any letter on Home: start a search.
+- `sym + E` on Home: arrange apps and widgets.
 - `?`: show or hide shortcut badges on the current screen, not while typing.
   Esc also hides them.
 
@@ -57,8 +58,31 @@ message notifications.
 - Tap a notification to open the relevant conversation.
 - Multiple unread threads show a combined notification count.
 
-Home uses a paged launcher grid. Built-in apps and accepted local apps appear as
-tiles. Terminal is hidden until Developer Mode is enabled.
+Home is a set of pages with app tiles and widgets above a dock that stays put.
+New apps take the first free place. Terminal is hidden until Developer Mode is
+enabled.
+
+- Change page: swipe left or right, roll the trackball past the edge of the
+  grid, or tap beside the current page dot.
+- Edit Home: hold a finger on any tile, widget or free spot, or press `sym + E`.
+
+While editing:
+
+| | Touch | Trackball and keyboard |
+|---|---|---|
+| Move | drag it; keep holding to drag right after the long press | Enter picks up, roll, Enter drops |
+| Other page | hold it at the left or right edge | roll past the edge |
+| Take off Home | drop it on the top bar | `X`, or carry it to the top bar |
+| Add a widget or a hidden app | Add | `A` |
+| Put it back where it was | drop it on its own place | Backspace while carrying |
+| Finish and save | Done | Backspace, or Done |
+
+Dropping something on an occupied place swaps the two. Moving past the last page
+opens a new one; empty pages go away. The dock takes apps, not widgets. An app
+taken off Home stays installed: search finds it, and Add puts it back. Settings
+can be moved but not taken off Home. The layout is kept in `home.cfg` in the data
+folder of the SD card; if that file is missing or damaged, Home shows the
+standard layout.
 
 ## Control Center
 

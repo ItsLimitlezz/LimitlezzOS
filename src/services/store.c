@@ -1902,6 +1902,11 @@ int lz_store_scan_app_issues(lz_local_app_issue_t *out, int cap)
     return n;
 }
 
+bool lz_store_apps_known(bool appfs)
+{
+    return g_scan_valid && (appfs ? g_appfs_dir[0] != 0 : g_persist);
+}
+
 /* ---- OTA firmware manifest diagnostics ---- */
 
 static bool ota_fail(lz_ota_manifest_t *out, const char *msg)
@@ -3017,6 +3022,37 @@ void lz_store_save_settings(const lz_user_settings_t *s)
     remove(path);
     if(rename(tmp, path) != 0)
         lz_dbg_log(LZ_DBG_ERR, NULL, "store: rename failed %s", dbg_base(tmp));
+}
+
+/* ---- small text files next to the settings ---- */
+
+bool lz_store_save_file(const char *name, const char *buf, int len)
+{
+    if(!g_persist) return false;
+    char path[128], tmp[132];
+    path_for(path, sizeof path, name);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if(!f) {
+        lz_dbg_log(LZ_DBG_ERR, NULL, "store: open failed %s", dbg_base(tmp));
+        return false;
+    }
+    fwrite(buf, 1, (size_t)len, f);
+    return commit_tmp(f, tmp, path);
+}
+
+int lz_store_load_file(const char *name, char *buf, int cap)
+{
+    if(!g_persist) return LZ_STORE_UNREADABLE;
+    char path[128];
+    path_for(path, sizeof path, name);
+    errno = 0;
+    FILE *f = open_or_tmp(path);
+    if(!f) return errno == ENOENT ? LZ_STORE_NO_FILE : LZ_STORE_UNREADABLE;
+    int n = (int)fread(buf, 1, (size_t)cap, f);
+    if(ferror(f)) n = LZ_STORE_UNREADABLE;
+    fclose(f);
+    return n;
 }
 
 static bool settings_parse_line(const char *line, lz_user_settings_t *s)

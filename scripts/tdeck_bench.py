@@ -13,6 +13,8 @@ It only navigates. The firmware takes '@key' only while the screen mirror is on,
 so the mirror is switched on to check the current screen, and the key is sent
 together with '@off': the key is handled, and drawn, with the mirror off.
 
+A running tdeck_mirror.py lets go of the T-Deck meanwhile and takes it back at the end.
+
 What the numbers mean: docs/tdeck-debugging.md. Needs Python 3.8+ and pyserial.
 """
 from __future__ import annotations
@@ -30,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tdeck_mirror import ROOT, SerialLink, SimLink  # noqa: E402
+from tdeck_mirror import HTTP_PORT, ROOT, Borrow, OldMirror, PortTaken, SerialLink, SimLink  # noqa: E402
 from tdeck_monitor import LineBuffer, MIRROR_BYTE, PROMPT, parse_line  # noqa: E402
 
 CATS = "ui input perf"
@@ -155,13 +157,13 @@ def scroll_result(windows):
 
 
 def home_cell(texts, name, dock_at):
-    """Focus index of an app in the grid on Home's first page, found by its label.
+    """Focus index of an app in the lower row on Home's first page, found by its label.
     The mirror's "focus_text" is not used: it is stale after a focus move that does
     not rebuild the screen."""
     for x, y, w, _h, text in texts:
         if text == name and 95 <= y < 170:       # below the widgets, above the dock
             cell = (x + w // 2 - HOME_X) // HOME_PITCH
-            return cell if 0 <= cell < dock_at else None
+            return dock_at - 4 + cell if 0 <= cell < 4 else None
     return None
 
 
@@ -669,7 +671,7 @@ def debug_categories(dev):
         return bool(found)
     if not dev.wait(answered, 5):
         raise BenchError("no answer on the console. Is this LimitlezzOS, and is no other "
-                         "program (monitor, mirror, companion app) using the port?")
+                         "program (monitor, companion app) using the port?")
     return found[0]
 
 
@@ -710,6 +712,8 @@ def build_arg_parser():
     p.add_argument("--port", help="serial port (default: find the T-Deck)")
     p.add_argument("--sim", action="store_true", help="dry run in the simulator, no hardware needed")
     p.add_argument("--sim-program", default=str(ROOT / ".pio/build/native/program"), help="simulator to run")
+    p.add_argument("--http", type=int, default=HTTP_PORT,
+                   help="web port of the mirror that has to let go of the T-Deck (default: %(default)s)")
     p.add_argument("--json", metavar="FILE", help="also save the numbers here")
     p.add_argument("--compare", metavar="OLD.json", help="show before and after")
     p.add_argument("--rounds", type=int, default=2, help="times to repeat the tour (default: 2)")
@@ -743,8 +747,14 @@ def main() -> int:
             return 2
         link = SerialLink(None, args.port)
     try:
-        result = run(link, args, lambda s: print(s, file=sys.stderr, flush=True))
-    except (BenchError, OSError) as e:     # serial.SerialException is an OSError
+        def say(text):
+            print(text, file=sys.stderr, flush=True)
+        if args.sim:
+            result = run(link, args, say)
+        else:
+            with Borrow("bench", "Measuring the speed...", args.http):
+                result = run(link, args, say)
+    except (BenchError, OldMirror, PortTaken, OSError) as e:     # serial.SerialException is an OSError
         print("stopped: %s" % e)
         return 1
     except KeyboardInterrupt:

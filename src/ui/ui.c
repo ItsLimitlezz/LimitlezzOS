@@ -3,6 +3,7 @@
 #include "scroller.h"
 #include "ui_debug.h"
 #include "lq/lq.h"
+#include "pix/lz_pix.h"
 #include "../services/debug_trace.h"
 #include "../services/debug_mirror.h"
 #include <string.h>
@@ -104,11 +105,13 @@ static bool    g_track_full;     /* some object did not fit: rebuild as before *
 static bool     g_fast = true;
 static unsigned g_rebuilds;
 void lz_nav_set_fast(bool on) { g_fast = on; }
+bool lz_nav_fast(void) { return g_fast; }
 unsigned lz_rebuild_count(void) { return g_rebuilds; }
 #endif
 
 lv_obj_t *lz_ui_root(void) { return g_root; }
 lv_obj_t *lz_nav_focus_obj(void) { return g_focus_obj; }
+void lz_nav_focus_is(lv_obj_t *obj) { g_focus_obj = obj; }
 int lz_nav_count(void) { return g_count; }
 int lz_nav_cols(void) { return g_cols; }
 
@@ -250,6 +253,7 @@ void lz_ui_ready(void)
 {
     settings_load();
     settings_apply_runtime();
+    lz_home_storage_ready();
     if(lz_svc_needs_onboarding()) S.view = LZ_V_ONBOARD;
     lz_apply_brightness();
     lz_rebuild();
@@ -265,6 +269,7 @@ void lz_ui_init(lv_obj_t *root)
 /* first frame: the lock screen, before any storage is available */
 void lz_ui_init_early(lv_obj_t *root, int look, int bright)
 {
+    lz_pix_install();                      /* before the first frame */
     memset(&S, 0, sizeof(S));
     S.view = LZ_V_LOCK;
     settings_defaults();
@@ -473,12 +478,6 @@ static bool focus_step(int from, int to)
     if(!g_fast) return false;
 #endif
     if(g_track_full) return false;
-    if(S.view == LZ_V_HOME) {          /* tiles carry their own ring instead of the lens */
-        track_t *t = track_find(to);
-        if(!t || !lz_home_move_focus(from, to)) return false;
-        g_focus_obj = t->obj;
-        return true;
-    }
     if(g_scroll && lv_obj_is_scrolling(g_scroll)) return false;   /* mid-swipe: a rebuild ends it */
     bool vl = lz_vlist_active(g_scroll);
     track_t *a = track_find(from), *b = track_find(to);
@@ -506,8 +505,12 @@ static bool focus_step(int from, int to)
     return true;
 }
 
+static bool g_rebuilt;
+bool lz_ui_take_rebuilt(void) { bool r = g_rebuilt; g_rebuilt = false; return r; }
+
 static void build_screen(void)
 {
+    g_rebuilt = true;
     uint32_t t0 = lz_tick_ms();
     lz_svc_ui_drawn();       /* this build shows everything pending */
     convo_scroll_capture();
@@ -526,6 +529,7 @@ static void build_screen(void)
     lv_disp_enable_invalidation(NULL, false);
     lq_lens_detach();        /* its target is about to be deleted too */
     lv_obj_clean(g_root);
+    lq_build_begin();
     /* screens style the root itself (flex flow, bg) — reset it fully so
      * layout from the previous screen can't leak into the next build */
     lv_obj_remove_style_all(g_root);
@@ -557,6 +561,9 @@ static void build_screen(void)
         case LZ_V_SEARCH:     lz_scr_search(g_root); break;
         default: break;
     }
+    lq_build_lay(g_root);
+    lq_build_end();
+    lv_obj_update_layout(g_root);
     place_t *p = place_now();
     if(p && g_scroll) {
         bool moved = p->focus != S.focus;
@@ -623,6 +630,7 @@ void lz_go_focus(lz_view_t v, int focus)
 
 void lz_back(void)
 {
+    if(S.view == LZ_V_HOME && lz_home_back()) return;
     g_visit++;
     lz_settings_flush();
     S.hints = false;
@@ -636,7 +644,7 @@ void lz_back(void)
     g_built = NULL;
     S.view = v;
     place_t *p = place_now();           /* the row it was left on, at the same scroll position */
-    S.focus = p && p->focus > 0 ? p->focus : 0;
+    S.focus = v == LZ_V_HOME ? LZ_HOME_FOCUS : p && p->focus > 0 ? p->focus : 0;
     g_returning = true;
     lz_rebuild();
     g_returning = false;
@@ -648,7 +656,7 @@ static void unlock(void)
     lz_dbg_log(LZ_DBG_UI, NULL, "unlock -> Home");
     S.nav_depth = 0;
     S.view = LZ_V_HOME;
-    S.focus = 0;
+    S.focus = LZ_HOME_FOCUS;
     S.home_page = 0;
     lz_rebuild();
 }
@@ -676,9 +684,6 @@ static void move(lz_key_t dir)
         return;
     }
     lz_settings_flush();   /* any other navigation commits a pending brightness change */
-    if(S.view == LZ_V_HOME && (dir == LZ_K_LEFT || dir == LZ_K_RIGHT)) {
-        if(lz_home_page_key(dir)) return;
-    }
     /* tab switching with left/right on single-column tabbed screens; rolling
      * left past the first tab goes back (the T-Deck has no dedicated back key) */
     if(dir == LZ_K_LEFT || dir == LZ_K_RIGHT) {
@@ -827,7 +832,7 @@ void lz_ui_key(lz_key_t k, char c)
     bool was_asleep = g_dimmed;
     char what[16];
     /* a letter on Home is the first character of a search */
-    bool starts_search = k == LZ_K_CHAR && S.view == LZ_V_HOME &&
+    bool starts_search = k == LZ_K_CHAR && S.view == LZ_V_HOME && !lz_home_editing() &&
                          ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
     /* sleep switches to Lock, so someone still typing in a chat ends up there */
     bool on_lock = was_asleep || S.view == LZ_V_LOCK;
@@ -874,6 +879,7 @@ void lz_ui_key(lz_key_t k, char c)
     if(S.view == LZ_V_SETTIME) { lz_settime_key(k, c); return; }
     if(S.view == LZ_V_TERMINAL && k != LZ_K_UP && k != LZ_K_DOWN) { lz_term_key(k, c); return; }   /* up/down scroll */
     if(S.view == LZ_V_SEARCH && lz_search_key(k, c)) return;
+    if(S.view == LZ_V_HOME && lz_home_key(k, c)) return;
     switch(k) {
         case LZ_K_UP: case LZ_K_DOWN: case LZ_K_LEFT: case LZ_K_RIGHT:
             move(k);
@@ -938,8 +944,7 @@ lv_obj_t *lz_box(lv_obj_t *parent)
 
 lv_obj_t *lz_text(lv_obj_t *parent, const char *txt, const lv_font_t *font, lv_color_t color)
 {
-    lv_obj_t *l = lq_label_create(parent);
-    lv_label_set_text(l, txt);
+    lv_obj_t *l = lq_label_text(parent, txt);
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, color, 0);
     return l;
@@ -1124,8 +1129,8 @@ lv_obj_t *lz_battery_glyph(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(nub, LV_OPA_COVER, 0);
     lv_obj_align(nub, LV_ALIGN_RIGHT_MID, 0, 0);
     if(si.usb) {   /* charging/USB bolt over the battery */
-        lv_obj_t *bolt = lz_icon(bwrap, LZ_I_BOLT, &lz_icons_18, lv_color_hex(0x0B0E12));
-        lv_obj_align(bolt, LV_ALIGN_LEFT_MID, 3, 0);
+        lv_obj_t *bolt = lz_icon(bwrap, LZ_I_BOLT, &lq_icons_12, lv_color_hex(0x0B0E12));
+        lv_obj_align(bolt, LV_ALIGN_LEFT_MID, 5, -1);   /* the body is 11 of the 12 rows */
     }
     return bwrap;
 }

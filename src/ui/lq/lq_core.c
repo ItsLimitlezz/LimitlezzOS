@@ -49,10 +49,18 @@ static const lv_obj_class_t obj_class = {
     .constructor_cb = never_scrolls, .event_cb = obj_event, .base_class = &lv_obj_class,
     .instance_size = sizeof(lv_obj_t),
 };
+/* a label that remembers how big its text is: LVGL asks for that five times or
+ * more per label of a new screen, and measuring looks up every letter */
+typedef struct {
+    lv_label_t  l;
+    uint32_t    key;         /* of the text, font and spacing it was measured for */
+    lv_coord_t  w;           /* and the width it may take */
+    lv_point_t  size;
+} label_t;
 static void label_event(const lv_obj_class_t *c, lv_event_t *e);
 static const lv_obj_class_t label_class = {
     .constructor_cb = never_scrolls, .event_cb = label_event, .base_class = &lv_label_class,
-    .width_def = LV_SIZE_CONTENT, .height_def = LV_SIZE_CONTENT, .instance_size = sizeof(lv_label_t),
+    .width_def = LV_SIZE_CONTENT, .height_def = LV_SIZE_CONTENT, .instance_size = sizeof(label_t),
 };
 
 static void obj_event(const lv_obj_class_t *c, lv_event_t *e)
@@ -63,12 +71,53 @@ static void obj_event(const lv_obj_class_t *c, lv_event_t *e)
     lv_obj_event_base(&obj_class, e);
 }
 
+/* as LV_EVENT_GET_SELF_SIZE in lv_label.c */
+static lv_point_t text_size(lv_obj_t *o)
+{
+    label_t *l = (label_t *)o;
+    const lv_font_t *font = lv_obj_get_style_text_font(o, LV_PART_MAIN);
+    lv_coord_t ls = lv_obj_get_style_text_letter_space(o, LV_PART_MAIN);
+    lv_coord_t w = lv_obj_get_style_width(o, LV_PART_MAIN) == LV_SIZE_CONTENT && !o->w_layout ? LV_COORD_MAX : lv_obj_get_content_width(o);
+    uint32_t key = ((uint32_t)(uintptr_t)font ^ (uint32_t)ls ^ (uint32_t)l->l.expand << 8) * 16777619u + 2166136261u;
+    for(const char *p = l->l.text; p && *p; p++) key = (key ^ (uint8_t)*p) * 16777619u;
+    key |= 1;                /* 0: never measured */
+    if(l->key == key && l->w == w) return l->size;
+    lv_txt_get_size(&l->size, l->l.text, font, ls, lv_obj_get_style_text_line_space(o, LV_PART_MAIN), w,
+                    l->l.expand ? LV_TEXT_FLAG_EXPAND : LV_TEXT_FLAG_NONE);
+    l->key = key;
+    l->w = w;
+    return l->size;
+}
+
+/* the text, style or size changed: LVGL measures the text for its dots and
+ * animations. Most labels have neither. */
+static bool label_settled(lv_obj_t *o)
+{
+    lv_label_t *l = (lv_label_t *)o;
+    if(l->recolor || l->dot_end != LQ_NO_DOTS) return false;
+    if(l->long_mode == LV_LABEL_LONG_WRAP || l->long_mode == LV_LABEL_LONG_CLIP) return true;
+    return l->long_mode == LV_LABEL_LONG_DOT
+           && text_size(o).y <= lv_font_get_line_height(lv_obj_get_style_text_font(o, LV_PART_MAIN));
+}
+
 static void label_event(const lv_obj_class_t *c, lv_event_t *e)
 {
     (void)c;
     lv_event_code_t code = lv_event_get_code(e);
     lv_obj_t *o = lv_event_get_target(e);
     lv_label_t *l = (lv_label_t *)o;
+    if(code == LV_EVENT_GET_SELF_SIZE && !l->recolor) {
+        lv_point_t *p = lv_event_get_param(e), s = text_size(o);
+        p->x = LV_MAX(p->x, s.x);
+        p->y = LV_MAX(p->y, s.y);
+        return;
+    }
+    if((code == LV_EVENT_SIZE_CHANGED || code == LV_EVENT_STYLE_CHANGED) && label_settled(o)) {
+        if(lv_obj_event_base(&lv_label_class, e) != LV_RES_OK) return;
+        lv_obj_refresh_self_size(o);
+        lv_obj_invalidate(o);
+        return;
+    }
     if((code != LV_EVENT_DRAW_MAIN && code != LV_EVENT_DRAW_POST) || has_style(o, HAS_BOX | HAS_PAD)
        || l->long_mode == LV_LABEL_LONG_SCROLL || l->long_mode == LV_LABEL_LONG_SCROLL_CIRCULAR) {
         lv_obj_event_base(&label_class, e);
@@ -87,17 +136,44 @@ static void label_event(const lv_obj_class_t *c, lv_event_t *e)
     lv_draw_label(dc, &d, &o->coords, l->text, NULL);
 }
 
-lv_obj_t *lq_obj(lv_obj_t *parent)
+static lv_obj_t *create(const lv_obj_class_t *c, lv_obj_t *parent)
 {
-    lv_obj_t *o = lv_obj_class_create_obj(&obj_class, parent);
+    lv_obj_t *o = lv_obj_class_create_obj(c, parent);
     lv_obj_class_init_obj(o);
+    if(lq_building()) lv_obj_enable_style_refresh(false);     /* it was switched on again */
     return o;
 }
+lv_obj_t *lq_obj(lv_obj_t *parent) { return create(&obj_class, parent); }
+lv_obj_t *lq_label_create(lv_obj_t *parent) { return create(&label_class, parent); }
 
-lv_obj_t *lq_label_create(lv_obj_t *parent)
+bool lq_plain(const lv_obj_t *o)
 {
-    lv_obj_t *o = lv_obj_class_create_obj(&label_class, parent);
-    lv_obj_class_init_obj(o);
+    return o->class_p == &obj_class && !has_style(o, GROUP(LV_STYLE_OUTLINE_WIDTH) | GROUP(LV_STYLE_SHADOW_WIDTH) | GROUP(LV_STYLE_TRANSFORM_WIDTH));
+}
+
+void lq_label_dots(lv_obj_t *o)
+{
+    if(!lq_building()) { lv_label_set_long_mode(o, LV_LABEL_LONG_DOT); return; }
+    ((lv_label_t *)o)->long_mode = LV_LABEL_LONG_DOT;         /* applied when it gets its size */
+}
+
+/* lv_label_set_text() for a label that has no size yet: does not measure it */
+static void first_text(lv_obj_t *o, const char *text)
+{
+    lv_label_t *l = (lv_label_t *)o;
+    size_t n = strlen(text) + 1;
+    char *p = lv_mem_realloc(l->text, n);
+    LV_ASSERT_MALLOC(p);
+    if(!p) return;
+    memcpy(p, text, n);
+    l->text = p;
+}
+
+lv_obj_t *lq_label_text(lv_obj_t *parent, const char *text)
+{
+    lv_obj_t *o = lq_label_create(parent);
+    if(lq_building()) first_text(o, text);
+    else lv_label_set_text(o, text);
     return o;
 }
 
@@ -126,8 +202,7 @@ lv_opa_t lq_ink_opa(lq_ink_t ink)
 
 lv_obj_t *lq_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lq_ink_t ink)
 {
-    lv_obj_t *l = lq_label_create(parent);
-    lv_label_set_text(l, text ? text : "");
+    lv_obj_t *l = lq_label_text(parent, text ? text : "");
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lq_ink(ink), 0);
     lv_obj_set_style_text_opa(l, lq_ink_opa(ink), 0);
@@ -450,8 +525,8 @@ static void glass_backdrop_cb(lv_event_t *e)
     for(int i = 0; i < n; i++) {
         wp_piece(dc, &d, &vis[i], tinted ? tinted : blur, a.x1, a.y1 + r, a.x2, a.y2 - r);   /* middle rows */
         if(r > 0) {                                                                  /* between the corners */
-            wp_piece(dc, &d, &vis[i], blur, a.x1 + r, a.y1, a.x2 - r, a.y1 + r - 1);
-            wp_piece(dc, &d, &vis[i], blur, a.x1 + r, a.y2 - r + 1, a.x2 - r, a.y2);
+            wp_piece(dc, &d, &vis[i], tinted ? tinted : blur, a.x1 + r, a.y1, a.x2 - r, a.y1 + r - 1);
+            wp_piece(dc, &d, &vis[i], tinted ? tinted : blur, a.x1 + r, a.y2 - r + 1, a.x2 - r, a.y2);
         }
     }
     if(r > 0 && (clip.y1 < a.y1 + r || clip.y2 > a.y2 - r)) {
@@ -467,16 +542,20 @@ static void glass_backdrop_cb(lv_event_t *e)
     }
 
     if(tinted) {
-        /* the middle has its tint; draw the rest of the background here, corner
-         * rows only, and leave the border to LVGL */
+        /* only the corner squares still need their tint: with a mask, the wallpaper
+         * and the tint have to go on one after the other. The border is LVGL's. */
         lv_draw_rect_dsc_t bg;
         lv_draw_rect_dsc_init(&bg);
         bg.radius = rd->radius;
         bg.bg_color = rd->bg_color;
         bg.bg_opa = rd->bg_opa;
-        lv_area_t top = { a.x1, a.y1, a.x2, a.y1 + r - 1 }, bot = { a.x1, a.y2 - r + 1, a.x2, a.y2 };
-        if(r > 0 && _lv_area_intersect(&top, &top, &clip)) { dc->clip_area = &top; lv_draw_rect(dc, &bg, &a); }
-        if(r > 0 && _lv_area_intersect(&bot, &bot, &clip)) { dc->clip_area = &bot; lv_draw_rect(dc, &bg, &a); }
+        for(int i = 0; i < 4 && r > 0; i++) {
+            lv_coord_t x = i & 1 ? a.x2 - r + 1 : a.x1, y = i & 2 ? a.y2 - r + 1 : a.y1;
+            lv_area_t c = { x, y, x + r - 1, y + r - 1 };
+            if(!_lv_area_intersect(&c, &c, &clip)) continue;
+            dc->clip_area = &c;
+            lv_draw_rect(dc, &bg, &a);
+        }
         rd->bg_opa = LV_OPA_TRANSP;
     }
     dc->clip_area = old_clip;
@@ -494,13 +573,15 @@ static void glass_hilite_cb(lv_event_t *e)
     lv_coord_t h = lv_area_get_height(&a), w = lv_area_get_width(&a);
     if(r > h / 2) r = h / 2;
     if(r > w / 2) r = w / 2;
-    lv_area_t line = { a.x1 + r, a.y1 + 1, a.x2 - r, a.y1 + 1 };
-    if(line.x2 <= line.x1) return;
     lv_draw_rect_dsc_t rd;
     lv_draw_rect_dsc_init(&rd);
     rd.bg_color = LQ_C_WHITE;
-    rd.bg_opa = (lv_opa_t)((LQ_OPA_GLASS_HILITE * lv_obj_get_style_opa_recursive(obj, LV_PART_MAIN)) >> 8);
-    lv_draw_rect(dc, &rd, &line);
+    rd.bg_opa = (lv_opa_t)((LQ_OPA_GLASS_HILITE / 2 * lv_obj_get_style_opa_recursive(obj, LV_PART_MAIN)) >> 8);
+    /* two half-strength lines, the second one shorter: the ends fade out */
+    for(int inset = r; inset <= r + 12; inset += 12) {
+        lv_area_t line = { a.x1 + inset, a.y1 + 1, a.x2 - inset, a.y1 + 1 };
+        if(line.x2 > line.x1) lv_draw_rect(dc, &rd, &line);
+    }
 }
 
 void lq_glass_apply(lv_obj_t *obj, lq_tint_t tint, lv_coord_t radius)
