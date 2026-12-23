@@ -849,6 +849,7 @@ static void handle_rx_mc(void)
             }
             if(mc_advert_replay(a.pubkey, a.timestamp)) return;   /* old/replayed or reflood copy */
             lz_core_on_mc_node(a.pubkey, a.has_name ? a.name : NULL, a.adv_type, snr);  /* persists key for DM ECDH */
+            lz_core_on_mesh_time(LZ_NET_MC, a.pubkey, a.timestamp);
             Serial.printf("[mc] ADVERT %s (snr %.1f)\n", a.has_name ? a.name : "(noname)", snr);
         }
     } else if(p.payload_type == MC_PAYLOAD_GRP_TXT) {

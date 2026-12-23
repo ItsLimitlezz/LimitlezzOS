@@ -199,6 +199,16 @@ Settings includes common device preferences:
 - network toggles
 - power saving
 
+The T-Deck has no clock that runs while it is off. After a start it shows
+"--:--" and "Time not set" until Wi-Fi brings the time or you set it in
+Settings > Set time. Until then it counts on from the last time it knew, only to
+keep new messages above older chats in the list.
+
+Without Wi-Fi the mesh can help out: when two different nodes agree on the time,
+it is shown as "Mesh" in Settings. That is good enough to read the clock, but it
+is not verified, and somebody with a radio can fake it. Wi-Fi or your own setting
+replaces it, and packets you send never carry it.
+
 Sleep is two-step: the first input wakes the screen while staying locked, and a
 second input unlocks. This helps prevent accidental pocket interaction.
 

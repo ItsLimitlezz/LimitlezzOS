@@ -146,7 +146,7 @@ static void cmd_time(void)
     Serial.printf("%s  %s  %s (UTC%+d:%02d)%s  [%s]\n",
                   d, t, lz_svc_tz_abbrev(), off / 60, (off < 0 ? -off : off) % 60,
                   lz_svc_dst_active() ? " DST" : "",
-                  lz_svc_time_synced() ? "synced" : "not set");
+                  lz_svc_time_source_name());
 }
 
 static void cmd_settime(char *args)

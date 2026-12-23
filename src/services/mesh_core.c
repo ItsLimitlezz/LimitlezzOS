@@ -7,6 +7,7 @@
 #include "debug_trace.h"
 #include "cold_mem.h"
 #include "app_catalog_fetch.h"
+#include "timekeep.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -107,7 +108,7 @@ static uint8_t       g_mc_event_count;
 /* placeholder until onboarding sets the real name (and MAC sets the num) */
 static lz_identity_t g_id = { 0x7c3af1d0, "!7c3af1d0", "Node", "NODE" };
 static bool          g_have_identity;            /* false until onboarding done */
-static uint32_t      g_epoch_base = 1718200980;  /* UTC at uptime 0 */
+static uint32_t      g_newest;                   /* latest stamp the chats and nodes had at the start */
 static int           g_tz_std_min;               /* standard-time offset, minutes */
 static int           g_dst_rule;                 /* LZ_DST_NONE / _US / _EU */
 static char          g_tz_std_ab[6] = "UTC";     /* abbrev in standard time */
@@ -125,6 +126,7 @@ static struct {
 } g_delivery[LZ_DELIVERY_PEND];
 
 static lz_thread_rt *find_thread(uint32_t num);
+static void reorder_threads(void);
 static void mc0_note_node_change(const lz_node_rt *n);
 static void mc0_note_message_change(const char *kind, const lz_thread_rt *t,
                                     const char *text, bool self);
@@ -135,7 +137,7 @@ static void mc0_note_tx_status(const char *kind, const char *target,
 
 static uint32_t now_epoch(void)                  /* UTC */
 {
-    return g_epoch_base + lz_tick_ms() / 1000;
+    return lz_tk_now();
 }
 
 static bool local_app_has_token(const char *text, const char *token)
@@ -612,6 +614,7 @@ void lz_svc_flush(void)
 {
     if(g_threads_dirty) threads_save_now();
     if(g_nodes_dirty || g_nodes_writing) nodes_save_now();
+    lz_tk_save();
 }
 
 const char *lz_svc_file_root(void)
@@ -798,6 +801,7 @@ const char *lz_fmt_ago(uint32_t ts, char *buf, size_t n)
 {
     if(ts == 0) { snprintf(buf, n, "-"); return buf; }
     uint32_t now = now_epoch();
+    if(ts < lz_tk_start_time()) { snprintf(buf, n, "-"); return buf; }   /* nobody knows how long the device was off */
     long d = (long)now - (long)ts;
     if(d < 0) d = 0;
     if(d < 45)            snprintf(buf, n, "now");
@@ -1010,18 +1014,54 @@ void lz_svc_set_node_num(uint32_t num)
 }
 
 /* ---- time ---- */
-static bool g_time_synced;
-void lz_svc_set_time(uint32_t epoch)              /* UTC (e.g. from NTP) */
+/* the shown clock jumped: what came in since the start jumps along, so that its
+ * age stays right and it sorts correctly among the old and the coming chats */
+static void time_changed(uint32_t was)
 {
-    g_epoch_base = epoch - lz_tick_ms() / 1000;
-    g_time_synced = true;
+    uint32_t by = now_epoch() - was;
+    if(by + 2 > 4) {
+        for(int i = 0; i < g_thread_count; i++)
+            if(g_threads[i].last_ts > g_newest && g_threads[i].last_ts <= was) {
+                g_threads[i].last_ts += by;
+                threads_changed();
+            }
+        for(int i = 0; i < g_node_count; i++)
+            if(g_nodes[i].last_heard > g_newest && g_nodes[i].last_heard <= was) {
+                g_nodes[i].last_heard += by;
+                nodes_mark_dirty(LZ_NODES_LATER_MS);
+            }
+        reorder_threads();
+    }
     mark_dirty();                                 /* the clock on screen */
 }
-bool lz_svc_time_synced(void) { return g_time_synced; }
+
+void lz_svc_set_time_from(uint32_t epoch, lz_time_src_t src)
+{
+    uint32_t was = now_epoch();
+    lz_tk_set(epoch, src);
+    time_changed(was);
+}
+void lz_svc_set_time(uint32_t epoch) { lz_svc_set_time_from(epoch, LZ_TIME_WIFI); }
+
+void lz_core_on_mesh_time(lz_net_t net, const uint8_t *id, uint32_t epoch)
+{
+    uint32_t was = now_epoch();
+    if(!lz_tk_vote(net, id, epoch)) return;
+    time_changed(was);
+    lz_dbg_log(LZ_DBG_SYS, NULL, "time from the mesh: %lu", (unsigned long)now_epoch());
+}
+
+lz_time_src_t lz_svc_time_source(void) { return lz_tk_source(); }
+const char *lz_svc_time_source_name(void)
+{
+    static const char *const NAME[] = { "Not set", "Mesh", "Wi-Fi", "Phone", "By hand" };
+    return NAME[lz_tk_source()];
+}
+bool lz_svc_time_synced(void) { return lz_tk_trusted(); }
 #ifdef LZ_TARGET_SIM
-void lz_svc_forget_time(void) { g_time_synced = false; }   /* as after a start without a time source */
+void lz_svc_forget_time(void) { lz_tk_test_restart(lz_tk_now() - 86400); lz_tk_start(g_newest); }   /* as after a start without a time source */
 #endif
-uint32_t lz_svc_epoch(void) { return now_epoch(); }   /* current UTC, for advert timestamps */
+uint32_t lz_svc_epoch(void) { return lz_tk_epoch(); }
 
 void lz_svc_set_tz(int offset_min)               /* fixed offset, no DST */
 {
@@ -1044,7 +1084,7 @@ void lz_svc_set_clock(int y, int mo, int d, int h, int mi)
     uint32_t local = (uint32_t)(days_from_civil(y, mo, d) * 86400L + h * 3600 + mi * 60);
     uint32_t utc = local - g_tz_std_min * 60;
     if(dst_at(utc)) utc -= 3600;                 /* entered wall time was daylight */
-    lz_svc_set_time(utc);
+    lz_svc_set_time_from(utc, LZ_TIME_MANUAL);
 }
 void lz_svc_get_clock(int *y, int *mo, int *d, int *h, int *mi)
 {
@@ -1055,12 +1095,12 @@ void lz_svc_get_clock(int *y, int *mo, int *d, int *h, int *mi)
 }
 const char *lz_fmt_now(char *buf, size_t n)
 {
-    if(!g_time_synced) { snprintf(buf, n, "--:--"); return buf; }
+    if(!lz_tk_source()) { snprintf(buf, n, "--:--"); return buf; }
     return fmt_hm_local(now_local() % 86400, buf, n);
 }
 const char *lz_fmt_date(char *buf, size_t n)
 {
-    if(!g_time_synced) { snprintf(buf, n, "Time not set"); return buf; }
+    if(!lz_tk_source()) { snprintf(buf, n, "Time not set"); return buf; }
     time_t t = (time_t)now_local();
     struct tm tmv;
     lz_gmtime(&t, &tmv);
@@ -1381,10 +1421,11 @@ bool lz_svc_init_history_step(void)
     if(g_history_i >= g_thread_count) return false;
     int t = g_history_i++;
     bool moved = false;
-    int n = lz_store_load_tail(g_threads[t].addr, ring, LZ_TAIL_MAX);
+    int n = lz_store_load_tail(g_threads[t].addr, ring, LZ_TAIL_MAX), n_new = n;
     /* messages saved just before a power cut may be missing from the index */
     uint32_t seen = g_threads[t].last_ts;
-    for(int i = n; i > 0 && ring[i - 1].ts > seen; i--) {
+    if(n && ring[n - 1].ts > lz_tk_saved_max()) n_new = 0;   /* stamped by a clock that was later corrected */
+    for(int i = n_new; i > 0 && ring[i - 1].ts > seen; i--) {
         if(i == n) touch_thread_meta(&g_threads[t], ring[n - 1].text, ring[n - 1].ts, false);
         if(!ring[i - 1].self && g_open != &g_threads[t]) g_threads[t].unread++;   /* open = being read */
         g_threads_dirty = true;
@@ -2395,6 +2436,11 @@ void lz_core_on_position(uint32_t from, int32_t lat_i, int32_t lon_i,
         n->pos_flags |= LZ_NODE_POS_PREC;
         n->precision_bits = precision_bits;
     }
+    if(pos_time && from != g_id.num) {
+        uint8_t id[8] = { 0 };
+        memcpy(id, &from, 4);
+        lz_core_on_mesh_time(LZ_NET_MT, id, pos_time);
+    }
     n->pos_time = pos_time ? pos_time : n->last_heard;
     nodes_mark_dirty(LZ_NODES_LATER_MS);
     mark_dirty_node();
@@ -2677,6 +2723,10 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
     g_node_count = lz_store_load_nodes(g_nodes, LZ_MAX_NODES);
     g_thread_count = lz_store_load_threads(g_threads, LZ_MAX_THREADS);
     g_threads_saved_n = g_thread_count;
+    g_newest = 0;
+    for(int i = 0; i < g_thread_count; i++) if(g_threads[i].last_ts > g_newest) g_newest = g_threads[i].last_ts;
+    for(int i = 0; i < g_node_count; i++) if(g_nodes[i].last_heard > g_newest) g_newest = g_nodes[i].last_heard;
+    lz_tk_start(g_newest);
 
     /* always have self in the table */
     if(!find_node(g_id.num)) {
@@ -2723,6 +2773,7 @@ void lz_svc_loop(void)
     age_sent_status();        /* SENDING -> FAILED after the ack timeout */
     threads_flush();
     nodes_flush();            /* a few lines of nodes.db per call */
+    lz_tk_poll();
 }
 
 void lz_svc_radio_stats(lz_radio_stats_t *out) { lz_backend_stats(out); }

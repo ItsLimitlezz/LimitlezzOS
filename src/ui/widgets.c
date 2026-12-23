@@ -1,6 +1,7 @@
 /* See widgets.h */
 #include "widgets.h"
 #include "lq/lq.h"
+#include "services/timekeep.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -88,7 +89,7 @@ static void build_clock(lv_obj_t *card)
     hero(card, clk, ampm ? ampm : "");
     line(card, date, LQ_F_META, LQ_INK_MUTED);
 }
-static uint32_t ver_clock(void) { return lz_svc_time_synced() ? lz_svc_epoch() / 60 : 0; }
+static uint32_t ver_clock(void) { return lz_svc_time_source() ? lz_tk_now() / 60 : 0; }
 
 static void build_battery(lv_obj_t *card)
 {

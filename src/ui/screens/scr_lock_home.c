@@ -50,7 +50,7 @@ void lz_scr_lock(lv_obj_t *root)
     lv_obj_t *clock = lq_label(root, clk, LQ_F_CLOCK, LQ_INK_PRIMARY);
     lv_obj_align(clock, LV_ALIGN_TOP_MID, 0, 40);
     char dbuf[48]; lz_fmt_date(dbuf, sizeof dbuf);
-    if(!lz_svc_time_synced()) snprintf(dbuf, sizeof dbuf, "Time not set. Join Wi-Fi or use Settings");
+    if(!lz_svc_time_source()) snprintf(dbuf, sizeof dbuf, "Time not set. Join Wi-Fi or use Settings");
     lv_obj_t *date = lq_label(root, dbuf, LQ_F_BODY, LQ_INK_PRIMARY);
     lv_obj_set_style_text_opa(date, 220, 0);
     lv_obj_align(date, LV_ALIGN_TOP_MID, 0, 100);
