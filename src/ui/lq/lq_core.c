@@ -152,6 +152,110 @@ static const lv_img_dsc_t *wp_get(int i)
 static const lv_img_dsc_t *wp_sharp(void) { return wp_get(g_wp == LQ_WP_HOME ? 2 : 0); }
 static const lv_img_dsc_t *wp_blur(void)  { return wp_get(g_wp == LQ_WP_HOME ? 3 : 1); }
 
+/* ---- what later glass will hide ----
+ * A panel is opaque in every look (in Glass it repaints the blurred wallpaper),
+ * so whatever lies under it is not worth drawing: on a list screen that is most
+ * of the wallpaper. The glass objects alive are kept here for that. */
+#define GLASS_MAX 48
+static lv_obj_t *g_glass[GLASS_MAX];
+static int       g_glass_n;
+
+static void glass_del_cb(lv_event_t *e)
+{
+    lv_obj_t *obj = lv_event_get_target(e);
+    for(int i = 0; i < g_glass_n; i++)
+        if(g_glass[i] == obj) { g_glass[i] = g_glass[--g_glass_n]; return; }
+}
+
+/* cut `a` out of the n rectangles in r; a list that would get too long stays */
+#define PIECES_MAX 24
+static int cut(lv_area_t *r, int n, const lv_area_t *a)
+{
+    for(int i = n - 1; i >= 0; i--) {
+        lv_area_t c, o = r[i];
+        if(n + 3 > PIECES_MAX || !_lv_area_intersect(&c, &o, a)) continue;
+        r[i] = r[--n];
+        if(o.y1 < c.y1) r[n++] = (lv_area_t){ o.x1, o.y1, o.x2, c.y1 - 1 };
+        if(o.y2 > c.y2) r[n++] = (lv_area_t){ o.x1, c.y2 + 1, o.x2, o.y2 };
+        if(o.x1 < c.x1) r[n++] = (lv_area_t){ o.x1, c.y1, c.x1 - 1, c.y2 };
+        if(o.x2 > c.x2) r[n++] = (lv_area_t){ c.x2 + 1, c.y1, o.x2, c.y2 };
+    }
+    return n;
+}
+
+/* the object right below the root that holds obj */
+static lv_obj_t *top_of(lv_obj_t *obj, lv_obj_t *root)
+{
+    lv_obj_t *p;
+    while(obj && (p = lv_obj_get_parent(obj)) != root) obj = p;
+    return obj;
+}
+
+/* the parts of clip where something drawn by obj stays visible. obj is the root,
+ * or a glass panel: that one is hidden only by glass in later children of the root
+ * (the header over the list). */
+static int visible_parts(lv_obj_t *obj, const lv_area_t *clip, lv_area_t *out)
+{
+    lv_obj_t *root = lv_obj_get_screen(obj);
+    lv_obj_t *mine = obj == root ? NULL : top_of(obj, root);
+    int n = 1;
+    out[0] = *clip;
+    for(int i = 0; i < g_glass_n && n; i++) {
+        lv_obj_t *g = g_glass[i];
+        lv_area_t a, c;
+        lv_obj_get_coords(g, &a);
+        lv_coord_t w = lv_area_get_width(&a), h = lv_area_get_height(&a);
+        if(g == obj || w < 60 || !_lv_area_intersect(&c, &a, clip)) continue;
+        if(mine) {
+            lv_obj_t *t = top_of(g, root);
+            if(!t || t == mine || lv_obj_get_index(t) < lv_obj_get_index(mine)) continue;
+        }
+        bool shown = !lv_obj_has_flag(g, LV_OBJ_FLAG_HIDDEN)
+                     && lv_obj_get_style_opa_recursive(g, LV_PART_MAIN) == LV_OPA_COVER
+                     && (g_look == LQ_LOOK_GLASS || lv_obj_get_style_bg_opa(g, LV_PART_MAIN) == LV_OPA_COVER);
+        lv_obj_t *p = g;
+        while(shown && (p = lv_obj_get_parent(p)) != NULL) {
+            shown = !lv_obj_has_flag(p, LV_OBJ_FLAG_HIDDEN);
+            if(!lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) shown = shown && _lv_area_intersect(&c, &c, &p->coords);
+            if(p == root) break;
+        }
+        if(!shown || p != root) continue;
+        /* all but the corner squares: the middle rows, and the rows between the corners */
+        lv_coord_t r = LV_MIN3(lv_obj_get_style_radius(g, LV_PART_MAIN), w / 2, h / 2);
+        lv_area_t m = { a.x1, a.y1 + r, a.x2, a.y2 - r }, v = { a.x1 + r, a.y1, a.x2 - r, a.y2 };
+        if(m.y1 <= m.y2 && _lv_area_intersect(&m, &m, &c)) n = cut(out, n, &m);
+        if(v.x1 <= v.x2 && _lv_area_intersect(&v, &v, &c)) n = cut(out, n, &v);
+    }
+    return n;
+}
+
+static void wp_piece(lv_draw_ctx_t *dc, const lv_draw_img_dsc_t *d, const lv_area_t *clip, const void *px,
+                     lv_coord_t x1, lv_coord_t y1, lv_coord_t x2, lv_coord_t y2);
+
+/* the backdrop, only where no panel covers it; then nothing is left for LVGL */
+static void root_draw_cb(lv_event_t *e)
+{
+    lv_obj_draw_part_dsc_t *part = lv_event_get_param(e);
+    if(part->class_p != &lv_obj_class || part->type != LV_OBJ_DRAW_PART_RECTANGLE) return;
+    lv_draw_ctx_t *dc = part->draw_ctx;
+    lv_draw_rect_dsc_t *rd = part->rect_dsc;
+    const lv_area_t *clip = dc->clip_area;
+    lv_area_t vis[PIECES_MAX];
+    int n = visible_parts(lv_event_get_target(e), clip, vis);
+    lv_draw_img_dsc_t d;
+    lv_draw_img_dsc_init(&d);
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    fill.bg_color = rd->bg_color;
+    for(int i = 0; i < n; i++) {
+        if(rd->bg_img_src) wp_piece(dc, &d, clip, wp_sharp()->data, vis[i].x1, vis[i].y1, vis[i].x2, vis[i].y2);
+        else { dc->clip_area = &vis[i]; lv_draw_rect(dc, &fill, &vis[i]); }
+    }
+    dc->clip_area = clip;
+    rd->bg_opa = LV_OPA_TRANSP;
+    rd->bg_img_opa = LV_OPA_TRANSP;
+}
+
 /* The opaque wallpaper covers the whole root, so in Glass the root has no
  * background fill under it (that was a second full-screen write per frame).
  * Tell LVGL the root still hides everything behind it. */
@@ -169,6 +273,8 @@ void lq_paint_root(lv_obj_t *root, lq_wp_t wp)
     g_wp = wp;
     lv_obj_remove_event_cb(root, root_cover_cb);      /* the root is repainted, not recreated */
     lv_obj_add_event_cb(root, root_cover_cb, LV_EVENT_COVER_CHECK, NULL);
+    lv_obj_remove_event_cb(root, root_draw_cb);
+    lv_obj_add_event_cb(root, root_draw_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
     if(g_look == LQ_LOOK_OUTDOOR) {
         lv_obj_set_style_bg_color(root, LQ_C_OUT_BG, 0);
@@ -314,6 +420,10 @@ void lq_glass_apply(lv_obj_t *obj, lq_tint_t tint, lv_coord_t radius)
         lv_obj_set_style_border_color(obj, LQ_C_WHITE, 0);
         lv_obj_set_style_border_opa(obj, LQ_OPA_GLASS_EDGE, 0);
         lv_obj_set_style_border_width(obj, 1, 0);
+    }
+    if(g_glass_n < GLASS_MAX) {        /* one that does not fit only saves nothing */
+        g_glass[g_glass_n++] = obj;
+        lv_obj_add_event_cb(obj, glass_del_cb, LV_EVENT_DELETE, NULL);
     }
     lv_obj_add_event_cb(obj, glass_backdrop_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
     lv_obj_add_event_cb(obj, glass_hilite_cb, LV_EVENT_DRAW_MAIN_END, NULL);
