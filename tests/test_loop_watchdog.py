@@ -4,6 +4,7 @@
 Two tasks use the SD card: loop() and the App Store's installer. While one holds the
 card, the other waits. A slow card must not restart the T-Deck, a deadlock must."""
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -206,6 +207,9 @@ int main(int, char **argv)
 class TestLoopWatchdog(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cxx = os.environ.get("CXX", "c++")
+        if not shutil.which(cxx):
+            raise unittest.SkipTest("no C++ compiler")
         cls.dir = tempfile.TemporaryDirectory()
         at = cls.dir.name
         for name, text in (("Arduino.h", ARDUINO_H), ("esp_attr.h", "#define RTC_NOINIT_ATTR\n"),
@@ -213,7 +217,7 @@ class TestLoopWatchdog(unittest.TestCase):
             with open(os.path.join(at, name), "w", encoding="utf-8") as f:
                 f.write(text)
         cls.program = os.path.join(at, "model")
-        subprocess.run([os.environ.get("CXX", "c++"), "-std=c++11", "-Wall", "-Wextra", "-DLZ_TARGET_TDECK",
+        subprocess.run([cxx, "-std=c++11", "-Wall", "-Wextra", "-DLZ_TARGET_TDECK",
                         "-I", at, "-I", os.path.join(ROOT, "src"), os.path.join(at, "model.cpp"),
                         os.path.join(ROOT, "src", "loop_watchdog.cpp"), "-o", cls.program], check=True)
 
