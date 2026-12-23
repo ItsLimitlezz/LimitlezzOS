@@ -418,10 +418,16 @@ static void glass_backdrop_cb(lv_event_t *e)
        && lv_area_get_height(part->draw_area) == lv_area_get_height(&a) && !lv_draw_mask_is_any(&a))
         tinted = tinted_for(rd);
 
-    wp_piece(dc, &d, &clip, tinted ? tinted : blur, a.x1, a.y1 + r, a.x2, a.y2 - r);   /* middle rows */
+    lv_area_t vis[PIECES_MAX];
+    int n = visible_parts(obj, &clip, vis);          /* the header hides part of a scrolled list */
+    for(int i = 0; i < n; i++) {
+        wp_piece(dc, &d, &vis[i], tinted ? tinted : blur, a.x1, a.y1 + r, a.x2, a.y2 - r);   /* middle rows */
+        if(r > 0) {                                                                  /* between the corners */
+            wp_piece(dc, &d, &vis[i], blur, a.x1 + r, a.y1, a.x2 - r, a.y1 + r - 1);
+            wp_piece(dc, &d, &vis[i], blur, a.x1 + r, a.y2 - r + 1, a.x2 - r, a.y2);
+        }
+    }
     if(r > 0 && (clip.y1 < a.y1 + r || clip.y2 > a.y2 - r)) {
-        wp_piece(dc, &d, &clip, blur, a.x1 + r, a.y1, a.x2 - r, a.y1 + r - 1);         /* between the corners */
-        wp_piece(dc, &d, &clip, blur, a.x1 + r, a.y2 - r + 1, a.x2 - r, a.y2);
         lv_draw_mask_radius_param_t mp;
         lv_draw_mask_radius_init(&mp, &a, r, false);
         int16_t mid = lv_draw_mask_add(&mp, NULL);
