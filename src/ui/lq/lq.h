@@ -56,6 +56,8 @@ lv_color_t lq_net_color(lq_net_t net);       /* teal / amber */
  * Outdoor -> white. Also selects which blurred copy glass panels sample. */
 typedef enum { LQ_WP_HOME = 0, LQ_WP_APP = 1 } lq_wp_t;
 void lq_paint_root(lv_obj_t *root, lq_wp_t wp);
+/* prepares fast copies of the wallpapers, a bit per call; false when done */
+bool lq_wallpaper_step(void);
 
 /* glass panel (§3.3): blurred-wallpaper backdrop clipped to the object and its
  * radius, then the tint, 1px edge and 1px top highlight. Solid look: opaque

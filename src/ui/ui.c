@@ -256,6 +256,7 @@ void lz_ui_init(lv_obj_t *root)
 {
     lz_ui_init_early(root, LQ_LOOK_GLASS, 74);
     lz_ui_ready();
+    while(lq_wallpaper_step()) { }
 }
 
 /* first frame: the lock screen, before any storage is available */
