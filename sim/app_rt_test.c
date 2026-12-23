@@ -16,6 +16,7 @@
 #endif
 
 extern int lz_rt_sim_blocks;
+extern bool lz_rt_sim_saving(int nth);
 
 #define DIR_ROOT "lzdata_apprt"
 #define DIR_PKG  DIR_ROOT "/pkg"
@@ -203,7 +204,7 @@ static void hostile(const char *what, const char *src)
     uint32_t t = SDL_GetTicks();
     ok = ok && run_for(12000) && strstr(lz_rt_error(), "without finishing");
     t = SDL_GetTicks() - t;
-    if(lz_rt_sim_gap > most) printf("  %s: %u us between two checks\n", what, (unsigned)lz_rt_sim_gap);
+    if(lz_rt_sim_gap > most || getenv("LZ_GAPS")) printf("  %s: %u us between two checks\n", what, (unsigned)lz_rt_sim_gap);
     check(ok && t < LZ_RT_LIMIT_FRAME_MS + 2000, what);
     check(SLOW_BUILD || (lz_rt_sim_gap < most && !lz_rt_sim_shared), "and it is checked often");
     check(SLOW_BUILD || lz_rt_sim_deep < 3000, "and stays inside its stack");
@@ -259,10 +260,52 @@ static void test_hostile(void)
     good("numbers of up to 200 characters", ALL,
          "assert(tonumber(('0'):rep(195)..'12.5') == 12.5 and tonumber(('0'):rep(250)) == nil and '10' + 5 == 15) app.exit()");
 
-    /* the parser: little source, much work */
+    /* keys that all belong in one place of the table: each search walks the whole chain */
+    hostile("a long chain in a table", "local t = {} for i = 1, 4096 do t[i * 4095] = 1 end local x function on_frame() while true do " EIGHT("x = t[7]") " end end");
+    hostile("a long chain that is built again", "local N = 8192 function on_frame() while true do local t = {} for i = 1, N + 1 do t[i * 16383] = 1 end end end");
+    hostile("a chain of __index", "local t = {} for i = 1, 1998 do t = setmetatable({}, {__index = t}) end local x function on_frame() while true do " EIGHT("x = t.a") " end end");
+    hostile("a chain of __newindex", "local t = setmetatable({}, {__newindex = function() end}) for i = 1, 1990 do t = setmetatable({}, {__newindex = t}) end function on_frame() while true do " EIGHT("t.a = 1") " end end");
+    /* copies of long argument lists, and of what they return */
+    hostile("many arguments", "local t = {} for i = 1, 3500 do t[i] = i end local n = select local function f(...) local a while true do " EIGHT("a = n('#', ...)") " end end function on_frame() f(table.unpack(t)) end");
+    hostile("many results", "local t = {} for i = 1, 2500 do t[i] = i end local function g(...) return ... end local function f(...) while true do " EIGHT("g(g(...))") " end end function on_frame() f(table.unpack(t)) end");
+    hostile("numbers that are hard to print", "local f, s = string.format, ('%.14g'):rep(200) local t = {} for i = 1, 200 do t[i] = 1.2345e-300 end local function g(...) while true do " EIGHT("f(s, ...)") " end end function on_frame() g(table.unpack(t)) end");
+    hostile("numbers that are hard to read", "local s, f = ('7'):rep(190) .. 'e-300', tonumber function on_frame() while true do " EIGHT("f(s)") " end end");
+
+    /* errors: their text names the variable, which is searched for in the program */
     static char src[LZ_RT_SOURCE_MAX];
-    size_t n = 0;
-    n += (size_t)snprintf(src, sizeof src, "local a = 1 if a == 2 then ");
+    size_t n = (size_t)snprintf(src, sizeof src, "local p, z = pcall, 1 local function f() if z == 1 then goto e end ");
+    while(n < sizeof src - 300) n += (size_t)snprintf(src + n, sizeof src - n, "do local a = z end ");
+    snprintf(src + n, sizeof src - n, "::e:: local q = nil + z end function on_frame() while true do " EIGHT("p(f)") " end end");
+    hostile("errors at the end of a long function", src);
+    n = (size_t)snprintf(src, sizeof src, "function on_frame() while true do local a0");
+    for(int i = 1; i < 190; i++) n += (size_t)snprintf(src + n, sizeof src - n, ",a%d", i);
+    n += (size_t)snprintf(src + n, sizeof src - n, " local function g() return a0");
+    for(int i = 1; i < 190; i++) n += (size_t)snprintf(src + n, sizeof src - n, ",a%d", i);
+    snprintf(src + n, sizeof src - n, " end while true do local h = function() return a0,a1,a2,a3,a4,a5,a6,a7,a8,a9 end end end end");
+    hostile("functions that share many variables", src);
+
+    /* the parser: little source, much work */
+    n = (size_t)snprintf(src, sizeof src, "local v0");
+    for(int i = 1; i < 190; i++) n += (size_t)snprintf(src + n, sizeof src - n, ",v%d", i);
+    for(int f = 0; f < 14; f++) {
+        n += (size_t)snprintf(src + n, sizeof src - n, " local function f() local w0");
+        for(int i = 1; i < 190; i++) n += (size_t)snprintf(src + n, sizeof src - n, ",w%d", i);
+    }
+    while(n < sizeof src - 700) n += (size_t)snprintf(src + n, sizeof src - n, " x=x");
+    for(int f = 0; f < 14; f++) n += (size_t)snprintf(src + n, sizeof src - n, " end");
+    snprintf(src + n, sizeof src - n, " for i = 1, 2000 do end app.exit()");
+    good("globals inside many functions", ALL, src);
+    check(SLOW_BUILD || lz_rt_sim_gap < GAP_US, "and loading them is checked often");
+    if(lz_rt_sim_gap >= GAP_US) printf("  %u us between two checks\n", (unsigned)lz_rt_sim_gap);
+    n = (size_t)snprintf(src, sizeof src, "do goto a0 ");
+    for(int i = 0; n < sizeof src - 100; i++) n += (size_t)snprintf(src + n, sizeof src - n, "::a%d:: goto a%d ", i, i + 1);
+    char *last = strrchr(src, 'a');
+    snprintf(last, sizeof src - (size_t)(last - src), "%s ::%s:: end for i = 1, 2000 do end app.exit()", "zz", "zz");
+    good("gotos that lead to gotos", ALL, src);
+    check(SLOW_BUILD || lz_rt_sim_gap < GAP_US, "and loading them is checked often as well");
+    if(lz_rt_sim_gap >= GAP_US) printf("  %u us between two checks\n", (unsigned)lz_rt_sim_gap);
+
+    n = (size_t)snprintf(src, sizeof src, "local a = 1 if a == 2 then ");
     while(n < sizeof src - 80) n += (size_t)snprintf(src + n, sizeof src - n, "goto a ");
     snprintf(src + n, sizeof src - n, "end ::a:: for i = 1, 2000 do end app.exit()");
     good("many gotos", ALL, src);
@@ -359,6 +402,21 @@ static void test_storage(void)
          "function on_start() i = 0 end\n"
          "function on_frame() i = i + 1 local ok, e = pcall(storage.set, 'big'..i, ('x'):rep(4095))\n"
          "  if not ok then assert(i == 17 and e:find('64 KB'), i..' '..e) app.exit() end end");
+    /* closed while a value is being saved: what the script handed over is not lost */
+    int lost = 0;
+    for(int i = 0; i < 40; i++) {
+        char src[160], want[16], v[16] = "";
+        snprintf(src, sizeof src, "function on_frame() if not done then done = true storage.set('a', %d) storage.set('v', %d) end end", i, i);
+        snprintf(want, sizeof want, "n%d", i);
+        start(src, ALL);
+        while(!lz_rt_sim_saving(2)) tick();             /* the second one waits: four writes a second at most */
+        for(int k = 0; k < i % 8; k++) tick();
+        stop_ms();
+        FILE *f = fopen(DIR_PKG "/data/v.kv", "rb");
+        if(f) { v[fread(v, 1, sizeof v - 1, f)] = 0; fclose(f); }
+        lost += strcmp(v, want) != 0;
+    }
+    check(!lost, "a save goes on when the app is closed");
     /* power lost after the old value was removed: the new one is still found */
     snprintf(data, sizeof data, DIR_PKG "/data/n");
     char a[96], b[96];

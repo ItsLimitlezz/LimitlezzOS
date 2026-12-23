@@ -43,6 +43,11 @@ bool lz_rt_port_run(void (*fn)(void), size_t stack)
 void lz_rt_port_wait(void)    { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)); awake(); }
 void lz_rt_port_wake(void)    { if(g_task) xTaskNotifyGive(g_task); }
 void lz_rt_port_breathe(void) { vTaskDelay(1); awake(); }
+/* This has to stay, also for halt(). In this SDK (FreeRTOS 10.4 for two cores)
+ * vTaskSuspend() on a task that runs on the other core only marks it: that core is
+ * not interrupted, and the task goes on until the next switch there. While it is the
+ * highest one ready, nothing asks for a switch. At the priority of the idle task it
+ * takes turns, so the next tick (1 ms) takes it off. halt() waits 50 ms for that. */
 void lz_rt_port_share(void)   { if(g_task && uxTaskPriorityGet(g_task) != tskIDLE_PRIORITY) vTaskPrioritySet(g_task, tskIDLE_PRIORITY); }
 void lz_rt_port_halt(void)    { if(g_task) vTaskSuspend(g_task); }
 

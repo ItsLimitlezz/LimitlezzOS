@@ -25,7 +25,7 @@ extern "C" {
 #define LZ_RT_SOURCE_MAX     (96u * 1024u)     /* size of the entry file */
 #define LZ_RT_FILE_MAX       (256u * 1024u)    /* a file read from the package */
 /* App task, internal RAM (PSRAM stacks are off in this SDK). The samples need about
- * 3 KB, the worst script found 14 KB; docs/tdeck-app-runtime.md has the sums. */
+ * 3 KB, the worst script found 14.2 KB; docs/tdeck-app-runtime.md has the sums. */
 #define LZ_RT_STACK_BYTES    (16u * 1024u)
 #define LZ_RT_INTERNAL_SPARE (24u * 1024u)     /* internal RAM that must stay free with an app running */
 #define LZ_RT_LIMIT_START_MS 5000u             /* loading and on_start() */

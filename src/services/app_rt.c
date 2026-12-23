@@ -13,7 +13,7 @@
 #include <sys/stat.h>
 
 #define EVENTS_MAX    32
-#define STACK_MARGIN  5120          /* kept free for C functions and error messages: the worst case needs 4 KB */
+#define STACK_MARGIN  6144          /* kept free for C functions and error messages: the worst case needs 4 KB */
 #define STACK_USABLE  (LZ_RT_STACK_BYTES - STACK_MARGIN)
 #ifdef __has_feature
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
@@ -496,11 +496,13 @@ static void app_task(void)
 #endif
     lz_lua_check = rt_check;
     paused();
+    if(setjmp(R->out) == 0) {
 #ifdef LZ_TARGET_SIM
-    rt_check();
-    lz_rt_sim_gap = 0;
+        rt_check();                 /* may already leave: only from here on is there somewhere to go */
+        lz_rt_sim_gap = 0;
 #endif
-    if(setjmp(R->out) == 0) run_script();
+        run_script();
+    }
     lz_lua_check = NULL;
     R->req = REQ_END;
     turn_set(TURN_HOST);
@@ -757,6 +759,11 @@ static void do_set(void)
         answer(true);
     }
 }
+
+#ifdef LZ_TARGET_SIM
+/* tests: is the script's nth storage.set() (1 or 2) with us right now? */
+bool lz_rt_sim_saving(int nth) { return R && turn_get() == TURN_HOST && R->req == REQ_SET && R->wrote == (nth > 1); }
+#endif
 
 static void do_load(void)
 {
