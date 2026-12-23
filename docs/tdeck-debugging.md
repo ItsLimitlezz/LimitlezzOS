@@ -140,6 +140,8 @@ Type these on the serial console:
 | `touch chip`  | Shows the settings of the touch chip, and how much stack the input task has left. |
 | `touch poll`  | Reads the touch chip once per frame, as before, to feel the difference. Until the next restart. |
 | `touch queue` | Collects every report again (normal).                                 |
+| `touch awake on` | Keeps the touch chip at full speed for 15 s after a touch, instead of the time shown by `touch chip`. Saved, and applied at every start. It changes one value in the settings of the chip, checks them, and puts the old ones back if the chip refuses. |
+| `touch awake off` | Back to the value from before.                                    |
 
 ## What The Trace Is
 

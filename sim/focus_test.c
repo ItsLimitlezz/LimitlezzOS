@@ -360,6 +360,8 @@ void focus_seed(void)
     for(int i = 0; i < 100 && lz_wifi_status() == LZ_WIFI_SCANNING; i++) { lz_wifi_loop(); lv_timer_handler(); SDL_Delay(20); }
 }
 
+int press_tests(const lv_color_t *fb);     /* press_test.c */
+
 int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
 {
     static const char *const LOOKS[3] = { "Glass", "Solid", "Outdoor" };
@@ -398,6 +400,7 @@ int focus_selftest(const lv_color_t *fb, const unsigned long *flushed)
     printf("ok  : ui: trackball in the Terminal returns\n");
 
     fails += place_tests();
+    fails += press_tests(fb);
 
     printf(fails ? "\nUI SELFTEST: %d FAILURE(S)\n" : "\nUI SELFTEST: all passed\n", fails);
     return fails;

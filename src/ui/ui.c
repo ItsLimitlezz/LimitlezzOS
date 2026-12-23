@@ -324,7 +324,7 @@ static void tap_fn_cb(lv_event_t *e)
 
 void lz_on_click(lv_obj_t *obj, void (*fn)(void))
 {
-    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
     lv_obj_add_event_cb(obj, tap_fn_cb, LV_EVENT_CLICKED, (void *)fn);
 }
 
@@ -332,6 +332,12 @@ static track_t *track_find(int idx)
 {
     for(int i = 0; i < g_track_n; i++) if(g_track[i].idx == idx) return &g_track[i];
     return NULL;
+}
+
+int lz_nav_radius(const lv_obj_t *obj)
+{
+    for(int i = 0; i < g_track_n; i++) if(g_track[i].obj == obj) return g_track[i].radius;
+    return -1;
 }
 
 void lz_nav_untrack(lv_obj_t *obj)
@@ -346,7 +352,7 @@ static void track(lv_obj_t *obj, int idx, int radius)
     if(idx == S.focus) g_focus_obj = obj;
     if(g_track_n < TRACK_MAX) g_track[g_track_n++] = (track_t){ obj, (int16_t)idx, (int16_t)radius, false };
     else g_track_full = true;
-    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
     /* SHORT_CLICKED (not CLICKED): a tap selects/opens, but a long press is
      * suppressed here so rows can use LONG_PRESSED for their own action
      * (e.g. hold a chat to silence it) without also triggering the tap. */

@@ -9,6 +9,7 @@
 #ifdef LZ_TARGET_TDECK
 #include <Arduino.h>
 #include <Wire.h>
+#include <Preferences.h>
 #include "input_tdeck.h"
 #include "services/debug_trace.h"
 
@@ -18,11 +19,16 @@
 #define TASK_STACK    3072          /* bytes, internal RAM; `touch chip` shows what is left */
 
 /* GT911 registers */
+#define R_CONFIG      0x8047        /* 184 bytes, then checksum and "take it" flag */
 #define R_INT_MODE    0x804D        /* bits 0-1: 0 rising, 1 falling, 2 low, 3 high while a report waits */
 #define R_FILTER      0x804F
 #define R_AWAKE       0x8055        /* bits 0-3: seconds without touch before the slow scan */
 #define R_PERIOD      0x8056        /* bits 0-3: report period 5+N ms */
+#define R_CHECKSUM    0x80FF
+#define R_FRESH       0x8100
+#define R_PRODUCT     0x8140
 #define R_STATUS      0x814E        /* bit 7 = report ready, bits 0-3 fingers; the first finger follows */
+#define CONFIG_LEN    184
 
 static SemaphoreHandle_t g_bus;     /* a clock change and the transfer after it belong together */
 static TaskHandle_t      g_task;
@@ -122,8 +128,59 @@ static bool touch_find(void)
     return g_addr != 0;
 }
 
-enum { REQ_NONE, REQ_AGE };
+/* ---- keeping the chip awake ----
+ * After R_AWAKE seconds without a touch it scans every 40 ms instead of 10. The
+ * setting is part of a block the chip only accepts with the right checksum, and
+ * which it may keep: change one value, check, and put it back if anything looks
+ * wrong. Only on request (`touch awake on`), then again at every start. */
+enum { REQ_NONE, REQ_AWAKE, REQ_AGE };
 static volatile int  g_req, g_done;        /* asked for / finished, printed by lz_input_loop() */
+static volatile int  g_awake_want = -1;    /* seconds */
+static int           g_awake_was = -1;     /* before we changed it */
+static bool          g_awake_on;           /* the user's last wish: on or off */
+static const char   *g_awake_err;
+
+static bool config_read(uint8_t *c)        /* CONFIG_LEN + checksum; false = not to be trusted */
+{
+    bool ok = true;
+    bus_take(400000);
+    for(int i = 0; i <= CONFIG_LEN && ok; i += 32)
+        ok = gt_read(R_CONFIG + i, c + i, CONFIG_LEN + 1 - i < 32 ? CONFIG_LEN + 1 - i : 32);
+    bus_give();
+    uint8_t sum = 0;
+    for(int i = 0; i <= CONFIG_LEN; i++) sum += c[i];
+    return ok && sum == 0;
+}
+
+static bool config_set_awake(uint8_t value, uint8_t checksum)
+{
+    bus_take(400000);
+    bool ok = gt_write8(R_AWAKE, value) && gt_write8(R_CHECKSUM, checksum) && gt_write8(R_FRESH, 1);
+    bus_give();
+    vTaskDelay(pdMS_TO_TICKS(100));
+    uint8_t c[CONFIG_LEN + 1], id[3] = { 0 };
+    ok = config_read(c) && ok && c[R_AWAKE - R_CONFIG] == value;
+    bus_take(400000);
+    ok = gt_read(R_PRODUCT, id, 3) && ok && !memcmp(id, "911", 3);
+    bus_give();
+    g_reg_awake = c[R_AWAKE - R_CONFIG];
+    return ok;
+}
+
+static void awake_run(int seconds)
+{
+    uint8_t c[CONFIG_LEN + 1];
+    g_awake_err = NULL;
+    if(!g_addr) { g_awake_err = "no touch controller"; return; }
+    if(!config_read(c)) { g_awake_err = "its settings do not read back cleanly; nothing was changed"; return; }
+    uint8_t old = c[R_AWAKE - R_CONFIG], sum = c[CONFIG_LEN];
+    g_awake_was = old & 0x0F;
+    if(g_awake_was == seconds) return;
+    uint8_t value = (uint8_t)((old & 0xF0) | seconds);
+    if(config_set_awake(value, (uint8_t)(sum + old - value))) return;
+    g_awake_err = config_set_awake(old, sum) ? "the chip refused it; the old setting is back"
+                                             : "the chip refused it, and the old setting could not be confirmed";
+}
 
 /* ---- keyboard ---- */
 static void kb_tick(void)
@@ -214,8 +271,9 @@ static void input_task(void *arg)
     for(;;) {
         if(!g_addr && (!find_ms || millis() - find_ms > 500)) { find_ms = millis() | 1; touch_find(); }
         int req = g_req;
-        if(req && !g_done) {
-            if(req == REQ_AGE) age_run();
+        if(req && !g_done && (g_addr || req != REQ_AWAKE || millis() > 20000)) {
+            if(req == REQ_AWAKE) awake_run(g_awake_want);
+            else if(req == REQ_AGE) age_run();
             g_done = req;
         }
         touch_collect();
@@ -227,6 +285,11 @@ static void input_task(void *arg)
 void lz_input_begin(void)
 {
     g_bus = xSemaphoreCreateMutex();
+    Preferences p;
+    if(p.begin("lzboot", true)) {
+        if(p.isKey("tp_was")) { g_awake_want = 15; g_req = REQ_AWAKE; }
+        p.end();
+    }
     if(xTaskCreatePinnedToCore(input_task, "input", TASK_STACK, NULL, 5, &g_task, 0) != pdPASS) {
         g_task = NULL;                     /* no memory: everything from the UI, as it used to be */
         g_poll = true;
@@ -303,6 +366,16 @@ static void age_print(void)
                           : "Not clear: repeat with a steady, fast movement.");
 }
 
+static void prefs_awake(bool on)
+{
+    Preferences p;
+    if(!p.begin("lzboot", false)) return;
+    if(!on) p.remove("tp_was");
+    else if(!p.isKey("tp_was")) p.putUChar("tp_was", (uint8_t)g_awake_was);   /* what `awake off` returns to */
+    p.end();
+}
+
+static bool g_awake_said;                  /* by the user, not at start */
 void lz_input_loop(void)
 {
     if(!g_task && g_bus) { if(!g_addr) { static uint32_t t; if(millis() - t > 1000) { t = millis(); touch_find(); } } kb_tick(); }
@@ -321,6 +394,14 @@ void lz_input_loop(void)
         g_age_sum = g_age_n = g_age_worst = 0;
         g_age_t0 = millis();
         g_age_live = true;
+    } else if(g_done == REQ_AWAKE) {
+        if(!g_awake_err && g_awake_said) prefs_awake(g_awake_on);
+        if(g_awake_err) lz_dbg_log(LZ_DBG_ERR, NULL, "touch awake: %s", g_awake_err);
+        if(g_awake_said) {
+            if(g_awake_err) Serial.printf("[err] %s\n", g_awake_err);
+            else Serial.printf("[ok] touch chip stays awake %d s (was %d)\n", (int)g_awake_want, g_awake_was);
+        }
+        g_awake_said = false;
     }
     g_req = REQ_NONE;
     g_done = REQ_NONE;
@@ -344,12 +425,28 @@ int lz_input_cmd(const char *args, char *buf, int n)
             (unsigned)g_int_n, (unsigned)g_q.lost,
             g_task ? (unsigned)uxTaskGetStackHighWaterMark(g_task) : 0, TASK_STACK);
 
-    if(strcmp(args, "age")) return 0;
+    bool age = !strcmp(args, "age"), on = !strcmp(args, "awake on"), off = !strcmp(args, "awake off");
+    if(!age && !on && !off) return 0;
     if(!g_task || g_req || g_age_live) return snprintf(buf, n, "[err] %s\n", g_task ? "a test is still running" : "the input task is not running");
-    if(g_poll) return snprintf(buf, n, "[err] first: touch queue\n");
-    g_pairs = (age_pair_t *)ps_malloc(AGE_MAX * (sizeof *g_pairs + sizeof(float)));
-    if(!g_pairs) return snprintf(buf, n, "[err] out of memory\n");
-    g_req = REQ_AGE;
-    return snprintf(buf, n, "[..] keep one finger moving in circles for 10 s\n");
+    if(age) {
+        if(g_poll) return snprintf(buf, n, "[err] first: touch queue\n");
+        g_pairs = (age_pair_t *)ps_malloc(AGE_MAX * (sizeof *g_pairs + sizeof(float)));
+        if(!g_pairs) return snprintf(buf, n, "[err] out of memory\n");
+        g_req = REQ_AGE;
+        return snprintf(buf, n, "[..] keep one finger moving in circles for 10 s\n");
+    }
+    int want = 15;
+    if(off) {
+        Preferences p;
+        bool have = p.begin("lzboot", true) && p.isKey("tp_was");
+        want = have ? p.getUChar("tp_was", 0) : 0;
+        p.end();
+        if(!have) return snprintf(buf, n, "[ok] it was never changed\n");
+    }
+    g_awake_want = want;
+    g_awake_on = on;
+    g_awake_said = true;
+    g_req = REQ_AWAKE;
+    return snprintf(buf, n, "[..] setting the touch chip\n");
 }
 #endif /* LZ_TARGET_TDECK */

@@ -695,7 +695,11 @@ static void lens_anim(lv_anim_exec_xcb_t cb, int32_t from, int32_t to)
     lv_anim_set_values(&a, from, to);
     lv_anim_set_time(&a, LQ_MOTION_FAST);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-    lv_anim_start(&a);
+    lv_anim_t *run = lv_anim_start(&a);
+    if(!run) return;
+    run->act_time = LV_DISP_DEF_REFR_PERIOD;      /* the next frame already shows it moving */
+    run->current_value = run->path_cb(run);
+    cb(g_lens, run->current_value);
 }
 
 void lq_lens_hide(void)

@@ -93,6 +93,7 @@ static void cmd_help(void)
         "  app catalog status|test|fetch <url>|refresh <url>|clear\n"
         "  touch [cal|debug|S X Y]  touch: 'cal' runs on-screen calibration, 'debug' logs taps, 'S X Y' sets transform\n"
         "  touch chip|age|poll|queue  touch controller: settings / how old its reports are / read once per frame / collect all\n"
+        "  touch awake on|off   keep the touch chip at full speed for 15 s after a touch (saved)\n"
         "  feedback             show DND/priority feedback policy\n"
         "  emergency [arm|confirm|cancel]  diagnostic emergency trigger guard\n"
         "  dm status            show pending sent-DM delivery state\n"

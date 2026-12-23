@@ -402,6 +402,7 @@ void lz_scr_convo(lv_obj_t *root)
     if(peer) {
         lq_avatar(lq_header_lead(hdr), peer->shortcode, t->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT, 22);
         lv_obj_t *info = lq_circle_btn(lq_header_right(hdr), "\xEE\xA2\x8E", false);   /* info glyph U+E88E */
+        lv_obj_add_flag(info, LZ_FLAG_TAPPABLE);
         lv_obj_add_event_cb(info, convo_header_cb, LV_EVENT_CLICKED, peer);
     }
 
@@ -429,7 +430,7 @@ void lz_scr_convo(lv_obj_t *root)
     static const char *const KEYS[3] = { "1", "2", "3" };
     for(int i = 0; i < 3; i++) {
         lv_obj_t *ch = lq_chip(qr, QUICK[i], false, LQ_NET_NONE, KEYS[i]);
-        lv_obj_add_flag(ch, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(ch, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
         lv_obj_add_event_cb(ch, quick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
 

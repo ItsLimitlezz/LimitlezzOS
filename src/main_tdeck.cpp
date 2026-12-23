@@ -512,6 +512,7 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
     (void)drv;
     g_touch_ms = millis();
     touch_poll(data);
+    lz_press_aim(g_touch_indev, data);
     lz_glide_step(g_touch_indev, data->state == LV_INDEV_STATE_PRESSED, g_touch_ms);
 }
 
@@ -812,6 +813,8 @@ void setup()
     lv_indev_drv_init(&touch_drv);
     touch_drv.type = LV_INDEV_TYPE_POINTER;
     touch_drv.read_cb = touch_read_cb;
+    touch_drv.feedback_cb = lz_press_feedback;
+    touch_drv.scroll_limit = 6;          /* px before a touch becomes a drag; LVGL's 10 is felt */
     touch_drv.scroll_throw = 1;          /* lz_glide_step() slows the glide instead */
     g_touch_indev = lv_indev_drv_register(&touch_drv);
     lv_timer_set_period(touch_drv.read_timer, 16);   /* a drag follows the finger every frame */
@@ -981,6 +984,23 @@ static bool ui_touch_busy(void)
     return g_touch_down || lz_input_touch_more();
 }
 
+/* Redraws for what the radio brought in wait while the user is busy: one takes
+ * 80-140 ms, and the next key or touch would wait for it. At most 2 s. */
+#define INPUT_QUIET_MS 400
+#define INPUT_HOLD_MS  2000
+static uint32_t g_last_touch_ms;
+static void redraw_poll(void)
+{
+    static uint32_t since;               /* when the wait began, 0 = not waiting */
+    uint32_t now = millis();
+    if(g_touch_down) g_last_touch_ms = now;
+    bool hold = now - g_last_input_ms < INPUT_QUIET_MS || now - g_last_touch_ms < INPUT_QUIET_MS;
+    if(!hold) since = 0;
+    else if(!since) since = now | 1;
+    else if((int32_t)(now - since) > INPUT_HOLD_MS) hold = false;
+    if(lz_svc_ui_poll(hold || ui_touch_busy())) since = 0;
+}
+
 /* SNTP answers in the background; pick the time up once it is there */
 static bool g_ntp_wait;
 static void ntp_poll(void)
@@ -1094,8 +1114,12 @@ void loop()
     static uint32_t look_ms;             /* keep the first frame's copy of the settings fresh */
     if(g_boot_stage == BOOT_DONE && millis() - look_ms > 5000) { look_ms = millis(); boot_look_save(); }
     lz_idle_tick();                      /* sleep-after: dim + lock when idle */
-    lz_svc_ui_poll(ui_touch_busy());     /* at most one redraw for everything above */
+    redraw_poll();                       /* at most one redraw for everything above */
     uint32_t t3 = millis();
+    /* LVGL refreshes before it moves its animations: move them first when a
+     * refresh is due, or every frame shows the step before */
+    lv_timer_t *refr = _lv_disp_get_refr_timer(NULL);
+    if(refr && lv_tick_elaps(refr->last_run) >= refr->period) lv_anim_refr_now();
     lv_timer_handler();
     uint32_t t4 = millis();
     lz_disp_release();                   /* finish display DMA before radio/SD use the bus */

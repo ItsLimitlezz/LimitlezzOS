@@ -297,6 +297,7 @@ static void on_dirty(void) { lz_rebuild(); }
 static int32_t m_x, m_y;
 static bool m_down;
 
+static lv_indev_t *g_mouse;
 static void mouse_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
     (void)drv;
@@ -312,6 +313,7 @@ static void mouse_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
     data->point.x = m_x;
     data->point.y = m_y;
     data->state = m_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    lz_press_aim(g_mouse, data);
 }
 
 static unsigned long flushed_px;     /* pixels redrawn, for focus_test.c */
@@ -2823,7 +2825,9 @@ int main(int argc, char **argv)
     lv_indev_drv_init(&indev_drv);
     indev_drv.type = LV_INDEV_TYPE_POINTER;
     indev_drv.read_cb = mouse_read_cb;
-    lv_indev_drv_register(&indev_drv);
+    indev_drv.feedback_cb = lz_press_feedback;
+    indev_drv.scroll_limit = 6;          /* as on the device */
+    g_mouse = lv_indev_drv_register(&indev_drv);
 
     if(!headless && !g_device) {
         win = SDL_CreateWindow("LimitlezzOS — T-Deck simulator",
