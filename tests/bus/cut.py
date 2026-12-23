@@ -15,7 +15,8 @@ def put(name, text):
 m, sc, sh, r = read("main_tdeck.cpp"), read("scroller.c"), read("scroller.h"), read("backend_sx1262.cpp")
 put("lgfx_device.inc", part(m, "class LGFX : public lgfx::LGFX_Device {", "static LGFX lcd;", True))
 send = part(m, "typedef uint32_t __attribute__((may_alias)) u32a;", "static void flush_cb(")
-put("display.inc", "#if 1\n" + send + part(m, "static void flush_cb(", "/* trackball edges counted in ISRs"))
+put("display.inc", ("#if 1\n" + send + part(m, "static void flush_cb(", "/* trackball edges counted in ISRs"))
+    .replace("static void lz_disp_release(", 'extern "C" void lz_disp_release('))       # as it was before the display task
 put("pump.inc", part(sc, "static void pump(", "\n}\n", True))
 put("strips.inc", part(sc, "static void holes_at(", "\n}\n", True) + "static void strips(int x0, int x1, int rows_all)\n{\n" + part(sc, "    O->begin();\n", ", false);", True) + "    O->frame(0, px_all);\n}\n")
 if '#include "disp_send.h"' in m:            # when the next frame begins, and what loop() does until then
