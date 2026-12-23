@@ -62,6 +62,26 @@ extern "C" float inside_slow(void)
     hop_rf_build();
     return room;
 }
+/* With this setting for Meshtastic, how many windows are tried for each network, and how much
+ * more should we hear with the best of all, any whole number of symbols? In % */
+extern "C" float inside_search(int sf, float bw, int *count)
+{
+    rf_prof_t was = g_prof[PROF_MT];
+    g_prof[PROF_MT].sf = (uint8_t)sf; g_prof[PROF_MT].bw = bw;
+    float best = 0;
+    if(hop_rf_build()) {
+        hop_air_t *a = g_search.a;
+        for(int i = 0; i < 2; i++) for(int n = (int)(4 * HOP_NDET_MIN); n; n = hop_window_next(&a[i], n)) count[i]++;
+        for(int m = 20; hop_window_ms(&a[0], m) <= HOP_WINDOW_MAX_MS; m += 4) for(int n = 20; hop_window_ms(&a[1], n) <= HOP_WINDOW_MAX_MS; n += 4) {
+            float x = hop_window_ms(&a[0], m), y = hop_window_ms(&a[1], n), round = x + y + 2 * g_plan_retune + HOP_LATE_MS;
+            best = fmaxf(best, hop_catch(&a[0], m / 4.0f, x, round, a[0].cut) + hop_catch(&a[1], n / 4.0f, y, round, a[1].cut));
+        }
+        best = (best - g_search.best) / 2;
+    }
+    g_prof[PROF_MT] = was;
+    hop_rf_build();
+    return best;
+}
 /* Every retune takes 60 ms, so slots are better, whenever hopping is tried: for how many
  * minutes does it give up, each time? */
 static void ten_seconds(void)
@@ -86,5 +106,6 @@ extern "C" void inside_catch(float, float, inside_windows_t *) {}
 extern "C" bool inside_learn(const float *, int, const float *, int, int, inside_windows_t *) { return false; }
 extern "C" void inside_judge(int *, int) {}
 extern "C" float inside_slow(void) { return 8; }
+extern "C" float inside_search(int, float, int *) { return 0; }
 extern "C" bool inside_restart(void) { return true; }
 #endif

@@ -114,6 +114,7 @@ void inside_mc_freq(float mhz);
 bool inside_learn(const float *mt, int n, const float *mc, int m, int cut, inside_windows_t *w);
 void inside_judge(int *minutes, int times);
 float inside_slow(void);
+float inside_search(int sf, float bw, int *count);
 bool inside_restart(void);
 int  inside_measured(int net);
 void inside_catch(float mt, float mc, inside_windows_t *w);
@@ -509,6 +510,13 @@ static bool learning(void)
     float room = inside_slow();
     printf("%-34s room for %.1f\n", "8 symbols, MeshCore with SF11", room);
     all &= room >= 8;
+    static const struct { const char *name; int sf; float bw; } MT[] = { { "LongFast", 11, 250 }, { "ShortFast", 7, 250 }, { "ShortTurbo", 7, 500 } };
+    for(const auto &p : MT) {
+        int count[2] = {};
+        float less = inside_search(p.sf, p.bw, count);
+        printf("%-34s %d x %d windows tried, %.2f %% less than with the best of all\n", p.name, count[0], count[1], less);
+        all &= count[0] <= 55 && count[1] <= 55 && less < 0.3f;
+    }
     int minutes[8] = {};
     inside_judge(minutes, 8);
     printf("%-34s", "hopping is worse each time: slots");
