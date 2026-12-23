@@ -124,7 +124,7 @@ lv_obj_t *lq_header(lv_obj_t *root, const char *title, const char *subtitle, boo
     lv_obj_set_size(right, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(right, 5, 0);
     lv_obj_add_flag(right, LV_OBJ_FLAG_HIDDEN);
 
@@ -222,7 +222,7 @@ lv_obj_t *lq_status_pill(lv_obj_t *parent)
 
     lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_left(pill, 7, 0);
     lv_obj_set_style_pad_right(pill, 6, 0);
     lv_obj_set_style_pad_column(pill, 5, 0);
@@ -439,7 +439,7 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
 
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_left(c, 5, 0);
     lv_obj_set_style_pad_right(c, 5, 0);
     lv_obj_set_style_pad_column(c, 6, 0);
@@ -533,7 +533,7 @@ lv_obj_t *lq_hintbar(lv_obj_t *root, const lq_hint_t *hints, int n)
 
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
+                          LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_left(bar, 8, 0);
     lv_obj_set_style_pad_right(bar, 8, 0);
     lv_obj_set_style_pad_column(bar, 4, 0);
