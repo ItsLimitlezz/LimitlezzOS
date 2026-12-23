@@ -92,6 +92,7 @@ while another app is being installed or when internal memory is low.
 
 - Draw only what changed. The canvas keeps its contents between frames, and small
   changes are shown much faster than a full screen.
+- Text longer than 200 characters is never read as a number.
 - Use `//` for whole-number division; `/` always gives a decimal number.
 - Move things by `dt`, not by a fixed step per frame.
 - Save when something is finished, not every frame.
@@ -205,7 +206,7 @@ a convenient format; the firmware does not execute Lua code in SDK 0.1.
 
 Required fields:
 
-- `id`: safe package id containing letters, numbers, `_`, `-`, or `.`
+- `id`: safe package id of `a-z`, `0-9`, `_`, `-` and `.`; no capital letters
 - `name`: display name
 - `entry`: relative path to the package entry file
 

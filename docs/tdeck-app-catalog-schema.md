@@ -34,9 +34,10 @@ Each app:
 
 | Field | Rule |
 | --- | --- |
-| `id` | Up to 23 of `A-Z a-z 0-9 . _ -`, no spaces, does not start or end with a dot, no `..`. Never change it: Home stores it. |
+| `id` | Up to 23 of `a-z 0-9 . _ -`, no capitals or spaces, does not start or end with a dot, no `..`. Never change it: Home stores it. |
 | `version` | Up to 15 characters, numbers like `1.2.0` |
 | `name`, `author`, `summary` | Up to 31, 27 and 71 bytes |
+| `entry` | The file that runs, as in the manifest |
 | `description` | Up to 240 bytes |
 | `icon` (or `glyph`), `hue` (or `color`) | As in the manifest |
 | `api_version`, `permissions` | As in the manifest. With one this firmware doesn't know, the app is shown as needing newer firmware. |
@@ -58,6 +59,9 @@ An uncompressed `ustar` archive; `tar tvf` shows what is in it.
 - `manifest.json` at the top; see [`tdeck-local-app-manifest.md`](tdeck-local-app-manifest.md).
 - No `data/`.
 - Up to 64 files, 16 folders, 2 MB. Ends with two empty blocks.
-- `id`, `version` and `permissions` in the manifest equal those in the list.
+- `id`, `version`, `name`, `author`, `entry`, `api_version` and `permissions` in the
+  manifest equal those in the list.
+- The tool writes this manifest new, without nesting and with only the fields it
+  knows. The device reads the fields of the outermost object only.
 
 The same input always gives the same bytes.

@@ -38,7 +38,8 @@ source, and installs nothing.
 1. Put each app in its own folder inside one folder of apps, like
    `examples/local-apps`. An app may have a `store/` folder with
    `listing.json` (`{"description": "..."}`, at most 240 bytes), `icon.png` and
-   `screenshot*.png`. It is not packed into the app.
+   `screenshot*.png`. It is not packed into the app. The app's `id` is lower case.
+   Links are refused everywhere: they would publish the file they point to.
 2. Raise `version` in the `manifest.json` of every app you changed. The build
    stops if you forget: devices compare versions, so they would never update.
 3. Build and check the site:
@@ -85,6 +86,10 @@ On a T-Deck in your own network, without building firmware:
 Community accepts plain `http`, because the signature protects the content
 anyway. Official accepts only `https`. **Local only** never uses the network.
 
+Before it installs a Community app, the store asks, and shows everything the app
+can do. To change the key of your own source, put both keys in the second line,
+with a space between them, until every app is updated.
+
 Automatic tests: `pio run -e native && python tests/test_appstore.py`.
 
 ## What protects the user
@@ -96,7 +101,10 @@ Automatic tests: `pio run -e native && python tests/test_appstore.py`.
 | Fake server | HTTPS with the root certificates of the Arduino core. A redirect never goes from https to http. |
 | The card was changed in a computer | The saved list is checked again every time it is loaded. A package is checked by reading it back from the card. |
 | A package that writes elsewhere | Only plain files with simple names. No `..`, absolute paths, links, hidden files or `data/`. At most 64 files, 16 folders, 3 levels, 2 MB. |
-| An app that asks for more than the store showed | The permissions in its manifest must equal those in the list. An update that wants more says so on its page. |
+| An app that is not what the store showed | Name, author, permissions, SDK version and entry file in its manifest must equal those in the list. An update that wants more says so on its page. |
+| An app that takes another one's name, and its data | The device notes the source and key of every app, outside the package. An app from anybody else under the same id is refused, also when only kept data is left. |
+| A list that shows up under the wrong heading | Every list carries the source it was loaded for. Choosing another source drops it, and nothing is installed from it. |
+| A server that never finishes its answer | The headers may take 20 seconds in total. |
 
 Limits you should know:
 
@@ -118,11 +126,31 @@ Limits you should know:
 3. **Check** size and SHA-256 of what is on the card.
 4. **Unpack** into `apps/.install-<id>/` and check the manifest.
 5. **Swap.** The old version becomes `.previous-<id>`, the new one takes its
-   place, the app's `data/` moves over, and the old version is deleted.
+   place, the app's `data/` moves over, and the old version is deleted. Just before
+   that, `apps/.from-<id>` is written.
 
 Until step 5 nothing about the installed app changes. If the power goes during
 step 5, the next look at the apps folder finishes the update or puts the old
 version back. `data/` is moved, never copied or deleted.
+
+### Whose app is it?
+
+`apps/.from-<id>` holds the source (0 Official, 1 Community) and the first 16 bytes
+of the SHA-256 of the key that signed the list. It stays as long as the app or its
+kept data does.
+
+| On the device | From the list | Result |
+| --- | --- | --- |
+| nothing under this id | any | installed |
+| Official | Official | updated, also after a change of keys |
+| Community, a key your source trusts | Community | updated |
+| Community, another key | Community | refused |
+| Official | Community, or the other way round | refused |
+| copied by hand (no note) | Official | updated in place |
+| copied by hand | Community | refused |
+
+A refusal says why. **Remove app and data** frees the name. If only kept data is
+left, get the first app again and remove it with its data.
 
 The package format is tar without compression, not ZIP. ZIP keeps its table of
 contents at the end, so it can't be unpacked while reading front to back, and

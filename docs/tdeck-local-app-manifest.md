@@ -128,7 +128,8 @@ Example:
 
 Required:
 
-- `id`: letters, numbers, `_`, `-`, or `.`
+- `id`: `a-z`, `0-9`, `_`, `-` or `.`, no dot at either end, no `..`. Lower case only: the id is a
+  folder, and on the SD card `Chess` and `chess` are the same one
 - `name`: display name
 - `entry`: relative entry file path
 
@@ -168,7 +169,7 @@ The scanner rejects packages when:
 
 - `manifest.json` is missing, empty, or larger than the bounded parser accepts
 - required fields are missing
-- `id` contains path separators or unsafe characters
+- `id` contains capital letters, path separators or unsafe characters
 - `entry` is absolute, contains `..`, contains a Windows drive separator, or is
   missing on disk
 - `api_version` names an unsupported SDK version

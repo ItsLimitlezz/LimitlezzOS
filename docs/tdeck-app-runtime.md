@@ -85,10 +85,13 @@ The stack must be internal: this SDK is built without support for stacks in PSRA
 
 **Why 16 KB.** Not guessed: the test suite ran with the stack frame sizes of the real
 T-Deck build added up along every call. Both samples need about 3.2 KB, most of it
-while the program is read. Formatting a number adds up to 1.3 KB. Apps may use
-12 KB; the last 4 KB are kept for error messages and interrupts. A script that goes
-deeper gets the error "C stack overflow", never a crash. The log shows the real
-figure after each run; if it confirms this, 12 KB would do.
+while the program is read. Lua may use 11 KB; a script that goes deeper gets the error
+"C stack overflow". The last 5 KB are for what still runs then: error handlers and C
+functions, of which `string.format` is the largest (2.2 KB). The worst script found
+recurses to the limit and formats a number in its error handler: 14.1 KB. With about
+0.6 KB for the start of the task and interrupts (an estimate), some 1.3 KB stay free.
+So 16 KB is needed, and 12 KB would not be enough. The log shows the real figure
+after each run.
 
 **Room.** An app starts only if 40 KB of internal RAM are free (16 KB stack plus
 24 KB that stay free for Wi-Fi and the system) and the stack fits in one block. The
@@ -112,8 +115,25 @@ closed only when its task has ended and its memory is back.
 | File read from the package | 256 KB | error |
 | Storage | 64 KB, 64 keys, 4095 characters each, 4 writes/s | error, or the write waits |
 
-A script cannot hold on by catching the error: once it is being stopped, every
-instruction raises it again and every request for memory fails.
+### Stopping
+
+A script can't hold on. Stopping is not an error that Lua code could catch: one jump
+leaves the whole interpreter, and its memory is thrown away in one piece. The request
+is looked at every 1000 instructions, and by counters inside the C functions that can
+work for long: comparing and joining strings, patterns, sorting, garbage collection,
+reading a program. Text of more than 200 characters is never read as a number,
+because the C library needs time squared to the length for that.
+
+If the task still has not ended 2 seconds after a stop, the main loop removes it: it
+suspends the task, waits 50 ms, deletes it and frees its memory. That is safe because
+the app side holds nothing that others wait for. It takes no locks, opens no files
+and never touches the SPI bus; the main loop does all of that. The log then says
+`had to be halted`. No known script gets there.
+
+The watchdog restarts the device when the idle task of core 0 gets no time for 5
+seconds. So the app sleeps for a tick every 100 ms of work. If it has not slept for a
+second, the main loop lowers its priority to that of the idle task, and the two share
+the core.
 
 ### What a script cannot reach
 

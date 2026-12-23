@@ -1,6 +1,6 @@
 # Device test: App Store and Lua apps
 
-About 30 minutes. You need the T-Deck with an SD card, a computer on the same
+About 50 minutes. You need the T-Deck with an SD card, a computer on the same
 Wi-Fi, and this repository. Nothing goes on the internet: the computer plays the
 store. Note for each step: works, or what you saw instead.
 
@@ -41,8 +41,8 @@ Find the computer's address: on a Mac, System Settings, Wi-Fi, Details, IP addre
 | # | Do this | This should happen |
 | --- | --- | --- |
 | 1 | Open App Store | Brick Out and Pocket Calc are listed |
-| 2 | Open Brick Out, press **Get** | It counts up, then the button says **Open**. The screen never freezes |
-| 3 | Press **Get** on Pocket Calc, then quickly go Home and open Brick Out | "Wait until the install is done", or it opens if the install was faster |
+| 2 | Open Brick Out, press **Get**, then **Install** | It counts up, then the button says **Open**. The screen never freezes |
+| 3 | Press **Get** and **Install** on Pocket Calc, then quickly go Home and open Brick Out | "Wait until the install is done", or it opens if the install was faster |
 | 4 | Open Brick Out from Home **with Wi-Fi still on** | It starts, or it says there is not enough memory and to turn Wi-Fi off. Write down which |
 | 5 | If it was refused: turn Wi-Fi off in Settings, open it again | It starts |
 | 6 | Play for two minutes: finger, then trackball, then keys | Even movement, no tearing, no wrong direction |
@@ -72,20 +72,60 @@ Find the computer's address: on a Mac, System Settings, Wi-Fi, Details, IP addre
 | 19 | Start `serve`, press **Get**, switch the T-Deck off in the middle, start it, look at the store | Brick Out is whole or not there. **Get** works |
 | 20 | In `~/lztest/apps/brick-out/main.lua` add a last line `while true do end`, raise the version, build, install, open | After 5 seconds: "It ran for more than 5 seconds". Close works, the T-Deck does not restart |
 
-## 4. Numbers to send back
+## 4. Programs that misbehave on purpose
+
+Each one is safe: it only tries to hang the T-Deck or to use up its memory. For each,
+replace all of `~/lztest/apps/brick-out/main.lua`, raise the version, `build`,
+**Check for new apps**, **Update**, open. The right result is always the same: after
+at most 7 seconds the app shows a message, **Close** works, messages still arrive, the
+T-Deck does not restart. Then open Pocket Calc: it must still run.
+
+| # | `main.lua` | Message |
+| --- | --- | --- |
+| 21 | `local function f() while true do end end xpcall(f, f)` | It ran for more than 5 seconds |
+| 22 | `local m={__close=function() while true do end end} coroutine.wrap(function() local x <close> = setmetatable({},m) error("x") end)()` | It ran for more than 5 seconds |
+| 23 | `local s=string.rep("a",20000) local t={} for i=1,20 do t[i]=s..(i%7) end while true do table.sort(t) end` | It ran for more than 5 seconds |
+| 24 | `local t={} for i=1,5000 do t[i]={i} end while true do pcall(function() local s="x" while true do s=s..s end end) end` | It ran for more than 5 seconds |
+| 25 | `local t=setmetatable({},{__index=function(t,k) return t[k] end}) print(t.x)` | C stack overflow |
+| 26 | `local t={} for i=1,190 do t[i]=coroutine.create(function() coroutine.yield() if t[i+1] then assert(coroutine.resume(t[i+1])) end end) coroutine.resume(t[i]) end local ok,e=coroutine.resume(t[1]) error(e:match("C stack overflow"),0)` | C stack overflow |
+| 27 | `local s="x" while true do s=s..s end` | It used all of its 1024 KB of memory |
+
+Note the `APP  peak ...` line of the serial log after each. `longest without a pause`
+should stay near 100 ms and always below 1000. `had to be halted` must never appear;
+if it does, write down which program it was.
+
+**Whose app is it.** Make a second publisher on the computer:
+
+```sh
+python3 scripts/appstore.py keygen --key ~/lztest/key2
+python3 scripts/appstore.py build ~/lztest/apps ~/lztest/site2 --key ~/lztest/key2
+python3 scripts/appstore.py serve ~/lztest/site2 --lan --port 8081
+```
+
+| # | Do this | This should happen |
+| --- | --- | --- |
+| 28 | Press **Get** on any app | "Install this app?" with what it can do. **Cancel** has the focus |
+| 29 | With Pocket Calc installed: in `appstore.txt` on the card, change the port to 8081 and the key to that of `key2`. Restart, open the store | Pocket Calc says **Name in use**. Its page says why and has no **Get** |
+| 30 | Remove Pocket Calc with **Remove app and data**, then **Get** | It installs |
+| 31 | Pocket Calc, **Data and removal** | **Source** says Community and the first digits of the key |
+| 32 | Open the store and at once change **App source** in Settings to **Official** | The store says it has no app source. No app from your list is shown |
+
+Put the first address and key back afterwards.
+
+## 5. Numbers to send back
 
 From the serial log, after steps 6 and 9:
 
 - `APP  internal RAM: ... free, largest block ...`, once with Wi-Fi on, once off
 - `APP  ... frames, script ... us on average, ... at most`
-- `APP  peak ... KB, stack left ...`
+- `APP  peak ... KB, stack left ..., longest without a pause ...`
 - `appstore: ...` lines after an install
 
 What they tell: above 33,000 us on average, Brick Out cannot reach 30 frames per
-second. `stack left` should stay above 8,000; if it does with every app, the stack
-can shrink from 16 to 12 KB.
+second. `stack left` should be above 12,000 with the sample apps. After programs 25
+and 26 it is much lower; below 1,000 is a finding.
 
-## 5. Clean up
+## 6. Clean up
 
-Stop `serve`. Set **App source** back to what it was, delete `appstore.txt` from the
+Stop both `serve` commands. Set **App source** back to what it was, delete `appstore.txt` from the
 card and the folder `~/lztest` from the computer.
