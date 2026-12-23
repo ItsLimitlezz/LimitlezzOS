@@ -169,11 +169,11 @@ static void mute_longpress_cb(lv_event_t *e)
 static void mute_moon(lv_obj_t *parent)
 {
     lv_obj_t *wrap = lz_box(parent);
-    lv_obj_set_size(wrap, 10, 10);
+    lv_obj_set_size(wrap, 9, 9);
     lv_obj_t *full = lz_dot(wrap, 9, lq_ink(LQ_INK_MUTED));
     lv_obj_center(full);
     lv_obj_t *cut = lz_dot(wrap, 7, LQ_C_GLASS_DARK);
-    lv_obj_align(cut, LV_ALIGN_TOP_RIGHT, 1, -1);
+    lv_obj_align(cut, LV_ALIGN_TOP_RIGHT, 1, -2);
 }
 
 static void net_note(lv_obj_t *body)
@@ -223,6 +223,7 @@ void lz_scr_messages(lv_obj_t *root)
 {
     lv_obj_t *body = lq_body(root, false);
     lv_obj_set_style_pad_top(body, LQ_CONTENT_Y + 26, 0);   /* room for the tab/chip strip */
+    if(S.hints) lv_obj_set_style_pad_bottom(body, 36, 0);   /* and for the hint bar */
 
     /* tab + chip strip, fixed under the header */
     lv_obj_t *strip = lz_box(root);

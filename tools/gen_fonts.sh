@@ -30,6 +30,13 @@ run_font() {
         -o "src/ui/lq/fonts/${name}.c"
 }
 
+# The converter leaves one row more above the capitals than below the baseline,
+# so a centred text sits a pixel low. One more row at the bottom evens it out.
+center_line() {
+    local f="src/ui/lq/fonts/$1.c"
+    perl -pi -e 's/(\.(?:line_height|base_line) = )(-?\d+)/$1.($2+1)/e' "$f"
+}
+
 run_font "lq_inter_56_light"  "$TTF_DIR/Inter-Light.ttf"    56 yes
 run_font "lq_inter_22_bold"   "$TTF_DIR/Inter-Bold.ttf"     22 no
 run_font "lq_inter_13_semibold" "$TTF_DIR/Inter-SemiBold.ttf" 13 no
@@ -38,5 +45,9 @@ run_font "lq_inter_11_regular"  "$TTF_DIR/Inter-Regular.ttf"  11 no
 run_font "lq_inter_9_medium"    "$TTF_DIR/Inter-Medium.ttf"   9  no
 run_font "lq_inter_8_regular"   "$TTF_DIR/Inter-Regular.ttf"  8  no
 run_font "lq_inter_8_bold"      "$TTF_DIR/Inter-Bold.ttf"     8  no
+
+for f in lq_inter_13_semibold lq_inter_9_medium lq_inter_8_regular lq_inter_8_bold; do
+    center_line "$f"      # 11 px and the clock come out even; the 22 px digits are centred where used
+done
 
 echo "Done. Generated $(ls src/ui/lq/fonts/*.c | wc -l) font files."
