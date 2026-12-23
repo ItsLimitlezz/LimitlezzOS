@@ -49,6 +49,7 @@ typedef struct {
     bool        install, online;
     int         source;
     lz_as_app_t app;
+    lz_app_origin_t from;
     uint32_t    known_serial;
     /* the task reports here while it runs */
     volatile int      phase;
@@ -71,7 +72,8 @@ typedef struct {
 /* UI task only, except where noted */
 static job_t           *g_job;
 static lz_as_catalog_t *g_list;
-static int              g_source = -1;
+static int              g_source = -1;  /* chosen in Settings; g_list is always from it */
+static bool             g_wanted;       /* load its list as soon as the job is done */
 static lz_as_err_t      g_list_err;
 static struct { char id[24]; lz_as_err_t err; } g_app_err;
 static uint32_t         g_fresh_ms;
@@ -172,7 +174,7 @@ static void load_saved_list(job_t *j, char *buf)
         }
         close(fd);
         lz_as_err_t e;
-        j->list = lz_as_list_open(buf, n, j->keys, &e);
+        j->list = lz_as_list_open(buf, n, j->keys, j->source, &e);
     }
 }
 
@@ -210,7 +212,7 @@ static lz_as_err_t fetch_list(job_t *j, char *buf)
     if(n > LZ_AS_MAX_CATALOG) return fail(j, LZ_AS_E_LIST, "list too large");
 
     lz_as_err_t err;
-    lz_as_catalog_t *c = lz_as_list_open(buf, n, j->keys, &err);
+    lz_as_catalog_t *c = lz_as_list_open(buf, n, j->keys, j->source, &err);
     if(!c) return err;
     uint32_t have = j->list ? j->list->serial : 0;
     if(j->known_serial > have) have = j->known_serial;
@@ -380,7 +382,10 @@ static lz_as_err_t unpack(job_t *j)
     if(e) return card_err(j, e == LZPKG_READ ? "read failed" : "write failed");
     lz_local_app_t m;
     if(!lz_store_staged_app(a->id, &m, err, sizeof err)) return fail(j, LZ_AS_E_PACKAGE, err);
-    if(strcmp(m.id, a->id) != 0 || strcmp(m.version, a->version) != 0 || m.permissions != a->permissions)
+    /* what runs is what the store showed */
+    if(strcmp(m.id, a->id) != 0 || strcmp(m.version, a->version) != 0 || m.permissions != a->permissions ||
+       strcmp(m.name, a->name) != 0 || strcmp(m.author, a->author) != 0 || strcmp(m.entry, a->entry) != 0 ||
+       strcmp(m.api_version, a->api) != 0)
         return fail(j, LZ_AS_E_PACKAGE, "manifest differs from the list");
     return LZ_AS_OK;
 }
@@ -390,7 +395,7 @@ static lz_as_err_t swap_in(job_t *j)
     char err[48];
     j->phase = LZ_AS_INSTALL;
     if(j->cancel) return LZ_AS_E_CANCELLED;
-    if(!lz_store_promote_app_install(j->app.id, err, sizeof err)) return fail(j, LZ_AS_E_CARD, err);
+    if(!lz_store_promote_app_install(j->app.id, &j->from, err, sizeof err)) return fail(j, LZ_AS_E_CARD, err);
     return LZ_AS_OK;
 }
 
@@ -456,20 +461,33 @@ static lz_as_err_t start(job_t *j)
     return LZ_AS_OK;
 }
 
-static bool list_job(int source, bool online)
+void lz_as_select(int source)
 {
-    if(g_job || source == LZ_APP_SOURCE_LOCAL_ONLY) return false;
+#ifdef LZ_TARGET_SIM
+    if(g_source == -2) return;                      /* a list made up for a screenshot */
+#endif
+    if(source == g_source) return;
+    free(g_list);
+    g_list = NULL;
+    g_source = source;
+    g_fresh = g_wanted = false;
+    g_list_err = LZ_AS_OK;
+    if(g_job && !g_job->install) g_job->cancel = true;      /* lz_as_poll() drops what it brings */
+}
+
+static bool list_job(bool online)
+{
+    if(g_source == LZ_APP_SOURCE_LOCAL_ONLY) return false;
     if(g_open) { g_list_err = LZ_AS_E_OPEN; return false; }
-    if(source != g_source) {
-        free(g_list);
-        g_list = NULL;
-        g_source = source;
-        g_fresh = false;
+    if(g_job) {                                     /* one at a time: this one comes next */
+        if(!g_list && (g_job->install || g_job->cancel)) g_wanted = true;
+        return false;
     }
+    g_wanted = false;
     g_list_err = LZ_AS_OK;
     job_t *j = calloc(1, sizeof *j);
     if(!j) { g_list_err = LZ_AS_E_MEMORY; return false; }
-    j->source = source;
+    j->source = g_source;
     j->online = online;
     j->phase = LZ_AS_LIST;
     j->known_serial = g_list ? g_list->serial : 0;
@@ -482,15 +500,17 @@ void lz_as_enter(int source)
 #ifdef LZ_TARGET_SIM
     if(g_source == -2) return;                      /* a list made up for a screenshot */
 #endif
+    lz_as_select(source);
     bool wifi = lz_wifi_status() == LZ_WIFI_CONNECTED;
     bool stale = !g_fresh || lz_tick_ms() - g_fresh_ms > FRESH_MS;
-    if(source != g_source || !g_list || (wifi && stale)) list_job(source, wifi);
+    if(!g_list || (wifi && stale)) list_job(wifi);
 }
 
 bool lz_as_refresh(int source)
 {
+    lz_as_select(source);
     if(lz_wifi_status() != LZ_WIFI_CONNECTED) { g_list_err = LZ_AS_E_NO_WIFI; return false; }
-    return list_job(source, true);
+    return list_job(true);
 }
 
 static bool too_many(const char *id)
@@ -504,9 +524,28 @@ static bool too_many(const char *id)
     return full;
 }
 
-bool lz_as_install(const lz_as_app_t *app)
+/* An app of this name, or the data of one, that is not from the people of this list */
+static lz_as_err_t taken(const char *id)
 {
-    if(g_job || !app) return false;
+    lz_app_origin_t from;
+    if(!lz_store_app_owner(id, &from) || lz_as_list_may_replace(g_list, &from)) return LZ_AS_OK;
+    lz_local_app_t *a = malloc(LZ_MAX_LOCAL_APPS * sizeof *a);
+    bool here = false;
+    for(int i = 0, n = a ? lz_store_scan_apps(a, LZ_MAX_LOCAL_APPS) : 0; i < n; i++)
+        if(strcmp(a[i].id, id) == 0) here = true;
+    free(a);
+    return here ? LZ_AS_E_OTHER_APP : LZ_AS_E_OTHER_DATA;
+}
+
+bool lz_as_same_publisher(const lz_local_app_t *have)
+{
+    return g_list && lz_as_list_may_replace(g_list, &have->from);
+}
+
+bool lz_as_install(int source, const lz_as_app_t *app)
+{
+    if(g_job || !g_list || source != g_list->from.source ||
+       app < g_list->apps || app >= g_list->apps + g_list->n) return false;     /* NULL too */
     snprintf(g_app_err.id, sizeof g_app_err.id, "%s", app->id);
     char dir[128];
     lz_as_err_t e = LZ_AS_OK;
@@ -515,12 +554,14 @@ bool lz_as_install(const lz_as_app_t *app)
     else if(lz_wifi_status() != LZ_WIFI_CONNECTED) e = LZ_AS_E_NO_WIFI;
     else if(g_open) e = LZ_AS_E_OPEN;
     else if(too_many(app->id)) e = LZ_AS_E_TOO_MANY;
+    else e = taken(app->id);
     job_t *j = e ? NULL : calloc(1, sizeof *j);
     if(!e && !j) e = LZ_AS_E_MEMORY;
     if(!e) {
         j->install = true;
         j->source = g_source;
         j->app = *app;
+        j->from = g_list->from;
         j->total = app->bytes;
         j->phase = LZ_AS_DOWNLOAD;
         e = start(j);
@@ -549,6 +590,8 @@ bool lz_as_poll(void)
     if(j->install) {
         lz_store_apps_changed();
         g_app_err.err = j->err == LZ_AS_E_CANCELLED ? LZ_AS_OK : j->err;
+    } else if(j->source != g_source) {
+        free(j->list);                  /* another source was chosen meanwhile */
     } else {
         g_list_err = j->err == LZ_AS_E_CANCELLED ? LZ_AS_OK : j->err;
         if(j->list) { free(g_list); g_list = j->list; }
@@ -560,6 +603,7 @@ bool lz_as_poll(void)
     lz_dbg_log(LZ_DBG_MEM, NULL, "appstore: task stack left %lu, internal heap low %lu",
                (unsigned long)j->stack_left, (unsigned long)j->heap_min);
     free(j);
+    if(g_wanted && !g_open) list_job(lz_wifi_status() == LZ_WIFI_CONNECTED);
     return true;
 }
 
@@ -624,6 +668,8 @@ static const struct { const char *title, *text; } TEXTS[LZ_AS_E_COUNT] = {
     [LZ_AS_E_TOO_MANY]    = { "Too many apps", "Remove an app you no longer use, then try again." },
     [LZ_AS_E_OPEN]        = { "An app is open", "Close it, then try again." },
     [LZ_AS_E_TOO_NEW]     = { "Needs an update", "This app needs a newer version of LimitlezzOS." },
+    [LZ_AS_E_OTHER_APP]   = { "Name already in use", "The app with this ID on your device is not from this publisher. To get this one, first remove that app and its data." },
+    [LZ_AS_E_OTHER_DATA]  = { "Name already in use", "An app with this ID from another publisher left its data here. Get that app again and remove it with its data." },
 };
 const char *lz_as_error_title(lz_as_err_t e) { return TEXTS[e < LZ_AS_E_COUNT ? e : 0].title; }
 const char *lz_as_error_text(lz_as_err_t e)  { return TEXTS[e < LZ_AS_E_COUNT ? e : 0].text; }
@@ -660,7 +706,7 @@ void lz_as_sim_list(const char *json)
 {
     free(g_list);
     g_list = json ? lz_as_list_parse(json, (int)strlen(json)) : NULL;
-    g_source = json ? -2 : -1;              /* "" = an empty store that asks nobody */
+    g_source = json ? -2 : -1;              /* "" = an empty store that asks nobody; else "Official" */
     lz_as_sim_state(LZ_AS_IDLE, NULL, 0, LZ_AS_OK);
 }
 

@@ -23,7 +23,10 @@ uint16_t lz_store_permission_bit(const char *name);
 bool lz_store_prepare_app_install(const char *id, char *staging_path, int staging_cap,
                                   char *live_path, int live_cap, char *err, int err_cap);
 bool lz_store_staged_app(const char *id, lz_local_app_t *app, char *err, int err_cap);
-bool lz_store_promote_app_install(const char *id, char *err, int err_cap);
+/* `from` is noted for the app; NULL leaves what is noted alone */
+bool lz_store_promote_app_install(const char *id, const lz_app_origin_t *from, char *err, int err_cap);
+/* Is there an app with this id, or data that one left behind, and from whom? UI task. */
+bool lz_store_app_owner(const char *id, lz_app_origin_t *from);
 bool lz_store_discard_app_install(const char *id, char *err, int err_cap);
 
 #ifdef __cplusplus

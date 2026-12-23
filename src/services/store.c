@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -530,9 +531,10 @@ static bool remove_tree(const char *path, char *err, int err_cap)
  *   apps/<id>/manifest.json
  *   apps/<id>/<entry>
  *
- * The manifest parser intentionally accepts a tiny top-level JSON subset so it
- * stays deterministic on ESP32: string fields, integer hue, and a bounded
- * permissions string array; no allocation, no recursion, and bounded file size.
+ * The manifest parser intentionally accepts a tiny JSON subset so it stays
+ * deterministic on ESP32: string fields, integer hue, and a bounded permissions
+ * string array of the outermost object; no allocation, no recursion, and bounded
+ * file size.
  */
 
 static const char *skip_ws(const char *p)
@@ -541,16 +543,31 @@ static const char *skip_ws(const char *p)
     return p;
 }
 
+/* A key of the outermost object. Keys further inside and text that looks like one
+ * don't count; of two equal keys the last wins, as in every other JSON reader.
+ * NULL = not there, or the object has no end. */
 static const char *json_value_for(const char *json, const char *key)
 {
-    char needle[36];
-    snprintf(needle, sizeof needle, "\"%s\"", key);
-    const char *p = json;
-    size_t nl = strlen(needle);
-    while((p = strstr(p, needle)) != NULL) {
-        const char *q = skip_ws(p + nl);
-        if(*q == ':') return skip_ws(q + 1);
-        p = q;
+    const char *p = strncmp(json, "\xEF\xBB\xBF", 3) == 0 ? json + 3 : json;     /* Windows Notepad */
+    const char *found = NULL;
+    size_t kl = strlen(key);
+    int depth = 0;
+    bool at_key = false;
+    if(*(p = skip_ws(p)) != '{') return NULL;
+    for(; *p; p++) {
+        if(*p == '"') {
+            const char *s = ++p;
+            while(*p && *p != '"') p += *p == '\\' && p[1] ? 2 : 1;
+            if(!*p) return NULL;
+            if(at_key && (size_t)(p - s) == kl && memcmp(s, key, kl) == 0) {
+                const char *q = skip_ws(p + 1);
+                if(*q == ':') found = skip_ws(q + 1);
+            }
+            at_key = false;
+        }
+        else if(*p == '{' || *p == '[') at_key = ++depth == 1;
+        else if(*p == ',') at_key = depth == 1;
+        else if((*p == '}' || *p == ']') && --depth == 0) return found;
     }
     return NULL;
 }
@@ -571,7 +588,7 @@ static bool json_get_string(const char *json, const char *key, char *out, size_t
             else if(e == 't') c = '\t';
             else c = e;
         }
-        if(j + 1 < n && c >= 32) out[j++] = c;
+        if(j + 1 < n && (unsigned char)c >= 32) out[j++] = c;
     }
     if(*p != '"') return false;
     out[j] = 0;
@@ -595,7 +612,7 @@ static bool json_get_string_bounded(const char *json, const char *key, char *out
             else if(e == 't') c = '\t';
             else c = e;
         }
-        if(c < 32) continue;
+        if((unsigned char)c < 32) continue;
         if(j + 1 < n) out[j++] = c;
         else too_long = true;
     }
@@ -685,15 +702,16 @@ static bool api_version_supported(const char *v)
     return strcmp(v, "0.1") == 0 || strcmp(v, "0.1.0") == 0 || api_version_scripted(v);
 }
 
+/* The id is a folder name. Lower case only: "Chess" and "chess" are one folder on
+ * FAT, so the second app would take over the first one's data. FAT also drops a dot
+ * at the end, and one at the start is ours. */
 static bool safe_id(const char *s)
 {
-    if(!s || !s[0]) return false;
-    if(strcmp(s, ".") == 0) return false;   /* lone current-dir token */
-    if(strstr(s, "..")) return false;       /* parent-dir traversal: id is a path segment */
+    if(!s || !s[0] || s[0] == '.' || s[strlen(s) - 1] == '.') return false;
+    if(strstr(s, "..")) return false;
     for(int i = 0; s[i]; i++) {
         char c = s[i];
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                  (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+        bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
         if(!ok) return false;
     }
     return true;
@@ -715,6 +733,73 @@ static bool safe_entry(const char *s)
 #define LZ_APP_BACKUP_PREFIX ".previous-"
 
 #define LZ_APP_RETAINED_PREFIX ".retained-"
+#define LZ_APP_ORIGIN_PREFIX ".from-"
+
+/* ---- who an app came from: apps/.from-<id>, one line "<source> <key in hex>" ----
+ * It stays as long as the app or its kept data does. Without data and without an app
+ * it means nothing. */
+static void origin_path(char *out, size_t cap, const char *apps, const char *id)
+{
+    char name[40];
+    snprintf(name, sizeof name, "%s%s", LZ_APP_ORIGIN_PREFIX, id);
+    path_join(out, cap, apps, name);
+}
+
+/* no or no readable note: copied by hand */
+static bool origin_read(const char *apps, const char *id, lz_app_origin_t *o)
+{
+    char path[160], line[48] = "";
+    memset(o, 0, sizeof *o);
+    o->source = LZ_APP_SOURCE_LOCAL_ONLY;
+    origin_path(path, sizeof path, apps, id);
+    FILE *f = open_or_tmp(path);
+    if(!f) return false;
+    if(!fgets(line, sizeof line, f)) line[0] = 0;
+    fclose(f);
+    lz_app_origin_t r;
+    if((line[0] != '0' && line[0] != '1') || line[1] != ' ') return false;
+    r.source = (uint8_t)(line[0] - '0');
+    for(int i = 0; i < 16; i++) {
+        unsigned v;
+        char hex[3] = { line[2 + i * 2], line[2 + i * 2] ? line[3 + i * 2] : 0, 0 };
+        if(sscanf(hex, "%2x", &v) != 1 || !hex[1]) return false;
+        r.key[i] = (uint8_t)v;
+    }
+    *o = r;
+    return true;
+}
+
+static void origin_forget(const char *apps, const char *id)
+{
+    char path[160], tmp[168];
+    origin_path(path, sizeof path, apps, id);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    remove(path);
+    remove(tmp);
+}
+
+static bool origin_write(const char *apps, const char *id, const lz_app_origin_t *o)
+{
+    lz_app_origin_t have;
+    if(origin_read(apps, id, &have) && memcmp(&have, o, sizeof have) == 0) return true;
+    char path[160], tmp[168];
+    origin_path(path, sizeof path, apps, id);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    breathe();
+    FILE *f = fopen(tmp, "w");
+    if(!f) return false;
+    fprintf(f, "%u ", o->source);
+    for(int i = 0; i < 16; i++) fprintf(f, "%02x", o->key[i]);
+    bool ok = fputc('\n', f) != EOF;
+    ok = fclose(f) == 0 && ok;
+    breathe();
+    if(!ok) { remove(tmp); return false; }
+    remove(path);
+    breathe();
+    ok = rename(tmp, path) == 0;            /* cut before this: the .tmp is read instead */
+    breathe();
+    return ok;
+}
 
 static bool app_retained_paths(const char *id, char *root, size_t root_cap,
                                char *data, size_t data_cap,
@@ -1085,6 +1170,7 @@ static bool load_app_manifest(const char *pkg_dir, lz_local_app_t *app,
     snprintf(app->api_version, sizeof app->api_version, "0.1");
     snprintf(app->icon, sizeof app->icon, "description");
     app->permissions = LZ_APP_PERM_DISPLAY | LZ_APP_PERM_INPUT;
+    app->from.source = LZ_APP_SOURCE_LOCAL_ONLY;
 
     if(!json_get_string(json, "id", app->id, sizeof app->id))
         return manifest_fail(reason, reason_cap, "missing id");
@@ -1371,7 +1457,7 @@ static void adopt_live(const char *id, const char *live)
 }
 
 /* Runs on the installer's task: no lz_dbg_log here, the UI task logs `err`. */
-static bool promote_locked(const char *id, const char *apps, const char *live,
+static bool promote_locked(const char *id, const lz_app_origin_t *from, const char *apps, const char *live,
                            const char *staging, const char *backup, char *err, int err_cap)
 {
     if(!path_mkdir(apps) || !path_is_dir(apps)) {
@@ -1388,6 +1474,10 @@ static bool promote_locked(const char *id, const char *apps, const char *live,
         return false;
     }
     if(!path_is_dir(live)) adopt_live(id, live);
+    if(from && !origin_write(apps, id, from)) {        /* before the swap: no app without its note */
+        set_err(err, err_cap, "origin not written");
+        return false;
+    }
 
     bool had_live = path_is_dir(live);
     breathe();
@@ -1410,7 +1500,7 @@ static bool promote_locked(const char *id, const char *apps, const char *live,
     return true;
 }
 
-bool lz_store_promote_app_install(const char *id, char *err, int err_cap)
+bool lz_store_promote_app_install(const char *id, const lz_app_origin_t *from, char *err, int err_cap)
 {
     lz_store_apps_changed();
     set_err(err, err_cap, "");
@@ -1438,7 +1528,7 @@ bool lz_store_promote_app_install(const char *id, char *err, int err_cap)
         set_err(err, err_cap, "busy");
         return false;
     }
-    bool ok = promote_locked(id, apps, live, staging, backup, err, err_cap);
+    bool ok = promote_locked(id, from, apps, live, staging, backup, err, err_cap);
     apps_unlock();
     return ok;
 }
@@ -1476,6 +1566,7 @@ static bool scan_app_root(const char *apps_dir, app_scan_t *s, char cut[LZ_APP_I
         lz_local_app_t app;
         char reason[48] = "invalid manifest";
         if(load_app_manifest(pkg, &app, reason, sizeof reason)) {
+            if(strcasecmp(e->d_name, app.id) == 0) origin_read(apps_dir, app.id, &app.from);
             if(s->app_n < s->app_cap && !local_app_seen(s->apps, s->app_n, app.id))
                 s->apps[s->app_n++] = app;
         } else if(s->iss_n < s->iss_cap) {
@@ -1565,6 +1656,21 @@ int lz_store_scan_app_issues(lz_local_app_issue_t *out, int cap)
     int n = c->iss_n < cap ? c->iss_n : cap;
     memcpy(out, c->iss, (size_t)n * sizeof *out);
     return n;
+}
+
+bool lz_store_app_owner(const char *id, lz_app_origin_t *from)
+{
+    const app_scan_t *c = app_scan_cached();
+    for(int i = 0; c && i < c->app_n; i++)
+        if(strcmp(c->apps[i].id, id) == 0) { *from = c->apps[i].from; return true; }
+    /* no app the scan could use, but data under its name? */
+    char apps[128], live[160], staging[160], backup[160], root[160], kept[200], data[200];
+    if(!app_install_paths(id, apps, sizeof apps, live, sizeof live, staging, sizeof staging,
+                          backup, sizeof backup, NULL, 0) ||
+       !app_retained_paths(id, root, sizeof root, kept, sizeof kept, NULL, 0)) return false;
+    bool noted = origin_read(apps, id, from);
+    path_join(data, sizeof data, live, "data");
+    return path_is_dir(kept) || path_is_dir(data) || path_is_dir(backup) || (noted && path_is_dir(live));
 }
 
 bool lz_store_apps_known(bool appfs)
@@ -1821,14 +1927,15 @@ static bool uninstall_locked(const lz_local_app_t *app, bool keep_data, char *er
         return false;
     }
 
-    char data[128];
+    char data[128], retained[128], retained_data[160];
     path_join(data, sizeof data, app->path, "data");
+    if(!app_retained_paths(app->id, retained, sizeof retained,
+                           retained_data, sizeof retained_data,
+                           err, err_cap))
+        return false;
+    /* data first: after a power cut the app is still there and can be removed again */
+    if(!keep_data && (!remove_tree(data, err, err_cap) || !remove_tree(retained, err, err_cap))) return false;
     if(keep_data && path_is_dir(data)) {
-        char retained[128], retained_data[160];
-        if(!app_retained_paths(app->id, retained, sizeof retained,
-                               retained_data, sizeof retained_data,
-                               err, err_cap))
-            return false;
         if(!remove_tree(retained, err, err_cap)) return false;
         if(!path_mkdir(retained) || !path_is_dir(retained)) {
             set_err(err, err_cap, "retain mkdir failed");
@@ -1841,7 +1948,13 @@ static bool uninstall_locked(const lz_local_app_t *app, bool keep_data, char *er
         }
     }
 
-    return remove_tree(app->path, err, err_cap);
+    if(!remove_tree(app->path, err, err_cap)) return false;
+    if(!path_is_dir(retained_data)) {
+        char apps[128];
+        path_join(apps, sizeof apps, g_dir, "apps");
+        origin_forget(apps, app->id);
+    }
+    return true;
 }
 
 bool lz_store_app_data_usage(const lz_local_app_t *app, uint32_t *used, uint32_t *quota,

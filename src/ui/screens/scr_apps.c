@@ -283,7 +283,7 @@ void lz_scr_local_app(lv_obj_t *root)
     lz_app_permissions_list(a->permissions, perms, sizeof perms);
     lz_app_permissions_summary(a->permissions, access, sizeof access);
     const lz_as_app_t *update = lz_as_find(a->id);
-    if(update && lz_as_version_cmp(update->version, a->version) > 0) snprintf(status, sizeof status, "Update available: v%s", update->version);
+    if(update && lz_as_same_publisher(a) && lz_as_version_cmp(update->version, a->version) > 0) snprintf(status, sizeof status, "Update available: v%s", update->version);
     else snprintf(status, sizeof status, "Manifest ready");
     /* measuring walks the app's data folder on the card: once per visit, not
      * on every focus step (each one rebuilds this screen) */
@@ -310,16 +310,20 @@ void lz_scr_local_app(lv_obj_t *root)
         snprintf(storage, sizeof storage, "not requested");
     }
 
-    const char *ks[8] = { "Status", "API", "Permissions", "Access", "Storage", "App ID", "Entry", "Folder" };
-    const char *vs[8] = { status, api, perms, access, storage, a->id, a->entry, a->path };
-    for(int i = 0; i < 8; i++) {
+    char source[40];
+    if(a->from.source == LZ_APP_SOURCE_LOCAL_ONLY) snprintf(source, sizeof source, "Copied to the SD card by hand");
+    else snprintf(source, sizeof source, "%s, key %02x%02x%02x%02x", lz_app_source_label(a->from.source),
+                  a->from.key[0], a->from.key[1], a->from.key[2], a->from.key[3]);
+    const char *ks[9] = { "Source", "Status", "API", "Permissions", "Access", "Storage", "App ID", "Entry", "Folder" };
+    const char *vs[9] = { source, status, api, perms, access, storage, a->id, a->entry, a->path };
+    for(int i = 0; i < 9; i++) {
         lv_obj_t *r = lz_box(card);
         lv_obj_set_width(r, lv_pct(100));
         lv_obj_set_height(r, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(r, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_style_pad_hor(r, 11, 0);
         lv_obj_set_style_pad_ver(r, 7, 0);
-        if(i < 7) {
+        if(i < 8) {
             lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
             lv_obj_set_style_border_width(r, 1, 0);
             lv_obj_set_style_border_color(r, lv_color_hex(0x21262D), 0);

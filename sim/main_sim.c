@@ -1745,7 +1745,7 @@ static int codec_selftest(void)
         extern bool lz_store_prepare_app_install(const char *id, char *staging_path, int staging_cap,
                                                  char *live_path, int live_cap,
                                                  char *err, int err_cap);
-        extern bool lz_store_promote_app_install(const char *id, char *err, int err_cap);
+        extern bool lz_store_promote_app_install(const char *id, const lz_app_origin_t *from, char *err, int err_cap);
         extern bool lz_store_discard_app_install(const char *id, char *err, int err_cap);
 
         sim_reset_dir("lzdata_appinstall");
@@ -1762,7 +1762,7 @@ static int codec_selftest(void)
         lz_local_app_t install_apps[4];
         CHECK(lz_store_scan_apps(install_apps, 4) == 0,
               "app install staging stays hidden from scanner");
-        CHECK(lz_store_promote_app_install("weather.mesh", err, sizeof err),
+        CHECK(lz_store_promote_app_install("weather.mesh", NULL, err, sizeof err),
               "app install staging promotes live package");
         int installed = lz_store_scan_apps(install_apps, 4);
         CHECK(installed == 1 && strcmp(install_apps[0].version, "0.2.0") == 0,
@@ -1772,7 +1772,7 @@ static int codec_selftest(void)
                                            live, sizeof live, err, sizeof err),
               "app install update staging prepares");
         sim_write_install_app(staging, "wrong.mesh", "Wrong Mesh", "9.9.9");
-        CHECK(!lz_store_promote_app_install("weather.mesh", err, sizeof err) &&
+        CHECK(!lz_store_promote_app_install("weather.mesh", NULL, err, sizeof err) &&
                   strcmp(err, "id mismatch") == 0,
               "app install rejects staged id mismatch");
         installed = lz_store_scan_apps(install_apps, 4);
@@ -2491,7 +2491,7 @@ static int codec_selftest(void)
         extern void lz_store_set_appfs_root(const char *root);
         extern bool lz_store_prepare_app_install(const char *id, char *staging_path, int staging_cap,
                                                  char *live_path, int live_cap, char *err, int err_cap);
-        extern bool lz_store_promote_app_install(const char *id, char *err, int err_cap);
+        extern bool lz_store_promote_app_install(const char *id, const lz_app_origin_t *from, char *err, int err_cap);
         extern bool lz_store_discard_app_install(const char *id, char *err, int err_cap);
         const char *perms = "[\"display\",\"input\",\"storage\"]";
         #define ADD_APP(dir) sim_write_local_app("lzdata_appcache", dir, dir ".local", dir, "main.lua", \
@@ -2510,7 +2510,7 @@ static int codec_selftest(void)
         lz_store_prepare_app_install("new.mesh", staging, sizeof staging, NULL, 0, err, sizeof err);
         sim_write_install_app(staging, "new.mesh", "New", "1.0.0");
         lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS);
-        CHECK(lz_store_promote_app_install("new.mesh", err, sizeof err) &&
+        CHECK(lz_store_promote_app_install("new.mesh", NULL, err, sizeof err) &&
                   lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 3, "app cache: install shows up");
         CHECK(lz_svc_uninstall_local_app(&apps[0], true, err, sizeof err) &&
                   lz_svc_scan_apps(apps, LZ_MAX_LOCAL_APPS) == 2, "app cache: uninstall shows up");
@@ -2768,7 +2768,7 @@ static int store_ui(void)
     if(S.view != LZ_V_STOREAPP) lz_store_open("test.app");
     lz_ui_key(LZ_K_ENTER, 0);
     UI_CHECK(S.view == LZ_V_LOCALAPP_RUN && !S.local_app_run.error[0], "Get became Open, and Open runs the app");
-    UI_CHECK(!lz_as_install(lz_as_find("test.app")) && lz_as_app_error("test.app") == LZ_AS_E_OPEN, "a running app is not replaced");
+    UI_CHECK(!lz_as_install(S.settings.app_source, lz_as_find("test.app")) && lz_as_app_error("test.app") == LZ_AS_E_OPEN, "a running app is not replaced");
     lz_ui_key(LZ_K_BACK, 0);
     UI_CHECK(lz_as_app_opened(), "closing it allows that again");
     lz_as_app_closed();
@@ -2856,10 +2856,67 @@ static void play_remove(const char *id, bool keep)
     lz_ui_key(LZ_K_ENTER, 0); pump(100);
 }
 
-/* steps: "install", then a new list, then "update" */
+/* a label with this text anywhere, also scrolled away or inside a longer one */
+static bool says(lv_obj_t *o, const char *text)
+{
+    if(lv_obj_has_class(o, &lv_label_class) && strstr(lv_label_get_text(o), text)) return true;
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) if(says(lv_obj_get_child(o, i), text)) return true;
+    return false;
+}
+
+/* test.app from the user's own list, then the same id from the Official one */
+static int store_play_community(void)
+{
+    sim_store_wifi(true); pump(300);
+    S.settings.app_source = LZ_APP_SOURCE_COMMUNITY;
+    S.view = LZ_V_HOME; S.nav_depth = 0; lz_rebuild();
+    lz_go(LZ_V_APPSTORE);
+    play_idle();
+    play_shot("community-list");
+    lz_store_open("test.app"); pump(100);
+    play_check(says(lv_scr_act(), "Source"), "the page tells the source");
+    lz_ui_key(LZ_K_ENTER, 0); pump(100);
+    play_shot("community-ask");
+    play_check(!lz_as_installing(NULL) && seen(lv_scr_act(), "Install this app?") &&
+               says(lv_scr_act(), "send messages for you"), "Get on a Community app first asks, and tells what it can do");
+    lz_ui_key(LZ_K_ENTER, 0); pump(100);
+    play_check(!lz_as_installing(NULL) && !says(lv_scr_act(), "Install this app?"), "Enter again cancels");
+    lz_ui_key(LZ_K_ENTER, 0); lz_ui_key(LZ_K_BACK, 0); lz_store_open("test.app"); pump(100);
+    play_check(!lz_as_installing(NULL) && !says(lv_scr_act(), "Install this app?"), "so does going back");
+    lz_ui_key(LZ_K_ENTER, 0);
+    lz_ui_key(LZ_K_RIGHT, 0);
+    lz_ui_key(LZ_K_ENTER, 0);
+    play_check(lz_as_installing("test.app"), "Install installs");
+    play_idle();
+    int at = 0, n = lz_svc_scan_apps(lz_app_lists()->apps, LZ_MAX_LOCAL_APPS);
+    while(at < n && strcmp(lz_app_lists()->apps[at].id, "test.app")) at++;
+    play_check(at < n, "it is there");
+    if(at == n) return 1;
+    lz_open_app_details(&lz_app_lists()->apps[at]); pump(100);
+    play_check(says(lv_scr_act(), "Community, key "), "the installed app's page tells its source");
+    play_shot("community-installed");
+
+    lz_go(LZ_V_SETTINGS); S.settings.app_source = LZ_APP_SOURCE_OFFICIAL;
+    lz_go(LZ_V_APPSTORE);
+    play_check(!lz_as_catalog(), "another source: the old list is gone at once");
+    play_idle();
+    play_shot("official-list");
+    play_check(says(lv_scr_act(), "Official") && says(lv_scr_act(), "Name in use"), "the Official app of that name is no update");
+    lz_store_open("test.app"); pump(100);
+    play_shot("official-page");
+    play_check(says(lv_scr_act(), "not from this publisher"), "its page says why");
+    lz_ui_key(LZ_K_ENTER, 0);
+    play_check(!lz_as_installing(NULL), "and offers no button");
+    play_check(!lz_as_install(S.settings.app_source, lz_as_find("test.app")) &&
+               lz_as_app_error("test.app") == LZ_AS_E_OTHER_APP, "the installer refuses it as well");
+    return g_play_fails != 0;
+}
+
+/* steps: "install", then a new list, then "update"; or "community" */
 static int store_play(const char *step)
 {
     lz_rt_stats_t st;
+    if(!strcmp(step, "community")) return store_play_community();
     sim_store_wifi(true); pump(300);
     S.view = LZ_V_HOME; S.nav_depth = 0; lz_rebuild();
     lz_go(LZ_V_APPSTORE);
@@ -2872,7 +2929,7 @@ static int store_play(const char *step)
         play_get("calc.pocket");
 
         play_check(play_from_home("Brick Out") && play_running(), "Brick Out opens from Home");
-        play_check(!lz_as_install(lz_as_find("calc.pocket")) && lz_as_app_error("calc.pocket") == LZ_AS_E_OPEN,
+        play_check(!lz_as_install(S.settings.app_source, lz_as_find("calc.pocket")) && lz_as_app_error("calc.pocket") == LZ_AS_E_OPEN,
                    "nothing is installed while it runs");
         for(int life = 0; life < 3; life++) { lz_ui_key(LZ_K_ENTER, 0); pump(6000); }      /* never moves: all lives lost */
         play_shot("store-play");

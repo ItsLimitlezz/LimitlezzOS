@@ -2,6 +2,7 @@
 #include "appstore_store.h"
 #include "ed25519.h"
 #include "lzpkg.h"
+#include "mc_crypto.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -48,6 +49,25 @@ bool lz_as_keys_ok(const char *keys)
     return r == 0 && n > 0;
 }
 
+/* The same key as before, or one that replaced it: whoever changes keys lists both
+ * for a while. The firmware's own source is the firmware maker's, whatever the key,
+ * and may take over an app that was copied by hand. */
+bool lz_as_list_may_replace(const lz_as_catalog_t *c, const lz_app_origin_t *have)
+{
+    if(c->from.source == LZ_APP_SOURCE_OFFICIAL) return have->source != LZ_APP_SOURCE_COMMUNITY;
+    if(have->source != c->from.source) return false;
+    for(int i = 0; i < c->key_n; i++)
+        if(memcmp(c->keys[i], have->key, sizeof have->key) == 0) return true;
+    return false;
+}
+
+static void key_print(const uint8_t key[32], uint8_t out[16])
+{
+    uint8_t sum[32];
+    lz_sha256(key, 32, sum);
+    memcpy(out, sum, 16);
+}
+
 /* ---- JSON, read front to back ---- */
 
 typedef struct { const char *p, *end; bool bad, cut; } js_t;       /* cut: the last string did not fit */
@@ -87,7 +107,7 @@ static bool js_string(js_t *j, char *out, int cap)
             c = e == 'n' || e == 't' || e == 'r' || e == 'b' || e == 'f' ? ' ' : (unsigned char)e;
             if(e == 'u') {
                 uint8_t h[2];
-                if(j->end - j->p < 4 || !unhex(j->p, h, 2)) { j->bad = true; return false; }
+                if(j->end - j->p < 4 || !unhex(j->p, h, 2)) { if(cap) out[0] = 0; j->bad = true; return false; }
                 j->p += 4;
                 c = (unsigned)h[0] << 8 | h[1];
                 if(c >= 0xD800 && c < 0xE000) c = '?';      /* outside our fonts anyway */
@@ -105,7 +125,7 @@ static bool js_string(js_t *j, char *out, int cap)
         }
         if(cap) { put(out, cap, &n, u, k); if(n < cap) last = n; }
     }
-    if(!eat(j, '"')) { j->bad = true; return false; }
+    if(!eat(j, '"')) { if(cap) out[0] = 0; j->bad = true; return false; }
     if(cap) out[last] = 0;
     j->cut = cap && n >= cap;
     return true;
@@ -178,6 +198,7 @@ static bool js_app(js_t *j, lz_as_app_t *a)
     int color = -2;
     memset(a, 0, sizeof *a);
     a->hue = -1;
+    memcpy(a->api, "0.1", 4);
     bool sha = false, cut = false;
     if(!eat(j, '{')) { j->bad = true; return false; }
     for(bool first = true; js_next(j, '}', &first); ) {
@@ -188,6 +209,7 @@ static bool js_app(js_t *j, lz_as_app_t *a)
         TEXT("name", name);
         TEXT("version", version);
         TEXT("author", author);
+        TEXT("entry", entry);
         TEXT("summary", summary);
         TEXT("description", about);
         TEXT("icon", icon);
@@ -197,8 +219,8 @@ static bool js_app(js_t *j, lz_as_app_t *a)
         else if(strcmp(key, "color") == 0) { js_string(j, text, sizeof text); color = lz_app_color_hue(text); }
         else if(strcmp(key, "hue") == 0) { a->hue = peek(j) == '-' ? (js_skip(j), -1) : (int)js_number(j); }
         else if(strcmp(key, "api_version") == 0) {
-            js_string(j, text, sizeof text);
-            if(!lz_store_api_supported(text)) a->too_new = true;
+            js_string(j, a->api, sizeof a->api);
+            if(!lz_store_api_supported(a->api)) a->too_new = true;
         }
         else if(strcmp(key, "sha256") == 0) {
             js_string(j, text, sizeof text);
@@ -216,7 +238,6 @@ static bool js_app(js_t *j, lz_as_app_t *a)
     if(color != -2) a->hue = color;
     if(a->hue < -1 || a->hue > 359) a->hue = -1;
     return !j->bad && sha && !cut && a->name[0] && a->version[0] && a->url[0] && lz_store_safe_app_id(a->id) &&
-           a->id[0] != '.' && a->id[strlen(a->id) - 1] != '.' &&
            a->bytes >= 1024 && a->bytes <= LZPKG_MAX_BYTES && a->unpacked < a->bytes &&
            a->files > 0 && a->files <= LZPKG_MAX_FILES;
 }
@@ -252,9 +273,10 @@ lz_as_catalog_t *lz_as_list_parse(const char *json, int len)
     return c;
 }
 
-lz_as_catalog_t *lz_as_list_open(const char *raw, int len, const char *keys, lz_as_err_t *err)
+lz_as_catalog_t *lz_as_list_open(const char *raw, int len, const char *keys, int source, lz_as_err_t *err)
 {
-    uint8_t sig[64], key[32];
+    uint8_t sig[64], key[32], print[16];
+    const char *all = keys;
     bool good = false;
     *err = LZ_AS_E_SIGNATURE;
     if(len <= HEAD_N || memcmp(raw, MAGIC, MAGIC_N) != 0 || !unhex(raw + MAGIC_N, sig, 64) ||
@@ -264,5 +286,12 @@ lz_as_catalog_t *lz_as_list_open(const char *raw, int len, const char *keys, lz_
     if(!good) return NULL;
     lz_as_catalog_t *c = lz_as_list_parse(raw + HEAD_N, len - HEAD_N);
     *err = c ? LZ_AS_OK : LZ_AS_E_LIST;
+    if(!c) return NULL;
+    c->from.source = (uint8_t)source;
+    key_print(key, c->from.key);                    /* the one that signed */
+    while(c->key_n < LZ_AS_MAX_KEYS && next_key(&all, key) > 0) {
+        key_print(key, print);
+        memcpy(c->keys[c->key_n++], print, sizeof print);
+    }
     return c;
 }

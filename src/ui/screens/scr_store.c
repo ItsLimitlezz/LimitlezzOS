@@ -13,6 +13,7 @@ enum { R_WIFI, R_RETRY, R_SETTINGS, R_STORE, R_LOCAL, R_CHECK };
 static struct { uint8_t kind, n; } g_rows[LZ_AS_MAX_APPS + LZ_MAX_LOCAL_APPS + 3];
 static int  g_row_n;
 static char g_id[24];                   /* the app whose page is open */
+static bool g_ask;                      /* "Install this app?" is on that page */
 static int  g_installed_n;
 
 /* parts that follow a download without a rebuild; NULL when not on screen */
@@ -77,6 +78,7 @@ void lz_store_follow(void)
 static void begin(void)
 {
     lz_store_follow();
+    lz_as_select(S.settings.app_source);
     g_pct_label = g_pct_bar = NULL;
     g_installed_n = lz_svc_scan_apps(lz_app_lists()->apps, LZ_MAX_LOCAL_APPS);
 }
@@ -95,6 +97,7 @@ static lv_obj_t *para(lv_obj_t *parent, const char *text, const lv_font_t *font,
 void lz_store_open(const char *id)
 {
     snprintf(g_id, sizeof g_id, "%s", id);
+    g_ask = false;
     lz_go(LZ_V_STOREAPP);
 }
 
@@ -146,7 +149,8 @@ static lv_obj_t *list_row(lv_obj_t *parent, int i)
         default: {
             const lz_as_app_t *a = &lz_as_catalog()->apps[n];
             const lz_local_app_t *have = installed(a->id);
-            bool update = have && lz_as_version_cmp(a->version, have->version) > 0;
+            bool foreign = have && !lz_as_same_publisher(have);
+            bool update = have && !foreign && lz_as_version_cmp(a->version, have->version) > 0;
             char sub[80];
             snprintf(sub, sizeof sub, "%s", a->summary);
             if(update) snprintf(sub, sizeof sub, "Update from %s to %s", have->version, a->version);
@@ -160,7 +164,7 @@ static lv_obj_t *list_row(lv_obj_t *parent, int i)
                 if(col) g_pct_label = lv_obj_get_child(col, 1);
             }
             else if(update && !a->too_new) lq_row_pill(row, "Update", LQ_INK_MESH);
-            else if(have) lq_row_value(row, "Installed");
+            else if(have) lq_row_value(row, foreign ? "Name in use" : "Installed");
             else if(!a->too_new) lq_row_pill(row, "Get", LQ_INK_MESH);
             break;
         }
@@ -192,7 +196,7 @@ void lz_scr_appstore(lv_obj_t *root)
     lz_as_err_t err = local_only() || loading ? LZ_AS_OK : lz_as_list_error();
 
     lv_obj_t *body = lq_body(root, false);
-    lq_header(root, "App Store", loading ? "Checking for new apps..." : lz_app_source_label(S.settings.app_source), true);
+    lq_header(root, "App Store", loading ? "Checking for new apps..." : lz_app_source_label(c ? c->from.source : S.settings.app_source), true);
 
     if(err && err != LZ_AS_E_CANCELLED && err != LZ_AS_E_NO_WIFI) {
         para(body, lz_as_error_title(err), LQ_F_HEAD, LQ_INK_DANGER);
@@ -238,6 +242,20 @@ void lz_scr_appstore(lv_obj_t *root)
 enum { B_NONE, B_GET, B_UPDATE, B_OPEN, B_CANCEL, B_WIFI };
 static int g_button, g_button_n, g_manage;
 
+static void get(void)
+{
+    lz_as_install(S.settings.app_source, lz_as_find(g_id));
+}
+
+/* Cancel is first: pressing Enter twice on "Get" must not install */
+static void ask_activate(int i)
+{
+    g_ask = false;
+    if(i == 1) get();
+    S.focus = 0;
+    lz_rebuild();
+}
+
 static void page_activate(int i)
 {
     if(i == g_manage) {
@@ -248,7 +266,11 @@ static void page_activate(int i)
     if(i != 0 || !g_button_n) return;   /* the other rows are only for reading */
     switch(g_button) {
         case B_GET:
-        case B_UPDATE: lz_as_install(lz_as_find(g_id)); lz_rebuild(); break;
+        case B_UPDATE:
+            /* anybody can make a Community list: look at what it wants first */
+            if(S.settings.app_source == LZ_APP_SOURCE_COMMUNITY) g_ask = true; else get();
+            lz_rebuild();
+            break;
         case B_CANCEL: lz_as_cancel(); lz_rebuild(); break;
         case B_WIFI:   lz_go(LZ_V_WIFI); break;
         case B_OPEN: {
@@ -270,8 +292,43 @@ static const struct { uint16_t bits; const char *glyph, *text; } ACCESS[] = {
     { LZ_APP_PERM_BATTERY,       LZ_I_BOLT,      "Read the battery level" },
 };
 
+static void ask(lv_obj_t *root, const lz_as_app_t *a, bool update)
+{
+    char s[320];
+    lv_obj_t *body = lq_body(root, false);
+    lq_header(root, update ? "Update this app?" : "Install this app?", lz_app_source_label(lz_as_catalog()->from.source), true);
+    snprintf(s, sizeof s, "%s" DOT "%s", a->name, a->author);
+    para(body, s, LQ_F_HEAD, LQ_INK_PRIMARY);
+    para(body, "LimitlezzOS does not check Community apps. Only continue if you trust who made it.", LQ_F_META, LQ_INK_DANGER);
+    int n = snprintf(s, sizeof s, "It can: ");
+    bool first = true;
+    for(unsigned i = 0; i < sizeof ACCESS / sizeof *ACCESS; i++) {
+        if(!(a->permissions & ACCESS[i].bits)) continue;
+        n += snprintf(s + n, sizeof s - (size_t)n, "%s%c%s", first ? "" : ", ", ACCESS[i].text[0] + 32, ACCESS[i].text + 1);
+        first = false;
+    }
+    snprintf(s + n, sizeof s - (size_t)n, ".");
+    para(body, s, LQ_F_BODY, LQ_INK_PRIMARY);
+
+    lv_obj_t *btns = lz_box(body);
+    lv_obj_set_size(btns, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(btns, 10, 0);
+    lv_obj_set_style_pad_all(btns, 4, 0);
+    for(int i = 0; i < 2; i++) {
+        lv_obj_t *b = lq_button(btns, i ? (update ? "Update" : "Install") : "Cancel", i == 1, NULL, NULL);
+        if(S.focus == i) lq_lens_target(b, LQ_R_CAPSULE);
+        lz_nav_track_lens(b, i, LQ_R_CAPSULE);
+    }
+    lz_nav_set(2, 2, ask_activate);
+}
+
 void lz_scr_store_app(lv_obj_t *root)
 {
+    static unsigned visit;
+    if(visit != lz_nav_visit()) g_ask = false;      /* left and came back */
+    visit = lz_nav_visit();
     begin();
     const lz_as_app_t *a = lz_as_find(g_id);
     if(!a) {                            /* a new list without it arrived meanwhile */
@@ -284,19 +341,24 @@ void lz_scr_store_app(lv_obj_t *root)
         return;
     }
     const lz_local_app_t *have = installed(a->id);
-    bool update = have && lz_as_version_cmp(a->version, have->version) > 0;
+    bool foreign = have && !lz_as_same_publisher(have);
+    bool update = have && !foreign && lz_as_version_cmp(a->version, have->version) > 0;
     bool busy = lz_as_installing(a->id), other = !busy && lz_as_installing(NULL);
     lz_as_err_t err = busy ? LZ_AS_OK : lz_as_app_error(a->id);
     if(err == LZ_AS_E_NO_WIFI && online()) err = LZ_AS_OK;
     if(a->too_new && !have) err = LZ_AS_E_TOO_NEW;
+    if(foreign) err = LZ_AS_E_OTHER_APP;
 
     static const char *const LABEL[] = { "", "Get", "Update", "Open", "Cancel", "Wi-Fi" };
     g_button = busy ? (lz_as_phase() == LZ_AS_INSTALL || lz_as_cancelling() ? B_NONE : B_CANCEL)
+             : foreign ? B_NONE
              : have && (!update || a->too_new) ? B_OPEN
              : a->too_new || other ? B_NONE
              : !online() ? B_WIFI
              : update ? B_UPDATE : B_GET;
     bool again = err && (g_button == B_GET || g_button == B_UPDATE);
+    if(g_ask && (g_button == B_GET || g_button == B_UPDATE)) { ask(root, a, update); return; }
+    g_ask = false;
 
     lv_obj_t *body = lq_body(root, false);
     lq_header(root, a->name, NULL, true);
@@ -361,9 +423,12 @@ void lz_scr_store_app(lv_obj_t *root)
 
     lq_section(body, "DETAILS", NULL, LQ_INK_MUTED);
     g = lq_group(body);
+    row = lq_row(g, "Source", NULL, S.focus == nav, false);
+    lq_row_value(row, lz_app_source_label(lz_as_catalog()->from.source));
+    lz_nav_track_lens(row, nav++, LQ_R_ROW);
     row = lq_row(g, "Version", NULL, S.focus == nav, false);
     snprintf(sub, sizeof sub, "%s", a->version);
-    if(have && strcmp(have->version, a->version) != 0) snprintf(sub, sizeof sub, "%s installed, %s in store", have->version, a->version);
+    if(have && !foreign && strcmp(have->version, a->version) != 0) snprintf(sub, sizeof sub, "%s installed, %s in store", have->version, a->version);
     lq_row_value(row, sub);
     lz_nav_track_lens(row, nav++, LQ_R_ROW);
     size_text(a->unpacked, size, sizeof size);
@@ -373,7 +438,7 @@ void lz_scr_store_app(lv_obj_t *root)
     g_manage = -1;
     if(have) {
         g_manage = nav;
-        row = lq_row(g, "Data and removal", NULL, S.focus == nav, false);
+        row = lq_row(g, foreign ? "The app you have" : "Data and removal", NULL, S.focus == nav, false);
         lq_row_chevron(row);
         lz_nav_track_lens(row, nav++, LQ_R_ROW);
     }

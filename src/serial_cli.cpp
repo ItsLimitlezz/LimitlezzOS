@@ -539,7 +539,7 @@ static void cmd_app(char *args)
     }
     if(strncmp(args, "store get ", 10) == 0) {
         const lz_as_app_t *a = lz_as_find(args + 10);
-        Serial.println(!a ? "[err] not in the list" : lz_as_install(a) ? "[ok] installing" : "[err] see: app store");
+        Serial.println(!a ? "[err] not in the list" : lz_as_install(S.settings.app_source, a) ? "[ok] installing" : "[err] see: app store");
         lz_store_follow();
         return;
     }

@@ -207,6 +207,13 @@ typedef struct {
     uint32_t sent_ms;            /* lz_tick_ms() at send, for ack timeout */
 } lz_msg_rt;
 
+/* Who an app came from. Kept next to its folder, never inside, so a package can't
+ * claim to be somebody else's (store.c, apps/.from-<id>). */
+typedef struct {
+    uint8_t source;              /* LZ_APP_SOURCE_*; LOCAL_ONLY = copied by hand */
+    uint8_t key[16];             /* start of the SHA-256 of the key that signed it */
+} lz_app_origin_t;
+
 typedef struct {
     char id[24];                 /* manifest id, safe filename token */
     char name[32];
@@ -219,6 +226,7 @@ typedef struct {
     char path[112];              /* package directory */
     uint16_t permissions;         /* LZ_APP_PERM_* declared by manifest */
     int  hue;                    /* tile hue, -1 = neutral */
+    lz_app_origin_t from;
 } lz_local_app_t;
 
 /* palette color name -> canonical hue for lq_tile_for_hue(); -1 = neutral (slate/glass), -2 = unknown name */

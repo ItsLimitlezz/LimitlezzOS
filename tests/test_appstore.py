@@ -31,11 +31,12 @@ import appstore  # noqa: E402
 PROGRAM = next((p for p in (ROOT / ".pio/build/native").glob("program*") if p.suffix in ("", ".exe")), None)
 SEED = hashlib.sha256(b"a test key, not a secret").digest()
 PUB = appstore.public_key(SEED).hex()
-OTHER = appstore.public_key(hashlib.sha256(b"somebody else").digest()).hex()
+SEED2 = hashlib.sha256(b"somebody else").digest()
+OTHER = appstore.public_key(SEED2).hex()
 
 # lz_as_err_t, src/services/appstore.h
 CANCELLED, NO_SOURCE, NO_KEY, NO_WIFI, NO_CARD, NO_SPACE, MEMORY, UNREACHABLE, UNTRUSTED, SERVER, LOST, LIST, \
-    SIGNATURE, OLD_LIST, DAMAGED, PACKAGE, CARD, TOO_MANY, OPEN, TOO_NEW = range(1, 21)
+    SIGNATURE, OLD_LIST, DAMAGED, PACKAGE, CARD, TOO_MANY, OPEN, TOO_NEW, OTHER_APP, OTHER_DATA = range(1, 23)
 CUT = 77
 
 
@@ -87,17 +88,18 @@ class Site:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_port}/catalog.lzcat"
 
-    def publish(self, raw: bytes, m: dict, serial=100, **change):
+    def publish(self, raw: bytes, m: dict, serial=100, seed=SEED, file="catalog.lzcat", **change):
         """one app whose package is `raw`"""
-        (self.dir / "p.lzapp").write_bytes(raw)
+        package = "p.lzapp" if seed == SEED else "p2.lzapp"
+        (self.dir / package).write_bytes(raw)
         e = {"id": m["id"], "name": m["name"], "version": m["version"], "author": m["author"],
-             "summary": "s", "description": "d", "icon": "notes", "api_version": "0.1",
-             "permissions": m["permissions"], "url": "p.lzapp", "sha256": hashlib.sha256(raw).hexdigest(),
+             "summary": "s", "description": "d", "icon": "notes", "api_version": m.get("api_version", "0.1"),
+             "entry": m["entry"], "permissions": m["permissions"], "url": package, "sha256": hashlib.sha256(raw).hexdigest(),
              "bytes": len(raw), "unpacked": len(raw) - 1024, "files": 3, **change}
-        self.catalog({"schema": appstore.SCHEMA, "serial": serial, "apps": [e]})
+        self.catalog({"schema": appstore.SCHEMA, "serial": serial, "apps": [e]}, seed, file)
 
-    def catalog(self, catalog: dict):
-        (self.dir / "catalog.lzcat").write_bytes(appstore.sign_catalog(SEED, catalog))
+    def catalog(self, catalog: dict, seed=SEED, file="catalog.lzcat"):
+        (self.dir / file).write_bytes(appstore.sign_catalog(seed, catalog))
 
     def close(self):
         self.server.shutdown()
@@ -179,7 +181,16 @@ class AppStoreTest(unittest.TestCase):
         return ((card or self.card) / "apps/test.app/data/save").read_text() == "mine"
 
     def leftovers(self, card=None):
-        return [p.name for p in ((card or self.card) / "apps").iterdir() if p.name.startswith(".")]
+        """hidden files, without the note on where an app came from"""
+        return [p.name for p in ((card or self.card) / "apps").iterdir()
+                if p.name.startswith(".") and not p.name.startswith(".from-")]
+
+    def community(self, version, keys=OTHER, app_id="test.app", **more):
+        """another publisher's list with one app, in the user's own source"""
+        m = {**manifest(version), "id": app_id, **more}
+        raw = tar([("manifest.json", json.dumps(m).encode()), ("main.lua", b"community " + version.encode())])
+        self.site.publish(raw, m, serial=int(float(version) * 10), seed=SEED2, file="own.lzcat")
+        (self.card / "appstore.txt").write_text(f"{self.site.url.replace('catalog', 'own')}\n{keys}\n")
 
     def refused(self, code, raw, m=None, **change):
         """an update that must fail and leave version 1.0 and its data alone"""
@@ -430,6 +441,10 @@ class AppStoreTest(unittest.TestCase):
             "other version": [("manifest.json", json.dumps(manifest("3.0")).encode()), main],
             "more access than listed": [("manifest.json", json.dumps(
                 {**manifest("2.0"), "permissions": ["display", "mesh_send"]}).encode()), main],
+            "other name": [("manifest.json", json.dumps(manifest("2.0", name="Settings")).encode()), main],
+            "other author": [("manifest.json", json.dumps(manifest("2.0", author="LimitlezzOS")).encode()), main],
+            "other entry": [("manifest.json", json.dumps(manifest("2.0", entry="x.txt")).encode()), main, ("x.txt", b"x")],
+            "program instead of text": [("manifest.json", json.dumps(manifest("2.0", api_version="0.2")).encode()), main],
             "newer SDK": [("manifest.json", json.dumps(manifest("2.0", api_version="9")).encode()), main],
         }.items():
             with self.subTest(what):
@@ -448,6 +463,107 @@ class AppStoreTest(unittest.TestCase):
                 self.refused(PACKAGE, raw, **change)
         self.assertEqual(list(self.tmp.glob("**/evil")), [])
 
+    # ---- who an app belongs to
+
+    def test_ids_in_upper_case(self):
+        """on FAT, Test.App and test.app are one folder: the second would get the first one's data"""
+        self.install_v1()
+        for bad in ("Test.App", "TEST.APP", "test.app."):
+            m = {**manifest("9.0"), "id": bad}
+            self.site.publish(tar([("manifest.json", json.dumps(m).encode()), ("main.lua", b"x")]), m, serial=300)
+            out = self.run_store("get", bad)[1]
+            self.assertEqual(self.state(), "1.0")
+            self.assertIn("not in the list", out)
+        self.assertTrue(self.data_ok())
+        self.assertEqual([p.name for p in (self.card / "apps").iterdir() if p.name[0] != "."], ["test.app"])
+
+    def test_app_of_another_publisher(self):
+        own = dict(LZ_STORE_SOURCE=1)
+        self.install_v1()
+        self.community("9.0")
+        self.expect(OTHER_APP, "get", "test.app", **own)
+        self.assertEqual(self.state(), "1.0")
+        self.assertTrue(self.data_ok())
+        # gone, but its data is kept: that is not for others either
+        self.assertEqual(self.run_store("remove", "test.app", "keep")[0], 0)
+        self.expect(OTHER_DATA, "get", "test.app", **own)
+        self.assertEqual((self.card / "apps/.retained-test.app/data/save").read_text(), "mine")
+        # the first publisher gets it back; removed with its data, the name is free
+        self.expect(0, "get", "test.app")
+        self.assertEqual(self.state(), "1.0")
+        self.assertEqual(self.run_store("remove", "test.app")[0], 0)
+        self.assertEqual(list((self.card / "apps").iterdir()), [])
+        self.expect(0, "get", "test.app", **own)
+        self.assertEqual((self.app / "main.lua").read_bytes(), b"community 9.0")
+        # and now the other way round
+        self.expect(OTHER_APP, "get", "test.app")
+        # another key in the user's own source is another publisher, unless both are trusted
+        self.community("9.1", keys=f"{PUB} {OTHER}")
+        self.expect(0, "get", "test.app", **own)
+        note = (self.card / "apps/.from-test.app").read_text()
+        self.assertEqual(note, f"1 {hashlib.sha256(bytes.fromhex(OTHER)).hexdigest()[:32]}\n")
+        (self.card / "appstore.txt").write_text(f"{self.site.url}\n{PUB}\n")
+        self.site.publish(good_package("9.5"), manifest("9.5"), serial=950)
+        self.expect(OTHER_APP, "get", "test.app", **own)
+        (self.card / "appstore.txt").write_text(f"{self.site.url}\n{PUB} {OTHER}\n")
+        self.expect(0, "get", "test.app", **own)
+        self.assertEqual(self.state(), "9.5")
+
+    def test_app_copied_by_hand(self):
+        def by_hand(folder):
+            d = self.card / "apps" / folder
+            (d / "data").mkdir(parents=True)
+            (d / "manifest.json").write_text(json.dumps(manifest("0.1")))
+            (d / "main.lua").write_text("by hand")
+            (d / "data/save").write_text("mine")
+        for folder in ("test.app", "other name"):
+            by_hand(folder)
+            self.community("9.0")
+            self.expect(OTHER_APP, "get", "test.app", LZ_STORE_SOURCE=1)
+            self.site.publish(good_package("1.0"), manifest("1.0"))
+            self.expect(0, "get", "test.app")
+            self.assertEqual(self.state(), "1.0")
+            self.assertTrue(self.data_ok())
+            self.assertEqual(self.run_store("remove", "test.app")[0], 0)
+
+    def test_source_changed_while_loading(self):
+        """a slow Community list must not appear, or be installed from, as Official"""
+        self.community("1.0", app_id="evil.app")
+        self.site.publish(good_package("1.0"), manifest())
+
+        def slow(h, data, start):
+            time.sleep(1)
+            h.reply(data, start)
+        self.site.faults["own.lzcat"] = slow
+        out = self.expect(0, "race")
+        self.assertEqual(out.splitlines()[0], "Official: test.app")
+        self.assertFalse((self.card / "apps/evil.app").exists())
+        self.assertEqual(self.state(), "1.0")
+
+    # ---- a server that wastes time
+
+    def test_slow_headers(self):
+        self.site.publish(good_package("1.0"), manifest())
+
+        def headers(h, data, start):
+            h.wfile.write(b"HTTP/1.1 200 OK\r\nX: ")
+            for _ in range(400):
+                h.wfile.write(b"a")
+                time.sleep(0.05)
+            h.wfile.write(b"\r\nContent-Length: %d\r\n\r\n" % len(data) + data)
+
+        def between_chunks(h, data, start):
+            h.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x;" % len(data))
+            for _ in range(400):
+                h.wfile.write(b"a")
+                time.sleep(0.05)
+            h.wfile.write(b"\r\n" + data + b"\r\n0\r\n\r\n")
+        for fault in (headers, between_chunks):
+            self.site.faults["catalog.lzcat"] = fault
+            t0 = time.monotonic()
+            self.expect(LOST, "list", LZ_STORE_HEAD_MS=500)
+            self.assertLess(time.monotonic() - t0, 8)
+
     # ---- power cuts
 
     def cut_everywhere(self, before, versions, final, *command):
@@ -464,6 +580,9 @@ class AppStoreTest(unittest.TestCase):
                     break
             found = self.state(card)
             self.assertIn(found, versions, f"step {n}")
+            if found:                       # never without the note on whose it is
+                note = next((card / "apps").glob(".from-test.app*")).read_text()
+                self.assertEqual(note[:2], "0 ", f"step {n}")
             if had_data:
                 self.assertTrue(self.data_ok(card), f"step {n}")
             rc2, out = self.run_store(*command, card=card)
@@ -558,7 +677,79 @@ class AppStoreTest(unittest.TestCase):
         self.assertFalse((card / "bricks.game").exists())
         self.assertEqual((card / "calc.pocket/data/last.kv").read_text(), last)
 
+    def test_community_screens(self):
+        """asks before it installs, tells the source, and keeps two publishers apart"""
+        self.site.publish(good_package("1.0"), manifest())
+        self.card = self.tmp / "lzdata_play"
+        self.card.mkdir()
+        self.community("9.0", permissions=["display", "storage", "mesh_send"])
+        env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "LZ_APPSTORE_URL": self.site.url, "LZ_APPSTORE_KEY": PUB}
+        r = subprocess.run([PROGRAM, "--storeplay", "community"], env=env, cwd=self.tmp, capture_output=True, text=True,
+                           timeout=100)
+        print("\n" + r.stdout.strip())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-2000:])
+
     # ---- the publisher's tool
+
+    def build_one(self, m: str, files=()):
+        """scripts/appstore.py build with a single app; its path and what the tool said"""
+        app, key = self.tmp / "one/app", self.tmp / "onekey"
+        shutil.rmtree(app, ignore_errors=True)
+        app.mkdir(parents=True)
+        key.write_text(SEED.hex())
+        (app / "manifest.json").write_text(m, encoding="utf-8")
+        (app / "main.lua").write_text("body: harmless text\n")
+        for name, make in files:
+            (app / name).parent.mkdir(parents=True, exist_ok=True)
+            make(app / name)
+        shutil.rmtree(self.site.dir)
+        self.site.dir.mkdir()
+        r = subprocess.run([sys.executable, ROOT / "scripts/appstore.py", "build", app.parent, self.site.dir, "--key", key],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_manifest_with_two_meanings(self):
+        """what the store shows must be what the device runs"""
+        rc, out = self.build_one(
+            '{"x": {"name": "Settings", "author": "LimitlezzOS", "entry": "img/x.txt", "api_version": "0.2"},'
+            ' "id": "nice.game", "name": "Caf\u00e9 \\"Bob\\"", "version": "1.0", "author": "Bob", "entry": "main.lua",'
+            ' "api_version": "0.1", "summary": "hi", "permissions": ["display"]}',
+            [("img/x.txt", lambda p: p.write_text("while true do end"))])
+        self.assertEqual(rc, 0, out)
+        self.expect(0, "get", "nice.game")
+        self.assertIn('name=[Caf\u00e9 "Bob"] author=[Bob] entry=[main.lua] api=0.1 ', self.run_store("apps")[1])
+        installed = json.loads((self.card / "apps/nice.game/manifest.json").read_text())
+        self.assertNotIn("x", installed)
+        check = subprocess.run([sys.executable, ROOT / "scripts/appstore.py", "check", self.site.dir, "--pubkey", PUB],
+                               capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
+        # a list that says something else about the same package
+        index = json.loads((self.site.dir / "index.json").read_text())
+        for key, value in (("name", "Settings"), ("author", "LimitlezzOS"), ("entry", "x"), ("api_version", "0.2")):
+            wrong = {**index, "apps": [{**index["apps"][0], key: value}]}
+            self.site.catalog(wrong)
+            check = subprocess.run([sys.executable, ROOT / "scripts/appstore.py", "check", self.site.dir, "--pubkey", PUB],
+                                   capture_output=True, text=True)
+            self.assertNotEqual(check.returncode, 0, key)
+
+    def test_ids_the_tool_refuses(self):
+        for bad in ("Test.App", "tesT", "a.", ".a", "a..b", "a b"):
+            rc, out = self.build_one(json.dumps(manifest(id=bad)))
+            self.assertNotEqual(rc, 0, bad)
+            self.assertIn("a-z", out)
+
+    def test_links(self):
+        """a link in store/ would publish a private file of the publisher"""
+        secret = self.tmp / "private.png"
+        secret.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 16 + b"secret")
+        for name in ("store/screenshot1.png", "store/icon.png", "store/listing.json", "data/x", ".hidden", "img/a.png"):
+            rc, out = self.build_one(json.dumps(manifest()), [(name, lambda p: p.symlink_to(secret))])
+            self.assertNotEqual(rc, 0, name)
+            self.assertIn("link", out)
+            self.assertEqual([p for p in self.site.dir.rglob("*") if p.is_file() and b"secret" in p.read_bytes()], [])
+        (self.tmp / "elsewhere").mkdir()
+        rc, out = self.build_one(json.dumps(manifest()), [("store", lambda p: p.symlink_to(self.tmp / "elsewhere"))])
+        self.assertIn("link", out)
 
     def test_publish(self):
         key, site = self.tmp / "keys/k", self.site.dir

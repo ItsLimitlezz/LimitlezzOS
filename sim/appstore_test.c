@@ -5,6 +5,7 @@
  */
 #include "services/mesh.h"
 #include "services/appstore.h"
+#include "services/appstore_list.h"
 #include "services/appstore_store.h"
 #include "services/lz_http.h"
 #include "services/lzpkg.h"
@@ -80,7 +81,7 @@ static void update_tests(void)
     fresh();
     app("a.b", "1"); put("a.b/data/save", "mine");
     app(".install-a.b", "2");
-    check(lz_store_promote_app_install("a.b", err, sizeof err) && !strcmp(scan(), "2") &&
+    check(lz_store_promote_app_install("a.b", NULL, err, sizeof err) && !strcmp(scan(), "2") &&
           has("a.b/data/save", "mine") && has(".previous-a.b/m", NULL), "an update keeps the app's data");
 
     /* power cuts between the renames of an update */
@@ -117,7 +118,7 @@ static void update_tests(void)
     /* copied by hand into a folder with another name */
     fresh();
     app("byhand", "1"); put("byhand/data/save", "mine"); app(".install-a.b", "2");
-    check(lz_store_promote_app_install("a.b", err, sizeof err) && !strcmp(scan(), "2") &&
+    check(lz_store_promote_app_install("a.b", NULL, err, sizeof err) && !strcmp(scan(), "2") &&
           has("a.b/data/save", "mine") && has("byhand/m", NULL), "an app copied by hand is updated in place");
     sim_reset_dir(DIR_); rmdir(DIR_);
 }
@@ -184,9 +185,55 @@ static void rules_tests(void)
           lz_as_version_cmp("0.1.0", "0.2") < 0, "version order");
 }
 
+/* Lists that end inside a string, after enough of it to fill the buffer. Wrong bytes
+ * past the buffers only show in a build with the address sanitizer. */
+static void list_tests(void)
+{
+    char x[300];
+    static const char *const KEYS[] = { "schema\":\"", "apps\":[{\"sha256\":\"", "apps\":[{\"color\":\"",
+        "apps\":[{\"permissions\":[\"", "apps\":[{\"id\":\"", "apps\":[{\"glyph\":\"", "" };
+    static const char *const ENDS[] = { "", "\\", "\\u12" };
+    bool ok = true;
+    for(unsigned i = 0; i < sizeof KEYS / sizeof *KEYS; i++)
+        for(unsigned e = 0; e < 3; e++)
+            for(int fill = 0; fill < 260; fill++) {
+                int n = snprintf(x, sizeof x, "{\"%s", KEYS[i]);
+                for(int k = 0; k < fill && n < 290; k++) x[n++] = 'a';
+                n += snprintf(x + n, sizeof x - (size_t)n, "%s", ENDS[e]);
+                char *exact = malloc((size_t)n);
+                memcpy(exact, x, (size_t)n);
+                lz_as_catalog_t *c = lz_as_list_parse(exact, n);
+                ok = ok && !c;
+                free(c);
+                free(exact);
+            }
+    check(ok, "lists that end inside a string");
+}
+
+static void manifest_tests(void)
+{
+    static lz_local_app_t a[2];
+    fresh();
+    put("x/m", "x"); put("x/evil", "x");
+    put("x/manifest.json",
+        "{\"x\":{\"id\":\"other.id\",\"name\":\"Settings\",\"entry\":\"evil\",\"permissions\":[\"mesh_send\"]},"
+        "\"n\":\"\\\"entry\\\":\\\"evil\\\"\",\"l\":[\"name\",{\"name\":\"L\"}],"
+        "\"id\":\"a.b\",\"name\":\"Caf\xc3\xa9\",\"entry\":\"evil\",\"entry\":\"m\",\"permissions\":[\"display\"]}");
+    lz_store_apps_changed();
+    int n = lz_store_scan_apps(a, 2);
+    check(n == 1 && !strcmp(a[0].id, "a.b") && !strcmp(a[0].name, "Caf\xc3\xa9") && !strcmp(a[0].entry, "m") &&
+          a[0].permissions == LZ_APP_PERM_DISPLAY, "only the outer fields of a manifest count, and the last of two");
+    static const char *const BAD[] = { "Chess", "a.", ".a", "a..b", "a b", "a/b", "caf\xc3\xa9", "" };
+    bool ok = lz_store_safe_app_id("chess-2_x.mesh");
+    for(unsigned i = 0; i < sizeof BAD / sizeof *BAD; i++) ok = ok && !lz_store_safe_app_id(BAD[i]);
+    check(ok, "ids: lower case, and nothing FAT would change");
+}
+
 int appstore_selftest(void)
 {
     g_fails = 0;
+    list_tests();
+    manifest_tests();
     rules_tests();
     signature_tests();
     update_tests();
@@ -199,6 +246,9 @@ int appstore_selftest(void)
  *   get <id>        fetch the list, install the app, print how it ended
  *   offline         what the saved list says, without network
  *   apps            what the app scanner finds
+ *   remove <id> [keep]
+ *   race            the user's own list is still loading when Official is chosen; then
+ *                   "get" of the first app shown
  * Prints "error <n> <title>" and exits 1 when something went wrong. */
 extern uint32_t lz_tick_ms(void);
 
@@ -222,7 +272,7 @@ static int outcome(lz_as_err_t e)
 
 int appstore_cli(int argc, char **argv)
 {
-    if(argc < 2) { fprintf(stderr, "--store <folder> list|get <id>|offline|apps\n"); return 2; }
+    if(argc < 2) { fprintf(stderr, "--store <folder> list|get <id>|offline|apps|remove <id> [keep]|race\n"); return 2; }
     const char *cmd = argv[1], *id = argc > 2 ? argv[2] : "";
     int source = getenv("LZ_STORE_SOURCE") ? atoi(getenv("LZ_STORE_SOURCE")) : LZ_APP_SOURCE_OFFICIAL;
     lz_store_init(argv[0]);
@@ -238,13 +288,42 @@ int appstore_cli(int argc, char **argv)
         static lz_local_app_t a[LZ_MAX_LOCAL_APPS];
         sim_store_begin();
         int n = lz_store_scan_apps(a, LZ_MAX_LOCAL_APPS);
-        for(int i = 0; i < n; i++) printf("%s %s\n", a[i].id, a[i].version);
+        for(int i = 0; i < n; i++)
+            printf("%s %s name=[%s] author=[%s] entry=[%s] api=%s perms=%x\n", a[i].id, a[i].version, a[i].name,
+                   a[i].author, a[i].entry, a[i].api_version, a[i].permissions);
         return 0;
+    }
+    if(strcmp(cmd, "remove") == 0) {
+        extern bool lz_store_uninstall_local_app(const lz_local_app_t *app, bool keep_data, char *err, int err_cap);
+        static lz_local_app_t a[LZ_MAX_LOCAL_APPS];
+        char err[48] = "not found";
+        bool ok = false;
+        int n = lz_store_scan_apps(a, LZ_MAX_LOCAL_APPS);
+        for(int i = 0; i < n; i++)
+            if(strcmp(a[i].id, id) == 0) ok = lz_store_uninstall_local_app(&a[i], argc > 3, err, sizeof err);
+        printf("%s\n", ok ? "ok" : err);
+        return !ok;
     }
     if(strcmp(cmd, "offline") != 0) {
         lz_wifi_set_enabled(true);
         lz_wifi_connect("Festival Free", "");
         while(lz_wifi_status() != LZ_WIFI_CONNECTED) { SDL_Delay(5); lz_wifi_loop(); }
+    }
+    if(getenv("LZ_STORE_HEAD_MS")) lz_http_head_ms = (uint32_t)atoi(getenv("LZ_STORE_HEAD_MS"));
+    if(strcmp(cmd, "race") == 0) {
+        lz_as_enter(LZ_APP_SOURCE_COMMUNITY);
+        SDL_Delay(200);
+        lz_as_poll();
+        lz_as_enter(LZ_APP_SOURCE_OFFICIAL);
+        wait_job();
+        const lz_as_catalog_t *c = lz_as_catalog();
+        printf("%s:", lz_app_source_label(LZ_APP_SOURCE_OFFICIAL));
+        for(int i = 0; c && i < c->n; i++) printf(" %s", c->apps[i].id);
+        printf("\n");
+        if(!c || !c->n) return 0;
+        lz_as_install(LZ_APP_SOURCE_OFFICIAL, &c->apps[0]);
+        wait_job();
+        return outcome(lz_as_app_error(c->apps[0].id));
     }
     lz_as_enter(source);
     wait_job();
@@ -258,7 +337,7 @@ int appstore_cli(int argc, char **argv)
     const lz_as_app_t *app = lz_as_find(id);
     if(!app) { outcome(lz_as_list_error()); printf("not in the list\n"); return 1; }
     if(getenv("LZ_STORE_OPEN")) lz_as_app_opened();
-    lz_as_install(app);
+    lz_as_install(source, app);
     bool cancel = getenv("LZ_STORE_CANCEL") != NULL;
     wait_job();
     lz_as_err_t e = lz_as_app_error(id);

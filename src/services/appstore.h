@@ -16,9 +16,10 @@ extern "C" {
 
 #define LZ_AS_MAX_APPS    64
 #define LZ_AS_MAX_CATALOG (96 * 1024)
+#define LZ_AS_MAX_KEYS    4
 
 typedef struct {
-    char     id[24], name[32], version[16], author[28], summary[72], about[241], icon[20];
+    char     id[24], name[32], version[16], author[28], summary[72], about[241], icon[20], entry[48], api[12];
     int      hue;
     uint16_t permissions;
     bool     too_new;               /* needs a newer LimitlezzOS */
@@ -29,6 +30,9 @@ typedef struct {
 } lz_as_app_t;
 
 typedef struct {
+    lz_app_origin_t from;           /* the source it was loaded for, and who signed it */
+    uint8_t     keys[LZ_AS_MAX_KEYS][16];   /* all keys this source trusts */
+    int         key_n;
     uint32_t    serial;             /* only ever grows */
     int         n;
     lz_as_app_t apps[];
@@ -58,14 +62,20 @@ typedef enum {
     LZ_AS_E_TOO_MANY,
     LZ_AS_E_OPEN,           /* an app is running */
     LZ_AS_E_TOO_NEW,
+    LZ_AS_E_OTHER_APP,      /* the app of that name here is somebody else's */
+    LZ_AS_E_OTHER_DATA,     /* it is gone, but its data is still here */
     LZ_AS_E_COUNT
 } lz_as_err_t;
+
+/* `source` is always the one chosen in Settings. A list from another one is dropped
+ * at once, also when it is still being loaded: it is neither shown nor installed from. */
+void lz_as_select(int source);
 
 /* The App Store screen was opened: loads the saved list, and a fresh one when
  * Wi-Fi is on and the last one is over an hour old. */
 void lz_as_enter(int source);
 bool lz_as_refresh(int source);                     /* "Check for new apps" */
-bool lz_as_install(const lz_as_app_t *app);         /* Get, Update or Try again */
+bool lz_as_install(int source, const lz_as_app_t *app);     /* Get, Update or Try again */
 void lz_as_cancel(void);
 
 /* Call while lz_as_phase() is not idle. True = something other than the
@@ -74,6 +84,9 @@ bool lz_as_poll(void);
 
 const lz_as_catalog_t *lz_as_catalog(void);         /* NULL = none; valid until the next poll or enter */
 const lz_as_app_t *lz_as_find(const char *id);
+/* The list's app of this name is from the same people as the one on the device.
+ * If not, it can't be installed over it. */
+bool lz_as_same_publisher(const lz_local_app_t *have);
 lz_as_phase_t lz_as_phase(void);
 bool lz_as_installing(const char *id);              /* NULL = any app */
 int  lz_as_percent(void);                           /* of the download, or of the unpacking */
