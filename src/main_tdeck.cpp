@@ -1226,7 +1226,7 @@ static void boot_core(void)
      * SD-relative ("/limitlezz") while POSIX fopen uses the VFS path
      * ("/sd/limitlezz/..."). Getting this wrong = writes silently fail and
      * messages vanish on reopen. RAM-only if the card is absent. */
-    digitalWrite(BOARD_TFT_CS, HIGH); digitalWrite(RADIO_CS, HIGH);
+    digitalWrite(RADIO_CS, HIGH);
     /* a card can still be powering up this early, and giving up on it would
      * show onboarding and hide the user's messages for the whole session */
     bool card = false;
@@ -1241,7 +1241,7 @@ static void boot_core(void)
     Serial.printf("[%s] microSD %s\n", g_datadir ? "ok" : "--",
                   g_datadir ? g_datadir : "absent (RAM-only this session)");
     lz_dbg_log(LZ_DBG_SYS, NULL, "sd %s", g_datadir ? "ok" : "absent");
-    digitalWrite(BOARD_TFT_CS, HIGH); digitalWrite(SDCARD_CS, HIGH);
+    digitalWrite(SDCARD_CS, HIGH);
 
     lz_svc_init_core(g_datadir, false);         /* false = no demo contacts/messages */
     lz_svc_set_dirty_cb(lz_rebuild);
