@@ -1,10 +1,12 @@
 /* News from the radio, on every screen and in every look: it must show, the picture
  * must be the one a rebuild gives, also for rows that are scrolled into view later,
  * and only what allowed() says may take a rebuild. While asleep nothing is built or
- * drawn, and the light goes on over a picture that is right. */
+ * drawn, and the light goes on over a picture that is right. A mirror sees all news
+ * at once, also asleep, and a new one starts with a picture that is right. */
 #include "../src/ui/ui.h"
 #include "../src/ui/scroller.h"
 #include "../src/ui/lq/lq.h"
+#include "../src/services/debug_mirror.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,13 +168,50 @@ static int        g_light = 100, g_lit;
 static lv_color_t g_seen[NPX];                  /* when the light went on */
 static void backlight(int pct) { if(pct && !g_light) { g_lit++; memcpy(g_seen, g_fb, sizeof g_seen); } g_light = pct; }
 
+static bool usb(const char *b, size_t n) { (void)b; (void)n; return true; }
+static void mirror(bool on)
+{
+    static const lz_mirror_io_t io = { usb, lz_tick_ms, malloc };
+    lz_mirror_init(&io);
+    lz_mirror_line(on ? "@on" : "@off");
+}
+
+static int seen_wrong(const char *name, const char *when)      /* g_seen against a new screen */
+{
+    int max;
+    lz_rebuild();
+    whole();
+    long d = differs(g_seen, g_fb, 0, &max);
+    if(d) printf("  %s: %ld px in %d,%d..%d,%d were wrong: %s\n", name, d, g_x1, g_y1, g_x2, g_y2, when);
+    return d != 0;
+}
+
+/* it sleeps, and a mirror watches: everything shows at once, the light stays off */
+static int watched(const char *name)
+{
+    int bad = 0;
+    for(int e = 0; e < EVENTS; e++) {
+        lz_svc_ui_drawn();
+        unsigned n = lz_rebuild_count();
+        if(e == E_CLOCK) sim_clock_us += 60000000; else happens(e);       /* that one wakes it */
+        pass(1500);
+        n = lz_rebuild_count() - n;
+        if(n > allowed(e)) { bad++; printf("  %s, %s: rebuilt %u times\n", name, WHAT[e], n); }
+        memcpy(g_seen, g_fb, sizeof g_seen);
+        bad += seen_wrong(name, WHAT[e]);
+        if(!lz_is_dimmed() || g_light) { bad++; printf("  %s, %s: the light went on\n", name, WHAT[e]); }
+    }
+    return bad;
+}
+
 static int sleeping(int look)
 {
-    int bad = 0, max;
-    static const struct { const char *name; int events; unsigned builds; } NIGHT[] = {
-        { "a quiet night", 0, 0 }, { "nodes", NODE_EVENTS, 0 }, { "nodes and messages", NODE_EVENTS | CHAT_EVENTS, 1 },
+    int bad = 0;
+    static const struct { const char *name; int events; unsigned builds; bool mirror; } NIGHT[] = {
+        { "a quiet night", 0, 0, false }, { "nodes", NODE_EVENTS, 0, false }, { "nodes and messages", NODE_EVENTS | CHAT_EVENTS, 1, false },
+        { "a night with a mirror", NODE_EVENTS | CHAT_EVENTS, 0, true },
     };
-    for(int k = 0; k < 3; k++) {
+    for(int k = 0; k < 4; k++) {
         S.settings.look = look; lq_set_look((lq_look_t)look);
         S.view = LZ_V_HOME; S.focus = 5; S.home_page = 0; S.nav_depth = 0; S.settings.timeout = 0;
         lz_rebuild();
@@ -186,6 +225,13 @@ static int sleeping(int look)
         for(int i = 0; i < 40; i++) { for(int e = 0; e < E_CLOCK; e++) if(NIGHT[k].events >> e & 1) happens(e); pass(1500); }
         if(lz_rebuild_count() != n || *g_flushed != px) { bad++; printf("  %s: %u rebuilds and %lu px while asleep\n", NIGHT[k].name, lz_rebuild_count() - n, *g_flushed - px); }
         if(!lz_is_dimmed() || g_light) { bad++; printf("  %s: news switched the light on\n", NIGHT[k].name); }
+        if(NIGHT[k].mirror) {
+            mirror(true);
+            lv_refr_now(NULL);
+            memcpy(g_seen, g_fb, sizeof g_seen);
+            bad += seen_wrong(NIGHT[k].name, "in its first picture") + watched(NIGHT[k].name);
+            n = lz_rebuild_count();
+        }
         g_lit = 0;
         lz_note_activity();
         if(g_light) { bad++; printf("  %s: light before the picture\n", NIGHT[k].name); }
@@ -193,10 +239,8 @@ static int sleeping(int look)
         if(!g_light || g_lit != 1) { bad++; printf("  %s: no light\n", NIGHT[k].name); }
         n = lz_rebuild_count() - n;
         if(n != NIGHT[k].builds) { bad++; printf("  %s: %u rebuilds on wake-up, not %u\n", NIGHT[k].name, n, NIGHT[k].builds); }
-        lz_rebuild();
-        whole();
-        long d = differs(g_seen, g_fb, 0, &max);
-        if(d) { bad++; printf("  %s: %ld px in %d,%d..%d,%d were wrong when the light went on\n", NIGHT[k].name, d, g_x1, g_y1, g_x2, g_y2); }
+        bad += seen_wrong(NIGHT[k].name, "when the light went on");
+        if(NIGHT[k].mirror) mirror(false);
     }
     return bad;
 }
@@ -236,7 +280,7 @@ int news_selftest(const lv_color_t *fb, const unsigned long *flushed, bool prepa
         printf("%s: news: %s: %d times on all screens, %d rebuilds, and every picture is as after one\n", bad ? "FAIL" : "ok  ", LOOKS[look], g_news, g_built);
         fails += bad != 0;
         bad = sleeping(look);
-        printf("%s: news: %s: asleep nothing is built or drawn, then once, before the light goes on\n", bad ? "FAIL" : "ok  ", LOOKS[look]);
+        printf("%s: news: %s: asleep nothing is built or drawn, then once, before the light goes on; a mirror sees it at once\n", bad ? "FAIL" : "ok  ", LOOKS[look]);
         fails += bad != 0;
         S.settings.timeout = 4;
     }

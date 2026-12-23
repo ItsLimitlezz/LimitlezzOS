@@ -114,6 +114,7 @@ lv_obj_t *lz_press_lit(void);                      /* for the tests */
 int  lz_nav_radius(const lv_obj_t *obj);           /* corners of its focus lens, -1 = its own */
 void lz_rebuild(void);
 void lz_ui_refresh(void);       /* for lz_svc_set_dirty_cb(): rebuilds only if news changes more than a screen can show in place */
+void lz_ui_watched(void);       /* a mirror was switched on: it must not get the picture from before the sleep */
 bool lz_ui_take_rebuilt(void);  /* true once after each rebuild: the next refresh shows a new screen */
 void lz_apply_networks(void);   /* push net_mt/net_mc to the radio TDM scheduler */
 void lz_settings_save(void);    /* persist user-facing settings after a change */

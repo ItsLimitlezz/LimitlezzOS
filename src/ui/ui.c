@@ -54,13 +54,22 @@ void lz_note_activity(void)
     }
 }
 
+/* the light is off, and no mirror shows the screen either */
+static bool unseen(void) { return g_dimmed && !lz_mirror_on(); }
+
 static bool live(void);
+static void catch_up(void)               /* with what came while it was unseen */
+{
+    if(g_stale == 2 || (!live() && g_stale)) lz_rebuild();
+    g_stale = 0;
+}
+void lz_ui_watched(void) { if(g_dimmed) catch_up(); }
+
 static void light_on(void)
 {
     uint32_t t0 = lz_tick_ms();
     g_woken = false;
-    if(g_stale == 2 || (!live() && g_stale)) lz_rebuild();
-    g_stale = 0;
+    catch_up();
     lv_refr_now(NULL);
     if(g_backlight_cb) g_backlight_cb(S.settings.bright);
     lz_dbg_log(LZ_DBG_UI, NULL, "light on (%u ms)", (unsigned)(lz_tick_ms() - t0));
@@ -264,7 +273,7 @@ static void radio_watch_cb(lv_timer_t *t)
     (void)t;
     static uint32_t last_tx, last_rx; static bool primed;
     lz_radio_stats_t st; lz_svc_radio_stats(&st);
-    if(primed && !g_dimmed) {
+    if(primed && !unseen()) {
         if(st.tx_count != last_tx) lq_status_pill_pulse(true);
         else if(st.rx_count != last_rx) lq_status_pill_pulse(false);
     }
@@ -316,7 +325,7 @@ static bool live(void)
 void lz_ui_refresh(void)
 {
     bool news = lz_svc_ui_news();
-    if(g_dimmed) { if(!news) g_stale = 2; else if(!g_stale) g_stale = 1; return; }     /* once, on wake-up */
+    if(unseen()) { if(!news) g_stale = 2; else if(!g_stale) g_stale = 1; return; }     /* once, on wake-up */
     if(!news || !live()) lz_rebuild();
 }
 
@@ -324,7 +333,7 @@ void lz_ui_refresh(void)
 static void live_cb(lv_timer_t *t)
 {
     (void)t;
-    if(!g_dimmed && !lz_sc_busy() && (S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS)) live();
+    if(!unseen() && !lz_sc_busy() && (S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS)) live();
 }
 
 /* storage is up: real settings, names and chats replace the first frame's defaults */

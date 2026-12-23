@@ -175,9 +175,10 @@ something calls `lz_rebuild()` directly and should call `lz_svc_ui_later()`.
 
 Most news does not rebuild the screen at all: the row, the pill or the tile that
 changed is replaced in place (`lz_ui_refresh()` in `ui.c`), and while the T-Deck is
-asleep a change is only noted. So `show Lock` in the trace means a message, not a
-packet. After `wake on Lock`, `light on (15 ms)` says how long it took to bring the
-screen up to date before the light went on.
+asleep a change is only noted, unless a mirror is connected: that one shows it at
+once. So `show Lock` in the trace means a message, not a packet. After `wake on
+Lock`, `light on (15 ms)` says how long it took to bring the screen up to date
+before the light went on.
 
 ## Measure The Touch Screen
 
