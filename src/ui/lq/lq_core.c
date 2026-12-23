@@ -350,6 +350,38 @@ void lq_lens_target(lv_obj_t *obj, lv_coord_t radius)
     g_lens_r = radius;
 }
 
+/* LVGL draws the glow under the whole lens and masks it away again, because the
+ * fill is translucent. Draw it only where it shows: around the lens, and in the
+ * four corner squares. */
+static void lens_glow_cb(lv_event_t *e)
+{
+    lv_obj_draw_part_dsc_t *part = lv_event_get_param(e);
+    lv_draw_rect_dsc_t *rd = part->rect_dsc;
+    if(part->class_p != &lv_obj_class || part->type != LV_OBJ_DRAW_PART_RECTANGLE || rd->shadow_width == 0) return;
+    lv_draw_ctx_t *dc = part->draw_ctx;
+    const lv_area_t *a = part->draw_area, *old_clip = dc->clip_area;
+    lv_coord_t r = LV_MIN3(rd->radius, lv_area_get_width(a) / 2, lv_area_get_height(a) / 2);
+    lv_draw_rect_dsc_t glow = *rd;
+    glow.border_opa = LV_OPA_TRANSP;
+    glow.bg_opa = LV_OPA_TRANSP;
+    /* LVGL lets the glow reach 1 px under the edge */
+    lv_coord_t x1 = a->x1 + 1, y1 = a->y1 + 1, x2 = a->x2 - 1, y2 = a->y2 - 1;
+    const lv_area_t where[8] = {
+        { old_clip->x1, old_clip->y1, old_clip->x2, y1 - 1 }, { old_clip->x1, y2 + 1, old_clip->x2, old_clip->y2 },
+        { old_clip->x1, y1, x1 - 1, y2 },                     { x2 + 1, y1, old_clip->x2, y2 },
+        { x1, y1, x1 + r - 1, y1 + r - 1 },                   { x2 - r + 1, y1, x2, y1 + r - 1 },
+        { x1, y2 - r + 1, x1 + r - 1, y2 },                   { x2 - r + 1, y2 - r + 1, x2, y2 },
+    };
+    for(int i = 0; i < 8; i++) {
+        lv_area_t c;
+        if(where[i].x1 > where[i].x2 || where[i].y1 > where[i].y2 || !_lv_area_intersect(&c, &where[i], old_clip)) continue;
+        dc->clip_area = &c;
+        lv_draw_rect(dc, &glow, a);
+    }
+    dc->clip_area = old_clip;
+    rd->shadow_opa = LV_OPA_TRANSP;
+}
+
 /* only when it changes: every style set redraws the lens where it stands, which
  * made one more frame before the first one that moves it (as did clearing the
  * hidden flag, see lq_lens_commit) */
@@ -438,6 +470,7 @@ void lq_lens_commit(void)
         lv_obj_remove_style_all(g_lens);
         lv_obj_clear_flag(g_lens, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_event_cb(g_lens, lens_glow_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
     }
     lv_obj_update_layout(t);
     lv_area_t a;
