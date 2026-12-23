@@ -60,7 +60,7 @@ static void add_str(buf_t *b, const char *key, const char *s)
 /* first label that is words, not an icon (icons are private-use U+E000..F8FF) */
 static const char *first_text(lv_obj_t *o)
 {
-    if(lv_obj_check_type(o, &lv_label_class)) {
+    if(lv_obj_has_class(o, &lv_label_class)) {
         const char *t = lv_label_get_text(o);
         if(t[0] && (unsigned char)t[0] != 0xEE && (unsigned char)t[0] != 0xEF) return t;
     }

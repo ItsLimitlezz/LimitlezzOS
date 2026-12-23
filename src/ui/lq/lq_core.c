@@ -25,6 +25,80 @@ void lq_set_look(lq_look_t look)
 }
 bool lq_reduce_motion(void) { return g_look != LQ_LOOK_GLASS; }
 
+/* ---------------- objects ----------------
+ * Most objects of a screen only hold others in place, or are labels without a
+ * background. LVGL still looks up some 25 style properties of each in every band
+ * of every frame to find that out. These two classes know it from the kinds of
+ * properties their styles hold, and are never scrollable (clearing that flag
+ * afterwards costs a scrollbar calculation). */
+#define GROUP(prop) (1 << ((prop) >> 4))       /* as _lv_style_get_prop_group() */
+#define HAS_BOX (GROUP(LV_STYLE_BG_COLOR) | GROUP(LV_STYLE_BORDER_COLOR) | GROUP(LV_STYLE_SHADOW_WIDTH))
+#define HAS_PAD  GROUP(LV_STYLE_PAD_TOP)       /* and clip_corner */
+static bool has_style(const lv_obj_t *o, unsigned groups)
+{
+    for(uint32_t i = 0; i < o->style_cnt; i++) if(o->styles[i].style->has_group & groups) return true;
+    return false;
+}
+
+static void never_scrolls(const lv_obj_class_t *c, lv_obj_t *o) { (void)c; o->flags &= ~LV_OBJ_FLAG_SCROLLABLE; }
+
+static void obj_event(const lv_obj_class_t *c, lv_event_t *e);
+static const lv_obj_class_t obj_class = {
+    .constructor_cb = never_scrolls, .event_cb = obj_event, .base_class = &lv_obj_class,
+    .instance_size = sizeof(lv_obj_t),
+};
+static void label_event(const lv_obj_class_t *c, lv_event_t *e);
+static const lv_obj_class_t label_class = {
+    .constructor_cb = never_scrolls, .event_cb = label_event, .base_class = &lv_label_class,
+    .width_def = LV_SIZE_CONTENT, .height_def = LV_SIZE_CONTENT, .instance_size = sizeof(lv_label_t),
+};
+
+static void obj_event(const lv_obj_class_t *c, lv_event_t *e)
+{
+    (void)c;
+    lv_event_code_t code = lv_event_get_code(e);
+    if((code == LV_EVENT_DRAW_MAIN || code == LV_EVENT_DRAW_POST) && !has_style(lv_event_get_target(e), HAS_BOX)) return;
+    lv_obj_event_base(&obj_class, e);
+}
+
+static void label_event(const lv_obj_class_t *c, lv_event_t *e)
+{
+    (void)c;
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_obj_t *o = lv_event_get_target(e);
+    lv_label_t *l = (lv_label_t *)o;
+    if((code != LV_EVENT_DRAW_MAIN && code != LV_EVENT_DRAW_POST) || has_style(o, HAS_BOX | HAS_PAD)
+       || l->long_mode == LV_LABEL_LONG_SCROLL || l->long_mode == LV_LABEL_LONG_SCROLL_CIRCULAR) {
+        lv_obj_event_base(&label_class, e);
+        return;
+    }
+    if(code == LV_EVENT_DRAW_POST) return;
+    /* the text only: what lv_label.c does, for the long modes that do not move */
+    lv_draw_ctx_t *dc = lv_event_get_draw_ctx(e);
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    if(l->recolor) d.flag |= LV_TEXT_FLAG_RECOLOR;
+    if(l->expand) d.flag |= LV_TEXT_FLAG_EXPAND;
+    if(!o->w_layout && lv_obj_get_style_width(o, LV_PART_MAIN) == LV_SIZE_CONTENT) d.flag |= LV_TEXT_FLAG_FIT;
+    lv_obj_init_draw_label_dsc(o, LV_PART_MAIN, &d);
+    lv_bidi_calculate_align(&d.align, &d.bidi_dir, l->text);
+    lv_draw_label(dc, &d, &o->coords, l->text, NULL);
+}
+
+lv_obj_t *lq_obj(lv_obj_t *parent)
+{
+    lv_obj_t *o = lv_obj_class_create_obj(&obj_class, parent);
+    lv_obj_class_init_obj(o);
+    return o;
+}
+
+lv_obj_t *lq_label_create(lv_obj_t *parent)
+{
+    lv_obj_t *o = lv_obj_class_create_obj(&label_class, parent);
+    lv_obj_class_init_obj(o);
+    return o;
+}
+
 /* ---------------- inks ---------------- */
 
 lv_color_t lq_ink(lq_ink_t ink)
@@ -50,10 +124,7 @@ lv_opa_t lq_ink_opa(lq_ink_t ink)
 
 lv_obj_t *lq_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lq_ink_t ink)
 {
-    lv_obj_t *l = lv_label_create(parent);
-    /* a label never scrolls, but while the flag is set LVGL lays out its text on
-     * every draw just to find out that it needs no scrollbar */
-    lv_obj_clear_flag(l, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *l = lq_label_create(parent);
     lv_label_set_text(l, text ? text : "");
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lq_ink(ink), 0);
@@ -152,6 +223,110 @@ static const lv_img_dsc_t *wp_get(int i)
 static const lv_img_dsc_t *wp_sharp(void) { return wp_get(g_wp == LQ_WP_HOME ? 2 : 0); }
 static const lv_img_dsc_t *wp_blur(void)  { return wp_get(g_wp == LQ_WP_HOME ? 3 : 1); }
 
+/* ---- what later glass will hide ----
+ * A panel is opaque in every look (in Glass it repaints the blurred wallpaper),
+ * so whatever lies under it is not worth drawing: on a list screen that is most
+ * of the wallpaper. The glass objects alive are kept here for that. */
+#define GLASS_MAX 48
+static lv_obj_t *g_glass[GLASS_MAX];
+static int       g_glass_n;
+
+static void glass_del_cb(lv_event_t *e)
+{
+    lv_obj_t *obj = lv_event_get_target(e);
+    for(int i = 0; i < g_glass_n; i++)
+        if(g_glass[i] == obj) { g_glass[i] = g_glass[--g_glass_n]; return; }
+}
+
+/* cut `a` out of the n rectangles in r; a list that would get too long stays */
+#define PIECES_MAX 24
+static int cut(lv_area_t *r, int n, const lv_area_t *a)
+{
+    for(int i = n - 1; i >= 0; i--) {
+        lv_area_t c, o = r[i];
+        if(n + 3 > PIECES_MAX || !_lv_area_intersect(&c, &o, a)) continue;
+        r[i] = r[--n];
+        if(o.y1 < c.y1) r[n++] = (lv_area_t){ o.x1, o.y1, o.x2, c.y1 - 1 };
+        if(o.y2 > c.y2) r[n++] = (lv_area_t){ o.x1, c.y2 + 1, o.x2, o.y2 };
+        if(o.x1 < c.x1) r[n++] = (lv_area_t){ o.x1, c.y1, c.x1 - 1, c.y2 };
+        if(o.x2 > c.x2) r[n++] = (lv_area_t){ c.x2 + 1, c.y1, o.x2, c.y2 };
+    }
+    return n;
+}
+
+/* the object right below the root that holds obj */
+static lv_obj_t *top_of(lv_obj_t *obj, lv_obj_t *root)
+{
+    lv_obj_t *p;
+    while(obj && (p = lv_obj_get_parent(obj)) != root) obj = p;
+    return obj;
+}
+
+/* the parts of clip where something drawn by obj stays visible. obj is the root,
+ * or a glass panel: that one is hidden only by glass in later children of the root
+ * (the header over the list). */
+static int visible_parts(lv_obj_t *obj, const lv_area_t *clip, lv_area_t *out)
+{
+    lv_obj_t *root = lv_obj_get_screen(obj);
+    lv_obj_t *mine = obj == root ? NULL : top_of(obj, root);
+    int n = 1;
+    out[0] = *clip;
+    for(int i = 0; i < g_glass_n && n; i++) {
+        lv_obj_t *g = g_glass[i];
+        lv_area_t a, c;
+        lv_obj_get_coords(g, &a);
+        lv_coord_t w = lv_area_get_width(&a), h = lv_area_get_height(&a);
+        if(g == obj || w < 60 || !_lv_area_intersect(&c, &a, clip)) continue;
+        if(mine) {
+            lv_obj_t *t = top_of(g, root);
+            if(!t || t == mine || lv_obj_get_index(t) < lv_obj_get_index(mine)) continue;
+        }
+        bool shown = !lv_obj_has_flag(g, LV_OBJ_FLAG_HIDDEN)
+                     && lv_obj_get_style_opa_recursive(g, LV_PART_MAIN) == LV_OPA_COVER
+                     && (g_look == LQ_LOOK_GLASS || lv_obj_get_style_bg_opa(g, LV_PART_MAIN) == LV_OPA_COVER);
+        lv_obj_t *p = g;
+        while(shown && (p = lv_obj_get_parent(p)) != NULL) {
+            shown = !lv_obj_has_flag(p, LV_OBJ_FLAG_HIDDEN);
+            if(!lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) shown = shown && _lv_area_intersect(&c, &c, &p->coords);
+            if(p == root) break;
+        }
+        if(!shown || p != root) continue;
+        /* all but the corner squares: the middle rows, and the rows between the corners */
+        lv_coord_t r = LV_MIN3(lv_obj_get_style_radius(g, LV_PART_MAIN), w / 2, h / 2);
+        lv_area_t m = { a.x1, a.y1 + r, a.x2, a.y2 - r }, v = { a.x1 + r, a.y1, a.x2 - r, a.y2 };
+        if(m.y1 <= m.y2 && _lv_area_intersect(&m, &m, &c)) n = cut(out, n, &m);
+        if(v.x1 <= v.x2 && _lv_area_intersect(&v, &v, &c)) n = cut(out, n, &v);
+    }
+    return n;
+}
+
+static void wp_piece(lv_draw_ctx_t *dc, const lv_draw_img_dsc_t *d, const lv_area_t *clip, const void *px,
+                     lv_coord_t x1, lv_coord_t y1, lv_coord_t x2, lv_coord_t y2);
+
+/* the backdrop, only where no panel covers it; then nothing is left for LVGL */
+static void root_draw_cb(lv_event_t *e)
+{
+    lv_obj_draw_part_dsc_t *part = lv_event_get_param(e);
+    if(part->class_p != &lv_obj_class || part->type != LV_OBJ_DRAW_PART_RECTANGLE) return;
+    lv_draw_ctx_t *dc = part->draw_ctx;
+    lv_draw_rect_dsc_t *rd = part->rect_dsc;
+    const lv_area_t *clip = dc->clip_area;
+    lv_area_t vis[PIECES_MAX];
+    int n = visible_parts(lv_event_get_target(e), clip, vis);
+    lv_draw_img_dsc_t d;
+    lv_draw_img_dsc_init(&d);
+    lv_draw_rect_dsc_t fill;
+    lv_draw_rect_dsc_init(&fill);
+    fill.bg_color = rd->bg_color;
+    for(int i = 0; i < n; i++) {
+        if(rd->bg_img_src) wp_piece(dc, &d, clip, wp_sharp()->data, vis[i].x1, vis[i].y1, vis[i].x2, vis[i].y2);
+        else { dc->clip_area = &vis[i]; lv_draw_rect(dc, &fill, &vis[i]); }
+    }
+    dc->clip_area = clip;
+    rd->bg_opa = LV_OPA_TRANSP;
+    rd->bg_img_opa = LV_OPA_TRANSP;
+}
+
 /* The opaque wallpaper covers the whole root, so in Glass the root has no
  * background fill under it (that was a second full-screen write per frame).
  * Tell LVGL the root still hides everything behind it. */
@@ -169,6 +344,8 @@ void lq_paint_root(lv_obj_t *root, lq_wp_t wp)
     g_wp = wp;
     lv_obj_remove_event_cb(root, root_cover_cb);      /* the root is repainted, not recreated */
     lv_obj_add_event_cb(root, root_cover_cb, LV_EVENT_COVER_CHECK, NULL);
+    lv_obj_remove_event_cb(root, root_draw_cb);
+    lv_obj_add_event_cb(root, root_draw_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
     if(g_look == LQ_LOOK_OUTDOOR) {
         lv_obj_set_style_bg_color(root, LQ_C_OUT_BG, 0);
@@ -241,10 +418,16 @@ static void glass_backdrop_cb(lv_event_t *e)
        && lv_area_get_height(part->draw_area) == lv_area_get_height(&a) && !lv_draw_mask_is_any(&a))
         tinted = tinted_for(rd);
 
-    wp_piece(dc, &d, &clip, tinted ? tinted : blur, a.x1, a.y1 + r, a.x2, a.y2 - r);   /* middle rows */
+    lv_area_t vis[PIECES_MAX];
+    int n = visible_parts(obj, &clip, vis);          /* the header hides part of a scrolled list */
+    for(int i = 0; i < n; i++) {
+        wp_piece(dc, &d, &vis[i], tinted ? tinted : blur, a.x1, a.y1 + r, a.x2, a.y2 - r);   /* middle rows */
+        if(r > 0) {                                                                  /* between the corners */
+            wp_piece(dc, &d, &vis[i], blur, a.x1 + r, a.y1, a.x2 - r, a.y1 + r - 1);
+            wp_piece(dc, &d, &vis[i], blur, a.x1 + r, a.y2 - r + 1, a.x2 - r, a.y2);
+        }
+    }
     if(r > 0 && (clip.y1 < a.y1 + r || clip.y2 > a.y2 - r)) {
-        wp_piece(dc, &d, &clip, blur, a.x1 + r, a.y1, a.x2 - r, a.y1 + r - 1);         /* between the corners */
-        wp_piece(dc, &d, &clip, blur, a.x1 + r, a.y2 - r + 1, a.x2 - r, a.y2);
         lv_draw_mask_radius_param_t mp;
         lv_draw_mask_radius_init(&mp, &a, r, false);
         int16_t mid = lv_draw_mask_add(&mp, NULL);
@@ -317,15 +500,17 @@ void lq_glass_apply(lv_obj_t *obj, lq_tint_t tint, lv_coord_t radius)
         lv_obj_set_style_border_opa(obj, LQ_OPA_GLASS_EDGE, 0);
         lv_obj_set_style_border_width(obj, 1, 0);
     }
+    if(g_glass_n < GLASS_MAX) {        /* one that does not fit only saves nothing */
+        g_glass[g_glass_n++] = obj;
+        lv_obj_add_event_cb(obj, glass_del_cb, LV_EVENT_DELETE, NULL);
+    }
     lv_obj_add_event_cb(obj, glass_backdrop_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
     lv_obj_add_event_cb(obj, glass_hilite_cb, LV_EVENT_DRAW_MAIN_END, NULL);
 }
 
 lv_obj_t *lq_glass(lv_obj_t *parent, lq_tint_t tint, lv_coord_t radius)
 {
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_remove_style_all(o);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *o = lq_obj(parent);
     lq_glass_apply(o, tint, radius);
     return o;
 }
@@ -352,8 +537,48 @@ void lq_lens_target(lv_obj_t *obj, lv_coord_t radius)
     g_lens_r = radius;
 }
 
+/* LVGL draws the glow under the whole lens and masks it away again, because the
+ * fill is translucent. Draw it only where it shows: around the lens, and in the
+ * four corner squares. */
+static void lens_glow_cb(lv_event_t *e)
+{
+    lv_obj_draw_part_dsc_t *part = lv_event_get_param(e);
+    lv_draw_rect_dsc_t *rd = part->rect_dsc;
+    if(part->class_p != &lv_obj_class || part->type != LV_OBJ_DRAW_PART_RECTANGLE || rd->shadow_width == 0) return;
+    lv_draw_ctx_t *dc = part->draw_ctx;
+    const lv_area_t *a = part->draw_area, *old_clip = dc->clip_area;
+    lv_coord_t r = LV_MIN3(rd->radius, lv_area_get_width(a) / 2, lv_area_get_height(a) / 2);
+    lv_draw_rect_dsc_t glow = *rd;
+    glow.border_opa = LV_OPA_TRANSP;
+    glow.bg_opa = LV_OPA_TRANSP;
+    /* LVGL lets the glow reach 1 px under the edge */
+    lv_coord_t x1 = a->x1 + 1, y1 = a->y1 + 1, x2 = a->x2 - 1, y2 = a->y2 - 1;
+    const lv_area_t where[8] = {
+        { old_clip->x1, old_clip->y1, old_clip->x2, y1 - 1 }, { old_clip->x1, y2 + 1, old_clip->x2, old_clip->y2 },
+        { old_clip->x1, y1, x1 - 1, y2 },                     { x2 + 1, y1, old_clip->x2, y2 },
+        { x1, y1, x1 + r - 1, y1 + r - 1 },                   { x2 - r + 1, y1, x2, y1 + r - 1 },
+        { x1, y2 - r + 1, x1 + r - 1, y2 },                   { x2 - r + 1, y2 - r + 1, x2, y2 },
+    };
+    for(int i = 0; i < 8; i++) {
+        lv_area_t c;
+        if(where[i].x1 > where[i].x2 || where[i].y1 > where[i].y2 || !_lv_area_intersect(&c, &where[i], old_clip)) continue;
+        dc->clip_area = &c;
+        lv_draw_rect(dc, &glow, a);
+    }
+    dc->clip_area = old_clip;
+    rd->shadow_opa = LV_OPA_TRANSP;
+}
+
+/* only when it changes: every style set redraws the lens where it stands, which
+ * made one more frame before the first one that moves it (as did clearing the
+ * hidden flag, see lq_lens_commit) */
 static void lens_style(void)
 {
+    static lq_look_t look;
+    static lv_coord_t r = -1;
+    if(r == g_lens_r && look == g_look) return;
+    r = g_lens_r;
+    look = g_look;
     lv_obj_set_style_radius(g_lens, g_lens_r, 0);
     lv_obj_set_style_bg_opa(g_lens, LV_OPA_COVER, 0);
     lv_obj_set_style_shadow_width(g_lens, 0, 0);
@@ -432,6 +657,7 @@ void lq_lens_commit(void)
         lv_obj_remove_style_all(g_lens);
         lv_obj_clear_flag(g_lens, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_event_cb(g_lens, lens_glow_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
     }
     lv_obj_update_layout(t);
     lv_area_t a;
@@ -448,7 +674,7 @@ void lq_lens_commit(void)
         lens_anim(anim_w, lv_obj_get_width(g_lens), w);
         lens_anim(anim_h, lv_obj_get_height(g_lens), h);
     }
-    lv_obj_clear_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
+    if(lv_obj_has_flag(g_lens, LV_OBJ_FLAG_HIDDEN)) lv_obj_clear_flag(g_lens, LV_OBJ_FLAG_HIDDEN);
     g_lens_shown = true;
 }
 

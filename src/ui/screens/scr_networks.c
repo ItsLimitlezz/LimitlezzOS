@@ -86,9 +86,7 @@ static lv_obj_t *mt_node_row_cb(lv_obj_t *content, int index, int y, bool focuse
     lv_obj_set_y(row, y + 2);
     lq_row_lead_avatar(row, n->shortcode, LQ_NET_MT);
 
-    lv_obj_t *right = lv_obj_create(row);
-    lv_obj_remove_style_all(right);
-    lv_obj_clear_flag(right, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *right = lq_obj(row);
     lv_obj_set_size(right, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
@@ -120,9 +118,7 @@ static void mt_companion_header(lv_obj_t *content)
 
     lq_avatar(card, me->short_name, LQ_NET_MT, 30);
 
-    lv_obj_t *col = lv_obj_create(card);
-    lv_obj_remove_style_all(col);
-    lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *col = lq_obj(card);
     lv_obj_set_flex_grow(col, 1);
     lv_obj_set_height(col, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
@@ -259,9 +255,7 @@ static lv_obj_t *mc_node_row_cb(lv_obj_t *content, int index, int y, bool focuse
 void lz_scr_meshcore(lv_obj_t *root)
 {
     if(!LZ_MESHCORE_ENABLED) {                 /* not receive-ready yet — Alpha */
-        lv_obj_t *col = lv_obj_create(root);
-        lv_obj_remove_style_all(col);
-        lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *col = lq_obj(root);
         lv_obj_set_size(col, 320, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -307,9 +301,7 @@ void lz_scr_meshcore(lv_obj_t *root)
 
     lq_tile(card, 30, LZ_I_KEY, LQ_TILE_AMBER, NULL, false, 0, false);
 
-    lv_obj_t *colm = lv_obj_create(card);
-    lv_obj_remove_style_all(colm);
-    lv_obj_clear_flag(colm, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *colm = lq_obj(card);
     lv_obj_set_flex_grow(colm, 1);
     lv_obj_set_height(colm, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(colm, LV_FLEX_FLOW_COLUMN);

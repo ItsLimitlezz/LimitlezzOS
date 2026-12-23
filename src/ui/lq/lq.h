@@ -48,6 +48,11 @@ lv_opa_t   lq_ink_opa(lq_ink_t ink);         /* MUTED -> 68%, else cover */
 lv_obj_t  *lq_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lq_ink_t ink);
 lv_obj_t  *lq_icon(lv_obj_t *parent, const char *glyph, const lv_font_t *icon_font, lq_ink_t ink);
 
+/* plain object without styles that never scrolls, and a bare label: use these
+ * instead of lv_obj_create() and lv_label_create(), they are cheaper to draw */
+lv_obj_t  *lq_obj(lv_obj_t *parent);
+lv_obj_t  *lq_label_create(lv_obj_t *parent);
+
 /* networks, for dots / chips / avatars */
 typedef enum { LQ_NET_NONE = -1, LQ_NET_MT = 0, LQ_NET_MC = 1 } lq_net_t;
 lv_color_t lq_net_color(lq_net_t net);       /* teal / amber */
