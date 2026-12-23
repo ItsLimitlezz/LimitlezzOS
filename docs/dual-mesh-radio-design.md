@@ -54,6 +54,14 @@ A free channel costs about 20 ms. With both networks on, a frame leaves as soon 
 - An unanswered Meshtastic direct message is sent three times with the same packet id, so the receiver shows it once. A late acknowledgement counts for 10 minutes. After a restart it is sent again only if it is known to be less than 10 minutes old; otherwise it is marked as failed. Only an acknowledgement addressed to us, from the node the message was for, means "delivered"; a repeater's copy of our own packet only means "sent". After "I do not have your key" it is sent once more, with a new id.
 - A missing key is asked for at 0, 10 and 60 s; the message waits up to 3 minutes for it.
 
+**Keys and signatures.** On the T-Deck it takes 97 ms to check the signature of a MeshCore advert, 58 ms to sign ours, and 56 ms (MeshCore) or 34 ms (Meshtastic) to calculate the secret we share with a node. The main loop did that for every such packet, and a scrolling list stood still for up to six pictures. Now a task on the other core does it, one job at a time (`src/radio_keys.h`), and the last 64 secrets are kept, because every message to or from a node needs the same one.
+
+- A packet that needs something waits for it in the queue, and so do those behind it. Messages are handled in the order they came, and the checks for copies and for old adverts work as before. Our own frames wait too: an acknowledgement goes out before them, but never before its message is kept.
+- Nothing is lost. If 12 of the queue's 16 places are taken, or if there is no answer after 2 seconds, the main loop does the work itself.
+- Our advert goes out once it is signed. A Meshtastic direct message waits for its secret, as it does for a missing key. For MeshCore the secret is calculated when the chat is opened. Only the first login to a repeater or room still takes 56 ms in the main loop.
+- `tests/radio_bus` sends the same packets with and without the task: the same comes out, in the same order. A message is handled at most 44 ms later. With one network on, an acknowledgement leaves at most 26 ms later. With both it is 8 ms on average, and up to 0.17 s earlier or later for a single one, because the hops then fall differently.
+- `rf` shows how many jobs the task did, the longest of them and its free stack, and how many the main loop did itself.
+
 **The windows follow what the packets need.** A window that is too short for a packet hears nothing, with no error of any kind, and the datasheet does not say how many preamble symbols the SX1262 needs. On the T-Deck nearly all packets of both networks needed at most 4, and one in 60 more than 5. Some MeshCore senders have a preamble of 16 symbols, not 32 like ours. So:
 
 - Hopping starts at once, with these usual values. They count like 16 packets, so a few measured ones, or a single odd one, change little.

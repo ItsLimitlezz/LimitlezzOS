@@ -1,4 +1,8 @@
 /* The driver itself, and what the test does to it from the inside. */
+#include "keys.h"
+#include "services/mc_x25519.h"
+static void slow_dh(uint8_t *secret, const uint8_t *pub, const uint8_t *prv) { board_keys(56); mc_ed25519_dh(secret, pub, prv); }
+#define mc_ed25519_dh slow_dh
 #include "backend_sx1262.cpp"
 
 /* a MeshCore frequency that got into the settings without `rf mc` */
@@ -109,3 +113,16 @@ extern "C" float inside_slow(void) { return 8; }
 extern "C" float inside_search(int, float, int *) { return 0; }
 extern "C" bool inside_restart(void) { return true; }
 #endif
+
+/* a packet from the hopper, both networks on */
+extern "C" int inside_waiting(void) { return (int)(g_rxq_head - g_rxq_tail); }
+extern "C" int inside_lost(void) { return (int)g_hs.rxq_full; }
+extern "C" bool inside_rx(int net, const void *data, int len)
+{
+    if(!g_rxq || inside_waiting() >= RXQ_N) return false;
+    rxq_t *q = &g_rxq[g_rxq_head % RXQ_N];
+    q->prof = (uint8_t)net; q->len = (uint16_t)len; q->snr = 5; q->rssi = -90;
+    memcpy(q->data, data, len);
+    g_rxq_head++;
+    return true;
+}

@@ -270,7 +270,8 @@ static struct {
     volatile int n; struct { uint8_t prof, len, hdr, later; } res[PEEK_N];
 } g_peek;
 
-/* ---- packets on their way to the main loop (task writes head, loop writes tail) ---- */
+/* ---- packets on their way to the main loop (the task writes head, or drain_rx() with one
+ * network on; the loop writes tail) ---- */
 typedef struct { uint8_t prof; uint16_t len; int16_t rssi; float snr; uint8_t data[256]; } rxq_t;
 static rxq_t   *g_rxq;
 static uint32_t g_rxq_head, g_rxq_tail;
@@ -1050,9 +1051,6 @@ static bool hop_start(void)
                    (double)g_prof[PROF_MC].freq, (double)g_prof[PROF_MC].bw);
         return false;
     }
-    if(!g_rxq) g_rxq = (rxq_t *)heap_caps_calloc(RXQ_N, sizeof(rxq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!g_rxq) g_rxq = (rxq_t *)calloc(RXQ_N, sizeof(rxq_t));
-    if(!g_rxq) return false;
     g_hop_inline = !hop_task_create();
     int next = H.next;
     memset(&H, 0, sizeof H);

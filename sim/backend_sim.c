@@ -52,6 +52,7 @@ void lz_backend_mc_addr(char *buf, int n) { snprintf(buf, n, "MC-1ec77175"); }
  * fails to link on macOS (weak externs in mesh_core.c don't resolve to NULL). */
 bool lz_backend_mc_send_public(const char *text) { (void)text; return true; }
 bool lz_backend_mc_dm(const char *name, const char *text) { (void)name; (void)text; return true; }
+void lz_backend_mc_open(const char *name) { (void)name; }
 int  lz_backend_mc_peers(char *buf, int n) { snprintf(buf, n, "no MeshCore peers (sim)\n"); return 0; }
 bool lz_backend_mc_login(const char *name, const char *password) { (void)name; (void)password; return true; }
 bool lz_backend_mc_cli(const char *name, const char *command) { (void)name; (void)command; return true; }

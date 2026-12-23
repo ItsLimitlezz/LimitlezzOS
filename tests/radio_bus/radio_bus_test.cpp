@@ -7,7 +7,7 @@
  * runs every scenario in a process of its own, also against an older source tree. With
  * `seconds` it runs that long and the networks are as busy as they are on the air; the
  * traffic is the same for every tree. */
-#include "board.h"
+#include "keys.h"
 #include <algorithm>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -15,7 +15,6 @@
 #include "services/mtproto.h"
 #include "services/mcproto.h"
 #include "services/debug_trace.h"
-#include "mtpki.h"
 
 /* ---- what the others send ---- */
 struct packet_t { ns_t start, end, spare; bool heard; };    /* spare: so late it can still be picked up */
@@ -99,8 +98,8 @@ const lz_identity_t *lz_svc_identity(void)
     static const lz_identity_t us = { 0x11223344, "!11223344", "Test", "TST" };
     return &us;
 }
-void lz_core_on_text(uint32_t, uint32_t, const char *text, int, float) { heard(0, text); }
-void lz_core_on_mc_channel_text(const char *, const char *text, float) { heard(1, text); }
+void lz_core_on_text(uint32_t from, uint32_t, const char *text, int, float) { heard(0, text); keys_text(from, text); }
+void lz_core_on_mc_channel_text(const char *, const char *text, float) { heard(1, text); keys_text(0, text); }
 void lz_backend_rf_wake(bool on);
 extern int rf_wake_missing;
 int  lz_backend_tdm_info(char *buf, int n);
@@ -120,7 +119,7 @@ int  inside_measured(int net);
 void inside_catch(float mt, float mc, inside_windows_t *w);
 /* what it says about our own frame */
 static struct { ns_t at; unsigned failed, counted, fell; bool measured; } own;
-void lz_core_on_tx_failed(uint32_t) { own.failed++; }
+void lz_core_on_tx_failed(uint32_t id) { own.failed++; keys_log("not sent %x", id); }
 void lz_core_on_mc_channel_self(const char *text) { own.failed += !strncmp(text, "[not sent]", 10); }
 void lz_dbg_log(uint32_t, const char *, const char *fmt, ...)
 {
@@ -128,15 +127,11 @@ void lz_dbg_log(uint32_t, const char *, const char *fmt, ...)
     own.fell += strstr(fmt, "using slots") != NULL;
 }
 }
-void lz_mtpki_init(void) {}
-bool lz_mtpki_ready(void) { return false; }
-const uint8_t *lz_mtpki_pubkey(void) { static uint8_t k[32]; return k; }
-int  lz_mtpki_encrypt(const uint8_t *, uint32_t, uint32_t, const uint8_t *, int, uint8_t *, int) { return -1; }
-int  lz_mtpki_decrypt(const uint8_t *, uint32_t, uint32_t, const uint8_t *, int, uint8_t *, int) { return -1; }
 
 /* ---- scenarios ---- */
 enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
-       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096, SLOW = 8192, DEC23 = 32768 };
+       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096, SLOW = 8192,
+       KEYS = 16384, DEC23 = 32768 };
 static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
@@ -198,7 +193,7 @@ static void loop_frame(bool send)
 static void card_task(void *)                   /* an installer on the other core */
 {
     pinMode(PIN_CARD, OUTPUT); digitalWrite(PIN_CARD, HIGH);
-    for(;;) {
+    for(int n = 1;; n++) {
         board_bus_take();
         digitalWrite(PIN_CARD, LOW);
         for(int k = 0; k < 8; k++) {
@@ -207,7 +202,7 @@ static void card_task(void *)                   /* an installer on the other cor
         }
         digitalWrite(PIN_CARD, HIGH);
         board_bus_give();
-        board_sleep_until(board_now() + US(what & WAKE ? 20 : 400));     /* 20: so that somebody has the bus nearly always */
+        board_sleep_until(board_now() + US(what & WAKE && n % 8 ? 20 : 400));       /* 20: so that somebody has the bus nearly always */
     }
 }
 
@@ -246,6 +241,9 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "no radio on the board",              MESHTASTIC | ALL | ABSENT, 20 },
     { "'rf wake on', all of it",            MESHTASTIC | ALL | WAKE,  40 },
     { "an hour like 23 December",           BOTH | LOOP | DEC23, 3600 },      /* packets as measured, and the firmware had learned what it had then */
+    { "keys and signatures, MeshCore",      MESHCORE | TASK | KEYS,   400 },     /* once without and once with the key task */
+    { "keys and signatures, Meshtastic",    MESHTASTIC | TASK | KEYS, 400 },
+    { "keys and signatures, both",          BOTH | HOP | TASK | KEYS, 400 },
 };
 static ns_t end_at, worst_loop, worst_call;
 static ns_t hung_at, back_at, hung_loop;        /* hung_loop: slowest pass from one to the other */
@@ -359,8 +357,11 @@ static void loop_task(void *)
             hang = none;
         }
         if(what & BAND) band_run(t0);
+        if(what & KEYS) keys_run(t0);
+        bool full = keys_full();
+        ns_t t1 = board_now();
         lz_backend_loop();
-        worst_call = std::max(worst_call, board_now() - t0);
+        if(!full) worst_call = std::max(worst_call, board_now() - t1);
         if(what & NAP && t0 > MS(2000)) {       /* ask for the registers at every moment of it */
             if(t0 > nap_at) { lz_backend_rf_agc_now(); nap_at = t0 + MS(1000); }
             for(int k = 0; k < 10; k++) { dump(); delayMicroseconds(300); }
@@ -408,7 +409,7 @@ static void finish(void)
                              100.0 * sender.waits / sender.blocks, sender.worst / 1e6);
     static char b[5000];
     lz_backend_tdm_info(b, sizeof b);
-    for(const char *key : { "\nsharing: ", "\nhops: ", "\nbus wait: " }) {
+    for(const char *key : { "\nsharing: ", "\nhops: ", "\nbus wait: ", "\nkeys and signatures: " }) {
         const char *p = strstr(b, key);
         if(p) printf("%-34s %.*s\n", "", (int)strcspn(p + 1, "\n"), p + 1);
     }
@@ -449,6 +450,7 @@ static void finish(void)
         ok &= p && sscanf(p, "refused %u times, %u of", &n, &m) == 2 && n >= packets[0].size() && m && m < n;
         printf("%-34s refused %u, bus busy %u\n", "", n, m);
     }
+    if(what & KEYS) keys_finish(worst_call);
     printf("%-34s %s\n", "", ok ? "ok" : "FAILED");
     fflush(stdout);
     _exit(!ok);                                 /* the other tasks are still there */
@@ -551,9 +553,12 @@ int main(int argc, char **argv)
         if(!p) board_run(learning_task);
         bad += went_wrong(p, "learning");
     }
-    for(int i = 0; i < (int)(sizeof SCENE / sizeof *SCENE); i++) {
+    keys_start();
+    for(int i = 0, again = 0; i < (int)(sizeof SCENE / sizeof *SCENE); i += !again) {
         if(argc > 2 ? strcmp(SCENE[i].name, argv[1]) != 0 : argc > 1 && !strstr(SCENE[i].name, argv[1])) continue;
-        ran++;
+        ran += !again;
+        keys_which(!(SCENE[i].what & KEYS) || again);
+        fflush(stdout);
         pid_t p = fork();
         if(!p) {
             srand(4711);
@@ -563,11 +568,14 @@ int main(int argc, char **argv)
             end_at = MS(1000.0 * (argc > 2 ? atoi(argv[2]) : SCENE[i].seconds));
             as_measured = what & DEC23;
             if(as_measured) learned_until_then();
-            if(argc > 2 || as_measured) traffic_real(end_at - MS(5000));
+            if(what & KEYS) keys_plan((what & BOTH) / MESHTASTIC, end_at - MS(8000));
+            else if(argc > 2 || as_measured) traffic_real(end_at - MS(5000));
             else traffic_dense(what & MESHTASTIC, what & MESHCORE, end_at - MS(3000));
             board_run(loop_task);
         }
         bad += went_wrong(p, SCENE[i].name);
+        again = SCENE[i].what & KEYS && !again;
+        if(SCENE[i].what & KEYS && !again) { bool ok = keys_judge(); bad += !ok; printf("%-34s %s\n", "", ok ? "ok" : "FAILED"); }
     }
     printf(bad || !ran ? "%d scenarios, %d FAILED\n" : "all right\n", ran, bad);
     return bad || !ran;

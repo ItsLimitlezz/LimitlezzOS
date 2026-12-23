@@ -110,8 +110,10 @@ static void task_main(void)
     me->gone = true;
     next_turn();
 }
-BaseType_t xTaskCreatePinnedToCore(void (*fn)(void *), const char *, uint32_t, void *arg, int prio, TaskHandle_t *out, int core)
+const char *board_no_task;
+BaseType_t xTaskCreatePinnedToCore(void (*fn)(void *), const char *name, uint32_t, void *arg, int prio, TaskHandle_t *out, int core)
 {
+    if(board_no_task && !strcmp(name, board_no_task)) return pdFALSE;
     Task *t = new Task;
     t->prio = prio; t->core = core; t->fn = fn; t->arg = arg;
     t->wake = board_now();
