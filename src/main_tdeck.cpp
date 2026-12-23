@@ -1050,12 +1050,13 @@ void loop()
     if(!click_was && (click || missed)) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_ENTER, 0); input = true; }
     click_was = click;
 
-    if(char c = lz_input_key()) {
+    while(char c = lz_input_key()) {     /* all letters typed since the last pass */
         input = true;
         lz_dbg_set_input_src("keyboard");
         if(c == '\r' || c == '\n') lz_ui_key(LZ_K_ENTER, 0);
         else if(c == 8 || c == 127) lz_ui_key(LZ_K_DEL, 0);   /* backspace = delete char / back */
-        else lz_ui_key(LZ_K_CHAR, c);
+        else { lz_ui_key(LZ_K_CHAR, c); continue; }
+        break;                           /* the next key belongs to what this one leaves on screen */
     }
     if(input) g_last_input_ms = millis();
     kb_backlight_update();

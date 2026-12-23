@@ -19,7 +19,7 @@ bool lz_input_polled(void);           /* `touch poll` is on */
 char lz_input_key(void);              /* next letter typed, 0 = none */
 void lz_input_kb_light(int duty);     /* 0..255 */
 
-/* `touch age|chip|poll|queue|awake on|awake off` on the serial console; 0 = not one of ours */
+/* `touch age|chip|poll|queue|awake on|awake off|kbd` on the serial console; 0 = not one of ours */
 int  lz_input_cmd(const char *args, char *buf, int n);
 
 #ifdef __cplusplus

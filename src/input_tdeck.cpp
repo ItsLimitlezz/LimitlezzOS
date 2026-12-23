@@ -3,7 +3,9 @@
  * The GT911 measures every 10 ms, but does not replace a report that nobody has
  * collected (GT911 Programming Guide, section 5). Read once per frame, a drag
  * therefore follows a position from the previous frame. Here every report is
- * collected as soon as the chip announces it, stamped and queued.
+ * collected as soon as the chip announces it, stamped and queued. The keyboard
+ * remembers only one letter, so it is emptied from here too, also while the UI
+ * is busy building a screen.
  *
  * `touch poll` switches back to reading the GT911 from the UI, once per frame. */
 #ifdef LZ_TARGET_TDECK
@@ -34,7 +36,8 @@ static SemaphoreHandle_t g_bus;     /* a clock change and the transfer after it 
 static TaskHandle_t      g_task;
 static portMUX_TYPE      g_mux = portMUX_INITIALIZER_UNLOCKED;
 static lz_touchq_t       g_q;
-static volatile char     g_key;
+static char              g_keys[16];
+static volatile uint8_t  g_key_head, g_key_n, g_key_lost;
 static volatile uint8_t  g_addr;
 static volatile bool     g_kb_seen, g_poll;
 static volatile int      g_light = -1;
@@ -133,7 +136,7 @@ static bool touch_find(void)
  * setting is part of a block the chip only accepts with the right checksum, and
  * which it may keep: change one value, check, and put it back if anything looks
  * wrong. Only on request (`touch awake on`), then again at every start. */
-enum { REQ_NONE, REQ_AWAKE, REQ_AGE };
+enum { REQ_NONE, REQ_AWAKE, REQ_AGE, REQ_KBD };
 static volatile int  g_req, g_done;        /* asked for / finished, printed by lz_input_loop() */
 static volatile int  g_awake_want = -1;    /* seconds */
 static int           g_awake_was = -1;     /* before we changed it */
@@ -191,7 +194,7 @@ static void kb_tick(void)
     if(now - last < KB_PERIOD_MS) return;
     last = now;
     bus_take(100000);
-    int c = g_key ? 0 : Wire.requestFrom(KB_ADDR, 1) == 1 ? Wire.read() : -1;
+    int c = Wire.requestFrom(KB_ADDR, 1) == 1 ? Wire.read() : -1;
     if(c >= 0) g_kb_seen = true;
     int want = g_light;
     if(want >= 0 && want != light && now - light_ms >= 300) {     /* the LED hangs on the keyboard's own chip */
@@ -202,7 +205,36 @@ static void kb_tick(void)
         if(Wire.endTransmission() == 0) light = want;             /* else again: it may still be starting */
     }
     bus_give();
-    if(c > 0) g_key = (char)c;
+    if(c <= 0) return;
+    portENTER_CRITICAL(&g_mux);
+    if(g_key_n < sizeof g_keys) { g_keys[(g_key_head + g_key_n) % sizeof g_keys] = (char)c; g_key_n++; }
+    else g_key_lost++;
+    portEXIT_CRITICAL(&g_mux);
+}
+
+/* does the keyboard's program know the raw mode (command 3)? Then it answers
+ * five bytes of key matrix, all zero with no key held; an older one answers one
+ * letter and the rest reads as 0xFF. Only a question, always switched back. */
+static uint8_t g_kbd[3][5];
+static bool    g_kbd_ok;
+static void kbd_run(void)
+{
+    bus_take(100000);
+    Wire.beginTransmission(KB_ADDR); Wire.write(0x03); g_kbd_ok = Wire.endTransmission() == 0;
+    for(int k = 0; k < 3; k++) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        int n = Wire.requestFrom(KB_ADDR, 5);
+        for(int i = 0; i < 5; i++) {
+            g_kbd[k][i] = i < n ? (uint8_t)Wire.read() : 0xEE;
+            if(g_kbd[k][i]) g_kbd_ok = false;
+        }
+    }
+    Wire.beginTransmission(KB_ADDR); Wire.write(0x04); Wire.endTransmission();
+    for(int k = 0; k < 6; k++) {           /* leftovers of the longer answers are not letters */
+        vTaskDelay(pdMS_TO_TICKS(10));
+        if(Wire.requestFrom(KB_ADDR, 1) == 1) Wire.read();
+    }
+    bus_give();
 }
 
 /* ---- `touch age` ----
@@ -274,6 +306,7 @@ static void input_task(void *arg)
         if(req && !g_done && (g_addr || req != REQ_AWAKE || millis() > 20000)) {
             if(req == REQ_AWAKE) awake_run(g_awake_want);
             else if(req == REQ_AGE) age_run();
+            else if(req == REQ_KBD) kbd_run();
             g_done = req;
         }
         touch_collect();
@@ -333,8 +366,12 @@ void lz_input_touch_clear(void)
 
 char lz_input_key(void)
 {
-    char c = g_key;
-    g_key = 0;
+    if(!g_key_n) return 0;
+    portENTER_CRITICAL(&g_mux);
+    char c = g_keys[g_key_head];
+    g_key_head = (g_key_head + 1) % sizeof g_keys;
+    g_key_n--;
+    portEXIT_CRITICAL(&g_mux);
     return c;
 }
 
@@ -394,6 +431,9 @@ void lz_input_loop(void)
         g_age_sum = g_age_n = g_age_worst = 0;
         g_age_t0 = millis();
         g_age_live = true;
+    } else if(g_done == REQ_KBD) {
+        for(int k = 0; k < 3; k++) Serial.printf("  %02x %02x %02x %02x %02x\n", g_kbd[k][0], g_kbd[k][1], g_kbd[k][2], g_kbd[k][3], g_kbd[k][4]);
+        Serial.printf("[%s] keyboard %s the raw mode\n", g_kbd_ok ? "ok" : "--", g_kbd_ok ? "seems to know" : "does not know");
     } else if(g_done == REQ_AWAKE) {
         if(!g_awake_err && g_awake_said) prefs_awake(g_awake_on);
         if(g_awake_err) lz_dbg_log(LZ_DBG_ERR, NULL, "touch awake: %s", g_awake_err);
@@ -419,14 +459,14 @@ int lz_input_cmd(const char *args, char *buf, int n)
         return snprintf(buf, n,
             "touch controller 0x%02x, %s\n"
             "interrupt mode (804D) %02x, filter (804F) %02x, awake (8055) %02x = %d s, period (8056) %02x = %d ms\n"
-            "interrupt pulses %u, touches lost %u, task stack free %u of %u\n",
+            "interrupt pulses %u, touches lost %u, letters lost %u, task stack free %u of %u\n",
             g_addr, g_poll ? "read by the UI once per frame" : "every report collected",
             g_reg_int, g_reg_filter, g_reg_awake, g_reg_awake & 15, g_reg_period, 5 + (g_reg_period & 15),
-            (unsigned)g_int_n, (unsigned)g_q.lost,
+            (unsigned)g_int_n, (unsigned)g_q.lost, (unsigned)g_key_lost,
             g_task ? (unsigned)uxTaskGetStackHighWaterMark(g_task) : 0, TASK_STACK);
 
-    bool age = !strcmp(args, "age"), on = !strcmp(args, "awake on"), off = !strcmp(args, "awake off");
-    if(!age && !on && !off) return 0;
+    bool age = !strcmp(args, "age"), kbd = !strcmp(args, "kbd"), on = !strcmp(args, "awake on"), off = !strcmp(args, "awake off");
+    if(!age && !kbd && !on && !off) return 0;
     if(!g_task || g_req || g_age_live) return snprintf(buf, n, "[err] %s\n", g_task ? "a test is still running" : "the input task is not running");
     if(age) {
         if(g_poll) return snprintf(buf, n, "[err] first: touch queue\n");
@@ -435,6 +475,7 @@ int lz_input_cmd(const char *args, char *buf, int n)
         g_req = REQ_AGE;
         return snprintf(buf, n, "[..] keep one finger moving in circles for 10 s\n");
     }
+    if(kbd) { g_req = REQ_KBD; return snprintf(buf, n, "[..] asking the keyboard; hold no key\n"); }
     int want = 15;
     if(off) {
         Preferences p;

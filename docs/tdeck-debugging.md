@@ -142,6 +142,7 @@ Type these on the serial console:
 | `touch queue` | Collects every report again (normal).                                 |
 | `touch awake on` | Keeps the touch chip at full speed for 15 s after a touch, instead of the time shown by `touch chip`. Saved, and applied at every start. It changes one value in the settings of the chip, checks them, and puts the old ones back if the chip refuses. |
 | `touch awake off` | Back to the value from before.                                    |
+| `touch kbd`   | Asks the keyboard whether its program knows the raw mode (key positions instead of letters). Nothing uses that mode yet. |
 
 ## What The Trace Is
 
