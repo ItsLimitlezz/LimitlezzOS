@@ -21,7 +21,7 @@ extern int lz_lua_stopping;
 
 /* Lowest address the C stack may reach before Lua reports "C stack overflow". */
 extern const char *lz_lua_stack_limit;
-#define LZ_STACK_CRITICAL 1536                         /* below limit by this much: give up at once */
+#define LZ_STACK_CRITICAL 768                          /* below limit by this much: give up at once */
 extern int lz_lua_stack_told;                          /* already reported: leave the error handler room to run */
 #define lz_sp()        ((const char *)__builtin_frame_address(0))
 #define lz_stack_low() (lz_sp() < lz_lua_stack_limit)

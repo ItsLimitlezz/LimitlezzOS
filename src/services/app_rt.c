@@ -13,6 +13,13 @@
 
 #define EVENTS_MAX    32
 #define STACK_MARGIN  4096          /* kept free for C functions and error messages */
+#define STACK_USABLE  (LZ_RT_STACK_BYTES - STACK_MARGIN)
+#ifdef __has_feature
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#undef STACK_USABLE
+#define STACK_USABLE  (128u * 1024u)   /* test builds: several times larger frames, on a larger stack */
+#endif
+#endif
 #define FILE_STEP     1024          /* ~2 ms on the 4 MHz card bus */
 #define LOG_LINES     4
 #define STUCK_MS      700           /* after this "back" no longer waits for the script */
@@ -441,7 +448,7 @@ static int message(lua_State *L)          /* make sure there is text to show */
 
 static void app_task(void)
 {
-    lz_lua_stack_limit = (const char *)__builtin_frame_address(0) - (LZ_RT_STACK_BYTES - STACK_MARGIN);
+    lz_lua_stack_limit = (const char *)__builtin_frame_address(0) - STACK_USABLE;
     lz_lua_seed = lz_rt_port_random();
     lz_lua_work = 0;
     lz_lua_stack_told = 0;

@@ -23,7 +23,9 @@ extern "C" {
 #define LZ_RT_ARENA_BYTES    (1024u * 1024u)   /* all of the script's memory */
 #define LZ_RT_SOURCE_MAX     (96u * 1024u)     /* size of the entry file */
 #define LZ_RT_FILE_MAX       (256u * 1024u)    /* a file read from the package */
-#define LZ_RT_STACK_BYTES    (24u * 1024u)     /* app task, internal RAM (PSRAM stacks are off in this SDK) */
+/* App task, internal RAM (PSRAM stacks are off in this SDK). The samples need about
+ * 3 KB and formatting a number 1.3 KB more; docs/tdeck-app-runtime.md has the sums. */
+#define LZ_RT_STACK_BYTES    (16u * 1024u)
 #define LZ_RT_INTERNAL_SPARE (24u * 1024u)     /* internal RAM that must stay free with an app running */
 #define LZ_RT_LIMIT_START_MS 5000u             /* loading and on_start() */
 #define LZ_RT_LIMIT_FRAME_MS 2000u             /* all callbacks of one frame */
