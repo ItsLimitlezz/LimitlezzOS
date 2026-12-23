@@ -19,7 +19,7 @@ flags="-g -O1 -w -DARDUINO=10819 -DESP32 -DLZ_TARGET_TDECK -DLV_CONF_INCLUDE_SIM
        -I$here -I$out/inc -I$R -I$tree/src -I$tree/include -I$deps/lvgl"
 cd "$out"
 for f in "$here/stubs.c" "$tree"/src/services/mtproto.c "$tree"/src/services/mc*.c; do ${CC:-cc} $flags -ULZ_TARGET_TDECK -c "$f" & done
-for f in "$here"/*.cpp "$tree/src/backend_sx1262.cpp" "$R/Module.cpp" "$R/Hal.cpp" "$R/ArduinoHal.cpp" \
+for f in "$here"/*.cpp "$R/Module.cpp" "$R/Hal.cpp" "$R/ArduinoHal.cpp" \
          "$R/modules/SX126x/SX126x.cpp" "$R/modules/SX126x/SX1262.cpp" \
          "$R/protocols/PhysicalLayer/PhysicalLayer.cpp" "$R/utils/CRC.cpp"; do ${CXX:-c++} -std=c++17 $flags -c "$f" & done
 wait

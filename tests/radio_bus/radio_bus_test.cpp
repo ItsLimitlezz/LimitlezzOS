@@ -96,6 +96,8 @@ bool lz_backend_rf_agc_now(void);
 void lz_backend_rf_ndet(float sym);
 void lz_backend_rf_cad(bool on);
 bool lz_backend_mc_send_public(const char *text);
+bool lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync, char *why, int n);
+void inside_mc_freq(float mhz);
 /* what it says about our own frame */
 static struct { ns_t at; unsigned failed, counted; } own;
 void lz_core_on_tx_failed(uint32_t) { own.failed++; }
@@ -110,7 +112,7 @@ int  lz_mtpki_decrypt(const uint8_t *, uint32_t, uint32_t, const uint8_t *, int,
 
 /* ---- scenarios ---- */
 enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
-       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024 };
+       ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048 };
 static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
@@ -212,6 +214,8 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "restart, both networks",             BOTH | HOP | ALL | RESTART, 20, { 0xC5 } },
     { "restart, 'rf cad off'",              MESHTASTIC | ALL | RESTART | NOCAD, 20, { 0x15 } },
     { "restart, both, 'rf cad off'",        BOTH | HOP | ALL | RESTART | NOCAD, 20, { 0x0E } },
+    { "'rf mc'",                            MESHCORE | CARD | BAND,  30 },
+    { "'rf mc', both networks",             BOTH | HOP | CARD | BAND, 40 },
     { "no radio on the board",              MESHTASTIC | ALL | ABSENT, 20 },
     { "'rf wake on', all of it",            MESHTASTIC | ALL | WAKE,  40 },
 };
@@ -233,15 +237,15 @@ static void dump(void)
 static void send_one(void)
 {
     own.at = board_now();
-    if(what & RESTART && what & MESHCORE) { lz_backend_mc_send_public("from us"); return; }
+    if(what & (RESTART | BAND) && what & MESHCORE) { lz_backend_mc_send_public("from us"); return; }
     lz_mt_packet_t p = {};
     p.to = 0xFFFFFFFF; p.id = 0x7777; p.portnum = 1; p.hop_limit = 3;
     p.plen = (uint16_t)strlen(strcpy((char *)p.payload, "from us"));
     lz_backend_send(&p);
 }
 
-/* how often it went out */
-static int own_sent(void)
+/* how often it went out, and where last */
+static int own_sent(float *mhz = NULL)
 {
     int n = 0;
     for(const radio_packet_t &p : board_radio.sent) {
@@ -250,10 +254,49 @@ static int own_sent(void)
         mc_pkt_t m;
         mc_group_msg_t g;
         if(p.start < own.at) continue;
-        if(p.mhz < 908) n += mt_header_read(d, p.data.size(), &f) && f.id == 0x7777;
-        else n += mc_parse(d, p.data.size(), &m) && mc_group_decode(&m, MC_PUBLIC_SECRET, &g) && strstr(g.text, "from us");
+        if(p.sf == 11 ? !mt_header_read(d, p.data.size(), &f) || f.id != 0x7777
+                      : !mc_parse(d, p.data.size(), &m) || !mc_group_decode(&m, MC_PUBLIC_SECRET, &g) || !strstr(g.text, "from us")) continue;
+        n++;
+        if(mhz) *mhz = p.mhz;
     }
     return n;
+}
+
+/* `rf mc`, and a frame of ours after each; 0 = as before. Refused ones must change nothing. The
+ * last two get into the settings some other way: then nothing may be sent, and we must be told. */
+static const struct { float mhz, khz; bool ok, inside; } TUNE[] = {
+    { 902, 62.5f, false }, { 868, 62.5f, false }, { 433, 0, false }, { 50, 0, false }, { NAN, 0, false }, { 928.1f, 0, false },
+    { 902.032f, 62.5f, true }, { 0, 250, false }, { 0, 100, false }, { 927.968f, 0, true }, { 0, 125, false }, { 910.525f, 62.5f, true },
+    { 868, 0, false, true }, { 910.525f, 0, true, true },
+};
+static struct { unsigned step; bool waits, wrong; ns_t at; float mhz; char why[120]; } band = { 0, false, false, MS(3000), 910.525f };
+static void band_run(ns_t now)
+{
+    if(band.step == sizeof TUNE / sizeof *TUNE || band.wrong || now < band.at) return;
+    const auto &s = TUNE[band.step];
+    if(!band.waits) {
+        *band.why = 0;
+        if(s.inside) inside_mc_freq(s.mhz);
+        else lz_backend_mc_tune(s.mhz, s.khz, 7, 5, -1, band.why, sizeof band.why);
+        if(s.ok && s.mhz) band.mhz = s.mhz;
+        char b[5000];
+        float mhz = 0;
+        lz_backend_tdm_info(b, sizeof b);
+        const char *p = strstr(b, "\nMeshCore: ");
+        if(!s.inside) band.wrong = !p || sscanf(p, "\nMeshCore: %f", &mhz) != 1 || fabsf(mhz - band.mhz) > 0.0006f || !s.ok != !!*band.why;
+        if(!s.ok && s.khz == 62.5f) band.wrong |= !strstr(band.why, "902.032 to 927.968");
+        own.failed = 0;
+        send_one();
+        band.waits = true;
+        return;
+    }
+    float at = 0;
+    int n = own_sent(&at);
+    if(!n && !own.failed && now < own.at + MS(8000)) return;
+    band.wrong |= s.inside && !s.ok ? n || own.failed != 1 : n != 1 || own.failed || fabsf(at - band.mhz) > 0.0006f;
+    band.waits = false;
+    band.at = now + MS(200);
+    if(!band.wrong) band.step++;
 }
 
 static void finish(void);
@@ -284,6 +327,7 @@ static void loop_task(void *)
             static const uint8_t none[2] = {};
             hang = none;
         }
+        if(what & BAND) band_run(t0);
         lz_backend_loop();
         worst_call = std::max(worst_call, board_now() - t0);
         if(what & NAP && t0 > MS(2000)) {       /* ask for the registers at every moment of it */
@@ -346,6 +390,12 @@ static void finish(void)
             printf("%-34s our frame: sent %d times, failed attempts %u, given up %u\n", "", own_sent(), own.counted, own.failed);
             ok &= own_sent() == 1 && !own.failed && !(what & RESTART && own.counted);
         }
+    } else if(what & BAND) {
+        bool all_right = !band.wrong && band.step == sizeof TUNE / sizeof *TUNE;
+        printf("%-34s 'rf mc' and a frame: %u of %zu right", "", band.step, sizeof TUNE / sizeof *TUNE);
+        if(!all_right) printf(", not %.3f MHz, %.1f kHz (answer \"%s\")", TUNE[band.step].mhz, TUNE[band.step].khz, band.why);
+        puts("");
+        ok &= all_right;
     } else if(!(what & ABSENT)) {
         ok &= !board_radio.hangs;
         int pct = what & HOP ? 60 : (what & BOTH) == BOTH ? 15 : what & NAP ? 60 : 100;

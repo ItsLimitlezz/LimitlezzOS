@@ -663,6 +663,12 @@ static void tx_service(uint32_t now)
     int i = tx_pick(now);
     if(i < 0) { tx_go_home(now); return; }
     txq_t *e = &g_txq[i];
+    if(!prof_allowed(&g_prof[e->prof])) {       /* `rf mc` refuses that already; the hopper checks when it starts */
+        lz_dbg_log(LZ_DBG_ERR, NULL, "radio: may not send on %.3f MHz, frame dropped", (double)g_prof[e->prof].freq);
+        tx_failed(e);
+        tx_release(i, now);
+        return;
+    }
 
     if(g_listening) {
         if(!time_reached(now, g_rx_settle_until)) return;
@@ -2279,15 +2285,26 @@ extern "C" void lz_backend_set_airtime(int mode)
 }
 
 /* live-tune the MeshCore RF profile (serial `rf mc <freq> <bw> <sf> <cr> [sync]`).
- * sync < 0 leaves the sync word unchanged. */
-extern "C" void lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync)
+ * 0, or sync < 0, leaves a value unchanged. false = refused, and `why` says what is
+ * allowed; then nothing has changed. */
+extern "C" bool lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync, char *why, int n)
 {
-    if(freq > 100.0f) g_prof[PROF_MC].freq = freq;
-    if(bw > 0.0f)     g_prof[PROF_MC].bw = bw;
-    if(sf >= 5 && sf <= 12) { g_prof[PROF_MC].sf = sf; g_prof[PROF_MC].preamble = sf <= 8 ? 32 : 16; }
-    if(cr >= 5 && cr <= 8)  g_prof[PROF_MC].cr = cr;
-    if(sync >= 0)           g_prof[PROF_MC].sync = (uint8_t)sync;
+    rf_prof_t p = g_prof[PROF_MC];
+    if(freq != 0.0f)  p.freq = freq;
+    if(bw > 0.0f)     p.bw = bw;
+    if(sf >= 5 && sf <= 12) { p.sf = sf; p.preamble = sf <= 8 ? 32 : 16; }
+    if(cr >= 5 && cr <= 8)  p.cr = cr;
+    if(sync >= 0)           p.sync = (uint8_t)sync;
+    if(!prof_allowed(&p)) {
+        double half = p.bw / 2000.0;                          /* rounded to kHz, inwards */
+        if(hop_bw_code(p.bw) < 0) snprintf(why, n, "not changed: the radio chip has no bandwidth of %.1f kHz", (double)p.bw);
+        else snprintf(why, n, "not changed: allowed are %.3f to %.3f MHz (US band, %.1f kHz bandwidth)",
+                      ceil((BAND_LOW_MHZ + half) * 1000) / 1000, floor((BAND_HIGH_MHZ - half) * 1000) / 1000, (double)p.bw);
+        return false;
+    }
+    g_prof[PROF_MC] = p;
     g_cfg_tune = true;                                        /* the loop applies it */
+    return true;
 }
 
 /* MeshCore identity (pubkey hex) for the serial console */

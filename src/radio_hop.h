@@ -94,6 +94,17 @@ static int hop_bw_code(float bw)
     }
 }
 
+/* May we send with this profile? The whole channel must be inside the band; there is no
+ * region setting, everything is for the US. And it must be a bandwidth the chip has, or
+ * the chip would keep the one before. */
+#define BAND_LOW_MHZ   902.0f
+#define BAND_HIGH_MHZ  928.0f
+static bool prof_allowed(const rf_prof_t *p)
+{
+    float half = p->bw / 2000.0f;
+    return hop_bw_code(p->bw) >= 0 && p->freq - half >= BAND_LOW_MHZ && p->freq + half <= BAND_HIGH_MHZ;
+}
+
 /* How many preamble symbols the chip needs before it reports a preamble is not in
  * the datasheet, and it varies with the signal. A window that is too short for a
  * packet never hears it, without any error. So it is measured, per network and in
@@ -218,18 +229,17 @@ static void hop_windows(void)
     g_hrf[PROF_MC].sniff_us = (uint32_t)(lb * 1000.0f);
 }
 
-/* false = a bandwidth the chip does not have */
+/* false = a profile we may not send with */
 static bool hop_rf_build(void)
 {
     for(int i = 0; i < 2; i++) {
         const rf_prof_t *p = &g_prof[i];
         hop_rf_t *h = &g_hrf[i];
-        int bw = hop_bw_code(p->bw);
-        if(bw < 0) return false;
+        if(!prof_allowed(p)) return false;
         uint32_t frf = (uint32_t)((double)p->freq * (1UL << 25) / 32.0);
         for(int k = 0; k < 4; k++) h->frf[k] = (uint8_t)(frf >> (24 - 8 * k));
         float ts = prof_tsym_ms(p);
-        h->mod[0] = p->sf; h->mod[1] = (uint8_t)bw; h->mod[2] = p->cr - 4;
+        h->mod[0] = p->sf; h->mod[1] = (uint8_t)hop_bw_code(p->bw); h->mod[2] = p->cr - 4;
         h->mod[3] = ts >= 16.0f ? RADIOLIB_SX126X_LORA_LOW_DATA_RATE_OPTIMIZE_ON : RADIOLIB_SX126X_LORA_LOW_DATA_RATE_OPTIMIZE_OFF;
         h->sync[0] = (uint8_t)((p->sync & 0xF0) | 0x04);
         h->sync[1] = (uint8_t)(((p->sync & 0x0F) << 4) | 0x04);
@@ -949,7 +959,8 @@ static void hop_wake(void);
 static bool hop_start(void)
 {
     if(!hop_rf_build()) {
-        lz_dbg_log(LZ_DBG_ERR, NULL, "radio: MeshCore bandwidth %.1f kHz not possible, Meshtastic only", (double)g_prof[PROF_MC].bw);
+        lz_dbg_log(LZ_DBG_ERR, NULL, "radio: MeshCore on %.3f MHz, %.1f kHz not possible, Meshtastic only",
+                   (double)g_prof[PROF_MC].freq, (double)g_prof[PROF_MC].bw);
         return false;
     }
     if(!g_rxq) g_rxq = (rxq_t *)heap_caps_calloc(RXQ_N, sizeof(rxq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

@@ -41,7 +41,7 @@ extern "C" bool lz_backend_rf_agc(bool on)                __attribute__((weak));
 extern "C" bool lz_backend_rf_agc_now(void)               __attribute__((weak));
 extern "C" int  lz_backend_rf_peek(char *buf, int n)      __attribute__((weak));
 extern "C" void lz_backend_rf_reset(void)                 __attribute__((weak));
-extern "C" void lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync) __attribute__((weak));
+extern "C" bool lz_backend_mc_tune(float freq, float bw, int sf, int cr, int sync, char *why, int n) __attribute__((weak));
 extern "C" int  lz_backend_mc_id(char *buf, int n)        __attribute__((weak));
 extern "C" bool lz_backend_mc_advert_now(bool flood)      __attribute__((weak));
 extern "C" bool lz_backend_mc_send_public(const char *text) __attribute__((weak));
@@ -110,7 +110,7 @@ static void cmd_help(void)
         "  rf crash             test: reset the radio chip and see it recover\n"
         "  rf ndet <6-10>|auto|relearn  preamble symbols the hop windows allow for (auto)\n"
         "  rf reset             zero the radio counters\n"
-        "  rf mc <f> <bw> <sf> <cr> [sync]  tune MeshCore RF (e.g. rf mc 910.525 62.5 7 5)\n"
+        "  rf mc <f> <bw> <sf> <cr> [sync]  tune MeshCore RF, 902-928 MHz (e.g. rf mc 910.525 62.5 7 5)\n"
         "  rf dump              transmit current limit and receive gain, read from the chip\n"
         "  rf ocp 60|140        transmit current limit in mA (until reboot)\n"
         "  rf boost on|off      receive gain (until reboot)\n"
@@ -287,7 +287,8 @@ static void cmd_rf(char *args)
         char sub[8] = {0}; float freq = 0, bw = 0; int sf = 0, cr = 0;
         unsigned sync = 0; int got = sscanf(args, "%7s %f %f %d %d %x", sub, &freq, &bw, &sf, &cr, &sync);
         if(got >= 1 && strcmp(sub, "mc") == 0) {
-            lz_backend_mc_tune(freq, bw, sf, cr, got >= 6 ? (int)sync : -1);
+            char why[120];
+            if(!lz_backend_mc_tune(freq, bw, sf, cr, got >= 6 ? (int)sync : -1, why, sizeof why)) { Serial.printf("[err] %s\n", why); return; }
             Serial.println("[ok] MeshCore RF tuned");
         }
     }
