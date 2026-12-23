@@ -911,6 +911,7 @@ void lz_scr_contacts(lv_obj_t *root)
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_pos(panel, 0, 0);
     lv_obj_set_size(panel, lv_pct(100), contact_n * CONTACT_STRIDE + 4);
+    lv_obj_set_height(content, contact_n * CONTACT_STRIDE + 4);   /* or it cuts off the rounded end */
     lv_obj_move_background(panel);
 
     lz_nav_set(1, contact_n, contacts_activate);
@@ -1008,7 +1009,6 @@ void lz_scr_contact(lv_obj_t *root)
     }
     lv_obj_set_width(b0, lv_pct(100));
     lv_obj_set_width(b1, lv_pct(100));
-    lv_obj_set_style_pad_top(b0, 6, 0);
     lz_nav_track_lens(b0, 0, 13);
     lz_nav_track_lens(b1, 1, 13);
     if(S.focus == 0) lq_lens_target(b0, 13);

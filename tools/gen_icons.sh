@@ -26,5 +26,7 @@ run_icon_font() {
 run_icon_font "lq_icons_12"  "$TTF"  12
 run_icon_font "lq_icons_14"  "$TTF"  14
 run_icon_font "lq_icons_20"  "$TTF_MEDIUM"  20
+# its glyphs come out one row low in the line: one more row at the bottom evens it out
+perl -pi -e 's/(\.(?:line_height|base_line) = )(-?\d+)/$1.($2+1)/e' src/ui/lq/fonts/lq_icons_20.c
 
 echo "Done. Generated $(ls src/ui/lq/fonts/lq_icons_*.c 2>/dev/null | wc -l) icon font files."

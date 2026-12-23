@@ -34,6 +34,7 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
                   bool focused, int badge, bool soon)
 {
     lv_obj_t *cell = lq_obj(parent);
+    lv_obj_add_flag(cell, LV_OBJ_FLAG_OVERFLOW_VISIBLE);   /* or the cell cuts the badge off */
     if (label) {
         lv_obj_set_size(cell, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_obj_set_style_min_width(cell, size, 0);
@@ -71,7 +72,7 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
             lv_obj_t *hl = lq_obj(tile);
             lv_obj_set_size(hl, size - 2 * r, 1);
             lv_obj_set_style_bg_color(hl, LQ_C_WHITE, 0);
-            lv_obj_set_style_bg_opa(hl, 204, 0);         /* 80% */
+            lv_obj_set_style_bg_opa(hl, 48, 0);          /* 19% */
             lv_obj_align(hl, LV_ALIGN_TOP_MID, 0, 1);
         }
     }
@@ -260,17 +261,17 @@ void lq_row_pill(lv_obj_t *row, const char *text, lq_ink_t ink)
     lv_obj_set_style_border_width(p, 1, 0);
     lv_obj_set_style_border_opa(p, 120 * 255 / 255, 0);
 
-    lq_label(p, text, LQ_F_LABEL, ink);
+    lv_obj_center(lq_label(p, text, LQ_F_LABEL, ink));
 }
 
 void lq_row_time_badge(lv_obj_t *row, const char *time, int unread)
 {
     lv_obj_t *tc = lq_obj(row);
-    /* explicit height: LVGL 8.3 under-measures this content-sized column */
-    lv_obj_set_size(tc, LV_SIZE_CONTENT, unread > 0 ? 23 : LV_SIZE_CONTENT);
+    /* explicit height: LVGL 8.3 under-measures this content-sized column. As high
+     * as title + subtitle, so the time is level with the title and the badge fits */
+    lv_obj_set_size(tc, LV_SIZE_CONTENT, unread > 0 ? 26 : LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(tc, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(tc, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_row(tc, 2, 0);
 
     lq_label(tc, time ? time : "", LQ_F_META, LQ_INK_MUTED);
 
@@ -511,6 +512,9 @@ lv_obj_t *lq_keycap(lv_obj_t *parent, const char *key)
 
     lv_obj_t *kl = lq_label(k, key ? key : "", LQ_F_LABEL, LQ_INK_PRIMARY);
     lv_obj_set_style_text_align(kl, LV_TEXT_ALIGN_CENTER, 0);
+    /* centred on the face, above the bottom edge. Not a y offset: LVGL then leaves
+     * the label out of the keycap's width */
+    lv_obj_set_style_pad_bottom(kl, 1, 0);
     lv_obj_center(kl);
 
     return k;
@@ -626,7 +630,7 @@ lv_obj_t *lq_avatar(lv_obj_t *parent, const char *tag, lq_net_t net, lv_coord_t 
 {
     lv_obj_t *outer = lq_obj(parent);
     lv_obj_set_size(outer, size, size);
-    /* no clip */
+    lv_obj_add_flag(outer, LV_OBJ_FLAG_OVERFLOW_VISIBLE);   /* the net dot sits past the corner */
 
     lv_obj_t *circle = lq_obj(outer);
     lv_obj_set_size(circle, size, size);

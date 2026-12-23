@@ -131,7 +131,7 @@ void lz_scr_search(lv_obj_t *root)
              empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
 
     lv_obj_t *caret = lq_obj(f);
-    lv_obj_set_size(caret, 2, 16);
+    lv_obj_set_size(caret, 2, 15);          /* odd, like the 31 px inside the field */
     lv_obj_set_style_bg_color(caret, lq_ink(LQ_INK_MESH), 0);
     lv_obj_set_style_bg_opa(caret, LV_OPA_COVER, 0);
 

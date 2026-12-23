@@ -500,8 +500,12 @@ static bool focus_step(int from, int to)
     return true;
 }
 
+static bool g_rebuilt;
+bool lz_ui_take_rebuilt(void) { bool r = g_rebuilt; g_rebuilt = false; return r; }
+
 static void build_screen(void)
 {
+    g_rebuilt = true;
     uint32_t t0 = lz_tick_ms();
     lz_svc_ui_drawn();       /* this build shows everything pending */
     convo_scroll_capture();

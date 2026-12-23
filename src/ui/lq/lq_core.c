@@ -546,13 +546,15 @@ static void glass_hilite_cb(lv_event_t *e)
     lv_coord_t h = lv_area_get_height(&a), w = lv_area_get_width(&a);
     if(r > h / 2) r = h / 2;
     if(r > w / 2) r = w / 2;
-    lv_area_t line = { a.x1 + r, a.y1 + 1, a.x2 - r, a.y1 + 1 };
-    if(line.x2 <= line.x1) return;
     lv_draw_rect_dsc_t rd;
     lv_draw_rect_dsc_init(&rd);
     rd.bg_color = LQ_C_WHITE;
-    rd.bg_opa = (lv_opa_t)((LQ_OPA_GLASS_HILITE * lv_obj_get_style_opa_recursive(obj, LV_PART_MAIN)) >> 8);
-    lv_draw_rect(dc, &rd, &line);
+    rd.bg_opa = (lv_opa_t)((LQ_OPA_GLASS_HILITE / 2 * lv_obj_get_style_opa_recursive(obj, LV_PART_MAIN)) >> 8);
+    /* two half-strength lines, the second one shorter: the ends fade out */
+    for(int inset = r; inset <= r + 12; inset += 12) {
+        lv_area_t line = { a.x1 + inset, a.y1 + 1, a.x2 - inset, a.y1 + 1 };
+        if(line.x2 > line.x1) lv_draw_rect(dc, &rd, &line);
+    }
 }
 
 void lq_glass_apply(lv_obj_t *obj, lq_tint_t tint, lv_coord_t radius)
