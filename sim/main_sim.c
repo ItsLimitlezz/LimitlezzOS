@@ -61,6 +61,7 @@
 #include "sim_fs.h"
 #include "card_fault.h"
 #include "sd_write.h"
+#include "sd_speed.h"
 #include "sim_radio.h"
 #include "ui/pix/lz_pix.h"
 #include "ui/perf/lz_perf.h"
@@ -3127,6 +3128,14 @@ static int codec_selftest(void)
         memset(&st, 0, sizeof st);
         memset(&CARD, 0, sizeof CARD);
         CARD.answer = -1; CARD.busy_len = 20;
+        {
+            static const uint8_t FROM20[] = { 20, 20, 10, 4, 4, 4, 0 }, FROM10[] = { 10, 10, 4, 4, 4, 0 }, FROM4[] = { 4, 4, 4, 4, 0 };
+            bool ok = true;
+            for(int i = 0; i < 7; i++) ok = ok && lz_sd_try(20, i) == FROM20[i] && lz_sd_try(99, i) == FROM20[i];
+            for(int i = 0; i < 6; i++) ok = ok && lz_sd_try(10, i) == FROM10[i];
+            for(int i = 0; i < 5; i++) ok = ok && lz_sd_try(4, i) == FROM4[i];
+            CHECK(ok, "sd start: at least three attempts at the slowest speed, whatever the first one is");
+        }
         CHECK(card_try(true, 1, &st), "sd write: a good block is written once");
         CARD.spoil = 2;
         CHECK(card_try(true, 3, &st) && st.resent == 2, "sd write: a garbled block is sent again");

@@ -31,6 +31,7 @@ extern "C" {
 }
 #include "sd_bus.h"
 #include "sd_write.h"
+#include "sd_speed.h"
 #include "loop_watchdog.h"
 #include "services/debug_trace.h"
 #include "services/mesh.h"
@@ -50,8 +51,6 @@ extern "C" unsigned short CRC16(const char *data, int length);
 #define ERRORS_TO_SLOW 3           /* failed requests in one session... */
 #define RESENT_TO_SLOW 20          /* ...or blocks that only arrived at a later try */
 
-static const uint8_t SPEEDS[] = { 20, 10, 4 };     /* MHz */
-#define N_SPEEDS ((int)sizeof SPEEDS)
 static uint32_t     g_mhz = 4;     /* running speed */
 
 static bool         g_on;          /* a card is mounted */
@@ -245,19 +244,13 @@ static DRESULT bus_ioctl(unsigned char pdrv, unsigned char cmd, void *b)
 
 /* ---- speed ---- */
 
-static int speed_index(uint32_t mhz)       /* unknown = the fastest */
-{
-    for(int i = 0; i < N_SPEEDS; i++) if(SPEEDS[i] == mhz) return i;
-    return 0;
-}
-
 static uint32_t saved_speed(void)
 {
     Preferences p;
-    if(!p.begin("lzboot", false)) return SPEEDS[0];
-    uint32_t v = p.getUChar("sdmhz", SPEEDS[0]);
+    if(!p.begin("lzboot", false)) return LZ_SD_SPEEDS[0];
+    uint32_t v = p.getUChar("sdmhz", LZ_SD_SPEEDS[0]);
     p.end();
-    return SPEEDS[speed_index(v)];
+    return LZ_SD_SPEEDS[lz_sd_speed_index(v)];
 }
 
 static bool save_speed(uint32_t mhz)
@@ -288,15 +281,14 @@ static bool card_begin(uint32_t mhz)
 bool lz_sd_start(int cs)
 {
     g_cs = cs;
-    /* the first speed gets two goes: a card can still be powering up this early */
-    int first = speed_index(saved_speed());
-    for(int i = 0; i < 4; i++) {
-        int k = first + (i > 1 ? i - 1 : 0);
-        if(k >= N_SPEEDS) k = N_SPEEDS - 1;
-        lz_wdt_feed();
+    uint32_t first = saved_speed(), mhz;
+    for(int i = 0; (mhz = lz_sd_try(first, i)) != 0; i++) {
         if(i) { SD.end(); delay(100); }
-        if(!card_begin(SPEEDS[k])) continue;
-        lz_dbg_log(LZ_DBG_SYS, NULL, "sd: %d MHz, attempt %d", (int)SPEEDS[k], i + 1);
+        if(!card_begin(mhz)) continue;
+        lz_dbg_log(LZ_DBG_SYS, NULL, "sd: %u MHz, attempt %d", (unsigned)mhz, i + 1);
+        /* the next start should not have to find that out again */
+        if(mhz < first && save_speed(mhz))
+            lz_dbg_log(LZ_DBG_ERR, NULL, "sd: %u MHz did not work, %u from now on", (unsigned)first, (unsigned)mhz);
         return true;
     }
     return false;
@@ -318,8 +310,8 @@ extern "C" bool lz_store_card_restart(void)
     for(int i = 0; i < goes; i++) {
         SD.end();
         delay(i ? 100 : 20);
-        int k = speed_index(g_mhz) + 1;      /* one step slower each time, until a restart */
-        bool ok = card_begin(SPEEDS[k < N_SPEEDS ? k : N_SPEEDS - 1]);
+        int k = lz_sd_speed_index(g_mhz) + 1;      /* one step slower each time, until a restart */
+        bool ok = card_begin(LZ_SD_SPEEDS[k < LZ_SD_N_SPEEDS ? k : LZ_SD_N_SPEEDS - 1]);
         lz_dbg_log(LZ_DBG_SYS, NULL, "sd: started again at %u MHz: %s", (unsigned)g_mhz, ok ? "ok" : "failed");
         if(ok) return true;
         if(g_other) break;
@@ -454,9 +446,9 @@ void lz_sd_poll(const char *dir)
     static bool slowed;
     if(!slowed && g_ok_after && (g_errors >= ERRORS_TO_SLOW || g_resent >= RESENT_TO_SLOW)) {
         slowed = true;
-        int k = speed_index(g_mhz);
-        if(k + 1 < N_SPEEDS && save_speed(SPEEDS[k + 1]))
-            lz_dbg_log(LZ_DBG_ERR, NULL, "sd: %d MHz from the next start", (int)SPEEDS[k + 1]);
+        int k = lz_sd_speed_index(g_mhz);
+        if(k + 1 < LZ_SD_N_SPEEDS && save_speed(LZ_SD_SPEEDS[k + 1]))
+            lz_dbg_log(LZ_DBG_ERR, NULL, "sd: %d MHz from the next start", (int)LZ_SD_SPEEDS[k + 1]);
     }
     if(g_bench_left && dir) bench_step(dir);
 }
@@ -476,7 +468,7 @@ void lz_sd_command(const char *args)
     }
     if(args && strncmp(args, "speed ", 6) == 0) {
         uint32_t mhz = (uint32_t)atoi(args + 6);
-        if(SPEEDS[speed_index(mhz)] != mhz) { Serial.println("[err] sd speed 20|10|4"); return; }
+        if(LZ_SD_SPEEDS[lz_sd_speed_index(mhz)] != mhz) { Serial.println("[err] sd speed 20|10|4"); return; }
         if(save_speed(mhz)) Serial.printf("[ok] sd: %u MHz from the next start\n", (unsigned)mhz);
         else                Serial.println("[err] could not save the speed");
         return;
