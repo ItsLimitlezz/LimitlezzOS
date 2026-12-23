@@ -205,6 +205,7 @@ static bool local_app_expand_session(lz_local_app_session_t *s)
         lz_local_app_runtime_refresh(s);
         return true;
     }
+    if(s->scripted) return true;        /* no text to fill in; app_rt.c has its own limits */
     bool need_time = local_app_session_has_token(s, "{time}");
     bool need_battery = local_app_session_has_token(s, "{battery}");
     if(need_time && (s->permissions & LZ_APP_PERM_SYSTEM_TIME) == 0)
