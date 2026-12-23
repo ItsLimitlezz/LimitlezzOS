@@ -102,6 +102,9 @@ void lz_ui_key(lz_key_t k, char c);
 void lz_go(lz_view_t v);
 void lz_go_focus(lz_view_t v, int focus);   /* same, opening with this item focused */
 void lz_back(void);
+unsigned lz_nav_visit(void);            /* changes on every lz_go/lz_back: key for what a screen
+                                         * loads once per visit, not on every rebuild */
+void lz_glide_step(lv_indev_t *indev, bool pressed);   /* glide.c */
 void lz_rebuild(void);
 void lz_apply_networks(void);   /* push net_mt/net_mc to the radio TDM scheduler */
 void lz_settings_save(void);    /* persist user-facing settings after a change */
@@ -115,8 +118,20 @@ void lz_nav_track(lv_obj_t *obj, int idx);    /* scrolled into view when focused
  * when the focus lens (this radius, same as its lq_lens_target()) is the ONLY
  * thing the screen draws differently for the focused item. */
 void lz_nav_track_lens(lv_obj_t *obj, int idx, int radius);
+void lz_nav_forget_place(void);               /* the list shows something else now: start at its top */
+void lz_nav_tab_changed(void);                /* S.*_tab was changed: show that tab where it was left */
+int  lz_nav_kept_scroll(void);                /* offset this screen will be scrolled to (vlist) */
+bool lz_nav_returning(void);                  /* true while lz_back() builds the screen */
 void lz_nav_untrack(lv_obj_t *obj);           /* a tracked object is about to be deleted (vlist) */
 void lz_on_click(lv_obj_t *obj, void (*fn)(void));  /* tap handler for chrome elements */
+
+/* Rows built only once they come near the viewport (lazy.c). cb creates the row
+ * in `parent`, `height` px tall, tracks it with lz_nav_track_lens() and returns it. */
+typedef lv_obj_t *(*lz_lazy_cb)(lv_obj_t *parent, int idx);
+void lz_lazy_row(lv_obj_t *body, lv_obj_t *parent, int height, int idx, lz_lazy_cb cb);
+bool lz_lazy_fill(void);     /* build what is visible now, true if anything was missing;
+                              * scrolling does it by itself */
+void lz_lazy_reset(void);    /* the screen is about to be deleted */
 
 /* read-only view of the engine, for debugging tools (ui_debug, mirror) */
 lv_obj_t *lz_ui_root(void);
