@@ -348,8 +348,10 @@ void lz_scr_meshcore(lv_obj_t *root)
         /* rows sit in one panel, inset like in an lq_group() */
         const int stride = LQ_ROW_H2 + LQ_ROW_GAP;
         g_mc_inset = LQ_GROUP_PAD + lv_obj_get_style_border_width(card, 0);
-        lv_obj_update_layout(body);
-        int top = lv_obj_get_height(head) + 5;
+        /* `head`: the card, the advert group, the note and the section label, 5 px apart */
+        int top = 46 + 5 + 3 + lv_font_get_line_height(LQ_F_LABEL) + 5;
+        if(adv) top += 2 * LQ_ROW_H1 + LQ_ROW_GAP + 2 * g_mc_inset + 5;
+        if(adv && g_mc_note) top += lv_font_get_line_height(LQ_F_META) + 5;
         int panel_h = vis_count * stride - LQ_ROW_GAP + 2 * g_mc_inset;
         lv_obj_add_flag(head, LV_OBJ_FLAG_HIDDEN);
 
