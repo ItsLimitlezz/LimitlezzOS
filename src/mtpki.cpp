@@ -35,15 +35,18 @@ extern "C" {
 static uint8_t g_mt_prv[32], g_mt_pub[32];
 static bool    g_mt_id_ok;
 
-/* derive the AES-256 key shared with `peer_pub`: SHA256(X25519(our_priv, peer_pub)) */
-static bool shared_key(const uint8_t *peer_pub, uint8_t out_key[32])
+/* derive the AES-256 key shared with `peer_pub`: SHA256(X25519(prv, peer_pub)) */
+static bool shared_key(const uint8_t *prv, const uint8_t *peer_pub, uint8_t out_key[32])
 {
-    if(!g_mt_id_ok) return false;
     uint8_t shared[32];
-    memcpy(shared, peer_pub, 32);
-    if(!Curve25519::eval(shared, g_mt_prv, peer_pub)) return false;   /* X25519, weak-key checked */
+    if(!Curve25519::eval(shared, prv, peer_pub)) return false;   /* X25519, weak-key checked */
     SHA256 sha; sha.reset(); sha.update(shared, 32); sha.finalize(out_key, 32);
     return true;
+}
+
+bool lz_mtpki_secret(const uint8_t *peer_pub, uint8_t key[32])
+{
+    return g_mt_id_ok && shared_key(g_mt_prv, peer_pub, key);
 }
 
 /* build the 16-byte nonce buffer exactly as firmware initNonce() does */
@@ -76,13 +79,10 @@ bool lz_mtpki_ready(void) { return g_mt_id_ok; }
 const uint8_t *lz_mtpki_pubkey(void) { return g_mt_pub; }
 
 /* encrypt plaintext -> blob (ciphertext+tag+extraNonce). returns blob length or -1 */
-int lz_mtpki_encrypt(const uint8_t *peer_pub, uint32_t from, uint32_t id,
+int lz_mtpki_encrypt(const uint8_t key[32], uint32_t from, uint32_t id,
                      const uint8_t *plain, int plen, uint8_t *out, int cap)
 {
     if(!g_mt_id_ok || plen < 0 || plen + MT_PKC_OVERHEAD > cap) return -1;
-    uint8_t key[32];
-    if(!shared_key(peer_pub, key)) return -1;
-
     uint32_t extra = esp_random(); if(!extra) extra = 1;   /* nonzero so enc/dec agree */
     uint8_t nonce[16];
     build_nonce(from, id, extra, nonce);
@@ -102,7 +102,7 @@ int lz_mtpki_encrypt(const uint8_t *peer_pub, uint32_t from, uint32_t id,
 }
 
 /* decrypt blob (ciphertext+tag+extraNonce) -> plaintext. returns plaintext length or -1 */
-int lz_mtpki_decrypt(const uint8_t *peer_pub, uint32_t from, uint32_t id,
+int lz_mtpki_decrypt(const uint8_t key[32], uint32_t from, uint32_t id,
                      const uint8_t *blob, int blen, uint8_t *out, int cap)
 {
     if(!g_mt_id_ok || blen <= MT_PKC_OVERHEAD) return -1;
@@ -111,8 +111,6 @@ int lz_mtpki_decrypt(const uint8_t *peer_pub, uint32_t from, uint32_t id,
     const uint8_t *tag = blob + clen;
     uint32_t extra; memcpy(&extra, blob + clen + 8, 4);
 
-    uint8_t key[32];
-    if(!shared_key(peer_pub, key)) return -1;
     uint8_t nonce[16];
     build_nonce(from, id, extra, nonce);
 
@@ -134,25 +132,24 @@ extern "C" int lz_mtpki_selftest(char *out, int n)
     b_prv[0] &= 0xF8; b_prv[31] = (b_prv[31] & 0x7F) | 0x40;
     Curve25519::eval(b_pub, b_prv, 0);
 
+    uint8_t ka[32], kb[32];                    /* DH is symmetric: both get the same key */
+    if(!shared_key(g_mt_prv, b_pub, ka) || !shared_key(b_prv, g_mt_pub, kb)) return snprintf(out, n, "no shared key");
+
     const char *msg = "hello pki";
     uint8_t blob[64];
-    int bl = lz_mtpki_encrypt(b_pub, 0x11223344, 0xa1b2c3d4,
+    int bl = lz_mtpki_encrypt(ka, 0x11223344, 0xa1b2c3d4,
                               (const uint8_t *)msg, strlen(msg), blob, sizeof blob);
     if(bl < 0) return snprintf(out, n, "encrypt failed");
 
-    /* B decrypts using A's (our) public key — DH is symmetric */
-    uint8_t save_prv[32]; memcpy(save_prv, g_mt_prv, 32);   /* temporarily become B */
-    memcpy(g_mt_prv, b_prv, 32);
     uint8_t plain[64];
-    int pl = lz_mtpki_decrypt(g_mt_pub /* A pub */, 0x11223344, 0xa1b2c3d4, blob, bl, plain, sizeof plain);
+    int pl = lz_mtpki_decrypt(kb, 0x11223344, 0xa1b2c3d4, blob, bl, plain, sizeof plain);
     bool match = (pl == (int)strlen(msg) && memcmp(plain, msg, pl) == 0);   /* check BEFORE tamper */
 
     /* flip a ciphertext bit -> tag must fail (mbedtls zeroes `tmp` on failure) */
     uint8_t tmp[64];
     blob[0] ^= 0x01;
-    bool tamper_ok = (lz_mtpki_decrypt(g_mt_pub, 0x11223344, 0xa1b2c3d4, blob, bl, tmp, sizeof tmp) < 0);
+    bool tamper_ok = (lz_mtpki_decrypt(kb, 0x11223344, 0xa1b2c3d4, blob, bl, tmp, sizeof tmp) < 0);
     blob[0] ^= 0x01;
-    memcpy(g_mt_prv, save_prv, 32);   /* restore A */
     return snprintf(out, n, "blob=%dB roundtrip=%s tamper-rejected=%s -> %s",
                     bl, match ? "ok" : "FAIL", tamper_ok ? "ok" : "FAIL",
                     (match && tamper_ok) ? "PASS" : "FAIL");

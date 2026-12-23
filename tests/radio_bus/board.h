@@ -18,6 +18,7 @@ void board_run(void (*fn)(void *));             /* run fn as Arduino's loop task
 ns_t board_now(void);
 void board_work(ns_t t);                        /* compute for so long */
 void board_sleep_until(ns_t t);
+extern const char *board_no_task;               /* there is no memory for the task of this name */
 void board_limit(ns_t t, void (*fn)(void));     /* call fn if a fake function is still called after t: an endless loop */
 
 /* ---- the bus, as the display and SD drivers use it ---- */

@@ -24,6 +24,7 @@
 #define HOP_NDET_NOISE    1.5f     /* fewer than this: noise set the detector off before the packet came */
 #define HOP_LOCK          6.0f     /* symbols of its preamble a packet must be heard for. Assumed; `rf` shows the fewest seen */
 #define HOP_WINDOW_MAX_MS 90.0f    /* no windows longer than this, unless 10 symbols take longer */
+#define HOP_WINDOW_STEP_MS 2.0f    /* above 10 symbols, windows worth trying differ by this much at least */
 #define HOP_LEARN_MIN     30       /* packets measured until windows with room for any packet get rare */
 #define HOP_LEARN_MAX     200      /* halve the counts here, so they follow changes */
 #define HOP_FAIR_SYM      20       /* a window this many symbols long hears packets whatever they need ... */
@@ -269,7 +270,8 @@ static struct {
     volatile int n; struct { uint8_t prof, len, hdr, later; } res[PEEK_N];
 } g_peek;
 
-/* ---- packets on their way to the main loop (task writes head, loop writes tail) ---- */
+/* ---- packets on their way to the main loop (the task writes head, or drain_rx() with one
+ * network on; the loop writes tail) ---- */
 typedef struct { uint8_t prof; uint16_t len; int16_t rssi; float snr; uint8_t data[256]; } rxq_t;
 static rxq_t   *g_rxq;
 static uint32_t g_rxq_head, g_rxq_tail;
@@ -401,13 +403,14 @@ static void hop_measure(uint32_t now)
 
 /* network i's packets: how many need so many quarter symbols, how many have a short preamble.
  * all: they all need this many symbols; 0 = as measured */
-typedef struct { float ts, need[NEED_BINS], cut, pre, cut_pre; } hop_air_t;
+typedef struct { float ts, need[NEED_BINS], cut, pre, cut_pre; int step; } hop_air_t;
 static void hop_air(int i, hop_air_t *a, float all)
 {
     const auto &k = g_learn.kind[i];
     float sum = 0;
     int usual = g_prof[i].preamble == 32 ? CUT_USUAL : 0;
     a->ts = prof_tsym_ms(&g_prof[i]);
+    a->step = 4 * ((int)(HOP_WINDOW_STEP_MS / a->ts) + 1);
     a->pre = g_prof[i].preamble;
     a->cut = (float)(k.cut + usual) / (k.whole + k.cut + 6);
     a->cut_pre = k.cut ? k.pre / 4.0f : CUT_USUAL_PRE;
@@ -436,13 +439,15 @@ static float hop_catch(const hop_air_t *a, float room, float w, float round, flo
     return 100 * e / round;
 }
 
-/* Windows worth trying, in quarter symbols they have room for: any whole number of symbols
- * (long ones give short preambles a better chance), and what some packet needs. 0 = no more. */
+/* Windows worth trying, in quarter symbols they have room for: any whole number up to 10
+ * symbols, what some packet needs, and longer ones, which give short preambles a better
+ * chance. Not more than about 50, however fast the setting is. 0 = no more. */
 static float hop_window_ms(const hop_air_t *a, int n) { return (n / 4.0f + HOP_NDET_EXTRA) * a->ts + HOP_MARGIN_MS; }
 static int hop_window_next(const hop_air_t *a, int n)
 {
-    do n++; while(n % 4 && !(n < NEED_BINS && a->need[n] > 0));
-    return n > 4 * HOP_NDET_MAX && hop_window_ms(a, n) > HOP_WINDOW_MAX_MS ? 0 : n;
+    const int most = (int)(4 * HOP_NDET_MAX);
+    do n++; while((n > most ? (n - most) % a->step : n % 4) && !(n < NEED_BINS && a->need[n] > 0));
+    return n > most && hop_window_ms(a, n) > HOP_WINDOW_MAX_MS ? 0 : n;
 }
 
 /* what we expect to hear of network i, for `rf` as well */
@@ -454,22 +459,34 @@ static float hop_expect(int i, const hop_air_t *a, float w, float round)
 
 /* The pair of windows with which we expect to hear most, as the mean of both networks.
  * Longer ones have room for more packets, but the longer a round takes, the more
- * preambles begin and end while we are away. About 2 ms of computing. */
+ * preambles begin and end while we are away. A pair takes about 11 us to calculate, so the
+ * main loop tries one of Meshtastic's windows per pass, with each of MeshCore's. */
 static float g_plan_retune, g_plan_hop, g_plan_slots;        /* made for this retune time; % expected with it, and with slots */
-static void hop_windows(void)
+static struct { int m; float best, w[2]; hop_air_t a[2]; } g_search;       /* m: Meshtastic's window to try next, 0 = not searching */
+
+static void hop_search_start(void)
 {
-    hop_air_t a[2];
     g_plan_old = false;
-    for(int i = 0; i < 2; i++) hop_air(i, &a[i], g_hop_ndet_user);
-    float w[2] = { 0, 0 }, best = -1, slot[2] = { (float)slot_ms_for(0), (float)slot_ms_for(1) };
-    float away = 2 * g_hop_retune_ms + HOP_LATE_MS;
-    for(int m = (int)(4 * HOP_NDET_MIN); m; m = hop_window_next(&a[0], m))
-        for(int n = (int)(4 * HOP_NDET_MIN); n; n = hop_window_next(&a[1], n)) {
-            float x = hop_window_ms(&a[0], m), y = hop_window_ms(&a[1], n), round = x + y + away;
-            float e = hop_catch(&a[0], m / 4.0f, x, round, a[0].cut) + hop_catch(&a[1], n / 4.0f, y, round, a[1].cut);
-            if(e > best) { best = e; w[0] = x; w[1] = y; }
-        }
     g_plan_retune = g_hop_retune_ms;
+    for(int i = 0; i < 2; i++) hop_air(i, &g_search.a[i], g_hop_ndet_user);
+    g_search.best = -1;
+    g_search.m = (int)(4 * HOP_NDET_MIN);
+}
+
+static void hop_search_step(void)
+{
+    hop_air_t *a = g_search.a;
+    float *w = g_search.w, away = 2 * g_plan_retune + HOP_LATE_MS;
+    int m = g_search.m;
+    for(int n = (int)(4 * HOP_NDET_MIN); n; n = hop_window_next(&a[1], n)) {
+        float x = hop_window_ms(&a[0], m), y = hop_window_ms(&a[1], n), round = x + y + away;
+        float e = hop_catch(&a[0], m / 4.0f, x, round, a[0].cut) + hop_catch(&a[1], n / 4.0f, y, round, a[1].cut);
+        if(e > g_search.best) { g_search.best = e; w[0] = x; w[1] = y; }
+    }
+    g_search.m = hop_window_next(&a[0], m);
+    if(g_search.m) return;
+    /* that was the last one: use the best */
+    float slot[2] = { (float)slot_ms_for(0), (float)slot_ms_for(1) };
     g_plan_hop = g_plan_slots = 0;
     for(int i = 0; i < 2; i++) {
         float was = hop_room(i);
@@ -481,14 +498,22 @@ static void hop_windows(void)
     }
 }
 
+/* all of it at once, before hopping starts and for `rf ndet` */
+static void hop_windows(void)
+{
+    hop_search_start();
+    while(g_search.m) hop_search_step();
+}
+
 /* Is hopping still better than slots? Both are calculated for the same packets and for the
  * timing as it was in the last ten seconds: what makes hops late would make slots late too.
  * Not inlined: its tables would lie on the stack below everything else the main loop does. */
 static struct { uint8_t bad, falls; uint32_t fell_ms; } g_judge;
 static void __attribute__((noinline)) hop_judge(void)
 {
+    if(g_search.m) hop_search_step();
     if(!__atomic_load_n(&g_timing.ready, __ATOMIC_ACQUIRE)) return;
-    if(g_plan_old || fabsf(g_hop_retune_ms - g_plan_retune) > 0.1f) hop_windows();
+    if(!g_search.m && (g_plan_old || fabsf(g_hop_retune_ms - g_plan_retune) > 0.1f)) hop_search_start();
     hop_air_t a;
     float retune = g_timing.timed ? g_timing.retune : g_hop_retune_ms, late = g_timing.timed ? g_timing.late : 0;
     float slot[2] = { slot_ms_for(0) + late, slot_ms_for(1) + late };        /* the measured windows have that in them */
@@ -1026,9 +1051,6 @@ static bool hop_start(void)
                    (double)g_prof[PROF_MC].freq, (double)g_prof[PROF_MC].bw);
         return false;
     }
-    if(!g_rxq) g_rxq = (rxq_t *)heap_caps_calloc(RXQ_N, sizeof(rxq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if(!g_rxq) g_rxq = (rxq_t *)calloc(RXQ_N, sizeof(rxq_t));
-    if(!g_rxq) return false;
     g_hop_inline = !hop_task_create();
     int next = H.next;
     memset(&H, 0, sizeof H);

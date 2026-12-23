@@ -74,6 +74,7 @@ extern uint32_t lz_tick_ms(void);
 /* MeshCore TX (real backend on the T-Deck; absent in the sim -> weak/NULL) */
 extern bool lz_backend_mc_send_public(const char *text) __attribute__((weak));
 extern bool lz_backend_mc_dm(const char *name, const char *text) __attribute__((weak));
+extern void lz_backend_mc_open(const char *name) __attribute__((weak));
 
 static lz_node_rt   *g_nodes;     /* 45 KB node DB — PSRAM-backed on T-Deck (alloc in lz_svc_init) */
 static int           g_node_count;
@@ -1336,6 +1337,7 @@ void lz_svc_open_thread(lz_thread_rt *t)
         uint8_t k[32];
         if(!lz_svc_node_pubkey(t->node_num, k)) lz_backend_request_nodeinfo(t->node_num);
     }
+    if(!t->is_channel && t->net == LZ_NET_MC && lz_backend_mc_open) lz_backend_mc_open(t->name);
 }
 
 int lz_svc_tail(const lz_msg_rt **out) { *out = g_tail; return g_tail_count; }

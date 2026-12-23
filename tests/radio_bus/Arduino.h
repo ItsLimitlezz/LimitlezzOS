@@ -59,7 +59,7 @@ public:
     virtual size_t write(uint8_t) { return 1; }
 };
 struct SerialPort {
-    int printf(const char *, ...) { return 0; }
+    int printf(const char *, ...);
     void println(const char * = "") {}
     int available(void) { return 0; }
 };
@@ -144,10 +144,11 @@ public:
         return n;
     }
 };
+void board_sign(uint8_t sig[64], const uint8_t *pub, const void *msg, size_t n, int ms);      /* takes so long; keys.cpp */
 class Ed25519 {
 public:
-    static void sign(uint8_t s[64], const uint8_t *, const uint8_t *, const void *, size_t) { memset(s, 7, 64); }
-    static bool verify(const uint8_t *, const uint8_t *, const void *, size_t) { return true; }
+    static void sign(uint8_t s[64], const uint8_t *, const uint8_t *pub, const void *m, size_t n) { board_sign(s, pub, m, n, 58); }
+    static bool verify(const uint8_t *s, const uint8_t *pub, const void *m, size_t n) { uint8_t t[64]; board_sign(t, pub, m, n, 97); return !memcmp(s, t, 64); }
     static void derivePublicKey(uint8_t pub[32], const uint8_t prv[32]) { memcpy(pub, prv, 32); }
     static void generatePrivateKey(uint8_t prv[32]) { memset(prv, 5, 32); }
 };
