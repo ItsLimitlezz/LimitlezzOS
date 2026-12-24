@@ -492,6 +492,11 @@ bool mt_position_decode(const uint8_t *buf, int len, mt_position_t *p)
             uint64_t v;
             if(!pb_read_varint(buf, len, &pos, &v)) return false;
             p->precision_bits = v > 255 ? 255 : (uint8_t)v;
+        } else if((field == 5 || field == 19) && wire == 0) {
+            uint64_t v;
+            if(!pb_read_varint(buf, len, &pos, &v)) return false;
+            if(field == 5) p->location_source = v > 3 ? 0 : (uint8_t)v;
+            else p->sats = v > 99 ? 99 : (uint8_t)v;
         } else if(!pb_skip(buf, len, &pos, wire)) {
             return false;
         }

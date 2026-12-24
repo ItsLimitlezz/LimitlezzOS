@@ -109,6 +109,7 @@ uint32_t sim_px_ns, sim_row_us, sim_piece_us;
 void sim_cost(int px, int rows) { if(sim_clock_us) sim_clock_us += (uint64_t)px * sim_px_ns / 1000 + (uint64_t)rows * sim_row_us; }
 static uint32_t g_clock_ahead;
 static uint32_t g_tick_skip;        /* tests: time passed without waiting */
+void sim_skip_ms(uint32_t ms) { g_tick_skip += ms; }
 #ifdef LZ_DRAW_COUNT
 extern uint32_t draw_count_now;
 void draw_count_ctx_init(lv_disp_drv_t *drv, lv_draw_ctx_t *d);
@@ -1226,6 +1227,7 @@ static int touchq_selftest(char *err, int cap)
 
 int mt_api_selftest(void);
 int mt_channels_selftest(void);
+int mt_position_selftest(void);
 int mt_channels_dump(const char *path);
 
 static long path_size(const char *path)       /* -1 = no such file */
@@ -1510,6 +1512,7 @@ static int codec_selftest(void)
     /* 4c. client API + routing rules, against the official protobufs (mt_api_test.c) */
     fails += mt_api_selftest();
     fails += mt_channels_selftest();
+    fails += mt_position_selftest();
 
     /* 5. POSITION decode: lat/lon fixed32, altitude varint, precision_bits */
     {
@@ -3871,6 +3874,7 @@ int main(int argc, char **argv)
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
     if(argc >= 2 && strcmp(argv[1], "--chantest") == 0) return mt_channels_selftest() != 0;
+    if(argc >= 2 && strcmp(argv[1], "--postest") == 0)  return mt_position_selftest() != 0;
     if(argc >= 3 && strcmp(argv[1], "--chandump") == 0) return mt_channels_dump(argv[2]);
     if(argc >= 2 && strcmp(argv[1], "--store") == 0)    return appstore_cli(argc - 2, argv + 2);
 
