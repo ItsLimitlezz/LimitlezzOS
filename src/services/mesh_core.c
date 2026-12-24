@@ -1026,6 +1026,14 @@ void lz_svc_add_contact(lz_node_rt *n)
     mark_dirty_now();
 }
 
+void lz_svc_remove_contact(lz_node_rt *n)
+{
+    if(!n || !n->contact) return;
+    n->contact = false;
+    nodes_mark_dirty(0);
+    mark_dirty_now();
+}
+
 void lz_svc_set_node_num(uint32_t num)
 {
     g_id.num = num;

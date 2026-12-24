@@ -62,8 +62,6 @@ bool lz_chan_make(mt_channel_t *c, const char *name, int name_len, const uint8_t
 bool lz_chan_is_public(const mt_channel_t *c);           /* it is LongFast itself */
 lz_chan_result_t lz_chan_put(const mt_channel_t want[MT_CHANNELS]);      /* id 0 = empty; slot 0 is not looked at */
 
-void lz_chan_stand_in(const mt_channel_t *c, uint8_t out[32]);
-
 #ifdef __cplusplus
 }
 #endif

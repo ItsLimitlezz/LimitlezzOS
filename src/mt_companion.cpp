@@ -6,7 +6,8 @@
  *
  *   frame = 0x94 0xC3 <len_hi> <len_lo> <protobuf>      (app -> radio: ToRadio,
  *                                                        radio -> app: FromRadio)
- * Over BLE the same protobufs go through the three Meshtastic characteristics.
+ * Over BLE the same protobufs go through the three Meshtastic characteristics, only for
+ * a phone that was paired with the PIN from our screen (services/mt_pair.c).
  *
  * The messages themselves are built and parsed in services/mt_api.c, which also
  * documents the firmware version whose behaviour we follow. This file adds the
@@ -16,18 +17,23 @@
  *     since 2.7.4 the iOS app drops a link that stays silent after a heartbeat;
  *   - packets for the mesh are sent with the app's own id, repeated until they
  *     are acknowledged, and answered with a Routing ACK / error for that id;
- *   - packets addressed to this radio (settings, telemetry) never go on the air.
+ *   - packets addressed to this radio (settings, telemetry) never go on the air;
+ *     what they may change is decided in services/mt_admin.c.
  */
 #ifdef LZ_TARGET_TDECK
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <nimble/nimble/host/include/host/ble_hs.h>      /* ble_hs_cfg */
+#include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <stdlib.h>
 #include "loop_watchdog.h"
 #include "services/mesh.h"
 #include "services/mtproto.h"
 #include "services/mt_api.h"
+#include "services/mt_admin.h"
+#include "services/mt_pair.h"
 #include "mtpki.h"
 #include "services/debug_trace.h"
 #include "services/wifi.h"   /* BLE<->WiFi are mutually exclusive (shared internal RAM) */
@@ -47,6 +53,8 @@ extern "C" bool lz_mtc_active(void) { return g_companion; }
 #define MTC_BLE_TO_UUID        "f75c76d2-129e-4dad-a1dd-7866124401e7"
 #define MTC_BLE_FROMNUM_UUID   "ed9da18c-a800-4f66-a670-aa7547e34453"
 
+#define MTC_BLE_PAIRED_READ  (NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::READ_AUTHEN)
+#define MTC_BLE_PAIRED_WRITE (NIMBLE_PROPERTY::WRITE_ENC | NIMBLE_PROPERTY::WRITE_AUTHEN)
 #define MTC_BLE_MAX_PACKET 512
 #define MTC_BLE_ATT_MTU    517
 /* Deep enough to hold a full want_config burst (my_info + metadata + channel +
@@ -69,7 +77,9 @@ static NimBLECharacteristic *g_ble_fromnum;
  * neither side caches a stale value in a register across the task boundary */
 static volatile bool g_ble_ready;
 static volatile bool g_ble_enabled;
-static volatile bool g_ble_connected;
+static volatile bool g_ble_connected;     /* a phone that is paired: only then anything is sent or taken */
+static mt_pair_t g_pair;                  /* under g_ble_mux */
+static volatile int g_ble_phones = -1;    /* how many are paired, -1 = count them */
 static volatile uint32_t g_ble_connect_count;
 static volatile uint32_t g_ble_disconnect_count;
 static volatile uint32_t g_ble_connected_since_ms;
@@ -186,7 +196,8 @@ static void ble_set_fromnum(uint32_t v, bool notify)
         (uint8_t)((v >> 24) & 0xFF),
     };
     g_ble_fromnum->setValue(le, sizeof le);
-    if(notify && g_ble_connected) g_ble_fromnum->notify(le, sizeof le);
+    uint16_t conn = g_pair.conn;
+    if(notify && g_ble_connected) g_ble_fromnum->notify(le, sizeof le, conn);
 }
 
 static void ble_schedule_fromnum(uint32_t v)
@@ -285,6 +296,7 @@ typedef struct {
     mt_data_t        data;
     mt_api_local_t   local;
     lz_mt_packet_t   out;
+    mt_admin_out_t   admin;
     uint8_t          enc[300];
 } work_t;
 static work_t *g_w;
@@ -340,6 +352,10 @@ static void self_update(void)
     g_self.uptime_s = si.uptime_s;
     g_self.nodeinfo_secs = MT_NODEINFO_SECS;
     memcpy(g_self.session_key, key, sizeof key);
+    lz_phone_settings_t set;
+    lz_phone_settings(&set);
+    g_self.tx_dbm = MT_ADMIN_TX_DBM[set.tx & 3];
+    g_self.clock24 = set.clock24;
 }
 
 static void send_queue_status(int res, uint32_t packet_id)
@@ -586,22 +602,49 @@ static void app_packet_failed(const mt_api_packet_t *p, int queue_res, int error
     if(p->want_ack || p->data.want_response) send_routing(p->id, error);
 }
 
+static void tell_rebooted(void) { emit(mt_api_rebooted(next_fromradio_id(), g_w->pb, sizeof g_w->pb)); }
+static uint32_t g_changed_ms;                            /* the app's last change */
+static bool g_look;                                      /* does it know the channels as they are? */
+
+/* A channel it wrote was not taken, or another one gave way to it: then it has to read them
+ * again. Not at once, because apps move channels one after the other. */
+static void app_channels_poll(void)
+{
+    if(!g_look || millis() - g_changed_ms < 2000 || mt_admin_open(millis())) return;
+    g_look = false;
+    if(mt_api_channels_wrong()) tell_rebooted();
+}
+
+/* The app changes a setting. It always gets an answer, a refusal with its reason, and then
+ * what is in force now: its own copy may say something else. */
+static void app_change(const mt_api_packet_t *p)
+{
+    mt_admin_out_t &a = g_w->admin;
+    bool ours = mt_api_channels_changed();               /* on the device, just before: the app must still hear of that */
+    mt_admin_set(&g_self, p->data.payload, p->data.plen, millis(), &a);
+    mt_api_channels_changed();                           /* the app knows its own changes */
+    g_changed_ms = millis();
+    g_look = true;
+    if(a.note[0]) {
+        lz_dbg_log(LZ_DBG_SYS, NULL, "changed by the phone app: %s", a.note);
+        lz_phone_note(a.note);
+        self_update();
+    }
+    send_queue_status(0, p->id);
+    send_routing(p->id, a.error);
+    if(a.why) emit(mt_api_notice(next_fromradio_id(), p->id, lz_svc_epoch(), a.why, g_w->pb, sizeof g_w->pb));
+    for(int i = 0; i < 64; i++)
+        if(a.show >> i & 1) emit(mt_api_show(next_fromradio_id(), 1ull << i, &g_self, g_w->pb, sizeof g_w->pb));
+    if(ours) tell_rebooted();
+}
+
 /* the app addresses this radio itself: answer here, nothing goes on the air */
 static void app_local_packet(const mt_api_packet_t *p)
 {
     mt_api_local_t &r = g_w->local;
     self_update();
     mt_api_local_request(&g_self, &p->data, &r);
-    if(r.set_time) lz_svc_set_time_from(r.set_time, LZ_TIME_PHONE);
-    if(r.favorite || r.toggle_mute) {
-        lz_node_rt *n = lz_svc_node_by_num(r.favorite ? r.favorite : r.toggle_mute);
-        if(!n) r.error = MT_ROUTE_BAD_REQUEST;
-        else if(r.favorite) lz_svc_add_contact(n);
-        else {
-            lz_thread_rt *t = lz_svc_thread_for_node(n);
-            if(t) lz_svc_toggle_mute(t);
-        }
-    }
+    if(r.change) { app_change(p); return; }
     send_queue_status(0, p->id);
     if(r.has_reply) {
         r.reply.request_id = p->id;
@@ -667,6 +710,7 @@ static void handle_toradio(const uint8_t *b, int len, bool from_ble)
     if(!mt_api_toradio(b, len, &m)) return;
     switch(m.kind) {
         case MT_TORADIO_WANT_CONFIG:
+            mt_admin_drop();                             /* a new start: what it had begun before is void */
             if(from_ble) ble_config_start(m.nonce);
             else         usb_config_sync(m.nonce);
             break;
@@ -676,6 +720,7 @@ static void handle_toradio(const uint8_t *b, int len, bool from_ble)
             break;
         case MT_TORADIO_PACKET: app_packet(&m.packet); break;
         case MT_TORADIO_DISCONNECT:
+            mt_admin_drop();
             if(from_ble) { g_ble_cfg_active = false; g_hold_count = 0; }
             break;
         default: break;
@@ -688,46 +733,74 @@ class MtcBleServerCallbacks : public NimBLEServerCallbacks {
     {
         uint32_t now = millis();
         taskENTER_CRITICAL(&g_ble_mux);
-        g_ble_head = g_ble_count = 0;
-        g_ble_to_head = g_ble_to_count = 0;
-        g_ble_next_num = 1;
-        g_ble_read_num = 1;
-        g_ble_notify_pending = false;
-        g_ble_cfg_active = false;
-        g_ble_connected = true;
-        g_ble_connect_count++;
-        g_ble_connected_since_ms = now;
-        g_ble_last_io_ms = 0;
-        g_ble_last_mtu = 0;
-        g_ble_last_to_len = 0;
-        g_ble_to_write_count = 0;
-        g_ble_from_read_count = 0;
-        g_ble_fromnum_read_count = 0;
-        g_ble_fromnum_write_count = 0;
-        taskEXIT_CRITICAL(&g_ble_mux);
-        reset_fromradio_ids();
-        if(server) {
-            server->updateConnParams(connInfo.getConnHandle(), 24, 48, 0, 180);
-            server->setDataLen(connInfo.getConnHandle(), 251);
+        bool ok = mt_pair_connected(&g_pair, connInfo.getConnHandle(), now);
+        if(ok) {
+            g_ble_connect_count++;
+            g_ble_connected_since_ms = now;
+            g_ble_last_io_ms = 0;
+            g_ble_last_mtu = 0;
+            g_ble_last_to_len = 0;
+            g_ble_to_write_count = 0;
+            g_ble_from_read_count = 0;
+            g_ble_fromnum_read_count = 0;
+            g_ble_fromnum_write_count = 0;
         }
-        ble_set_fromnum(g_ble_next_num ? g_ble_next_num - 1 : 0, false);
+        taskEXIT_CRITICAL(&g_ble_mux);
+        if(!ok) { server->disconnect(connInfo.getConnHandle()); return; }
+        server->updateConnParams(connInfo.getConnHandle(), 24, 48, 0, 180);
+        server->setDataLen(connInfo.getConnHandle(), 251);
+    }
+    /* The library asks for the PIN of this pairing. The screen shows it: src/ui/phone.c */
+    uint32_t onPassKeyDisplay() override
+    {
+        uint32_t now = millis(), random = esp_random();
+        taskENTER_CRITICAL(&g_ble_mux);
+        uint32_t pin = mt_pair_show(&g_pair, random, now);
+        taskEXIT_CRITICAL(&g_ble_mux);
+        return pin;
+    }
+    /* The link was encrypted, after pairing or with the keys from before, or that failed. */
+    void onAuthenticationComplete(NimBLEConnInfo &connInfo) override
+    {
+        taskENTER_CRITICAL(&g_ble_mux);
+        bool ok = mt_pair_done(&g_pair, connInfo.getConnHandle(), connInfo.isEncrypted(), connInfo.isAuthenticated());
+        bool first = ok && !g_ble_connected;
+        if(first) {
+            g_ble_head = g_ble_count = 0;
+            g_ble_to_head = g_ble_to_count = 0;
+            g_ble_next_num = 1;
+            g_ble_read_num = 1;
+            g_ble_notify_pending = false;
+            g_ble_cfg_active = false;
+        }
+        g_ble_connected = ok;
+        g_ble_phones = -1;
+        taskEXIT_CRITICAL(&g_ble_mux);
+        if(first) {
+            reset_fromradio_ids();
+            ble_set_fromnum(0, false);
+        }
+        if(!ok && g_ble_server) g_ble_server->disconnect(connInfo.getConnHandle());
     }
     void onDisconnect(NimBLEServer *server, NimBLEConnInfo &connInfo, int reason) override
     {
-        (void)server; (void)connInfo;
+        (void)server;
         uint32_t now = millis();
         taskENTER_CRITICAL(&g_ble_mux);
-        g_ble_connected = false;
-        g_ble_head = g_ble_count = 0;
-        g_ble_to_head = g_ble_to_count = 0;
-        g_ble_notify_pending = false;
-        g_ble_cfg_active = false;
-        g_ble_disconnect_count++;
-        g_ble_last_disconnect_reason = reason;
-        g_ble_last_disconnect_ms = now;
-        g_ble_connected_since_ms = 0;
+        bool ours = mt_pair_gone(&g_pair, connInfo.getConnHandle());
+        if(ours) {
+            g_ble_connected = false;
+            g_ble_head = g_ble_count = 0;
+            g_ble_to_head = g_ble_to_count = 0;
+            g_ble_notify_pending = false;
+            g_ble_cfg_active = false;
+            g_ble_disconnect_count++;
+            g_ble_last_disconnect_reason = reason;
+            g_ble_last_disconnect_ms = now;
+            g_ble_connected_since_ms = 0;
+        }
         taskEXIT_CRITICAL(&g_ble_mux);
-        if(g_ble_enabled) NimBLEDevice::startAdvertising();
+        if(ours && g_ble_enabled) NimBLEDevice::startAdvertising();
     }
     void onMTUChange(uint16_t mtu, NimBLEConnInfo &connInfo) override
     {
@@ -738,13 +811,22 @@ class MtcBleServerCallbacks : public NimBLEServerCallbacks {
     }
 };
 
+/* The library only lets a paired phone read and write. Asked here again, it costs nothing. */
+static bool ble_may(NimBLEConnInfo &connInfo)
+{
+    taskENTER_CRITICAL(&g_ble_mux);
+    bool ok = mt_pair_open(&g_pair, connInfo.getConnHandle());
+    taskEXIT_CRITICAL(&g_ble_mux);
+    return ok;
+}
+
 class MtcBleToRadioCallbacks : public NimBLECharacteristicCallbacks {
     /* Runs in the NimBLE host task. Copy the frame into the ToRadio ring and let
      * lz_mtc_ble_poll() replay it on the main loop — handle_toradio() drives the
      * radio, which must never be touched from this task. */
     void onWrite(NimBLECharacteristic *chr, NimBLEConnInfo &connInfo) override
     {
-        (void)connInfo;
+        if(!ble_may(connInfo)) return;
         std::string v = chr->getValue();
         size_t vlen = v.size();
         if(v.empty() || vlen > MTC_BLE_MAX_PACKET || !g_ble_to_q) return;
@@ -768,7 +850,7 @@ class MtcBleToRadioCallbacks : public NimBLECharacteristicCallbacks {
 class MtcBleFromRadioCallbacks : public NimBLECharacteristicCallbacks {
     void onRead(NimBLECharacteristic *chr, NimBLEConnInfo &connInfo) override
     {
-        (void)chr; (void)connInfo;
+        if(!ble_may(connInfo)) { chr->setValue((const uint8_t *)NULL, 0); return; }
         uint32_t now = millis();
         taskENTER_CRITICAL(&g_ble_mux);
         g_ble_from_read_count++;
@@ -781,7 +863,7 @@ class MtcBleFromRadioCallbacks : public NimBLECharacteristicCallbacks {
 class MtcBleFromNumCallbacks : public NimBLECharacteristicCallbacks {
     void onRead(NimBLECharacteristic *chr, NimBLEConnInfo &connInfo) override
     {
-        (void)chr; (void)connInfo;
+        if(!ble_may(connInfo)) { chr->setValue((const uint8_t *)NULL, 0); return; }
         uint32_t now = millis();
         taskENTER_CRITICAL(&g_ble_mux);
         g_ble_fromnum_read_count++;
@@ -791,9 +873,8 @@ class MtcBleFromNumCallbacks : public NimBLECharacteristicCallbacks {
     }
     void onWrite(NimBLECharacteristic *chr, NimBLEConnInfo &connInfo) override
     {
-        (void)connInfo;
         std::string v = chr->getValue();
-        if(v.size() >= 4) {
+        if(ble_may(connInfo) && v.size() >= 4) {
             uint32_t want = (uint32_t)(uint8_t)v[0]
                           | ((uint32_t)(uint8_t)v[1] << 8)
                           | ((uint32_t)(uint8_t)v[2] << 16)
@@ -813,27 +894,42 @@ static MtcBleToRadioCallbacks g_ble_to_cb;
 static MtcBleFromRadioCallbacks g_ble_from_cb;
 static MtcBleFromNumCallbacks g_ble_num_cb;
 
+/* What phones see. Made when Bluetooth is switched on: after a change of the short name the
+ * old one stays until it is switched off. */
+extern "C" const char *lz_mtc_ble_name(void)
+{
+    static char name[32];
+    const char *mine = lz_svc_identity()->short_name;
+    if(!g_ble_ready) snprintf(name, sizeof name, "Limitlezz-%s", mine[0] ? mine : "TDeck");
+    return name;
+}
+
 extern "C" void lz_mtc_ble_begin(void)
 {
     if(g_ble_ready) return;
-    const lz_identity_t *id = lz_svc_identity();
-    char name[32];
-    snprintf(name, sizeof name, "Limitlezz-%s", id->short_name[0] ? id->short_name : "TDeck");
+    const char *name = lz_mtc_ble_name();
 
     if(!NimBLEDevice::init(name)) return;   /* controller init failed: leave g_ble_ready false */
     NimBLEDevice::setMTU(MTC_BLE_ATT_MTU);
+    /* Always with the PIN from our screen, a new one each time (onPassKeyDisplay), and only
+     * the pairing that cannot be broken by listening in (Secure Connections). */
+    NimBLEDevice::setSecurityAuth(true, true, true);     /* remember, against a man in the middle, SC */
+    NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);
+    ble_hs_cfg.sm_sc_only = 1;                           /* init() resets the others, so all of them each time */
+    mt_pair_reset(&g_pair);
     g_ble_server = NimBLEDevice::createServer();
     g_ble_server->setCallbacks(&g_ble_server_cb, false);
 
     NimBLEService *svc = g_ble_server->createService(MTC_BLE_SERVICE_UUID);
     g_ble_fromradio = svc->createCharacteristic(MTC_BLE_FROM_UUID,
-                                                NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY,
+                                                NIMBLE_PROPERTY::READ | MTC_BLE_PAIRED_READ | NIMBLE_PROPERTY::NOTIFY,
                                                 MTC_BLE_MAX_PACKET);
     g_ble_toradio = svc->createCharacteristic(MTC_BLE_TO_UUID,
-                                              NIMBLE_PROPERTY::WRITE,
+                                              NIMBLE_PROPERTY::WRITE | MTC_BLE_PAIRED_WRITE,
                                               MTC_BLE_MAX_PACKET);
     g_ble_fromnum = svc->createCharacteristic(MTC_BLE_FROMNUM_UUID,
-                                              NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::WRITE,
+                                              NIMBLE_PROPERTY::READ | MTC_BLE_PAIRED_READ | NIMBLE_PROPERTY::NOTIFY |
+                                              NIMBLE_PROPERTY::WRITE | MTC_BLE_PAIRED_WRITE,
                                               4);
     g_ble_fromradio->setCallbacks(&g_ble_from_cb);
     g_ble_toradio->setCallbacks(&g_ble_to_cb);
@@ -884,7 +980,7 @@ extern "C" void lz_mtc_ble_set_enabled(bool on)
         /* Graceful GAP teardown first: stop advertising, drop the phone, and let
          * the host task run its disconnect callbacks... */
         NimBLEDevice::stopAdvertising();
-        if(g_ble_server && g_ble_connected) {
+        if(g_ble_server) {
             std::vector<uint16_t> peers = g_ble_server->getPeerDevices();
             for(size_t i = 0; i < peers.size(); i++)
                 g_ble_server->disconnect(peers[i]);
@@ -903,6 +999,7 @@ extern "C" void lz_mtc_ble_set_enabled(bool on)
          * the one-way esp_bt_controller_mem_release(), so BLE can be re-enabled. */
         NimBLEDevice::deinit(true);
         for(int i = 0; i < 50 && btStarted(); i++) vTaskDelay(pdMS_TO_TICKS(10));
+        mt_pair_reset(&g_pair);                /* its task is gone */
         /* server/characteristics are deleted by deinit(true); null our dangling
          * pointers and clear the ready flag so a later begin() rebuilds cleanly.
          * The PSRAM rings are kept and reused. */
@@ -910,6 +1007,61 @@ extern "C" void lz_mtc_ble_set_enabled(bool on)
         g_ble_fromradio = g_ble_toradio = g_ble_fromnum = NULL;
         g_ble_ready = false;
     }
+}
+
+/* ---------- pairing, for the screen ---------- */
+
+extern "C" uint32_t lz_mtc_pair_pin(void)
+{
+    taskENTER_CRITICAL(&g_ble_mux);
+    uint32_t pin = g_pair.pin;
+    taskEXIT_CRITICAL(&g_ble_mux);
+    return pin;
+}
+extern "C" bool lz_mtc_pair_wakes(void) { return mt_pair_wakes(&g_pair); }
+
+static void ble_hang_up(bool only_late)
+{
+    uint32_t now = millis();
+    taskENTER_CRITICAL(&g_ble_mux);
+    bool yes = only_late ? mt_pair_late(&g_pair, now) : g_pair.at != MT_PAIR_NONE && g_pair.at != MT_PAIR_OPEN;
+    uint16_t conn = g_pair.conn;
+    if(yes) g_pair.since = now;                          /* once is enough, it takes a moment */
+    taskEXIT_CRITICAL(&g_ble_mux);
+    if(yes && g_ble_server) g_ble_server->disconnect(conn);
+}
+extern "C" void lz_mtc_pair_cancel(void) { ble_hang_up(false); }
+
+/* The library keeps the paired phones in flash, in a namespace of its own. */
+#define BONDS "nimble_bond"
+extern "C" int lz_mtc_ble_phones(void)
+{
+    if(g_ble_phones >= 0) return g_ble_phones;
+    int n = 0;
+    Preferences p;
+    if(p.begin(BONDS, true)) {
+        char key[16];
+        for(int i = 1; i <= CONFIG_BT_NIMBLE_MAX_BONDS; i++) {
+            snprintf(key, sizeof key, "peer_sec_%d", i);
+            if(p.isKey(key)) n++;
+        }
+        p.end();
+    }
+    g_ble_phones = n;
+    return n;
+}
+
+extern "C" bool lz_mtc_ble_forget(void)
+{
+    bool was = g_ble_enabled;
+    if(was) lz_mtc_ble_set_enabled(false);               /* the library also has them in memory */
+    Preferences p;
+    bool ok = p.begin(BONDS, false);
+    if(ok) { ok = p.clear(); p.end(); }
+    g_ble_phones = -1;
+    lz_dbg_log(LZ_DBG_SYS, NULL, "ble paired phones forgotten%s", ok ? "" : ": failed");
+    if(was) lz_mtc_ble_set_enabled(true);
+    return ok;
 }
 
 extern "C" void lz_mtc_ble_poll(void)
@@ -920,8 +1072,8 @@ extern "C" void lz_mtc_ble_poll(void)
     if(g_ble_connected != s_last_ble_connected) {
         s_last_ble_connected = g_ble_connected;
         lz_dbg_log(LZ_DBG_SYS, NULL,
-                   g_ble_connected ? "ble client connected" : "ble client disconnected");
-        if(!g_ble_connected) g_hold_count = 0;
+                   g_ble_connected ? "ble phone connected" : "ble phone disconnected");
+        if(!g_ble_connected) { g_hold_count = 0; mt_admin_drop(); }
     }
 
     /* Drain phone->radio writes here, on the main loop, so the SX1262 is only
@@ -947,11 +1099,16 @@ extern "C" void lz_mtc_ble_poll(void)
 
     pend_poll();                         /* called every loop, so it also serves USB */
     if(mt_api_channels_changed() && (g_companion || g_ble_connected) && work_ready())
-        emit(mt_api_rebooted(next_fromradio_id(), g_w->pb, sizeof g_w->pb));     /* the app reads everything again */
+        tell_rebooted();                 /* the app reads everything again */
+    if((g_companion || g_ble_connected) && work_ready()) app_channels_poll();
     ble_config_poll();
     ble_notify_poll();
 
-    if(g_ble_enabled && !g_ble_connected && g_ble_ready && !NimBLEDevice::getAdvertising()->isAdvertising())
+    static uint8_t s_fails;
+    if(g_pair.fails > s_fails) lz_dbg_log(LZ_DBG_SYS, NULL, "ble pairing failed (%d in a row)", g_pair.fails);
+    s_fails = g_pair.fails;
+    ble_hang_up(true);
+    if(g_ble_enabled && g_pair.at == MT_PAIR_NONE && g_ble_ready && !NimBLEDevice::getAdvertising()->isAdvertising())
         NimBLEDevice::startAdvertising();
 }
 
@@ -962,10 +1119,12 @@ extern "C" int lz_mtc_ble_status(char *buf, int n)
     uint32_t to_writes, from_reads, fromnum_reads, fromnum_writes;
     int from_q, to_q, last_reason;
     uint16_t mtu, last_to_len;
-    bool enabled, connected, syncing;
+    bool enabled, connected, syncing, waiting;
+    int phones = lz_mtc_ble_phones();
     taskENTER_CRITICAL(&g_ble_mux);
     enabled = g_ble_enabled;
     connected = g_ble_connected;
+    waiting = !connected && g_pair.at != MT_PAIR_NONE;
     latest = g_ble_next_num ? g_ble_next_num - 1 : 0;
     from_q = g_ble_count;
     to_q = g_ble_to_count;
@@ -984,15 +1143,15 @@ extern "C" int lz_mtc_ble_status(char *buf, int n)
     fromnum_writes = g_ble_fromnum_write_count;
     taskEXIT_CRITICAL(&g_ble_mux);
     uint32_t now = millis();
-    const char *state = !enabled ? "off" : connected ? "connected" : "advertising";
+    const char *state = !enabled ? "off" : connected ? "connected" : waiting ? "not paired yet" : "advertising";
     const char *age_label = connected ? "up" : "down";
     uint32_t age_ms = connected ? (connected_since ? now - connected_since : 0)
                                 : (last_disconnect ? now - last_disconnect : 0);
     uint32_t io_age_ms = last_io ? now - last_io : 0;
     return snprintf(buf, n,
-                    "BLE companion: %s | q=%d/%d sync=%s seq=%lu c=%lu d=%lu r=%d mtu=%u "
+                    "BLE companion: %s | paired=%d q=%d/%d sync=%s seq=%lu c=%lu d=%lu r=%d mtu=%u "
                     "to=%lu/%uB fr=%lu fn=%lu/%lu %s=%lums io=%lums svc=%.8s",
-                    state, from_q, to_q, syncing ? "config" : "idle",
+                    state, phones, from_q, to_q, syncing ? "config" : "idle",
                     (unsigned long)latest, (unsigned long)connects,
                     (unsigned long)disconnects, last_reason, (unsigned)mtu,
                     (unsigned long)to_writes, (unsigned)last_to_len,
@@ -1007,7 +1166,7 @@ extern "C" int lz_mtc_ble_selftest(char *buf, int n)
      * internal RAM WiFi needs. Require the companion to be on already. */
     if(!g_ble_ready)
         return snprintf(buf, n, "BLE mailbox selftest: enable BLE first (companion ble on)");
-    if(g_ble_connected || g_ble_count)
+    if(g_pair.at != MT_PAIR_NONE || g_ble_count)
         return snprintf(buf, n, "BLE mailbox selftest skipped (active connection/queue)");
     bool old_enabled = g_ble_enabled;
     bool old_connected = g_ble_connected;
@@ -1069,9 +1228,10 @@ extern "C" void lz_mtc_set_active(bool on)
     if(on && g_ble_enabled) lz_mtc_ble_set_enabled(false);
     if(g_companion != on) lz_dbg_log(LZ_DBG_SYS, NULL, on ? "mt companion on" : "mt companion off");
     g_companion = on;
+    mt_admin_drop();
     if(on && work_ready()) {
         reset_fromradio_ids();
-        emit(mt_api_rebooted(next_fromradio_id(), g_w->pb, sizeof g_w->pb));
+        tell_rebooted();
     }
 }
 

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Channels as the official Meshtastic software sees them, see app_link_test.py.
+# Channels and settings as the official Meshtastic software sees them, see app_link_test.py
+# and app_settings_test.py. APP_LINK_PORT: the first of four TCP ports on this computer that are free (44031)
 #   PYTHON=<a python with the packages meshtastic and cryptography> tests/app_link/run.sh
 # Needs no device and touches no serial port. KEEP: also copy the test program there. LIBDEPS: where PlatformIO put LVGL
 set -e
@@ -10,7 +11,9 @@ deps=${LIBDEPS:-$tree/.pio/libdeps/native}
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 mkdir -p "$out/inc" "$out/o"
-for h in NimBLEDevice esp_heap_caps; do echo '#include <Arduino.h>' > "$out/inc/$h.h"; done
+for h in NimBLEDevice esp_heap_caps Preferences nimble/nimble/host/include/host/ble_hs; do
+    mkdir -p "$(dirname "$out/inc/$h")"; echo '#include <Arduino.h>' > "$out/inc/$h.h"
+done
 sdl=$(sdl2-config --cflags)
 flags="-g -O1 -w -I$here -I$out/inc -I$tree/src -I$tree/include -I$tree/sim -I$deps/lvgl -DLV_CONF_INCLUDE_SIMPLE $sdl"
 cd "$out/o"
@@ -24,4 +27,9 @@ ${CXX:-c++} -std=c++17 $flags -DLZ_TARGET_SIM -c "$here/host.cpp" &
 wait
 ${CXX:-c++} *.o $(sdl2-config --libs) -o ../host
 [ -z "$KEEP" ] || cp ../host "$KEEP"
-"${PYTHON:-python3}" "$here/app_link_test.py" "$out/host"
+"${PYTHON:-python3}" "$here/app_settings_test.py" "$out/host" > "$out/settings.log" 2>&1 & settings=$!
+bad=0
+"${PYTHON:-python3}" "$here/app_link_test.py" "$out/host" || bad=1
+wait $settings || bad=1
+cat "$out/settings.log"
+exit $bad

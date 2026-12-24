@@ -41,6 +41,8 @@ typedef struct {
     float          voltage;               /* 0 = unknown */
     uint32_t       uptime_s;
     uint32_t       nodeinfo_secs;         /* our NodeInfo broadcast period */
+    uint8_t        tx_dbm;                /* transmit power */
+    bool           clock24;
     uint8_t        session_key[8];        /* echoed by apps in later admin messages */
 } mt_api_self_t;
 
@@ -69,11 +71,29 @@ typedef struct {
  * about: do not send. id 0 = LongFast. */
 bool mt_api_channel(int index, uint32_t *id);
 bool mt_api_channels_changed(void);       /* since the last call: the app has to read them again */
+/* The app wrote this channel, so that is what it believes now; `ok` false: something we did not take. */
+void mt_api_channel_written(int index, uint32_t id, bool ok);
+bool mt_api_channels_wrong(void);         /* it wrote some, and believes something else than what is there */
 
 int mt_api_packet(uint32_t frame_id, const mt_api_packet_t *p, uint8_t *out, int cap);
 int mt_api_queue_status(uint32_t frame_id, int res, int free_slots, uint32_t packet_id,
                         uint8_t *out, int cap);
 int mt_api_rebooted(uint32_t frame_id, uint8_t *out, int cap);
+int mt_api_notice(uint32_t frame_id, uint32_t reply_id, uint32_t now, const char *text, uint8_t *out, int cap);  /* the app shows it */
+
+/* One part of the config sync by itself, to tell the app what is in force now */
+#define MT_API_CONFIGS       10           /* sections of Config, 1.. */
+#define MT_API_MODULES       13
+#define MT_SHOW_OWNER        (1ull)
+#define MT_SHOW_CONFIG(n)    (1ull << (n))
+#define MT_SHOW_MODULE(n)    (1ull << (32 + (n)))
+int mt_api_show(uint32_t frame_id, uint64_t one, const mt_api_self_t *self, uint8_t *out, int cap);  /* 0 = there is no such part */
+int mt_api_section(int which, const mt_api_self_t *self, uint8_t *out, int cap);     /* 0 = our User, 1.. = the content of a Config section */
+
+/* ---- reading a message field by field ---- */
+typedef struct { int field, wire; uint64_t v; const uint8_t *p; } mt_api_field_t;    /* v = the number, or p + v bytes for wire 2 */
+bool mt_api_field(const uint8_t *b, int len, int *pos, mt_api_field_t *f);           /* false = malformed */
+bool mt_api_text_ok(const uint8_t *s, int len);                                      /* valid UTF-8 without control characters */
 
 /* ---- ToRadio ---- */
 enum { MT_TORADIO_NONE = 0, MT_TORADIO_PACKET, MT_TORADIO_WANT_CONFIG,
@@ -90,9 +110,7 @@ typedef struct {
     int      error;                       /* Routing.Error for the request's ack */
     bool     has_reply;                   /* reply holds the answer */
     mt_data_t reply;
-    uint32_t set_time;                    /* non-zero: set the clock */
-    uint32_t favorite;                    /* non-zero: node to mark as contact */
-    uint32_t toggle_mute;                 /* non-zero: node whose chat to (un)mute */
+    bool     change;                      /* no question: the request is one for mt_admin.c */
 } mt_api_local_t;
 void mt_api_local_request(const mt_api_self_t *self, const mt_data_t *req, mt_api_local_t *out);
 

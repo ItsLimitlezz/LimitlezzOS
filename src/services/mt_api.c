@@ -63,6 +63,18 @@ static int utf8_len(const uint8_t *s)
     return n;
 }
 
+bool mt_api_text_ok(const uint8_t *s, int len)
+{
+    for(int i = 0; i < len; ) {
+        uint8_t c[5] = { 0 };                            /* a character cut off by the end is not read beyond it */
+        for(int k = 0; k < 4 && i + k < len; k++) c[k] = s[i + k];
+        int l = utf8_len(c);
+        if(!l || c[0] < 32 || c[0] == 127) return false;
+        i += l;
+    }
+    return true;
+}
+
 /* Node names are cut to our field size and may end inside a character. A
  * protobuf string with invalid UTF-8 makes the app reject the whole message. */
 static void w_str(pbw_t *w, int field, const char *str)
@@ -216,15 +228,38 @@ static void w_metadata(pbw_t *w)
 }
 
 /* ---------- channels ----------
- * The app goes by the number of a channel. If ours changed since it was told, a message it
- * sends to a number could reach other people than the user sees on the phone: then it is
- * not sent, until the app has read the channels again. */
+ * The app goes by the number of a channel. If it believes something else to be there than
+ * what is, a message it sends to a number could reach other people than the user sees on
+ * the phone: then it is not sent, until the app has read the channels again. */
 #define CHANNELS_N MT_CHANNELS
-static uint32_t g_told[CHANNELS_N];                      /* id per number, as the app knows it */
+#define NONE_OF_OURS (1ull << 32)
+static uint64_t g_told[CHANNELS_N];                      /* id per number, as the app knows it */
+static bool g_written;                                   /* by the app, since it was told last */
 
-/* The key of a private channel does not go to the app: it is shown on the device's screen
- * only, and Bluetooth without a PIN is open to anyone nearby. The app gets a stand-in that
- * is always the same for a channel. It needs none, we encrypt. */
+void mt_api_channel_written(int index, uint32_t id, bool ok)
+{
+    if(index < 0 || index >= CHANNELS_N) return;
+    g_told[index] = ok ? id : NONE_OF_OURS;
+    g_written = true;
+}
+
+bool mt_api_channels_wrong(void)
+{
+    for(int i = 0; g_written && i < CHANNELS_N; i++) {
+        const mt_channel_t *c = i ? mt_channel_get(i) : NULL;
+        if(g_told[i] != (c ? c->id : 0)) return true;
+    }
+    return false;
+}
+
+static bool chan_muted(uint32_t id)
+{
+    const lz_thread_rt *t = id ? lz_svc_chan_thread(id) : lz_svc_channel_thread();
+    return t && t->muted;
+}
+
+/* With the real key, so that the app can share the channel: this goes to a phone that was
+ * paired with the PIN, or over the USB cable, and nowhere else. */
 static void w_channel(pbw_t *w, int index)
 {
     const mt_channel_t *c = index > 0 ? mt_channel_get(index) : NULL;
@@ -232,10 +267,11 @@ static void w_channel(pbw_t *w, int index)
     int s = w_begin(w, 2);
     if(index == 0) { uint8_t psk = 1; w_bytes(w, 2, &psk, 1); }  /* default key, default name */
     if(c) {
-        uint8_t key[32];
-        if(!lz_chan_is_open(c)) { lz_chan_stand_in(c, key); w_bytes(w, 2, key, 32); }
-        else if(c->psk_len) w_bytes(w, 2, c->psk, c->psk_len);
+        if(c->psk_len) w_bytes(w, 2, c->psk, c->psk_len);
         w_str(w, 3, c->name);
+    }
+    if((index == 0 || c) && chan_muted(c ? c->id : 0)) {
+        int m = w_begin(w, 7); w_uint(w, 2, 1); w_end(w, m);     /* module_settings.is_muted */
     }
     w_end(w, s);
     w_uint(w, 3, index == 0 ? 1 : c ? 2 : 0);            /* PRIMARY / SECONDARY / DISABLED */
@@ -245,7 +281,7 @@ static void w_channel(pbw_t *w, int index)
 bool mt_api_channel(int index, uint32_t *id)
 {
     *id = 0;
-    if(index == 0) return true;
+    if(index == 0) return g_told[0] == 0;
     const mt_channel_t *c = mt_channel_get(index);
     if(!c || index >= CHANNELS_N || g_told[index] != c->id) return false;
     *id = c->id;
@@ -265,11 +301,10 @@ bool mt_api_channels_changed(void)
     return changed;
 }
 
-#define CONFIG_LAST 10
-#define MODULE_LAST 13
-static void w_config(pbw_t *w, int which, const mt_api_self_t *self)
+#define CONFIG_LAST MT_API_CONFIGS
+#define MODULE_LAST MT_API_MODULES
+static void w_config_body(pbw_t *w, int which, const mt_api_self_t *self)
 {
-    int c = w_begin(w, which);
     switch(which) {
         case 1:                                          /* device: role CLIENT */
             w_uint(w, 7, self->nodeinfo_secs);
@@ -277,24 +312,39 @@ static void w_config(pbw_t *w, int which, const mt_api_self_t *self)
         case 2:                                          /* position */
             w_uint(w, 13, 2);                            /* gps_mode NOT_PRESENT: we never send one */
             break;
+        case 5:                                          /* display */
+            w_uint(w, 12, self->clock24 ? 0 : 1);        /* use_12h_clock */
+            break;
         case 6:                                          /* lora: US LongFast, see backend_sx1262 */
             w_uint(w, 1, 1);                             /* use_preset; LONG_FAST = 0 */
             w_uint(w, 7, 1);                             /* region US */
             w_uint(w, 8, MT_HOP_DEFAULT);
             w_uint(w, 9, 1);                             /* tx_enabled */
+            w_uint(w, 10, self->tx_dbm);
             break;
         case 7:                                          /* bluetooth */
-            w_uint(w, 1, 1);
-            w_uint(w, 2, 2);                             /* NO_PIN */
+            w_uint(w, 1, 1);                             /* mode RANDOM_PIN = 0 */
             break;
         case 8:                                          /* security: never the private key */
             if(self->pubkey) w_bytes(w, 1, self->pubkey, 32);
-            w_uint(w, 4, 1);                             /* is_managed: apps show settings read-only */
             w_uint(w, 5, 1);                             /* serial_enabled */
             break;
         default: break;                                  /* defaults */
     }
+}
+static void w_config(pbw_t *w, int which, const mt_api_self_t *self)
+{
+    int c = w_begin(w, which);
+    w_config_body(w, which, self);
     w_end(w, c);
+}
+
+int mt_api_section(int which, const mt_api_self_t *self, uint8_t *out, int cap)
+{
+    pbw_t w = { out, cap, 0, false };
+    if(which) w_config_body(&w, which, self);
+    else w_self_user(&w, self);
+    return frame_end(&w);
 }
 
 /* ---------- config sync ----------
@@ -347,6 +397,7 @@ int mt_api_sync_next(mt_api_sync_t *s, uint32_t frame_id, const mt_api_self_t *s
         m = w_begin(&w, 13); w_metadata(&w); w_end(&w, m);
     } else if(st < ST_CONFIG) {
         m = w_begin(&w, 10); w_channel(&w, st - ST_CHANNEL); w_end(&w, m);
+        if(st == ST_CHANNEL + CHANNELS_N - 1) g_written = false;
     } else if(st < ST_MODULE) {
         m = w_begin(&w, 5); w_config(&w, st - ST_CONFIG + 1, self); w_end(&w, m);
     } else if(st < ST_NODES) {
@@ -359,6 +410,22 @@ int mt_api_sync_next(mt_api_sync_t *s, uint32_t frame_id, const mt_api_self_t *s
         w_uint_always(&w, 7, s->nonce);                  /* config_complete_id */
     }
     return frame_end(&w);
+}
+
+int mt_api_show(uint32_t frame_id, uint64_t one, const mt_api_self_t *self, uint8_t *out, int cap)
+{
+    pbw_t w = frame_begin(out, cap, frame_id);
+    int m;
+    if(one == MT_SHOW_OWNER) { w_self_node(&w, self); return frame_end(&w); }
+    for(int i = 1; i <= CONFIG_LAST; i++) if(one == MT_SHOW_CONFIG(i)) {
+        m = w_begin(&w, 5); w_config(&w, i, self); w_end(&w, m);
+        return frame_end(&w);
+    }
+    for(int i = 1; i <= MODULE_LAST; i++) if(one == MT_SHOW_MODULE(i)) {
+        m = w_begin(&w, 9); w_empty(&w, i); w_end(&w, m);
+        return frame_end(&w);
+    }
+    return 0;
 }
 
 /* ---------- MeshPacket and small frames ---------- */
@@ -411,10 +478,20 @@ int mt_api_rebooted(uint32_t frame_id, uint8_t *out, int cap)
     return frame_end(&w);
 }
 
-/* ---------- reader ---------- */
+int mt_api_notice(uint32_t frame_id, uint32_t reply_id, uint32_t now, const char *text, uint8_t *out, int cap)
+{
+    pbw_t w = frame_begin(out, cap, frame_id);
+    int m = w_begin(&w, 16);                             /* clientNotification */
+    if(reply_id) w_uint_always(&w, 1, reply_id);
+    w_fixed32(&w, 2, now);
+    w_uint(&w, 3, 30);                                   /* WARNING */
+    w_bytes(&w, 4, text, (int)strlen(text));
+    w_end(&w, m);
+    return frame_end(&w);
+}
 
-/* one field: v = varint / fixed32 value, or p+v bytes for wire type 2 */
-typedef struct { int field, wire; uint64_t v; const uint8_t *p; } pbf_t;
+/* ---------- reader ---------- */
+typedef mt_api_field_t pbf_t;
 
 static bool r_varint(const uint8_t *b, int len, int *pos, uint64_t *out)
 {
@@ -427,7 +504,7 @@ static bool r_varint(const uint8_t *b, int len, int *pos, uint64_t *out)
     return false;
 }
 
-static bool r_field(const uint8_t *b, int len, int *pos, pbf_t *f)
+bool mt_api_field(const uint8_t *b, int len, int *pos, mt_api_field_t *f)
 {
     uint64_t key;
     if(!r_varint(b, len, pos, &key)) return false;
@@ -458,7 +535,7 @@ static bool r_packet(const uint8_t *b, int len, mt_api_packet_t *p)
     int pos = 0;
     pbf_t f;
     while(pos < len) {
-        if(!r_field(b, len, &pos, &f)) return false;
+        if(!mt_api_field(b, len, &pos, &f)) return false;
         if(f.wire == 5) {
             if(f.field == 1) p->from = (uint32_t)f.v;
             else if(f.field == 2) p->to = (uint32_t)f.v;
@@ -482,7 +559,7 @@ bool mt_api_toradio(const uint8_t *buf, int len, mt_api_toradio_t *out)
     int pos = 0;
     pbf_t f;
     while(pos < len) {
-        if(!r_field(buf, len, &pos, &f)) return false;
+        if(!mt_api_field(buf, len, &pos, &f)) return false;
         if(f.field == 1 && f.wire == 2) {
             memset(&out->packet, 0, sizeof out->packet);
             if(!r_packet(f.p, (int)f.v, &out->packet)) return false;
@@ -498,7 +575,7 @@ bool mt_api_toradio(const uint8_t *buf, int len, mt_api_toradio_t *out)
             int hp = 0;
             pbf_t h;
             while(hp < (int)f.v) {
-                if(!r_field(f.p, (int)f.v, &hp, &h)) return false;
+                if(!mt_api_field(f.p, (int)f.v, &hp, &h)) return false;
                 if(h.field == 1 && h.wire == 0) out->nonce = (uint32_t)h.v;
             }
         }
@@ -513,7 +590,7 @@ static void local_admin(const mt_api_self_t *self, const mt_data_t *req, mt_api_
     pbf_t f = { 0 }, x;
     int pos = 0;
     while(pos < req->plen) {
-        if(!r_field(req->payload, req->plen, &pos, &x)) { out->error = MT_ROUTE_BAD_REQUEST; return; }
+        if(!mt_api_field(req->payload, req->plen, &pos, &x)) { out->error = MT_ROUTE_BAD_REQUEST; return; }
         if(x.field != 101) f = x;                        /* 101 = session_passkey */
     }
     pbw_t w = { out->reply.payload, MT_DATA_PAYLOAD_MAX, 0, false };
@@ -537,12 +614,10 @@ static void local_admin(const mt_api_self_t *self, const mt_data_t *req, mt_api_
         case 12:                                         /* get_device_metadata_request */
             m = w_begin(&w, 13); w_metadata(&w); w_end(&w, m);
             break;
-        case 39: out->favorite = (uint32_t)f.v; return;
-        case 43: out->set_time = (uint32_t)f.v; return;
-        case 49: out->toggle_mute = (uint32_t)f.v; return;
-        default:                                         /* settings are read-only, no app-driven OTA */
+        case 0: case 10: case 14: case 16: case 19: case 44:     /* questions about what the T-Deck does not have */
             out->error = MT_ROUTE_NOT_AUTHORIZED;
             return;
+        default: out->change = true; return;
     }
     w_bytes(&w, 101, self->session_key, (int)sizeof self->session_key);
     if(w.err) { out->error = MT_ROUTE_TOO_LARGE; return; }
@@ -559,7 +634,7 @@ void mt_api_local_request(const mt_api_self_t *self, const mt_data_t *req, mt_ap
     } else if(req->portnum == MT_PORT_TELEMETRY && req->want_response) {
         int pos = 0, want = 0;
         pbf_t f;
-        while(pos < req->plen && r_field(req->payload, req->plen, &pos, &f))
+        while(pos < req->plen && mt_api_field(req->payload, req->plen, &pos, &f))
             if(f.wire == 2) want = f.field;
         if(want != 2) { out->error = MT_ROUTE_NO_RESPONSE; return; }   /* device_metrics only */
         pbw_t w = { out->reply.payload, MT_DATA_PAYLOAD_MAX, 0, false };

@@ -98,8 +98,6 @@ static void set_id(mt_channel_t *c)
     if(!c->id) c->id = 1;
 }
 
-void lz_chan_stand_in(const mt_channel_t *c, uint8_t out[32]) { hash_of(c, "lz mt channel, for the app", out); }
-
 bool lz_chan_is_public(const mt_channel_t *c)
 {
     mt_channel_t p = { 0, MT_CHAN_DEFAULT_NAME, { 1 }, 1 };

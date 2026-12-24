@@ -107,6 +107,7 @@ static void setup(void)
     s_self.now = 1700000000u;
     s_self.batt = 87; s_self.voltage = 4.0f; s_self.uptime_s = 3600;
     s_self.nodeinfo_secs = MT_NODEINFO_SECS;
+    s_self.tx_dbm = 17;
     memcpy(s_self.session_key, session, sizeof session);
 
     memset(s_nodes, 0, sizeof s_nodes);
@@ -188,6 +189,18 @@ static void test_frames(void)
     n = mt_api_rebooted(1, b, sizeof b);
     CHECK(SAME(b, n, mtv_fr_reboot), "rebooted matches official encoding");
 
+    n = mt_api_notice(9, 0xCAFEBABEu, 1700000001u, "Not possible", b, sizeof b);
+    CHECK(SAME(b, n, mtv_fr_notice), "a text for the user matches official encoding");
+    n = mt_api_show(3, MT_SHOW_OWNER, &s_self, b, sizeof b);
+    bool one = SAME(b, n, mtv_fr_owner);
+    n = mt_api_show(4, MT_SHOW_CONFIG(6), &s_self, b, sizeof b);
+    one = one && SAME(b, n, mtv_fr_lora);
+    n = mt_api_show(5, MT_SHOW_MODULE(6), &s_self, b, sizeof b);
+    CHECK(one && SAME(b, n, mtv_fr_module) && mt_api_show(6, MT_SHOW_MODULE(20), &s_self, b, sizeof b) == 0,
+          "one part of the settings by itself matches official encoding");
+    CHECK(mt_api_text_ok((const uint8_t *)"caf\xC3\xA9 \xF0\x9F\x99\x82", 10) && !mt_api_text_ok((const uint8_t *)"caf\xC3\xA9", 4) &&
+          !mt_api_text_ok((const uint8_t *)"a\nb", 3) && !mt_api_text_ok((const uint8_t *)"\xFF", 1), "text from the app: valid UTF-8 without control characters");
+
     mt_api_toradio_t t;
     CHECK(mt_api_toradio(mtv_to_packet, sizeof mtv_to_packet, &t) && t.kind == MT_TORADIO_PACKET &&
           t.packet.to == PEER && t.packet.id == 0x01020304u && t.packet.want_ack &&
@@ -228,14 +241,11 @@ static void test_local(void)
     CHECK(ANSWERS(MT_PORT_ADMIN, mtv_ad_get_owner, mtv_ad_owner), "admin: owner");
     CHECK(ANSWERS(MT_PORT_ADMIN, mtv_ad_get_module, mtv_ad_module), "admin: module config");
     CHECK(ANSWERS(MT_PORT_ADMIN, mtv_ad_get_metadata, mtv_ad_metadata), "admin: metadata");
-    ask(MT_PORT_ADMIN, mtv_ad_set_time, sizeof mtv_ad_set_time);
-    CHECK(s_r.error == 0 && s_r.set_time == 1700000123u, "admin: set time");
-    ask(MT_PORT_ADMIN, mtv_ad_favorite, sizeof mtv_ad_favorite);
-    CHECK(s_r.error == 0 && s_r.favorite == PEER, "admin: favorite node");
-    ask(MT_PORT_ADMIN, mtv_ad_mute, sizeof mtv_ad_mute);
-    CHECK(s_r.error == 0 && s_r.toggle_mute == PEER, "admin: mute node");
-    CHECK(REFUSES(MT_PORT_ADMIN, mtv_ad_set_owner, MT_ROUTE_NOT_AUTHORIZED), "admin: changing the owner is refused");
-    CHECK(REFUSES(MT_PORT_ADMIN, mtv_ad_reboot, MT_ROUTE_NOT_AUTHORIZED), "admin: reboot is refused");
+#define CHANGES(req) (ask(MT_PORT_ADMIN, req, sizeof req), s_r.change && !s_r.has_reply)
+    CHECK(CHANGES(mtv_ad_set_time) && CHANGES(mtv_ad_favorite) && CHANGES(mtv_ad_mute) && CHANGES(mtv_ad_set_owner) && CHANGES(mtv_ad_reboot),
+          "admin: what is no question goes to mt_admin.c");
+    static const uint8_t ringtone[] = { 0x70, 0x01 };
+    CHECK(REFUSES(MT_PORT_ADMIN, ringtone, MT_ROUTE_NOT_AUTHORIZED) && !s_r.change, "admin: a question about what we do not have");
     static const uint8_t bad_channel[] = { 0x08, 0x09 }, cut[] = { 0x08 };
     CHECK(REFUSES(MT_PORT_ADMIN, bad_channel, MT_ROUTE_BAD_REQUEST), "admin: channel out of range");
     CHECK(REFUSES(MT_PORT_ADMIN, cut, MT_ROUTE_BAD_REQUEST), "admin: malformed request");

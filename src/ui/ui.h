@@ -31,6 +31,7 @@ typedef enum {
     LZ_V_STOREAPP,
     LZ_V_CHANNEL,          /* one private channel */
     LZ_V_CHANNEL_ADD,
+    LZ_V_COMPANION,        /* the Meshtastic app on a phone: Bluetooth, USB, paired phones */
     LZ_V_COUNT
 } lz_view_t;
 
@@ -232,6 +233,12 @@ bool lz_channel_live(void);
 bool lz_channel_back(void);               /* a step back within these two; false = leave the screen */
 bool lz_channel_typing(void);
 void lz_channel_key(lz_key_t k, char c);  /* while lz_channel_typing() */
+void lz_scr_companion(lv_obj_t *root);
+bool lz_companion_live(void);
+bool lz_companion_back(void);             /* out of its question */
+const char *lz_companion_phones(void);    /* "2 phones paired" */
+void lz_phone_start(void);                /* phone.c: the PIN and the note, on top of all screens */
+bool lz_phone_key(lz_key_t k);            /* the PIN is shown, and takes the keys */
 void lz_channels_tidy(void);              /* before each build: wipes what was typed on a screen that is gone */
 /* One shared copy of the app lists. On the stack they took 6 KB of the loop's 8,
  * and reading a manifest needs 2 more: opening the App Store crashed. */

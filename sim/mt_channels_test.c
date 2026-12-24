@@ -518,11 +518,11 @@ static void test_app(void)
     lz_chan_join("Key32", "AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dw=", &a);
     CHECK(mt_api_channels_changed() && !mt_api_channels_changed(), "app: is told that channels changed");
     CHECK(!mt_api_channel(1, &got), "app: cannot use one it was not told about");
-    bool leak = false, name = false;
+    bool key = false, name = false;
     mt_api_sync_start(&s, MT_API_NONCE_CONFIG);
     for(int n; (n = mt_api_sync_next(&s, 1, &self, NULL, 0, o, sizeof o)) > 0;)
-        for(int i = 0; i + 5 <= n; i++) { leak |= !memcmp(o + i, MTC[2].psk + 4, 5); name |= !memcmp(o + i, "Key32", 5); }
-    CHECK(name && !leak, "app: gets the name, not the key");
+        for(int i = 0; i + 5 <= n; i++) { key |= i + 32 <= n && !memcmp(o + i, MTC[2].psk, 32); name |= !memcmp(o + i, "Key32", 5); }
+    CHECK(name && key, "app: gets the name and the key, to share the channel");
     CHECK(mt_api_channel(1, &got) && got == a, "app: number 1 is that channel");
     lz_chan_new("Second", &b);
     SYNC();

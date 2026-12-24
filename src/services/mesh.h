@@ -365,6 +365,7 @@ lz_node_rt *lz_svc_node_by_name(const char *name);
 lz_node_rt *lz_svc_node_by_shortcode(const char *sc);  /* for channel long-press DM */
 lz_node_rt *lz_svc_node_by_num(uint32_t num);          /* node for a DM thread */
 void lz_svc_add_contact(lz_node_rt *n);
+void lz_svc_remove_contact(lz_node_rt *n);
 bool lz_node_messageable(const lz_node_rt *n);          /* people, not infrastructure */
 int  lz_svc_node_count(lz_net_t net);
 int  lz_svc_node_trace(const lz_node_rt *n, char *buf, int nbuf); /* contact detail trace */
@@ -599,6 +600,12 @@ bool lz_mtc_ble_enabled(void);
 bool lz_mtc_ble_connected(void);
 void lz_mtc_ble_set_enabled(bool on);
 int  lz_mtc_ble_status(char *buf, int n);
+uint32_t lz_mtc_pair_pin(void);          /* to be shown while a phone is being paired, else 0 */
+bool lz_mtc_pair_wakes(void);            /* false: too many failed, so it does not light up the screen */
+void lz_mtc_pair_cancel(void);
+const char *lz_mtc_ble_name(void);      /* what a phone sees */
+int  lz_mtc_ble_phones(void);            /* how many are paired */
+bool lz_mtc_ble_forget(void);            /* all of them. Switches Bluetooth off and on if it is on */
 int  lz_mtc_ble_selftest(char *buf, int n);
 
 /* MeshCore companion bridge: USB serial speaks the MC0 line protocol when active. */

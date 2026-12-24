@@ -340,6 +340,7 @@ static bool live(void)
         case LZ_V_CONTACT:    return lz_contact_live();
         case LZ_V_SETTINGS:   return lz_settings_live();
         case LZ_V_CHANNEL:    return lz_channel_live();
+        case LZ_V_COMPANION:  return lz_companion_live();
         /* these show nothing of it */
         case LZ_V_APPSTORE: case LZ_V_STOREAPP: case LZ_V_LOCALAPP: case LZ_V_LOCALAPP_RUN:
         case LZ_V_FILES: case LZ_V_STORAGE: case LZ_V_WIFI: case LZ_V_TERMINAL:
@@ -359,7 +360,9 @@ void lz_ui_refresh(void)
 static void live_cb(lv_timer_t *t)
 {
     (void)t;
-    if(!unseen() && !lz_sc_busy() && (S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS)) live();
+    if(unseen() || lz_sc_busy()) return;
+    if(S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS) live();
+    else if(S.view == LZ_V_COMPANION && !live()) lz_rebuild();      /* a phone came or went */
 }
 
 static void onboard_if_needed(void)
@@ -422,6 +425,7 @@ void lz_ui_ready(void)
     if(lz_svc_needs_onboarding()) S.view = LZ_V_ONBOARD;
     lz_apply_brightness();
     lz_rebuild();
+    lz_phone_start();
 }
 
 void lz_ui_init(lv_obj_t *root)
@@ -773,6 +777,7 @@ static void build_screen(void)
         case LZ_V_STORAGE:    lz_scr_storage(g_root); break;
         case LZ_V_CHANNEL:    lz_scr_channel(g_root); break;
         case LZ_V_CHANNEL_ADD: lz_scr_channel_add(g_root); break;
+        case LZ_V_COMPANION:  lz_scr_companion(g_root); break;
         default: break;
     }
     lq_build_lay(g_root);
@@ -848,7 +853,7 @@ void lz_go_focus(lz_view_t v, int focus)
 void lz_back(void)
 {
     if(S.view == LZ_V_HOME && lz_home_back()) return;
-    if(lz_channel_back()) return;
+    if(lz_channel_back() || lz_companion_back()) return;
     g_visit++;
     lz_settings_flush();
     S.hints = false;
@@ -1077,7 +1082,7 @@ void lz_ui_key(lz_key_t k, char c)
     lz_note_activity();                  /* any input wakes the screen + resets idle */
     /* tap/key to wake, then tap/key to act: the first input after sleep only
      * lights the screen (so a pocket bump can't unlock or trigger anything) */
-    if(was_asleep) return;
+    if(was_asleep || lz_phone_key(k)) return;
     /* sym+L on the T-Deck keyboard emits '"'; use it as a Lock shortcut — but
      * not where you're actually typing, so a quote still works in a message,
      * Wi-Fi password, onboarding name, or terminal command. */

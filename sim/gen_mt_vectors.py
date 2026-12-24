@@ -55,10 +55,10 @@ C = config.Config
 CONFIGS = [
     C(device=C.DeviceConfig(node_info_broadcast_secs=10800)),
     C(position=C.PositionConfig(gps_mode=C.PositionConfig.NOT_PRESENT)),
-    C(power=C.PowerConfig()), C(network=C.NetworkConfig()), C(display=C.DisplayConfig()),
-    C(lora=C.LoRaConfig(use_preset=True, region=C.LoRaConfig.US, hop_limit=3, tx_enabled=True)),
-    C(bluetooth=C.BluetoothConfig(enabled=True, mode=C.BluetoothConfig.NO_PIN)),
-    C(security=C.SecurityConfig(public_key=KEY, is_managed=True, serial_enabled=True)),
+    C(power=C.PowerConfig()), C(network=C.NetworkConfig()), C(display=C.DisplayConfig(use_12h_clock=True)),
+    C(lora=C.LoRaConfig(use_preset=True, region=C.LoRaConfig.US, hop_limit=3, tx_enabled=True, tx_power=17)),
+    C(bluetooth=C.BluetoothConfig(enabled=True, mode=C.BluetoothConfig.RANDOM_PIN)),
+    C(security=C.SecurityConfig(public_key=KEY, serial_enabled=True)),
     C(sessionkey=C.SessionkeyConfig()), C(),
 ]
 CONFIGS[9].device_ui.SetInParent()
@@ -125,6 +125,12 @@ V["fr_packet"] = mesh.FromRadio(id=7, packet=mesh.MeshPacket(**{"from": PEER}, t
 V["fr_queue"] = mesh.FromRadio(id=8, queueStatus=mesh.QueueStatus(res=33, free=9, maxlen=12,
                                                                  mesh_packet_id=0xCAFEBABE))
 V["fr_reboot"] = mesh.FromRadio(id=1, rebooted=True)
+V["fr_notice"] = mesh.FromRadio(id=9, clientNotification=mesh.ClientNotification(reply_id=0xCAFEBABE,
+    time=1700000001, level=mesh.LogRecord.WARNING, message="Not possible"))
+V["fr_owner"] = mesh.FromRadio(id=3, node_info=mesh.NodeInfo(num=ME, user=self_user(), last_heard=1700000000,
+    device_metrics=self_metrics(), is_favorite=True))
+V["fr_lora"] = mesh.FromRadio(id=4, config=CONFIGS[5])
+V["fr_module"] = mesh.FromRadio(id=5, moduleConfig=module(6))
 V["to_packet"] = mesh.ToRadio(packet=mesh.MeshPacket(to=PEER, id=0x01020304, want_ack=True, hop_limit=4,
     pki_encrypted=True, public_key=PEERKEY, channel=0, priority=mesh.MeshPacket.RELIABLE,
     decoded=data(portnum=ports.TEXT_MESSAGE_APP, payload="👍".encode(), reply_id=0x55, emoji=1)))

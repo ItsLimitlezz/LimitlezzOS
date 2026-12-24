@@ -18,6 +18,7 @@
 #include "ui/data.h"
 #include "ui/lq/lq.h"
 #include "services/wifi.h"
+#include "services/mt_admin.h"
 #include "services/mt_channels.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -300,6 +301,7 @@ int glyph_check(const char *shot)                       /* how many labels so fa
 {
     glyph_walk(lz_ui_root(), shot);
     glyph_walk(lv_layer_top(), shot);
+    glyph_walk(lv_layer_sys(), shot);
     return g_boxes;
 }
 
@@ -309,6 +311,7 @@ void vcheck_scan(const char *shot)
     lv_obj_update_layout(lz_ui_root());
     walk(lz_ui_root(), 0, LZ_H - 1);
     walk(lv_layer_top(), 0, LZ_H - 1);
+    walk(lv_layer_sys(), 0, LZ_H - 1);
 }
 
 /* scroll the list to its end: is the last thing in it free of the bar at the bottom? */
@@ -404,7 +407,7 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
         lz_svc_open_thread(t); at(LZ_V_CONVO, 0); pump(40); shot("v-long-convo");
         at(LZ_V_CONTACT, 0); pump(40); shot("v-long-contact");
         at(LZ_V_CONTACTS, 0); pump(40); shot("v-long-contacts");
-        at(LZ_V_MESHTASTIC, 2); pump(40); shot("v-long-meshtastic");
+        at(LZ_V_MESHTASTIC, 3); pump(40); shot("v-long-meshtastic");
         snprintf(n->name, sizeof n->name, "%s", keep[0]); snprintf(t->name, sizeof t->name, "%s", keep[1]);
     }
 
@@ -462,6 +465,28 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
     S.msg_tab = LZ_TAB_CHANNELS; at(LZ_V_MESSAGES, 0); pump(40); shot("v-messages-private");
     for(int i = 0; i < 7; i++) if((id = ids[i]) != 0) lz_chan_leave(id);
     S.convo = NULL; S.mt_tab = 0;
+
+    /* the phone app: its page, the PIN, the note */
+    extern uint32_t sim_pair_pin;
+    extern int sim_pair_phones;
+    at(LZ_V_MESHTASTIC, 2); pump(40); shot("v-phone-row");
+    for(int k = 0; k < 3; k++) {
+        static const char *const PAGE[] = { "v-phone-none", "v-phone-two", "v-phone-full" };
+        sim_pair_phones = k * 2 + (k == 2) * 2;
+        lz_mtc_ble_set_enabled(k > 0);
+        at(LZ_V_COMPANION, k); pump(40); shot(PAGE[k]);
+        if(k == 2) end_check(pump, shot, "v-end-phone");
+    }
+    lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-phone-forget");
+    S.focus = 1; lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-phone-forgotten");
+    lz_mtc_ble_set_enabled(false);
+    sim_pair_pin = 407218; pump(400); shot("v-phone-pin");
+    at(LZ_V_LOCK, 0); pump(40); shot("v-phone-pin-locked");
+    sim_pair_pin = 0; pump(400);
+    at(LZ_V_HOME, 0);
+    lz_phone_note("name"); pump(40); shot("v-phone-note");
+    lz_phone_note("channels, transmit power, clock format, contacts, muted chats"); pump(40); shot("v-phone-note-long");
+    pump(7000);
 
     /* files on the card that cannot be read; no card at all */
     static const unsigned HELD[] = { LZ_FILE_SETTINGS, LZ_FILE_IDENTITY, LZ_FILE_MC_KEY, LZ_FILE_MT_KEY,

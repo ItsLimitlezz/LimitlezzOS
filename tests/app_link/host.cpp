@@ -7,7 +7,10 @@
  *   link <n>         the share link of channel n
  *   last <n>         the last message in its chat
  *   text <n> <text>  the user types this in the chat of channel n
- * Each frame that goes on the air is printed as "air <hex>". */
+ *   state            name, short name, transmit power (0-3), 24-hour clock, contacts, muted chats, time
+ *   chats            the chats of private channels, with the last message
+ *   nocard <0|1>     the card is full: nothing can be saved
+ * Each frame that goes on the air is printed as "air <hex>", a note on the screen as "note <text>". */
 #include <Arduino.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -19,6 +22,9 @@
 extern "C" {
 #include "services/mesh.h"
 #include "services/mt_channels.h"
+#include "services/mt_admin.h"
+#include "services/timekeep.h"
+#include "../../sim/card_fault.h"
 #include "../../sim/sim_radio.h"
 void lz_mtc_poll(void);
 void lz_mtc_ble_poll(void);
@@ -29,6 +35,11 @@ bool lz_mcc_usb_active(void) { return false; }
 void lz_mcc_usb_set_active(bool) {}
 bool btStarted(void) { return false; }
 uint32_t lz_tick_ms(void) { return millis(); }
+
+static lz_phone_settings_t g_set = { 3, false };            /* in the device: src/ui/phone.c */
+void lz_phone_settings(lz_phone_settings_t *out) { *out = g_set; }
+void lz_phone_settings_set(const lz_phone_settings_t *in) { g_set = *in; }
+void lz_phone_note(const char *note) { printf("note %s\n", note); }
 }
 #include "loop_watchdog.h"
 void           lz_wdt_feed(void) {}
@@ -95,6 +106,24 @@ static bool command(char *line)
         lz_thread_rt *t = c && c->id ? lz_svc_chan_thread(c->id) : lz_svc_channel_thread();
         return t && lz_svc_send_text(t, text + 1);
     }
+    if(!strcmp(line, "state")) {
+        const lz_node_rt *n;
+        int nn = lz_svc_nodes(&n), contacts = 0, muted = 0;
+        for(int i = 0; i < nn; i++) contacts += n[i].contact;
+        for(int i = 0; i < lz_svc_thread_count_all(); i++) muted += lz_svc_thread_at(i) && lz_svc_thread_at(i)->muted;
+        printf("%s|%s|%d|%d|%d|%d|%u\n", lz_svc_identity()->long_name, lz_svc_identity()->short_name, g_set.tx, g_set.clock24,
+               contacts, muted, (unsigned)lz_tk_now());
+        return true;
+    }
+    if(!strcmp(line, "chats")) {                             /* of private channels, with the last message */
+        for(int i = 0; i < lz_svc_thread_count_all(); i++) {
+            const lz_thread_rt *t = lz_svc_thread_at(i);
+            const char *text = t ? strstr(t->last_text, ": ") : NULL;
+            if(t && t->chan) printf("%s|%s\n", t->name, text ? text + 2 : t->last_text);
+        }
+        return true;
+    }
+    if(!strncmp(line, "nocard ", 7)) { cf_full = atoi(line + 7) != 0; return true; }
     if(!strncmp(line, "hear ", 5)) {
         uint8_t b[256];
         int n = 0;

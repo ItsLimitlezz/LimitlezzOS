@@ -31,14 +31,31 @@ typedef int portMUX_TYPE;
 #define pdMS_TO_TICKS(ms) (ms)
 inline void vTaskDelay(int) {}
 
-namespace NIMBLE_PROPERTY { enum { READ = 1, WRITE = 2, NOTIFY = 4 }; }
-struct NimBLEConnInfo { uint16_t getConnHandle() { return 0; } };
+inline uint32_t esp_random() { uint32_t r; esp_fill_random(&r, sizeof r); return r; }
+struct Preferences {
+    bool begin(const char *, bool) { return false; }
+    bool isKey(const char *) { return false; }
+    bool clear() { return false; }
+    void end() {}
+};
+
+#define CONFIG_BT_NIMBLE_MAX_BONDS 6
+#define BLE_HS_IO_DISPLAY_ONLY 0
+static struct { unsigned sm_sc_only; } ble_hs_cfg;
+namespace NIMBLE_PROPERTY { enum { READ = 1, WRITE = 2, NOTIFY = 4, READ_ENC = 8, READ_AUTHEN = 16, WRITE_ENC = 32, WRITE_AUTHEN = 64 }; }
+struct NimBLEConnInfo {
+    uint16_t getConnHandle() { return 0; }
+    bool isEncrypted() { return false; }
+    bool isAuthenticated() { return false; }
+};
 struct NimBLECharacteristic;
 struct NimBLEServer;
 struct NimBLEServerCallbacks {
     virtual void onConnect(NimBLEServer *, NimBLEConnInfo &) {}
     virtual void onDisconnect(NimBLEServer *, NimBLEConnInfo &, int) {}
     virtual void onMTUChange(uint16_t, NimBLEConnInfo &) {}
+    virtual uint32_t onPassKeyDisplay() { return 0; }
+    virtual void onAuthenticationComplete(NimBLEConnInfo &) {}
 };
 struct NimBLECharacteristicCallbacks {
     virtual void onRead(NimBLECharacteristic *, NimBLEConnInfo &) {}
@@ -46,7 +63,7 @@ struct NimBLECharacteristicCallbacks {
 };
 struct NimBLECharacteristic {
     void setValue(const uint8_t *, size_t) {}
-    void notify(const uint8_t *, size_t) {}
+    void notify(const uint8_t *, size_t, uint16_t) {}
     std::string getValue() { return ""; }
     void setCallbacks(NimBLECharacteristicCallbacks *) {}
 };
@@ -69,6 +86,8 @@ struct NimBLEAdvertising {
 struct NimBLEDevice {
     static bool init(const char *) { return false; }
     static void setMTU(int) {}
+    static void setSecurityAuth(bool, bool, bool) {}
+    static void setSecurityIOCap(int) {}
     static NimBLEServer *createServer() { return nullptr; }
     static NimBLEAdvertising *getAdvertising() { return nullptr; }
     static void startAdvertising() {}

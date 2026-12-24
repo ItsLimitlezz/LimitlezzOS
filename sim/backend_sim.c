@@ -69,7 +69,17 @@ void lz_mtc_set_active(bool on) { g_sim_companion = on; }
 bool lz_mtc_any_active(void) { return g_sim_companion; }
 void lz_mtc_ble_begin(void) {}
 void lz_mtc_ble_poll(void) {}
-bool lz_mtc_ble_enabled(void) { return false; }
+static bool g_sim_ble;
+bool lz_mtc_ble_enabled(void) { return g_sim_ble; }
 bool lz_mtc_ble_connected(void) { return false; }
-void lz_mtc_ble_set_enabled(bool on) { (void)on; }
+void lz_mtc_ble_set_enabled(bool on) { g_sim_ble = on; }
+uint32_t sim_pair_pin;                                   /* a phone is being paired, for the tests */
+bool sim_pair_wakes = true;
+int  sim_pair_phones, sim_pair_cancelled;
+uint32_t lz_mtc_pair_pin(void) { return sim_pair_pin; }
+bool lz_mtc_pair_wakes(void) { return sim_pair_wakes; }
+void lz_mtc_pair_cancel(void) { sim_pair_pin = 0; sim_pair_cancelled++; }
+const char *lz_mtc_ble_name(void) { static char t[24]; snprintf(t, sizeof t, "Limitlezz-%.8s", lz_svc_identity()->short_name); return t; }
+int  lz_mtc_ble_phones(void) { return sim_pair_phones; }
+bool lz_mtc_ble_forget(void) { sim_pair_phones = 0; return true; }
 int  lz_mtc_ble_status(char *buf, int n) { return snprintf(buf, n, "BLE companion: unavailable in simulator"); }

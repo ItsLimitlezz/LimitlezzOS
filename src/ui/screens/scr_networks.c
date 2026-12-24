@@ -7,8 +7,8 @@
 #include <string.h>
 
 /* node list row metrics (fixed, for virtualization) */
-#define MT_HEADER_ROWS 2
-#define MT_HEADER_H    74   /* companion identity card + "NODES" section label */
+#define MT_HEADER_ROWS 3
+#define MT_HEADER_H    107  /* companion identity card, "Phone app" and the "NODES" section label */
 #define MT_ROW_H       40
 #define MT_STRIDE      40   /* flush rows inside one glass panel */
 
@@ -40,12 +40,13 @@ static uint32_t channels_look(void)
 }
 static uint32_t g_channels_look;
 
-/* Companion rows: idx 0 = USB serial companion, idx 1 = BLE companion. Heard
- * nodes follow at MT_HEADER_ROWS+. */
+/* Companion rows: idx 0 = USB serial companion, idx 1 = BLE companion, idx 2 = the
+ * page about the phone app. Heard nodes follow at MT_HEADER_ROWS+. */
 static void mt_nodes_activate(int idx)
 {
     if(idx == 0) { lz_mtc_set_active(!lz_mtc_active()); lz_rebuild(); return; }
     if(idx == 1) { lz_mtc_ble_set_enabled(!lz_mtc_ble_enabled()); lz_rebuild(); return; }
+    if(idx == 2) { lz_go(LZ_V_COMPANION); return; }
     open_contact(idx - MT_HEADER_ROWS);
 }
 
@@ -110,13 +111,13 @@ static lv_obj_t *mt_node_row_cb(lv_obj_t *content, int index, int y, bool focuse
     lq_label(right, n->dist, LQ_F_META, LQ_INK_MUTED);
 
     lq_row_chevron(row);
-    lz_nav_track_lens(row, index + MT_HEADER_ROWS, LQ_R_ROW);   /* focus 0/1 are the companion toggles */
+    lz_nav_track_lens(row, index + MT_HEADER_ROWS, LQ_R_ROW);   /* focus 0-2 are the companion rows */
     return row;
 }
 
 /* companion-mode header, drawn into the vlist content panel at the top:
- * focus 0 = USB serial companion, focus 1 = BLE companion, then the "NODES"
- * section label above the heard-node list */
+ * focus 0 = USB serial companion, focus 1 = BLE companion, focus 2 = the page
+ * about pairing, then the "NODES" section label above the heard-node list */
 static void mt_companion_header(lv_obj_t *content)
 {
     const lz_identity_t *me = lz_svc_identity();
@@ -169,12 +170,20 @@ static void mt_companion_header(lv_obj_t *content)
     if(S.focus == 0) lq_lens_target(usb, 13);
     if(S.focus == 1) lq_lens_target(ble, 13);
 
+    lv_obj_t *app = lq_group(content);
+    lv_obj_add_flag(app, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_set_pos(app, 0, 50);
+    lv_obj_t *r = lq_row(app, "Phone app", NULL, S.focus == 2, false);
+    lq_row_value(r, lz_companion_phones());
+    lq_row_chevron(r);
+    lz_nav_track_lens(r, 2, LQ_R_ROW);
+
     /* section label above the heard-node list */
     char heard_str[16];
     snprintf(heard_str, sizeof heard_str, "%d HEARD", vis_count);
     lv_obj_t *sec = lq_section(content, "NODES", heard_str, LQ_INK_MUTED);
     lv_obj_add_flag(sec, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_set_pos(sec, 0, 52);
+    lv_obj_set_pos(sec, 0, 85);
 }
 
 /* ===== the nodes of the list that is open ===== */
@@ -224,7 +233,7 @@ void lz_scr_meshtastic(lv_obj_t *root)
 
         /* Virtualized: only the on-screen rows (+2 buffer above/below) are ever
          * built as LVGL objects, recycled in place as the list scrolls — so a
-         * large mesh can't exhaust the object pool. focus 0/1 = companion rows. */
+         * large mesh can't exhaust the object pool. focus 0-2 = companion rows. */
         lv_obj_t *content = lz_vlist(body, MT_HEADER_H + 2, vis_count, MT_STRIDE,
                                      MT_HEADER_ROWS, mt_node_row_cb, NULL, node_look);
 
