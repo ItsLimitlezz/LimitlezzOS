@@ -2244,16 +2244,28 @@ static lz_node_rt *mc0_node_by_name_unique(const char *name, bool *ambiguous)
     return match;
 }
 
+/* What the two SEND lines take apart. Not on the stack: from here on it goes through the
+ * whole way of a message, down to the SD card */
+static struct mc0_send { char text[LZ_TEXT_MAX + 1], name[64], addr[32], client_mid[40]; } *mc0_send_args(void)
+{
+    static struct mc0_send *s;
+    if(!s) s = (struct mc0_send *)lz_cold_calloc(1, sizeof *s);
+    if(s) memset(s, 0, sizeof *s);
+    return s;
+}
+
 static int mc0_send_public(char *buf, int n, const char *id, const char *args)
 {
-    char text[LZ_TEXT_MAX + 1], client_mid[40];
-    if(!mc0_get_arg(args, "text", text, sizeof text))
+    struct mc0_send *s = mc0_send_args();
+    if(!s) return mc0_err(buf, n, id, "send_failed", true, "out of memory");
+    char *text = s->text, *client_mid = s->client_mid;
+    if(!mc0_get_arg(args, "text", text, sizeof s->text))
         return mc0_err(buf, n, id, "bad_request", false, "missing text");
     if((int)strlen(text) > LZ_TEXT_MAX)
         return mc0_err(buf, n, id, "text_too_long", false, "text too long");
     if(!lz_svc_mc_companion_send_public(text))
         return mc0_err(buf, n, id, "send_failed", true, "public send failed");
-    mc0_get_arg(args, "client_mid", client_mid, sizeof client_mid);
+    mc0_get_arg(args, "client_mid", client_mid, sizeof s->client_mid);
     mc0_note_tx_status("public", "public", client_mid, "queued");
     int pos = mc0_ok_prefix(buf, n, id);
     pos = buf_appendf(buf, n, pos, "accepted=1 kind=public status=queued event_seq=%lu",
@@ -2267,14 +2279,16 @@ static int mc0_send_public(char *buf, int n, const char *id, const char *args)
 
 static int mc0_send_dm(char *buf, int n, const char *id, const char *args)
 {
-    char text[LZ_TEXT_MAX + 1], name[64], addr[32], client_mid[40];
-    if(!mc0_get_arg(args, "text", text, sizeof text))
+    struct mc0_send *s = mc0_send_args();
+    if(!s) return mc0_err(buf, n, id, "send_failed", true, "out of memory");
+    char *text = s->text, *name = s->name, *addr = s->addr, *client_mid = s->client_mid;
+    if(!mc0_get_arg(args, "text", text, sizeof s->text))
         return mc0_err(buf, n, id, "bad_request", false, "missing text");
     if((int)strlen(text) > LZ_TEXT_MAX)
         return mc0_err(buf, n, id, "text_too_long", false, "text too long");
 
-    bool have_name = mc0_get_arg(args, "to_name", name, sizeof name);
-    bool have_addr = mc0_get_arg(args, "to_addr", addr, sizeof addr);
+    bool have_name = mc0_get_arg(args, "to_name", name, sizeof s->name);
+    bool have_addr = mc0_get_arg(args, "to_addr", addr, sizeof s->addr);
     lz_node_rt *target = NULL;
     bool ambiguous = false;
     if(have_addr) {
@@ -2292,7 +2306,7 @@ static int mc0_send_dm(char *buf, int n, const char *id, const char *args)
     if(!lz_svc_mc_companion_send_dm(target->name, text))
         return mc0_err(buf, n, id, "send_failed", true, "DM send failed");
 
-    mc0_get_arg(args, "client_mid", client_mid, sizeof client_mid);
+    mc0_get_arg(args, "client_mid", client_mid, sizeof s->client_mid);
     mc0_note_tx_status("dm", target->id, client_mid, "queued");
     int pos = mc0_ok_prefix(buf, n, id);
     pos = buf_appendf(buf, n, pos, "accepted=1 kind=dm to_name=");
@@ -2388,21 +2402,24 @@ int lz_svc_mc_companion_drain_events(char *buf, int n)
 
 int lz_svc_mc_companion_selftest(char *buf, int n)
 {
-    char out[900];
+    enum { OUT = 900 };
+    static char *out;
+    if(!out) out = (char *)lz_cold_calloc(1, OUT);
+    if(!out) return snprintf(buf, (size_t)n, "MeshCore MC0 protocol selftest: FAIL, out of memory");
     bool exit_mode = false;
     bool ok = true;
-    lz_svc_mc_companion_handle_line("MC0 1 HELLO proto=0 app=selftest", out, sizeof out, &exit_mode);
+    lz_svc_mc_companion_handle_line("MC0 1 HELLO proto=0 app=selftest", out, OUT, &exit_mode);
     ok = ok && strstr(out, "MC0 1 OK proto=0") != NULL;
-    lz_svc_mc_companion_handle_line("MC0 2 STATUS", out, sizeof out, &exit_mode);
+    lz_svc_mc_companion_handle_line("MC0 2 STATUS", out, OUT, &exit_mode);
     ok = ok && strstr(out, "MC0 2 OK") != NULL && strstr(out, "bridge=usb") != NULL;
-    lz_svc_mc_companion_handle_line("MC0 3 NODES", out, sizeof out, &exit_mode);
+    lz_svc_mc_companion_handle_line("MC0 3 NODES", out, OUT, &exit_mode);
     ok = ok && strstr(out, "MC0 3 BEGIN type=nodes") != NULL &&
               strstr(out, "MC0 3 END type=nodes") != NULL;
-    lz_svc_mc_companion_handle_line("MC0 4 EVENTS mode=on types=nodes,messages,tx", out, sizeof out, &exit_mode);
+    lz_svc_mc_companion_handle_line("MC0 4 EVENTS mode=on types=nodes,messages,tx", out, OUT, &exit_mode);
     ok = ok && strstr(out, "events=on") != NULL && strstr(out, "types=nodes,messages,tx") != NULL;
-    lz_svc_mc_companion_handle_line("MC0 5 EVENTS mode=off", out, sizeof out, &exit_mode);
+    lz_svc_mc_companion_handle_line("MC0 5 EVENTS mode=off", out, OUT, &exit_mode);
     ok = ok && strstr(out, "events=off") != NULL;
-    lz_svc_mc_companion_handle_line("MC0 6 EXIT", out, sizeof out, &exit_mode);
+    lz_svc_mc_companion_handle_line("MC0 6 EXIT", out, OUT, &exit_mode);
     ok = ok && exit_mode && strstr(out, "state=detached") != NULL;
     return snprintf(buf, (size_t)n, "MeshCore MC0 protocol selftest: %s", ok ? "PASS" : "FAIL");
 }

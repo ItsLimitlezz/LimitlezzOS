@@ -20,6 +20,7 @@
 #include "services/ota_boot.h"
 #include "services/wifi.h"
 #include "services/debug_trace.h"
+#include "services/cold_mem.h"
 #include "services/card_copy.h"
 #include "services/debug_mirror.h"
 #include "ui/scroller.h"
@@ -506,6 +507,10 @@ COMMAND cmd_emergency(char *args)
 
 COMMAND cmd_companion(char *args)
 {
+    enum { OUT = 780 };
+    static char *b;                      /* not on the stack: the self tests go deep */
+    if(!b) b = (char *)lz_cold_calloc(1, OUT);
+    if(!b) { Serial.println("[err] out of memory"); return; }
     if(args && strncmp(args, "mc", 2) == 0 && (args[2] == 0 || args[2] == ' ')) {
         char *sub = args + 2;
         while(*sub == ' ') sub++;
@@ -513,11 +518,11 @@ COMMAND cmd_companion(char *args)
             char *state = sub + 3;
             while(*state == ' ') state++;
             if(!state[0] || strcmp(state, "status") == 0) {
-                char b[140]; lz_mcc_usb_status(b, sizeof b); Serial.println(b);
+                lz_mcc_usb_status(b, OUT); Serial.println(b);
                 return;
             }
             if(strcmp(state, "test") == 0) {
-                char b[180]; lz_mcc_usb_selftest(b, sizeof b); Serial.println(b);
+                lz_mcc_usb_selftest(b, OUT); Serial.println(b);
                 return;
             }
             if(strcmp(state, "on") == 0) {
@@ -539,28 +544,27 @@ COMMAND cmd_companion(char *args)
             return;
         }
         if(!sub[0] || strcmp(sub, "status") == 0) {
-            char b[220]; lz_svc_mc_companion_status(b, sizeof b); Serial.print(b);
+            lz_svc_mc_companion_status(b, OUT); Serial.print(b);
             return;
         }
         if(strcmp(sub, "hello") == 0) {
-            char b[220]; lz_svc_mc_companion_hello(b, sizeof b); Serial.print(b);
+            lz_svc_mc_companion_hello(b, OUT); Serial.print(b);
             return;
         }
         if(strcmp(sub, "nodes") == 0) {
-            char b[760]; lz_svc_mc_companion_nodes(b, sizeof b); Serial.print(b);
+            lz_svc_mc_companion_nodes(b, OUT); Serial.print(b);
             return;
         }
         if(strcmp(sub, "threads") == 0) {
-            char b[760]; lz_svc_mc_companion_threads(b, sizeof b); Serial.print(b);
+            lz_svc_mc_companion_threads(b, OUT); Serial.print(b);
             return;
         }
         if(strcmp(sub, "test") == 0) {
-            char h[220], st[220], nodes[220];
-            char proto[120];
-            lz_svc_mc_companion_hello(h, sizeof h);
-            lz_svc_mc_companion_status(st, sizeof st);
-            lz_svc_mc_companion_nodes(nodes, sizeof nodes);
-            lz_svc_mc_companion_selftest(proto, sizeof proto);
+            char *h = b, *st = b + 220, *nodes = b + 440, *proto = b + 660;
+            lz_svc_mc_companion_hello(h, 220);
+            lz_svc_mc_companion_status(st, 220);
+            lz_svc_mc_companion_nodes(nodes, 220);
+            lz_svc_mc_companion_selftest(proto, 120);
             bool ok = strstr(h, "mccomp: hello") && strstr(st, "mccomp: status") &&
                       strstr(nodes, "mccomp-node:") && strstr(proto, "PASS");
             Serial.printf("MeshCore companion v0 selftest: %s\n", ok ? "PASS" : "FAIL");
@@ -594,17 +598,17 @@ COMMAND cmd_companion(char *args)
             if(strcmp(state, "on") == 0)  { lz_mcc_usb_set_active(false); lz_mtc_ble_set_enabled(true); }
             if(strcmp(state, "off") == 0) lz_mtc_ble_set_enabled(false);
             if(strcmp(state, "test") == 0 && lz_mtc_ble_selftest) {
-                char b[120]; lz_mtc_ble_selftest(b, sizeof b); Serial.println(b);
+                lz_mtc_ble_selftest(b, OUT); Serial.println(b);
             }
         }
-        if(lz_mtc_ble_status) { char b[240]; lz_mtc_ble_status(b, sizeof b); Serial.println(b); }
+        if(lz_mtc_ble_status) { lz_mtc_ble_status(b, OUT); Serial.println(b); }
         else Serial.println("[--] BLE companion not present");
         return;
     }
     if(args && strcmp(args, "test") == 0) {
-        if(lz_mtc_selftest) { char b[160]; lz_mtc_selftest(b, sizeof b); Serial.println(b); }
-        if(lz_mtc_ble_selftest) { char b[120]; lz_mtc_ble_selftest(b, sizeof b); Serial.println(b); }
-        if(lz_mtc_ble_status) { char b[240]; lz_mtc_ble_status(b, sizeof b); Serial.println(b); }
+        if(lz_mtc_selftest) { lz_mtc_selftest(b, OUT); Serial.println(b); }
+        if(lz_mtc_ble_selftest) { lz_mtc_ble_selftest(b, OUT); Serial.println(b); }
+        if(lz_mtc_ble_status) { lz_mtc_ble_status(b, OUT); Serial.println(b); }
         else Serial.println("[--] not present");
         return;
     }
@@ -617,7 +621,7 @@ COMMAND cmd_companion(char *args)
     }
     if(args && strcmp(args, "off") == 0) { lz_mtc_set_active(false); Serial.println("[ok] companion mode OFF"); return; }
     Serial.printf("USB companion mode: %s  (on|off|test)\n", lz_mtc_active() ? "ON" : "off");
-    if(lz_mtc_ble_status) { char b[240]; lz_mtc_ble_status(b, sizeof b); Serial.println(b); }
+    if(lz_mtc_ble_status) { lz_mtc_ble_status(b, OUT); Serial.println(b); }
 }
 
 COMMAND cmd_app(char *args)
