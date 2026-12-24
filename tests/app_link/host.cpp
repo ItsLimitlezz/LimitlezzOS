@@ -4,6 +4,8 @@
  * Commands on stdin, one a line, each answered with "ok" or "err":
  *   console <line>   "mt <line>" of the serial console
  *   hear <hex>       a frame arrives over LoRa
+ *   link <n>         the share link of channel n
+ *   last <n>         the last message in its chat
  *   text <n> <text>  the user types this in the chat of channel n
  * Each frame that goes on the air is printed as "air <hex>". */
 #include <Arduino.h>
@@ -73,6 +75,20 @@ static void say(const char *line) { printf("%s\n", line); }
 static bool command(char *line)
 {
     if(!strncmp(line, "console ", 8)) { lz_chan_command(line + 8, say); return true; }
+    if(!strncmp(line, "link ", 5)) {                         /* our share link, as in the QR code */
+        char link[LZ_CHAN_LINK_MAX];
+        const mt_channel_t *c = mt_channel_get(atoi(line + 5));
+        bool ok = c && lz_chan_link(c->id, link, sizeof link);
+        if(ok) say(link);
+        return ok;
+    }
+    if(!strncmp(line, "last ", 5)) {                         /* the last message of a chat, without its sender */
+        const mt_channel_t *c = mt_channel_get(atoi(line + 5));
+        lz_thread_rt *t = c && c->id ? lz_svc_chan_thread(c->id) : lz_svc_channel_thread();
+        const char *text = t ? strstr(t->last_text, ": ") : NULL;
+        if(t) say(text ? text + 2 : t->last_text);
+        return t != NULL;
+    }
     if(!strncmp(line, "text ", 5)) {
         char *text;
         const mt_channel_t *c = mt_channel_get((int)strtol(line + 5, &text, 10));

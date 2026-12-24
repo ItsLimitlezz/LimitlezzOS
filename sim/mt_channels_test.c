@@ -114,7 +114,8 @@ static int air(const char *text)
     uint8_t p[256];
     memcpy(p, f.payload, f.plen);
     mt_crypt(p, f.plen, f.from, f.id);
-    s_public = f.channel_hash == 0x08 || (mt_data_decode(p, f.plen, &d) && d.portnum == MT_PORT_TEXT);
+    /* by content: one random key in 256 has the hash of the public channel */
+    s_public = mt_data_decode(p, f.plen, &d) && d.portnum == MT_PORT_TEXT && d.plen == strlen(text) && !memcmp(d.payload, text, d.plen);
     for(int i = 0; i + (int)strlen(text) <= n; i++) s_public |= !memcmp(b + i, text, strlen(text));    /* readable as it is */
     int s = mt_channel_open(&f, &d);
     return s >= 0 && d.plen == strlen(text) && !memcmp(d.payload, text, d.plen) ? s : -2;
@@ -591,6 +592,9 @@ int mt_channels_ui_test(void)
 {
     s_fails = 0;
     lz_note_activity();
+    S.net_mt = true;
+    lz_apply_networks();                               /* the parts before this one can leave the radio off */
+    sim_radio_last_air((uint8_t[256]){ 0 });
     sim_set_auto_traffic(false);
     for(const mt_channel_t *c; (c = lz_chan_at(0)) != NULL; ) if(lz_chan_leave(c->id) != LZ_CHAN_OK) break;
     lz_dbg_set_tap(see);
@@ -619,6 +623,10 @@ int mt_channels_ui_test(void)
     type("hello hikers");
     lz_ui_key(LZ_K_ENTER, 0);
     CHECK(air("hello hikers") > 0 && !s_public, "screen: what is typed there goes out on that channel only");
+    S.net_mt = false; lz_apply_networks();
+    type("radio off"); lz_ui_key(LZ_K_ENTER, 0);
+    CHECK(air("radio off") == -1 && last_status("radio off") == LZ_MSG_FAILED, "screen: with the radio off it is not sent and shown as failed");
+    S.net_mt = true; lz_apply_networks();
 
     /* leaving: a question first */
     lz_ui_key(LZ_K_BACK, 0);

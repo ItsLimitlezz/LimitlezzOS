@@ -1,7 +1,7 @@
 #!/bin/sh
 # Channels as the official Meshtastic software sees them, see app_link_test.py.
 #   PYTHON=<a python with the packages meshtastic and cryptography> tests/app_link/run.sh
-# Needs no device and touches no serial port. LIBDEPS: where PlatformIO put LVGL
+# Needs no device and touches no serial port. KEEP: also copy the test program there. LIBDEPS: where PlatformIO put LVGL
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 tree=$(cd "$here/../.." && pwd)
@@ -23,4 +23,5 @@ ${CXX:-c++} -std=c++17 $flags -DLZ_TARGET_TDECK -c "$tree/src/mt_companion.cpp" 
 ${CXX:-c++} -std=c++17 $flags -DLZ_TARGET_SIM -c "$here/host.cpp" &
 wait
 ${CXX:-c++} *.o $(sdl2-config --libs) -o ../host
+[ -z "$KEEP" ] || cp ../host "$KEEP"
 "${PYTHON:-python3}" "$here/app_link_test.py" "$out/host"
