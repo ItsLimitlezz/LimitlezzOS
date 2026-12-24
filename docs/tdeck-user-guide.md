@@ -241,7 +241,9 @@ place, so others may see an old position for a while. What was sent before you t
 stays with those who got it. If you change the preset, each channel keeps its setting.
 
 A paired phone can change all this, too (see Companion Modes). A channel that is new on the
-T-Deck starts with Off, whatever the link or the app says: turn it on there once more.
+T-Deck starts with Off, whatever the link or the app says: turn it on there once more. On a
+channel that everyone can read, the app has to turn it on twice within 10 minutes: the first
+time, it only tells you who could see your position, because a link can ask for it, too.
 
 The position and the settings are on the SD card, in `mt_pos.cfg`, without encryption. If that
 file cannot be read, nothing is shared.

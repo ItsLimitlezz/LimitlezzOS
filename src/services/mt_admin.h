@@ -20,6 +20,7 @@ extern "C" {
 typedef struct {
     int         error;           /* Routing.Error for the app */
     const char *why;             /* NULL, or what the user should read on the phone */
+    char        text[120];       /* room for `why` */
     uint64_t    show;            /* MT_SHOW_*: tell the app again what is in force there */
     char        note[MT_ADMIN_NOTE];     /* "", or what changed ("name, channels"): for the T-Deck's own screen */
 } mt_admin_out_t;
@@ -27,7 +28,8 @@ typedef struct {
 /* One request that is not a question. now_ms: lz_tick_ms(). */
 void mt_admin_set(const mt_api_self_t *self, const uint8_t *req, int len, uint32_t now_ms, mt_admin_out_t *out);
 bool mt_admin_open(uint32_t now_ms);     /* changes were begun, and can still be completed */
-void mt_admin_drop(void);        /* the link is gone or starts again: what was not committed is forgotten */
+void mt_admin_drop(void);        /* the app starts again: what was not committed is forgotten */
+void mt_admin_link_gone(void);   /* ...and it is not connected any more: also what it asked for once */
 
 /* The settings that belong to the screens: src/ui/phone.c */
 typedef struct {

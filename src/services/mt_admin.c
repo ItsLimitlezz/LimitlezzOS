@@ -30,6 +30,7 @@ typedef struct {
     mt_channel_t ch[MT_CHANNELS];
     int8_t   mute[MT_CHANNELS];                   /* -1 = as it is */
     int8_t   share[MT_CHANNELS];                  /* the precision of our position there. -1 = as it is */
+    int8_t   wish[MT_CHANNELS];                   /* it asked for this, see g_wish. 0 = it did not */
     enum { PLACE_KEEP, PLACE_SET, PLACE_HERE, PLACE_REMOVE } place;      /* the fixed position. HERE: where we are now */
     mt_position_t at;                             /* SET */
     const char *tell;                             /* for the app, once it is applied */
@@ -45,6 +46,36 @@ static void drop(void)
     for(size_t n = g_d ? sizeof *g_d : 0; n; n--) *b++ = 0;
 }
 void mt_admin_drop(void) { drop(); }
+
+/* A channel that anyone can read gets more of our position only if the phone asks for it twice:
+ * the first time can be from the link of somebody else, like "our region moved to MediumFast".
+ * This is the first time, once it was applied. */
+#define WISH_MS (10 * 60 * 1000u)
+static struct { uint32_t id, ms; uint8_t bits; } g_wish[MT_CHANNELS];     /* bits 0 = none */
+
+void mt_admin_link_gone(void) { drop(); memset(g_wish, 0, sizeof g_wish); }
+
+static bool wished(uint32_t id, int bits)
+{
+    for(int i = 0; i < MT_CHANNELS; i++)
+        if(g_wish[i].id == id && g_wish[i].bits >= bits && g_d->last_ms - g_wish[i].ms <= WISH_MS) return true;
+    return false;
+}
+
+static void wish_put(uint32_t id, int bits)
+{
+    int at = -1;
+    for(int i = 0; i < MT_CHANNELS; i++) {
+        if(g_wish[i].id && !lz_chan_by_id(g_wish[i].id)) g_wish[i].bits = 0;
+        if(g_wish[i].bits && g_wish[i].id == id) { at = i; break; }
+        if(!g_wish[i].bits) at = i;
+    }
+    if(at < 0) return;                            /* cannot be: as many as there can be channels */
+    g_wish[at].id = id;
+    g_wish[at].bits = (uint8_t)bits;
+    g_wish[at].ms = g_d->last_ms;
+}
+
 bool mt_admin_open(uint32_t now_ms) { return g_d && g_d->open && now_ms - g_d->last_ms <= WAIT_MS; }
 
 static bool draft_ready(void)
@@ -232,24 +263,29 @@ static int set_module(const uint8_t *b, int n, mt_admin_out_t *out)
 /* How precisely may this channel know where we are, if the app asks for `bits`? -1 = as it is.
  * A channel that is new here never starts with it: the number can come from the link of
  * whoever shared the channel. The user turns it on afterwards. */
-static int share_take(uint32_t id, uint32_t bits)
+static int share_take(int slot, uint32_t id, bool open, uint32_t bits)
 {
+    int want = bits > LZ_POS_EXACT ? LZ_POS_EXACT : (int)bits, most = open ? lz_pos_share_max(0) : LZ_POS_EXACT;
+    g_d->wish[slot] = 0;
     if(id && !lz_chan_by_id(id)) {
-        if(bits) g_d->tell = "Your position is not shared in a new channel. To share it, turn it on there once more";
+        if(want) g_d->tell = "Your position is not shared in a new channel. To share it, turn it on there once more";
+        if(open) g_d->wish[slot] = (int8_t)(want > most ? most : want);
         return 0;
     }
-    int now = lz_pos_share(id), most = lz_pos_share_max(id), want = mt_api_channel_position(id, bits);
-    if(want == MT_POS_KEEP) return -1;
-    if(want == MT_POS_UNKNOWN) {
-        want = bits > LZ_POS_EXACT ? LZ_POS_EXACT : (int)bits;
-        if(want > now) {
-            g_d->tell = "Your position is shared as before. To share more of it, change the channel once more";
-            return -1;
-        }
-    }
+    int asked = mt_api_channel_position(id, bits);
+    if(asked == MT_POS_KEEP) return -1;
     if(want > most) {
         want = most;
         g_d->tell = "Anyone can read this channel, so your exact position is not shared there";
+    }
+    if(want <= lz_pos_share(id)) return want;
+    if(open && (asked == MT_POS_UNKNOWN || !wished(id, want))) {
+        g_d->wish[slot] = (int8_t)want;
+        return -1;
+    }
+    if(asked == MT_POS_UNKNOWN) {
+        g_d->tell = "Your position is shared as before. To share more of it, change the channel once more";
+        return -1;
     }
     return want;
 }
@@ -275,6 +311,7 @@ static int channel_read(const uint8_t *b, int n, int *at_index, mt_admin_out_t *
         memset(&g_d->ch[index], 0, sizeof g_d->ch[index]);
         g_d->channels = true;
         g_d->mute[index] = g_d->share[index] = -1;
+        g_d->wish[index] = 0;
         return MT_ROUTE_NONE;
     }
     if(index ? role == 1 : role != 1) return NO("The public channel stays the main one");
@@ -303,7 +340,7 @@ static int channel_read(const uint8_t *b, int n, int *at_index, mt_admin_out_t *
         if(!lz_chan_is_public(&c) || !psk.v) err = NO("The name and key of the public channel cannot be changed");
     } else if(lz_chan_is_public(&c)) err = BAD(lz_chan_result_text(LZ_CHAN_PUBLIC));
     else {
-        share = share_take(c.id, bits);
+        share = share_take((int)index, c.id, lz_chan_is_open(&c), bits);
         /* Apps close a gap by writing the channels behind it again, one slot lower. One that
          * is there already is therefore moved, it cannot be there twice. */
         for(int i = 1; i < MT_CHANNELS; i++)
@@ -311,12 +348,13 @@ static int channel_read(const uint8_t *b, int n, int *at_index, mt_admin_out_t *
                 if(mute < 0) mute = g_d->mute[i];
                 memset(&g_d->ch[i], 0, sizeof c);
                 g_d->mute[i] = g_d->share[i] = -1;
+                g_d->wish[i] = 0;
             }
         g_d->ch[index] = c;
         g_d->channels = true;
     }
     if(err == MT_ROUTE_NONE) {
-        if(index == 0) share = share_take(0, bits);
+        if(index == 0) share = share_take(0, 0, true, bits);
         g_d->mute[index] = mute;
         g_d->share[index] = (int8_t)share;
         mt_api_channel_written((int)index, index ? c.id : 0, bits, true);
@@ -404,6 +442,7 @@ static int apply(mt_admin_out_t *out)
     /* together with a new channel it can all be from a link: then nothing is shared more than before */
     for(int i = 0; fresh && i < MT_CHANNELS; i++)
         if(draft_chan(i, &id) && g_d->share[i] > lz_pos_share(id)) {
+            if(lz_pos_share_max(id) < LZ_POS_EXACT) g_d->wish[i] = g_d->share[i];
             g_d->share[i] = -1;
             g_d->tell = "Your position is shared as before. To share more of it, change the channel once more";
         }
@@ -468,6 +507,14 @@ static int apply(mt_admin_out_t *out)
             else lz_svc_add_contact(n);
             contacts = true;
         }
+    }
+    for(int i = 0; i < MT_CHANNELS; i++) {        /* last: the preset can have changed the name */
+        if(!draft_chan(i, &id) || (g_d->share[i] < 0 && !g_d->wish[i])) continue;
+        wish_put(id, g_d->wish[i]);               /* 0: it was used, or it wants less now */
+        if(!g_d->wish[i]) continue;
+        snprintf(out->text, sizeof out->text, "Everyone nearby could see your position on %s. To share it there, change the channel once more",
+                 id ? lz_chan_name(lz_chan_by_id(id)) : mt_radio_name());
+        out->why = out->text;
     }
     if(contacts) say(out, "contacts");
     if(muted) say(out, "muted chats");

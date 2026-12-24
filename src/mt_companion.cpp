@@ -643,7 +643,8 @@ static void app_packet_failed(const mt_api_packet_t *p, int queue_res, int error
     if(p->want_ack || p->data.want_response) send_routing(p->id, error);
 }
 
-static void tell_rebooted(void) { emit(mt_api_rebooted(next_fromradio_id(), g_w->pb, sizeof g_w->pb)); }
+static uint32_t g_reread_ms;                             /* 0, or since when we expect the app to read everything again */
+static void tell_rebooted(void) { g_reread_ms = millis() | 1; emit(mt_api_rebooted(next_fromradio_id(), g_w->pb, sizeof g_w->pb)); }
 static uint32_t g_changed_ms;                            /* the app's last change */
 static bool g_look;                                      /* does it know the channels as they are? */
 
@@ -815,7 +816,11 @@ static void handle_toradio(const uint8_t *b, int len, bool from_ble)
     if(!mt_api_toradio(b, len, &m)) return;
     switch(m.kind) {
         case MT_TORADIO_WANT_CONFIG:
-            mt_admin_drop();                             /* a new start: what it had begun before is void */
+            /* A new start: what it had begun before is void. Over USB nobody tells us that an app
+             * is gone. If we did not ask for it just now, it can be another one. */
+            if(from_ble || m.nonce == MT_API_NONCE_NODES || (g_reread_ms && millis() - g_reread_ms < 15000)) mt_admin_drop();
+            else mt_admin_link_gone();
+            if(m.nonce != MT_API_NONCE_NODES) g_reread_ms = 0;
             if(from_ble) ble_config_start(m.nonce);
             else         usb_config_sync(m.nonce);
             break;
@@ -825,7 +830,7 @@ static void handle_toradio(const uint8_t *b, int len, bool from_ble)
             break;
         case MT_TORADIO_PACKET: app_packet(&m.packet); break;
         case MT_TORADIO_DISCONNECT:
-            mt_admin_drop();
+            mt_admin_link_gone();
             if(from_ble) { g_ble_cfg_active = false; g_hold_count = 0; }
             break;
         default: break;
@@ -1178,7 +1183,7 @@ extern "C" void lz_mtc_ble_poll(void)
         s_last_ble_connected = g_ble_connected;
         lz_dbg_log(LZ_DBG_SYS, NULL,
                    g_ble_connected ? "ble phone connected" : "ble phone disconnected");
-        if(!g_ble_connected) { g_hold_count = 0; mt_admin_drop(); }
+        if(!g_ble_connected) { g_hold_count = 0; mt_admin_link_gone(); }
     }
 
     /* Drain phone->radio writes here, on the main loop, so the SX1262 is only
@@ -1334,7 +1339,7 @@ extern "C" void lz_mtc_set_active(bool on)
     if(on && g_ble_enabled) lz_mtc_ble_set_enabled(false);
     if(g_companion != on) lz_dbg_log(LZ_DBG_SYS, NULL, on ? "mt companion on" : "mt companion off");
     g_companion = on;
-    mt_admin_drop();
+    mt_admin_link_gone();
     if(on && work_ready()) {
         reset_fromradio_ids();
         tell_rebooted();

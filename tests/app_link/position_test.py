@@ -41,6 +41,117 @@ def said(app, i):
     return app, app.localNode.channels[i].settings.module_settings.position_precision
 
 
+def reread(app):
+    """the app is told that something is different, and reads it again, on the same connection"""
+    end = time.time() + 8
+    while time.time() < end:
+        got = list(app.frames)
+        at = next((i for i, f in enumerate(got) if f.rebooted), None)
+        if at is not None and any(f.config_complete_id for f in got[at:]):
+            time.sleep(0.1)
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def twice(app, *asks):
+    """the same wish again, as a user who has read the notice: both answers"""
+    out = []
+    for n in range(2):
+        for kw in asks:
+            a = app.ask(**kw)
+        out.append(a)
+        if not n:
+            check(reread(app), "the app is told what is in force")
+    return out
+
+
+def public(bits):
+    return dict(set_channel=chan(0, "", b"\x01", st.Role.PRIMARY, position_precision=bits))
+
+
+def open_channels(dev, app):
+    """more of our position where anyone can read it: the same wish twice"""
+    print("-- channels that everyone can read")
+    begin, commit = dict(begin_edit_settings=True), dict(commit_edit_settings=True)
+    def moved(preset):
+        c = config_pb2.Config(lora=app.conf().lora)
+        c.lora.use_preset, c.lora.modem_preset, c.lora.channel_num = True, preset, 0
+        return dict(set_config=c)
+    P = config_pb2.Config.LoRaConfig.ModemPreset
+    app.ask(**public(0))
+    app.close(); app = App()
+    dev.notes.clear()
+    # "our region moved, scan this": the public channel with a precision, and the LoRa settings
+    app.ask(**begin); app.ask(**public(13)); app.ask(**moved(P.MEDIUM_FAST))
+    err, why = app.ask(**commit)
+    check(err == R.NONE and dev.shared(0) == 0 and dev.notes == ["preset MediumFast"], f"a link with a new preset and a precision: only the preset {dev.notes}")
+    check("nearby" in (why or "") and "MediumFast" in why and "once more" in why, f"the user is told: \"{why}\"")
+    app.close(); app = App()
+    err, why = app.ask(**public(13))
+    check(err == R.NONE and dev.shared(0) == 0 and why, "a new connection in between: from the start")
+    app.ask(**moved(P.LONG_FAST))
+    app.close(); app = App()
+    dev.notes.clear()
+    a = twice(app, public(13))
+    check([x[0] for x in a] == [R.NONE] * 2 and "LongFast" in a[0][1] and a[1][1] is None and dev.shared(0) == 13 and dev.notes == ["position sharing"], "the user asks for it twice: shared, with a note")
+    app.frames.clear()
+    a = app.ask(**public(14))
+    check(dev.shared(0) == 13 and a[1], "the wish is used up: more needs two again")
+    check(reread(app) and app.ask(**public(16))[1] and dev.shared(0) == 13, "...and the second time it wants still more: that is a new wish")
+    check(reread(app) and app.ask(**public(15)) == (R.NONE, None) and dev.shared(0) == 15, "...the second time a little less than that: taken")
+    check(app.ask(**public(12)) == (R.NONE, None) and dev.shared(0) == 12, "less: at once")
+    check(app.ask(**public(0)) == (R.NONE, None) and dev.shared(0) == 0, "off: at once")
+    # at once, before the app has read again; and off in between
+    app.ask(**public(13))
+    a = app.ask(**public(13))
+    check(dev.shared(0) == 0 and a[1], "twice at once, before it was told what is in force: not yet")
+    check(reread(app) and app.ask(**public(13)) == (R.NONE, None) and dev.shared(0) == 13, "...after that it is")
+    app.ask(**public(0))
+    # in one change; and one that is dropped
+    app.frames.clear()
+    app.ask(**begin); app.ask(**public(13)); app.ask(**public(13)); a = app.ask(**commit)
+    check(dev.shared(0) == 0 and a[1], "twice in one change is one wish")
+    app.close(); app = App()
+    app.ask(**begin); app.ask(**public(13)); app.ask(set_owner=mesh_pb2.User(long_name="x" * 30)); app.ask(**commit)
+    check(reread(app) and app.ask(**public(13))[1] and dev.shared(0) == 0, "a change that was refused is none")
+    app.close(); app = App()
+    app.ask(**begin); app.ask(**public(13))
+    app._startConfig(); time.sleep(0.6)
+    check(app.ask(**public(13))[1] and dev.shared(0) == 0, "nor is one that was dropped")
+    # time
+    app.close(); app = App()
+    app.ask(**public(13))
+    check(reread(app), "told")
+    dev.do("skip 610")
+    check(app.ask(**public(13))[1] and dev.shared(0) == 0, "10 minutes later: from the start")
+    check(reread(app), "told")
+    dev.do("skip 580")
+    check(app.ask(**public(13)) == (R.NONE, None) and dev.shared(0) == 13, "a little less than that: in time")
+    app.ask(**public(0))
+    # a channel with a public key, that is new, and that is there
+    app.close(); app = App()
+    a = twice(app, dict(set_channel=chan(3, "Everyone", b"\x01", position_precision=13)))
+    check("Everyone" in a[0][1] and a[1] == (R.NONE, None) and dev.shared(3) == 13, "a new channel with a public key: the same")
+    app.ask(set_channel=chan(3, "Everyone", b"\x01"))
+    check(dev.shared(3) == 0, "off at once")
+    app.close(); app = App()
+    a = app.ask(set_channel=chan(3, "Everyone", b"\x01", position_precision=13))
+    check(dev.shared(3) == 0 and "Everyone" in a[1], "it is there already: not the first time")
+    a = app.ask(**public(13))
+    check(reread(app) and app.ask(set_channel=chan(3, "Everyone", b"\x01", position_precision=13)) == (R.NONE, None) and (dev.shared(0), dev.shared(3)) == (0, 13), "each channel for itself")
+    check(app.ask(**public(13)) == (R.NONE, None) and dev.shared(0) == 13, "...the other one, too")
+    # together with a new private channel
+    app.ask(**public(0)); app.ask(set_channel=chan(3, "Everyone", b"\x01"))
+    app.close(); app = App()
+    a = twice(app, begin, public(13), dict(set_channel=chan(4, "Brand new", K3)), commit)
+    check(a[0][1] and a[1] == (R.NONE, None) and dev.shared(0) == 13, "a link with a new channel: the first time, too")
+    # leave it as it was
+    app.ask(**public(0)); app.ask(set_channel=chan(3, role=st.Role.DISABLED)); app.ask(set_channel=chan(4, role=st.Role.DISABLED))
+    app.close()
+    return App()
+
+
 def precision(dev, app):
     print("-- how precisely a channel may know where we are")
     dev.do("place 47.3769, 8.5417")
@@ -74,7 +185,8 @@ def precision(dev, app):
     app.ask(set_channel=chan(1, "Friends", K2))
     check(dev.shared(1) == 0, "no precision in the message: off")
 
-    err, why = app.ask(set_channel=chan(0, "", b"\x01", st.Role.PRIMARY, position_precision=32))
+    app.frames.clear()
+    err, why = twice(app, public(32))[1]
     check(err == R.NONE and dev.shared(0) == 16 and "not shared there" in (why or ""), f"LongFast never exactly: \"{why}\"")
     app, bits = said(app, 0)
     check(bits == 16, "the app sees that")
@@ -84,7 +196,7 @@ def precision(dev, app):
     check(dev.shared(0) == 0, "LongFast off")
     app.ask(set_channel=chan(2, "Open", b"\x01"))
     app, _ = said(app, 2)
-    app.ask(set_channel=chan(2, "Open", b"\x01", position_precision=32))
+    twice(app, dict(set_channel=chan(2, "Open", b"\x01", position_precision=32)))
     check(dev.shared(2) == 16, "a channel with a key that everybody has: like LongFast")
 
     dev.do("nocard 1")
@@ -306,7 +418,7 @@ if __name__ == "__main__":
         dev = Dev(sys.argv[1], data)
         app = App()
         try:
-            for part in (precision, fixed, moved):
+            for part in (precision, open_channels, fixed, moved):
                 app = part(dev, app)
         finally:
             app.close()
