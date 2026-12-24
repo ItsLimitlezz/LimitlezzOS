@@ -13,6 +13,7 @@
 #include "ui/scroller.h"
 #include "ui/lq/lq.h"
 #include "ui/home_layout.h"
+#include "services/debug_mirror.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -114,10 +115,23 @@ static void save(const char *dir, const char *name, int look, int i, const char 
     SDL_FreeSurface(s);
 }
 
+/* A screen mirror watches all along. It hears nothing while a list moves, that took longer
+ * than a frame, but whenever one rests it must have what is on the panel. */
+static int g_rests, g_behind;
+static bool usb(const char *b, size_t n) { (void)b; (void)n; return true; }
+static void mirror(bool on)
+{
+    static const lz_mirror_io_t io = { usb, lz_tick_ms, malloc };
+    lz_mirror_init(&io);
+    lz_mirror_line(on ? "@on" : "@off");
+}
+
 static void rest(void)
 {
     for(int i = 0; i < 100 && lz_sc_moving(); i++) { wait_ms(5); turn(); }
     turn();
+    g_rests++;
+    if(!lz_mirror_shows((const uint16_t *)g_fb)) g_behind++;
 }
 
 /* A row that changes while the list moves, on the screen or beside it, must not
@@ -1057,6 +1071,7 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
     g_fb = fb;
     setvbuf(stdout, NULL, _IOLBF, 0);
     if(!prepared) { lz_note_activity(); focus_seed(); }
+    mirror(true);
 
     sim_clock_set(true);
     for(int look = 0; look < 3 && part('p'); look++) {
@@ -1143,6 +1158,9 @@ int scroll_selftest(const lv_color_t *fb, bool prepared)
     if(part('d')) fails += data_all();
     if(part('h')) fails += home_tests();
     if(part('t')) fails += tall_tests();            /* last: they fill the node table */
+    mirror(false);
+    printf("%s: scroll: the screen mirror has the panel's picture at rest (%d times)\n", g_behind ? "FAIL" : "ok  ", g_rests);
+    if(g_behind) { fails++; printf("  %d times it did not\n", g_behind); }
     sim_clock_set(false);
     free(ref); free(snap);
     printf(fails ? "\nSCROLL SELFTEST: %d FAILURE(S)\n" : "\nSCROLL SELFTEST: all passed\n", fails);

@@ -561,16 +561,15 @@ static void sc_queue(const lz_sc_rect_t *r, int n, uint8_t fmt)
     }
 }
 
+/* The screen mirror hears nothing of this: a picture sent by columns took 40 ms to copy into
+ * its own, which lies in PSRAM by rows, and lists moved at 16 frames a second whenever a
+ * computer was watching. Once the list rests LVGL draws the whole screen again, and that
+ * reaches the mirror. */
 static void sc_send(const lz_sc_rect_t *r, int n)
 {
     if(!n) return;                          /* all hidden */
     int px = 0;
-    for(int i = 0; i < n; i++) {
-        const uint16_t *p = (const uint16_t *)r[i].px;
-        for(int x = 0; x < r[i].w && lz_mirror_on(); x++, p += r[i].h)
-            lz_mirror_flush(r[i].x + x, r[i].y, r[i].x + x, r[i].y + r[i].h - 1, p);
-        px += r[i].w * r[i].h;
-    }
+    for(int i = 0; i < n; i++) px += r[i].w * r[i].h;
     if(!cpu_swaps()) { sc_queue(r, n, SND_LE); return; }
     swap_px(r[0].px, px);                   /* they lie one after the other */
     if(g_send != DS_OLD) { sc_queue(r, n, 0); return; }
@@ -1657,8 +1656,9 @@ void loop()
     LZ_STAGE_END(TIMERS);
     uint32_t t4 = millis();
     LZ_STAGE(MIRROR);
-    lz_mirror_poll(t4 - t3 >= 5 ? 2 : 6); /* screen mirror: catches up between frames, so that
-                                           * watching the screen does not slow it down */
+    /* screen mirror: catches up between frames, and not at all while a list moves, so that
+     * watching the screen does not slow it down */
+    lz_mirror_poll(lz_sc_moving() ? 0 : t4 - t3 >= 5 ? 2 : 6);
     LZ_STAGE_END(MIRROR);
     lz_dbg_device_tick(t4 - t0, t2 - t1, t4 - t3);
 #if LZ_DISP_FAST

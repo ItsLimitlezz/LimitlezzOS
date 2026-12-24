@@ -413,10 +413,8 @@ static void sc_send(const lz_sc_rect_t *r, int n)
     }
     for(int i = 0; i < n; i++) {
         const lv_color_t *p = r[i].px;
-        for(int x = 0; x < r[i].w; x++, p += r[i].h) {
+        for(int x = 0; x < r[i].w; x++, p += r[i].h)        /* the mirror hears nothing of it, as on the device */
             for(int y = 0; y < r[i].h; y++) fb[(r[i].y + y) * LZ_W + r[i].x + x] = p[y];
-            lz_mirror_flush(r[i].x + x, r[i].y, r[i].x + x, r[i].y + r[i].h - 1, (const uint16_t *)p);
-        }
         flushed_px += (unsigned long)(r[i].w * r[i].h);
     }
     sc_left = 3;
@@ -3383,7 +3381,7 @@ int main(int argc, char **argv)
             services_tick();
             lv_timer_handler();
             lz_sc_run();
-            lz_mirror_poll(6);
+            lz_mirror_poll(lz_sc_moving() ? 0 : 6);
             SDL_Delay(2);
         }
         return 0;
