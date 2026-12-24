@@ -11,6 +11,7 @@
  * store append, unread bump, thread reorder, dedup, self-echo, delivery status)
  * exactly as it will on hardware.
  */
+#include "../src/services/mt_preset.h"
 #include "../src/services/mesh.h"
 #include "../src/services/mt_position.h"
 #include "sim_radio.h"
@@ -39,7 +40,7 @@ bool lz_backend_send(lz_mt_packet_t *p)
 
 int  lz_backend_withdraw_position(uint32_t chan, int what) { (void)chan; sim_pos_withdrawn[what]++; return 0; }
 int  lz_backend_mt_busy_pct(void) { return sim_busy_pct; }
-void lz_backend_mt_speed(int *sf, float *bw_khz) { *sf = 11; *bw_khz = 250; }
+void lz_backend_mt_speed(int *sf, float *bw_khz) { *sf = mt_radio().p->sf; *bw_khz = mt_radio().p->khz; }
 void lz_mtc_own_position(const lz_mt_packet_t *p) { (void)p; }
 
 void lz_backend_stats(lz_radio_stats_t *out) { sim_radio_stats(out); }
@@ -47,6 +48,7 @@ void lz_backend_stats(lz_radio_stats_t *out) { sim_radio_stats(out); }
 void lz_backend_set_tx_power(int dbm) { (void)dbm; }   /* no real radio in the sim */
 int sim_mc_path = -1;                                  /* what Settings told the radio */
 void lz_backend_set_mc_path(int mode) { sim_mc_path = mode; }
+void lz_backend_set_mt_radio(void) { mt_air_name_use(mt_radio().p); }      /* the device's does it between two frames */
 
 void lz_backend_set_networks(bool mt, bool mc) { sim_radio_set_networks(mt, mc); }
 

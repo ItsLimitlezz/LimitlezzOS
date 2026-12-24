@@ -7,6 +7,7 @@
 #include "../src/services/mt_api.h"
 #include "../src/services/mt_channels.h"
 #include "../src/services/mt_position.h"
+#include "../src/services/mt_preset.h"
 #include "../src/ui/ui.h"
 #include "../src/ui/ui_debug.h"
 #include "sim_radio.h"
@@ -17,7 +18,7 @@
 static int s_fails;
 #define CHECK(cond, msg) do { bool ok_ = (cond); printf("%s: position screens: %s\n", ok_ ? "ok  " : "FAIL", msg); if(!ok_) s_fails++; } while(0)
 
-static char s_seen[60000];
+static char s_seen[160000];
 static size_t s_n;
 static void see(const char *line)
 {
@@ -134,10 +135,22 @@ int mt_position_ui_test(void)
     open(LZ_V_POSITION, 0);
     CHECK(glass(lz_pos_share(0) ? "Shared in 2 channels" : "Shared in 1 channel."), "My position says in how many channels it is shared");
 
+    /* another preset: the public channel is called like it, and each channel keeps its setting */
+    int before = lz_pos_share(0);
+    mt_radio_t keep = mt_radio();
+    lz_open_channel(0, NULL); look();
+    lz_mt_radio_set(9, 0);
+    lz_ui_refresh();
+    CHECK(glass(mt_radio_name()) && !glass("LongFast") && lz_pos_share(0) == before && lz_pos_share(club) == 16, "another preset: the page has its name, the settings stay");
+    enter(1);
+    CHECK(!glass("Exact") && glass("public maps"), "...still public");
+    lz_mt_radio_set(keep.p->num, keep.slot);
+
     /* the others */
     static lz_node_rt n;
     memset(&n, 0, sizeof n);
-    lz_node_rt *ava = lz_svc_node_by_name("Ava Reyes");
+    if(!lz_svc_node_by_num(0x5A5A01)) lz_core_on_position(0x5A5A01, 1000, 1000, false, 0, 0, 0, 5);
+    lz_node_rt *ava = lz_svc_node_by_num(0x5A5A01);
     if(ava) {
         n = *ava;
         ava->pos_flags = LZ_NODE_POS_VALID | LZ_NODE_POS_PREC;
@@ -157,7 +170,7 @@ int mt_position_ui_test(void)
         lz_rebuild();
         CHECK(!glass("within about") && glass("Location"), "somebody without a position");
         S.contact_sel = NULL;
-    } else CHECK(false, "(Ava Reyes is there)");
+    } else CHECK(false, "(the contact is there)");
 
     /* forgetting */
     lz_pos_type(PLACE);

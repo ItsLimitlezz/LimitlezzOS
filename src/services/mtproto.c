@@ -12,6 +12,7 @@
  * (user-supplied PSK) are set via mt_set_channel().
  */
 #include "mtproto.h"
+#include "mt_preset.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -32,7 +33,7 @@ static const uint8_t DEFAULT_PSK[16] = {
     0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01,
 };
 
-static mt_channel_t g_chan[MT_CHANNELS] = { { 0, MT_CHAN_DEFAULT_NAME, { 1 }, 1 } };
+static mt_channel_t g_chan[MT_CHANNELS] = { { 0, "", { 1 }, 1 } };     /* without a name: that of the preset */
 
 void mt_set_channel(const char *name, const uint8_t *psk, int psk_len)
 {
@@ -97,7 +98,7 @@ static int slot_key(int slot, uint8_t out[32])
 
 /* Channels::generateHash (Channels.cpp): xor-fold the channel name, xor-fold
  * the expanded PSK, then xor the two. May legitimately be 0. The firmware
- * hashes the *effective* name ("LongFast" for the default preset), not "".
+ * hashes the *effective* name (that of the preset, see mt_preset.h), not "".
  * Verified: xorHash("LongFast")=0x0A ^ xorHash(defaultPSK)=0x02 = 0x08. */
 int mt_channel_hash_at(int slot)
 {
@@ -105,7 +106,7 @@ int mt_channel_hash_at(int slot)
     if(!c) return -1;
     uint8_t h = 0, key[32];
     int n = slot_key(slot, key);
-    for(const char *p = c->name[0] ? c->name : MT_CHAN_DEFAULT_NAME; *p; p++) h ^= (uint8_t)*p;
+    for(const char *p = c->name[0] ? c->name : mt_air_name(); *p; p++) h ^= (uint8_t)*p;
     for(int i = 0; i < n; i++) h ^= key[i];
     return h;
 }

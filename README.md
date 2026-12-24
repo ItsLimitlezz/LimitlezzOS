@@ -29,7 +29,7 @@ glyph, grouped settings cards).
 |------|---------|
 | **Display** | 320x240 ST7789 TFT, double PSRAM framebuffers, tear-free full-frame push, 5-100% LEDC PWM backlight |
 | **Input** | Trackball focus engine (row-major grid), GT911 capacitive touch (3-tap calibration), ESP32-C3 QWERTY keyboard |
-| **Meshtastic** | LongFast channel send/receive, up to 7 private channels (new, by key or by link; QR code to share), PKI DMs (X25519 + AES-256-CCM), node discovery (250 max), message history, delivery status (sending/delivered/failed + long-press resend) |
+| **Meshtastic** | Public channel send/receive on LongFast or one of eight other radio presets (US band; new, tested against firmware 2.7.26 on a computer), up to 7 private channels (new, by key or by link; QR code to share), PKI DMs (X25519 + AES-256-CCM), node discovery (250 max), message history, delivery status (sending/delivered/failed + long-press resend) |
 | **MeshCore** | Public-channel chat, encrypted DMs, self-advert Ed25519 signing, time-division multiplexed on the same SX1262 radio, wire-compatible with MeshCore v1.19.0 (Ed25519-verified adverts, encrypted PATH delivery ACKs, UTF-8 validated text) |
 | **Companion bridges** | Meshtastic over USB serial (official app), BLE GATT service (advertising + ToRadio/FromRadio), MeshCore MC0 over USB (v0) |
 | **Time** | NTP sync over Wi-Fi, named timezone picker (EST, PST...), automatic US/EU DST, 12-hour (AM/PM) or 24-hour format, manual clock editor |
@@ -72,7 +72,7 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Wi-Fi** — scan, connect, saved password, auto-connect toggle, forget; T-Deck
   hardware stores saved credentials in ESP32 NVS instead of plaintext SD files.
 - **User settings** — network toggles, brightness, sleep timeout, keyboard
-  light, TX power, MeshCore path size, time zone, clock format, GPS toggle, and power
+  light, TX power, MeshCore path size, Meshtastic preset, time zone, clock format, GPS toggle, and power
   saving persist.
 - **Battery & charging** — live percentage + charge state; System page telemetry.
 - **Keyboard backlight** — Auto / On / Off (I2C).

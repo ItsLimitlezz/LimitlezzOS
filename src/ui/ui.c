@@ -5,6 +5,7 @@
 #include "lq/lq.h"
 #include "pix/lz_pix.h"
 #include "perf/lz_perf.h"
+#include "../services/mt_preset.h"
 #include "../services/debug_trace.h"
 #include "../services/debug_mirror.h"
 #include "../services/gps.h"
@@ -197,6 +198,8 @@ static void settings_defaults(void)
     S.settings.airtime = LZ_AIRTIME_DEFAULT;
     S.settings.tx = 3;        /* Max (22 dBm) - matches the radio's init power */
     S.settings.mc_path = 0;   /* 1 byte, as MeshCore does */
+    S.settings.mt_preset = MT_PRESET_DEFAULT;
+    S.settings.mt_slot = 0;   /* automatic */
     S.settings.kb_light = 0;  /* Auto */
     S.settings.tz_idx = 0;    /* Eastern (EST/EDT, DST-aware) by default */
     S.settings.clock24 = false;
@@ -211,6 +214,7 @@ static void settings_sanitize(void)
     S.settings.airtime = lz_airtime_mode_clamp(S.settings.airtime);
     S.settings.tx = clamp_i(S.settings.tx, 0, 3);
     S.settings.mc_path = clamp_i(S.settings.mc_path, 0, 2);
+    lz_mt_radio_fit(&S.settings.mt_preset, &S.settings.mt_slot);
     S.settings.bright = clamp_i(S.settings.bright, 5, 100);
     S.settings.timeout = clamp_i(S.settings.timeout, 0, 4);
     S.settings.kb_light = clamp_i(S.settings.kb_light, 0, 2);
@@ -236,6 +240,8 @@ static void settings_put(const lz_user_settings_t *p)
     S.settings.app_source = p->app_source;
     S.settings.look = p->look;
     S.settings.mc_path = p->mc_path;
+    S.settings.mt_preset = p->mt_preset;
+    S.settings.mt_slot = p->mt_slot;
     settings_sanitize();
 }
 
@@ -247,6 +253,7 @@ static lz_user_settings_t settings_get(void)
         S.settings.bright, S.settings.timeout, S.settings.kb_light,
         S.settings.tz_idx, S.settings.clock24, S.settings.save,
         S.settings.developer, S.settings.app_source, S.settings.look, S.settings.mc_path,
+        S.settings.mt_preset, S.settings.mt_slot,
     };
     return p;
 }
@@ -282,8 +289,21 @@ static void lz_settings_flush(void)
     if(g_bright_dirty) lz_settings_save();
 }
 
+/* the preset was changed, on the screen, the console or by the phone app */
+static void mt_radio_save(int preset, int slot)
+{
+    S.settings.mt_preset = preset;
+    S.settings.mt_slot = slot;
+    lz_settings_save();
+    lz_svc_channel_thread();     /* the public chat is called like the preset */
+    lz_rebuild();
+}
+
 static void settings_apply_runtime(void)
 {
+    lz_mt_radio_on_save(mt_radio_save);
+    lz_mt_radio_load(S.settings.mt_preset, S.settings.mt_slot);
+    lz_svc_channel_thread();
     lz_tz_apply(S.settings.tz_idx);
     lz_svc_set_clock24(S.settings.clock24);
     lz_backend_set_airtime(S.settings.airtime);
@@ -346,6 +366,7 @@ static bool live(void)
         case LZ_V_SETTINGS:   return lz_settings_live();
         case LZ_V_CHANNEL:    return lz_channel_live();
         case LZ_V_POSITION:   return lz_position_live();
+        case LZ_V_MTPRESET:   return lz_mt_preset_live();
         /* these show nothing of it */
         case LZ_V_APPSTORE: case LZ_V_STOREAPP: case LZ_V_LOCALAPP: case LZ_V_LOCALAPP_RUN:
         case LZ_V_FILES: case LZ_V_STORAGE: case LZ_V_WIFI: case LZ_V_TERMINAL:
@@ -389,6 +410,8 @@ static void storage_again(void)
             KEEP(net_mt); KEEP(net_mc); KEEP(airtime); KEEP(tx); KEEP(gps); KEEP(bright); KEEP(timeout);
             KEEP(kb_light); KEEP(tz_idx); KEEP(clock24); KEEP(save); KEEP(developer); KEEP(app_source); KEEP(look);
             KEEP(mc_path);
+            if(mine.mt_preset != b->mt_preset || mine.mt_slot != b->mt_slot)      /* a slot is for one preset */
+                { p.mt_preset = mine.mt_preset; p.mt_slot = mine.mt_slot; }
             #undef KEEP
             settings_put(&p);
             settings_apply_runtime();
@@ -781,6 +804,7 @@ static void build_screen(void)
         case LZ_V_CHANNEL:    lz_scr_channel(g_root); break;
         case LZ_V_CHANNEL_ADD: lz_scr_channel_add(g_root); break;
         case LZ_V_POSITION:   lz_scr_position(g_root); break;
+        case LZ_V_MTPRESET:   lz_scr_mt_preset(g_root); break;
         default: break;
     }
     lq_build_lay(g_root);
@@ -856,7 +880,7 @@ void lz_go_focus(lz_view_t v, int focus)
 void lz_back(void)
 {
     if(S.view == LZ_V_HOME && lz_home_back()) return;
-    if(lz_channel_back() || lz_position_back()) return;
+    if(lz_channel_back() || lz_position_back() || lz_mt_preset_back()) return;
     g_visit++;
     lz_settings_flush();
     S.hints = false;
@@ -1107,6 +1131,7 @@ void lz_ui_key(lz_key_t k, char c)
     if(lz_channel_typing()) { lz_channel_key(k, c); return; }
     if(lz_position_typing()) { lz_position_key(k, c); return; }
     if(S.view == LZ_V_SETTIME) { lz_settime_key(k, c); return; }
+    if(lz_mt_preset_key(k, c)) return;
     if(S.view == LZ_V_TERMINAL && k != LZ_K_UP && k != LZ_K_DOWN) { lz_term_key(k, c); return; }   /* up/down scroll */
     if(S.view == LZ_V_SEARCH && lz_search_key(k, c)) return;
     if(S.view == LZ_V_HOME && lz_home_key(k, c)) return;

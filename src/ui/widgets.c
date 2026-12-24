@@ -1,4 +1,5 @@
 /* See widgets.h */
+#include "../services/mt_preset.h"
 #include "widgets.h"
 #include "lq/lq.h"
 #include "services/timekeep.h"
@@ -57,12 +58,15 @@ static uint32_t ver_net(lz_net_t net, bool on)
     int heard = net_facts(net, on, "", sub);
     return lz_hash(lz_hash(0, sub, strlen(sub)), &heard, sizeof heard);
 }
-static uint32_t ver_meshtastic(void) { return ver_net(LZ_NET_MT, S.net_mt); }
+static uint32_t ver_meshtastic(void) { return ver_net(LZ_NET_MT, S.net_mt) + (uint32_t)mt_radio().p->num; }
 static uint32_t ver_meshcore(void)   { return ver_net(LZ_NET_MC, S.net_mc); }
 
 static void build_meshtastic(lv_obj_t *card)
 {
-    build_net(card, LZ_NET_MT, "MESHTASTIC \xC2\xB7 LONGFAST", LQ_INK_MESH_SOFT, S.net_mt, "Meshtastic is off");
+    char head[40];
+    snprintf(head, sizeof head, "MESHTASTIC \xC2\xB7 %s", mt_radio_name());
+    for(char *c = head; *c; c++) if(*c >= 'a' && *c <= 'z') *c -= 32;
+    build_net(card, LZ_NET_MT, head, LQ_INK_MESH_SOFT, S.net_mt, "Meshtastic is off");
 }
 
 static void build_meshcore(lv_obj_t *card)

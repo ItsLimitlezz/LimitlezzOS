@@ -11,6 +11,7 @@
 
 #include <Arduino.h>
 #include "services/mt_channels.h"
+#include "services/mt_preset.h"
 #include "services/emergency_guard.h"
 #include "services/mesh.h"
 #include "services/appstore.h"
@@ -161,6 +162,8 @@ COMMAND cmd_help(void)
         "  rxlog [on|off]       show/toggle inbound radio decode logging\n"
         "  nodes [test]         list heard nodes / test node DB schema\n"
         "  send <text>          broadcast text on the channel\n"
+        "  mt preset [name]     Meshtastic radio preset: list, or change to one\n"
+        "  mt slot [n]          its frequency slot, 0 = automatic\n"
         "  mt channel           list the Meshtastic channels\n"
         "  mt channel add <link>   join the channels of a share link (the link is not shown)\n"
         "  mt channel remove <n>   leave channel n, its key is deleted\n"
@@ -960,7 +963,9 @@ static void dispatch(char *line)
     else if(!strcmp(line, "airtime")) cmd_airtime(args);
     else if(!strcmp(line, "rf"))      cmd_rf(args);
     else if(!strcmp(line, "mc"))      cmd_mc(args);
-    else if(!strcmp(line, "mt"))      lz_chan_command(args, pix_line);
+    else if(!strcmp(line, "mt")) {
+        if(!lz_mt_radio_command(args, S.net_mt && S.net_mc ? S.settings.airtime : -1, pix_line)) lz_chan_command(args, pix_line);
+    }
     else if(!strcmp(line, "companion")) cmd_companion(args);
     else if(!strcmp(line, "feedback")) cmd_feedback(args);
     else if(!strcmp(line, "app"))     cmd_app(args);

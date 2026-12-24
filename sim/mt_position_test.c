@@ -6,6 +6,7 @@
 #include "../src/services/mt_api.h"
 #include "../src/services/mt_channels.h"
 #include "../src/services/mt_position.h"
+#include "../src/services/mt_preset.h"
 #include "../src/services/nmea.h"
 #include "card_fault.h"
 #include "sim_fs.h"
@@ -284,6 +285,22 @@ static void test_timer(void)
     CHECK(sim_pos_sends == 1, "many nodes around: longer than an hour, as in the official firmware");
     pass(3600000u * 3);
     CHECK(sim_pos_sends > 1, "...but not for ever");
+    /* 80 there: 1.2 times an hour with ShortFast, 4.3 with LongFast, 14 with LongSlow */
+    uint32_t took[2];
+    for(int i = 0; i < 2; i++) {
+        lz_mt_radio_set(i ? 1 : 6, 0);
+        CHECK(lz_pos_share(a) == 16, "the precision stays when the preset changes");
+        n = sim_pos_sends;
+        while(sim_pos_sends == n) pass(60000);                   /* from one to the next */
+        n = sim_pos_sends;
+        for(took[i] = 0; sim_pos_sends == n && took[i] < 40 * 3600000u; took[i] += 60000) {
+            pass(60000);
+            if(took[i] % 1800000 == 0) for(int k = 0; k < 79; k++) lz_core_on_position(0x5000u + (uint32_t)k, 1000, 1000, false, 0, 0, 0, 5);
+        }
+    }
+    printf("      %u min with ShortFast, %u min with LongSlow\n", (unsigned)(took[0] / 60000), (unsigned)(took[1] / 60000));
+    CHECK(took[0] > 3600000u && took[1] > 2 * took[0], "...and the longer a frame takes, the longer the interval");
+    lz_mt_radio_set(0, 0);
 }
 
 static void test_sources(void)

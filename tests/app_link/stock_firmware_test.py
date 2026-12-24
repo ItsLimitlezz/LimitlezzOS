@@ -1,6 +1,6 @@
 """The official Meshtastic firmware as the other side: both read each other on public and private channels.
 
-  python tests/app_link/stock_firmware_test.py <host> <meshtasticd>
+  python tests/app_link/stock_firmware_test.py <host> <meshtasticd> [port, 44032; the next one is used too]
 
 host: the test program, KEEP=<path> tests/app_link/run.sh leaves it there. meshtasticd: the official firmware built
 for this computer (2.7.26: pio run -e native-macos). Only its src/platform/portduino/SimRadio.cpp needs a change, so
@@ -12,12 +12,11 @@ import os, queue, shutil, subprocess, sys, tempfile, threading, time
 from meshtastic.tcp_interface import TCPInterface
 from meshtastic.protobuf import config_pb2, portnums_pb2, channel_pb2
 from pubsub import pub
-HOST, STOCK = sys.argv[1:3]; fails=0
-PORT = int(os.environ.get("LZ_TEST_PORT", 44031))      # this one and the next two
+HOST, STOCK = sys.argv[1:3]; PORT=int(sys.argv[3]) if len(sys.argv)>3 else 44032; fails=0
 def check(ok, what):
     global fails; print("ok  :" if ok else "FAIL:", what); fails += not ok
 d1, d2 = tempfile.mkdtemp(), tempfile.mkdtemp()
-ours = subprocess.Popen([HOST,str(PORT+1),d1],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+ours = subprocess.Popen([HOST,str(PORT),d1],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
 said, air_ours, air_stock = queue.Queue(), queue.Queue(), queue.Queue()
 def rd_ours():
     for l in ours.stdout:
@@ -32,7 +31,7 @@ log=open(d2+"/stock.log","w")
 stock=None
 def start():
     global stock
-    stock=subprocess.Popen([STOCK,"-s","-d",d2,"-p",str(PORT+2),"-h","555"],cwd=d2,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors="replace")
+    stock=subprocess.Popen([STOCK,"-s","-d",d2,"-p",str(PORT+1),"-h","555"],cwd=d2,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors="replace")
     def rd(p):
         for l in p.stdout:
             log.write(l); log.flush()
@@ -41,7 +40,7 @@ def start():
     threading.Thread(target=rd,args=(stock,),daemon=True).start()
 def connect():
     for _ in range(40):
-        try: return TCPInterface("127.0.0.1",portNumber=PORT+2)
+        try: return TCPInterface("127.0.0.1",portNumber=PORT+1)
         except OSError: time.sleep(0.5)
     raise SystemExit("stock does not answer")
 start(); app=connect()

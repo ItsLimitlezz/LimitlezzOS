@@ -3,6 +3,7 @@
 #include "../ui.h"
 #include "../vlist.h"
 #include "../lq/lq.h"
+#include "../../services/mt_preset.h"
 #include "../../services/app_permissions.h"
 #include "../../services/appstore.h"
 #include "../../services/debug_trace.h"
@@ -966,7 +967,7 @@ static void term_run(const char *cmd)
         snprintf(l, sizeof l, "nets  : meshtastic[on] meshcore[%s]",
                  LZ_MESHCORE_ENABLED ? "on" : "soon"); term_put(2, l);
         snprintf(l, sizeof l, "nodes : %d reachable", lz_svc_node_count(LZ_NET_MT)); term_put(2, l);
-        term_put(2, "region: US   preset: LONG_FAST");
+        snprintf(l, sizeof l, "region: US   preset: %s", mt_radio_name()); term_put(2, l);
     } else if(strcmp(cmd, "nodes") == 0 || strcmp(cmd, "mesh --nodes") == 0) {
         const lz_node_rt *ns; int n = lz_svc_nodes(&ns);
         const lz_identity_t *me = lz_svc_identity();

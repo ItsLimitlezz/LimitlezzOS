@@ -5,6 +5,7 @@
 #include "../lq/lq.h"
 #include "../../services/appstore.h"
 #include "../../services/gps.h"
+#include "../../services/mt_preset.h"
 #include <stdio.h>
 
 static const char *TXPOW[]    = { "Low", "Medium", "High", "Max" };
@@ -16,12 +17,13 @@ static lv_obj_t *g_bright_fill;
 static lv_obj_t *g_bright_knob;
 
 /* This is a dark-only OS: the Look row cycles Glass/Solid/Outdoor. Wi-Fi opens its own setup screen.
- * Meshtastic is fixed to US / LongFast (no Region or Modem-preset options) and
- * MeshCore to its single public profile, so neither is configurable here. */
+ * Meshtastic is for the US only, its preset has a page of its own (scr_mt_preset.c).
+ * MeshCore is fixed to its single public profile. */
 static const struct { const char *label, *icon; lq_tile_color_t tile; } SROWS[LZ_SET_N] = {      /* 0, 1: the networks have their own */
     [LZ_SET_AIRTIME]  = { "Airtime split",      LZ_I_GRAPHIC_EQ, LQ_TILE_TEAL   },
     [LZ_SET_TX]       = { "TX power",           LZ_I_CELL_TOWER, LQ_TILE_ORANGE },
     [LZ_SET_MC_PATH]  = { "MeshCore path size", LZ_I_ROUTER,     LQ_TILE_AMBER  },
+    [LZ_SET_MT_PRESET] = { "Meshtastic preset", LZ_I_HUB,        LQ_TILE_CYAN   },
     [LZ_SET_WIFI]     = { "Wi-Fi",              LZ_I_WIFI,       LQ_TILE_BLUE   },
     [LZ_SET_SOURCE]   = { "App source",         LZ_I_STOREFRONT, LQ_TILE_PURPLE },
     [LZ_SET_GPS]      = { "GPS",                LZ_I_LOCATION,   LQ_TILE_GREEN  },
@@ -112,6 +114,7 @@ static void settings_activate(int f)
         case LZ_SET_AIRTIME: cycle(&S.settings.airtime, LZ_AIRTIME_COUNT); lz_backend_set_airtime(S.settings.airtime); break;
         case LZ_SET_TX: cycle(&S.settings.tx, 4); lz_backend_set_tx_power(TXPOW_DBM[S.settings.tx]); break;
         case LZ_SET_MC_PATH: cycle(&S.settings.mc_path, 3); lz_backend_set_mc_path(S.settings.mc_path); break;
+        case LZ_SET_MT_PRESET: lz_open_mt_preset(); return;
         case LZ_SET_WIFI: lz_go(LZ_V_WIFI); return;          /* Wi-Fi setup */
         case LZ_SET_SOURCE: cycle(&S.settings.app_source, LZ_APP_SOURCE_COUNT); lz_as_select(S.settings.app_source); break;
         case LZ_SET_GPS: S.settings.gps = !S.settings.gps; break;
@@ -222,6 +225,7 @@ static lv_obj_t *settings_row(lv_obj_t *card, int f)
         }
         case LZ_SET_TX: value_chevron(row, TXPOW[S.settings.tx]); break;
         case LZ_SET_MC_PATH: value_chevron(row, MC_PATH[S.settings.mc_path]); break;
+        case LZ_SET_MT_PRESET: value_chevron(row, mt_radio_name()); break;
         case LZ_SET_WIFI: value_chevron(row, lz_wifi_connected() ? lz_wifi_connected()
                                   : (lz_wifi_enabled() ? "On" : "Off")); break;
         case LZ_SET_SOURCE: value_chevron(row, lz_app_source_label(S.settings.app_source)); break;
@@ -347,8 +351,8 @@ void lz_scr_settings(lv_obj_t *root)
         bool is_mt = i == 0;
         bool on = is_mt ? mt : mc;
         bool locked = !is_mt && !LZ_MESHCORE_ENABLED;
-        char mtsub[40], mcsub[48];
-        snprintf(mtsub, sizeof mtsub, "Node %s \xC2\xB7 US \xC2\xB7 LongFast", lz_svc_identity()->short_name);
+        char mtsub[48], mcsub[48];
+        snprintf(mtsub, sizeof mtsub, "Node %s \xC2\xB7 US \xC2\xB7 %s", lz_svc_identity()->short_name, mt_radio_name());
         live_text(LIVE_MC, mcsub, sizeof mcsub);
         const char *sub = is_mt
             ? (mt ? mtsub : "Disabled \xC2\xB7 history kept")
@@ -362,7 +366,7 @@ void lz_scr_settings(lv_obj_t *root)
 
     /* --- grouped rows --- */
     static const struct { const char *title; int first, count; } GROUPS[6] = {
-        { "RADIO",   LZ_SET_AIRTIME, 3 }, { "CONNECTIVITY", LZ_SET_WIFI,   4 },
+        { "RADIO",   LZ_SET_AIRTIME, 4 }, { "CONNECTIVITY", LZ_SET_WIFI,   4 },
         { "DISPLAY", LZ_SET_BRIGHT,  4 }, { "TIME",         LZ_SET_ZONE,   3 },
         { "POWER",   LZ_SET_SAVE,    1 }, { "DEVICE",       LZ_SET_SYSTEM, 3 },
     };

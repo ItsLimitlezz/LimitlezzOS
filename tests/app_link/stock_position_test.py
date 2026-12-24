@@ -10,7 +10,7 @@ from meshtastic.tcp_interface import TCPInterface
 from meshtastic.protobuf import config_pb2, portnums_pb2, channel_pb2, mesh_pb2
 from pubsub import pub
 HOST, STOCK = sys.argv[1:3]; fails=0
-PORT = int(os.environ.get("LZ_TEST_PORT", 44031))      # this one and the next two
+PORT = int(sys.argv[3]) - 1 if len(sys.argv) > 3 else 44231      # the next two are used
 def check(ok, what):
     global fails; print("ok  :" if ok else "FAIL:", what); fails += not ok
 d1, d2 = tempfile.mkdtemp(), tempfile.mkdtemp()

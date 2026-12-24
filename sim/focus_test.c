@@ -142,6 +142,7 @@ static void s_files_dir(void)     /* open volume 1; there is no way back to the 
 }
 static void s_wifi(void)     { at(LZ_V_WIFI); }
 static void s_tz(void)       { at(LZ_V_TZPICK); S.focus = 9; }
+static void s_preset(void)   { at(LZ_V_MTPRESET); }
 static void s_control(void)  { at(LZ_V_CONTROL); }
 static void s_search(void)   { at(LZ_V_SEARCH); snprintf(S.search_q, sizeof S.search_q, "e"); }
 static void s_onboard(void)  { at(LZ_V_ONBOARD); S.ob_step = 2; S.focus = 2; snprintf(S.ob_long, sizeof S.ob_long, "Jess"); }
@@ -219,6 +220,7 @@ static const struct {
     { "Who sees where we are", s_where,     "dddduuuu", 0, 6 },
     { "LongFast",              s_longfast,  "du", 0, 2 },
     { "My position",           s_position,  "du", 0, 2 },
+    { "Meshtastic preset",     s_preset,    D8 "ddduuuu" U8, 0, 16 },
     { "MeshCore contacts",     s_mc,        D8 D8 U8 U8 "dd", 0, LZ_MESHCORE_ENABLED ? 10 : 0 },
     { "App Store",             s_store,     D8 "dddd" U8 "uuuudd]u", 0, 20 },
     { "App Store, developer",  s_store_dev, D8 "dddd" U8 "uuuu", 0, 20 },

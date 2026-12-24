@@ -16,6 +16,7 @@ static const struct row { const char *label; const void *value; size_t size; lz_
     { "Airtime split",      VALUE(settings.airtime), 0, "Airtime" },
     { "TX power",           VALUE(settings.tx), 0, "TX power" },
     { "MeshCore path size", VALUE(settings.mc_path), 0, "MeshCore path size" },
+    { "Meshtastic preset",  NULL, 0, LZ_V_MTPRESET, 0, "Meshtastic preset" },
     { "Wi-Fi",              NULL, 0, LZ_V_WIFI, 'w' },
     { "App source",         VALUE(settings.app_source) },
     { "GPS",                VALUE(settings.gps), 0, "GPS" },

@@ -1,10 +1,11 @@
 /* Meshtastic channels: the page of one (chat, QR code, key, who may see our position, leave;
- * LongFast has only the chat and the position) and adding a private one. Keys and links are on
+ * the public one has only the chat and the position) and adding a private one. Keys and links are on
  * the screen only: their labels carry LZ_FLAG_SECRET, so that the screen dump leaves them out. */
 #include "../ui.h"
 #include "../lq/lq.h"
 #include "../../services/mt_channels.h"
 #include "../../services/mt_position.h"
+#include "../../services/mt_preset.h"
 #include "../../services/cold_mem.h"
 #include "src/extra/libs/qrcode/qrcodegen.h"
 #include <stdio.h>
@@ -35,8 +36,17 @@ static void row(lv_obj_t *g, int idx, const char *icon, lq_tile_color_t color, c
 
 /* ===== the page of one channel ===== */
 
-typedef enum { P_PAGE, P_QR, P_KEY, P_WHERE, P_LEAVE, P_CHAT } page_t;
-static struct { uint32_t id; page_t at; const char *note; uint32_t had; page_t row[5]; int step[7]; } P;       /* id 0 = LongFast */
+typedef enum { P_PAGE, P_QR, P_KEY, P_WHERE, P_LEAVE, P_CHAT, P_THEIRS } page_t;
+static struct {
+    uint32_t id;                        /* 0 = the public channel */
+    page_t at;
+    const char *note;
+    uint32_t had;
+    bool away;
+    int preset, slot;                   /* preset: that of the link it came with, -1 = ours */
+    page_t row[6];                      /* where each row leads */
+    int step[7];                        /* the precision each row stands for */
+} P;
 
 static void page_to(page_t at)
 {
@@ -49,15 +59,23 @@ static void page_to(page_t at)
 
 void lz_open_channel(uint32_t id, const char *note)
 {
-    P.id = id; P.at = P_PAGE; P.note = note;
+    P.id = id; P.at = P_PAGE; P.note = note; P.preset = -1;
     lz_go(LZ_V_CHANNEL);
 }
 
 static lz_thread_rt *page_thread(void) { return P.id ? lz_svc_chan_thread(P.id) : lz_svc_channel_thread(); }
+/* its mesh uses another preset or slot, which we have too */
+static bool elsewhere(void)
+{
+    if(P.preset < 0) return false;
+    if(P.preset != mt_radio().p->num) return true;
+    return (P.slot ? P.slot : mt_preset_auto_slot(mt_radio().p, "")) != mt_radio_slot();
+}
 
 static const char *page_name(void)
 {
     const mt_channel_t *c = lz_chan_by_id(P.id);
+    if(!P.id) return mt_radio_name();
     if(c) return lz_chan_name(c);
     lz_thread_rt *t = page_thread();
     return t ? t->name : "Channel";
@@ -101,6 +119,7 @@ static void page_activate(int idx)
     }
     if(P.at == P_WHERE) { where_set(P.step[idx]); return; }
     if(P.at != P_PAGE) { page_to(P_PAGE); return; }
+    if(P.row[idx] == P_THEIRS) { lz_ask_mt_preset(P.preset, P.slot); return; }
     if(P.row[idx] == P_CHAT) { lz_thread_rt *t = page_thread(); if(t) lz_open_convo(t); }
     else page_to(P.row[idx]);
 }
@@ -109,7 +128,7 @@ static void page_activate(int idx)
 static uint32_t page_look(void)
 {
     lz_pos_t p;
-    int v[4] = { lz_chan_by_id(P.id) != NULL, lz_pos_share(P.id), lz_pos_ready(), lz_pos_get(&p) };
+    int v[7] = { lz_chan_by_id(P.id) != NULL, lz_pos_share(P.id), lz_pos_ready(), lz_pos_get(&p), elsewhere(), mt_radio().p->num, mt_radio_slot() };
     return lz_hash(0, v, sizeof v);
 }
 bool lz_channel_live(void) { return page_look() == P.had; }
@@ -177,6 +196,7 @@ void lz_scr_channel(lv_obj_t *root)
     lz_thread_rt *t = page_thread();
     bool fast = !P.id;
     P.had = page_look();
+    P.away = elsewhere();
     if(!c && P.at != P_LEAVE && !(fast && P.at == P_WHERE)) P.at = P_PAGE;
     bool open = fast || (c && lz_chan_is_open(c));
     lv_obj_t *body = lq_body(root, false);
@@ -214,7 +234,14 @@ void lz_scr_channel(lv_obj_t *root)
         row(g, 1, NULL, LQ_TILE_SLATE, c ? "Leave channel" : "Remove chat", NULL, false);
         count = 2;
     } else {
-        if(P.note) text(body, P.note, LQ_INK_PRIMARY);
+        if(c && P.away) {
+            char where[24] = "", say[150];
+            if(P.preset == mt_radio().p->num) snprintf(where, sizeof where, "frequency slot %d", P.slot ? P.slot : mt_preset_auto_slot(mt_radio().p, ""));
+            else snprintf(where, sizeof where, "%s", mt_preset_by(P.preset)->name);
+            snprintf(say, sizeof say, "The people in this channel use %s. This device is on %s and does not hear them.", where, mt_radio_name());
+            if(P.preset == mt_radio().p->num) snprintf(say, sizeof say, "The people in this channel use %s. This device is on slot %d and does not hear them.", where, mt_radio_slot());
+            text(body, say, LQ_INK_PRIMARY);
+        } else if(P.note) text(body, P.note, LQ_INK_PRIMARY);
         if(fast) text(body, "The public channel: anyone nearby can read it.", LQ_INK_MUTED);
         else if(open) text(body, "Not private: its key is public, so anyone can read this channel.", LQ_INK_DANGER);
         else if(!c) text(body, !lz_chan_known() ? "The keys on the SD card cannot be read. Until then nothing is sent or received here."
@@ -224,6 +251,7 @@ void lz_scr_channel(lv_obj_t *root)
         count = 0;
         char b[24];
         #define ROW(to, ...) do { P.row[count] = to; row(g, count++, __VA_ARGS__, true); } while(0)
+        if(c && P.away) ROW(P_THEIRS, LZ_I_HUB, LQ_TILE_CYAN, "Change to theirs", "Asks first");
         if(g) ROW(P_CHAT, LZ_I_CHAT, LQ_TILE_TEAL, "Open chat", t && t->muted ? "Muted" : NULL);
         if(c) {
             ROW(P_QR, LZ_I_GROUP, LQ_TILE_BLUE, "Share", "Shows a QR code");
@@ -246,6 +274,7 @@ static struct {
     char  name[MT_CHAN_NAME_MAX + 1];
     char *buf;                          /* what is typed, LZ_CHAN_INPUT_MAX, in PSRAM */
     const char *error;
+    char  other[130];                   /* what `error` may point to */
     lv_obj_t *box, *label, *err;
 } A;
 
@@ -328,10 +357,22 @@ static void add_submit(void)
         case A_LINK: {
             lz_chan_added_t got;
             r = lz_chan_add_link(A.buf, &got);
-            if(r == LZ_CHAN_OK) {
-                done(got.added + got.there > 1 ? 0 : got.id, got.other_radio
-                     ? "You joined, but the link is from a mesh with other radio settings. This device stays on LongFast and may not hear it."
-                     : "You joined.");
+            if(r == LZ_CHAN_OK || (r == LZ_CHAN_THERE && got.other_radio)) {
+                done(got.added + got.there > 1 && !got.other_radio ? 0 : got.id, !got.other_radio ? "You joined."
+                     : "You joined, but the people in this channel use radio settings this device does not have. It does not hear them.");
+                if(got.other_radio && got.preset >= 0) { P.preset = got.preset; P.slot = got.slot; lz_rebuild(); }
+                return;
+            }
+            if(r == LZ_CHAN_PUBLIC && got.other_radio) {
+                if(got.preset < 0) A.error = "This link is for radio settings this device does not have";
+                else {
+                    snprintf(A.other, sizeof A.other, "This is the public channel of %s. You can change to it in Settings, Meshtastic preset", mt_preset_by(got.preset)->name);
+                    if(got.preset == mt_radio().p->num)
+                        snprintf(A.other, sizeof A.other, "This is the public channel on frequency slot %d. You can change to it in Settings, Meshtastic preset",
+                                 got.slot ? got.slot : mt_preset_auto_slot(mt_radio().p, ""));
+                    A.error = A.other;
+                }
+                lz_rebuild();
                 return;
             }
             break;

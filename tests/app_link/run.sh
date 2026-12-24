@@ -1,7 +1,7 @@
 #!/bin/sh
 # Channels as the official Meshtastic software sees them, see app_link_test.py.
 #   PYTHON=<a python with the packages meshtastic and cryptography> tests/app_link/run.sh
-# Needs no device and touches no serial port. KEEP: also copy the test program there. LIBDEPS: where PlatformIO put LVGL
+# Needs no device and touches no serial port. PORT: the port to use. KEEP: also copy the test program there. LIBDEPS: where PlatformIO put LVGL
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 tree=$(cd "$here/../.." && pwd)

@@ -1,6 +1,7 @@
 /** Private Meshtastic channels — see mt_channels.h. */
 #include "mt_channels.h"
 #include "mt_position.h"
+#include "mt_preset.h"
 #include "mesh.h"
 #include "mc_crypto.h"
 #include <stdio.h>
@@ -66,7 +67,9 @@ static int b64_write(const uint8_t *b, int len, bool url, char *out)
 
 /* ---------- one channel ---------- */
 
-static const char *air_name(const mt_channel_t *c) { return c->name[0] ? c->name : MT_CHAN_DEFAULT_NAME; }
+/* For the id. On the air a channel without a name is called like the preset in use, but its
+ * chat must be found again after the preset was changed. */
+static const char *id_name(const mt_channel_t *c) { return c->name[0] ? c->name : "LongFast"; }
 
 static int real_key(const mt_channel_t *c, uint8_t out[32])
 {
@@ -76,12 +79,12 @@ static int real_key(const mt_channel_t *c, uint8_t out[32])
 
 static void hash_of(const mt_channel_t *c, const char *what, uint8_t out[32])
 {
-    uint8_t key[32], n = (uint8_t)real_key(c, key), l = (uint8_t)strlen(air_name(c));
+    uint8_t key[32], n = (uint8_t)real_key(c, key), l = (uint8_t)strlen(id_name(c));
     lz_sha256_ctx h;
     lz_sha256_init(&h);
     lz_sha256_update(&h, (const uint8_t *)what, strlen(what));
     lz_sha256_update(&h, &l, 1);
-    lz_sha256_update(&h, (const uint8_t *)air_name(c), l);
+    lz_sha256_update(&h, (const uint8_t *)id_name(c), l);
     lz_sha256_update(&h, &n, 1);
     lz_sha256_update(&h, key, n);
     lz_sha256_final(&h, out);
@@ -103,9 +106,13 @@ void lz_chan_stand_in(const mt_channel_t *c, uint8_t out[32]) { hash_of(c, "lz m
 
 static bool is_public(const mt_channel_t *c)
 {
-    mt_channel_t p = { 0, MT_CHAN_DEFAULT_NAME, { 1 }, 1 };
-    set_id(&p);
-    return c->id == p.id;
+    static const uint8_t ONE = 1;
+    uint8_t key[32], known[32];
+    if(c->name[0] && strcmp(c->name, mt_radio().p->air) != 0) return false;
+    int n = real_key(c, key);
+    bool same = n == mt_key_expand(&ONE, 1, known) && !memcmp(key, known, (size_t)n);
+    wipe(key, sizeof key);
+    return same;
 }
 
 /* a name is part of what is on the air, so it is taken as it is or not at all */
@@ -366,11 +373,10 @@ static bool read_settings(const uint8_t *b, int n, mt_channel_t *c)
     return k == 0 && make(c, name ? (const char *)name : "", nn, psk, kn);
 }
 
-/* Is the mesh of this link on our frequency? `primary`: the channel its frequency comes from
- * when the link does not name one, NULL = not known. */
-#define US_SLOTS 104              /* LongFast in the US band: 26 MHz in steps of 250 kHz */
-#define OUR_SLOT 20               /* 906.875 MHz, what the name LongFast gives */
-static bool other_radio(const uint8_t *b, int n, const mt_channel_t *primary)
+/* Is the mesh of this link on another frequency than we are, or does it use another preset?
+ * Then `out` says what we would have to choose. `primary`: the channel its frequency comes
+ * from when the link does not name one, NULL = not known. */
+static bool other_radio(const uint8_t *b, int n, const mt_channel_t *primary, lz_chan_added_t *out)
 {
     pbr_t r = { b, n, 0 };
     pbf_t f;
@@ -384,13 +390,16 @@ static bool other_radio(const uint8_t *b, int n, const mt_channel_t *primary)
         else if(f.field == 14 && f.wire == 5) { uint32_t u = (uint32_t)f.v; memcpy(&freq, &u, 4); }
     }
     if(!n) return false;                          /* says nothing */
-    if(!use || preset || region > 1) return true;
-    if(freq > 0) return freq < 906.87f || freq > 906.88f;
-    if(slot) return slot != OUR_SLOT;
-    if(!primary) return false;
-    uint32_t h = 5381;
-    for(const char *s = air_name(primary); *s; s++) h = h * 33 + (uint8_t)*s;
-    return h % US_SLOTS + 1 != OUR_SLOT;
+    const mt_preset_t *p = use && region <= 1 && preset < 100 ? mt_preset_by((int)preset) : NULL;
+    out->preset = -1;
+    if(!p) return true;
+    int at = 0;                                   /* 0 = the link does not say */
+    if(freq > 0) { if(!(at = mt_preset_slot_at(p, freq))) return true; }
+    else if(slot) at = (int)((slot - 1) % (uint64_t)mt_preset_slots(p)) + 1;
+    else if(primary) at = mt_preset_auto_slot(p, primary->name);
+    out->preset = p->num;
+    out->slot = at == mt_preset_auto_slot(p, "") ? 0 : at;
+    return p != mt_radio().p || (at && at != mt_radio_slot());
 }
 
 /* where the data begins, and whether the link says "add" */
@@ -455,7 +464,7 @@ lz_chan_result_t lz_chan_add_link(const char *link, lz_chan_added_t *out)
         wipe(&c, sizeof c);
     }
     if(k < 0 || !slots) goto end;
-    open_radio = lora && other_radio(lora, lora_n, add ? NULL : &w->first);
+    open_radio = lora && other_radio(lora, lora_n, add ? NULL : &w->first, out);
     res = only_public ? LZ_CHAN_PUBLIC : full ? LZ_CHAN_FULL : !out->added ? LZ_CHAN_THERE : table_save(&w->t);
 end:
     if(res != LZ_CHAN_OK) out->added = 0;
@@ -469,9 +478,6 @@ end:
 bool lz_chan_link(uint32_t id, char *buf, int n)
 {
     static const char HEAD[] = "https://meshtastic.org/e/?add=true#";
-    /* LoRaConfig: the preset LongFast, region US, 3 hops, sending on, our frequency slot. An app
-     * that replaces instead of adding needs it, and stays on our frequency. */
-    static const uint8_t LORA[] = { 0x12, 10, 0x08, 1, 0x38, 1, 0x40, MT_HOP_DEFAULT, 0x48, 1, 0x58, OUR_SLOT };
     const mt_channel_t *c = lz_chan_by_id(id);
     if(!c || n < LZ_CHAN_LINK_MAX) return false;
     uint8_t set[80];
@@ -483,8 +489,19 @@ bool lz_chan_link(uint32_t id, char *buf, int n)
     else set[i] = 1;
     i += kn;
     if(nn) { set[i++] = 0x1A; set[i++] = (uint8_t)nn; memcpy(set + i, c->name, nn); i += nn; }
-    memcpy(set + i, LORA, sizeof LORA);
-    i += (int)sizeof LORA;
+    /* LoRaConfig: our preset, region US, 3 hops, sending on, our frequency slot. An app that
+     * replaces instead of adding needs it, and so does the one who has to choose the same. */
+    int preset = mt_radio().p->num, slot = mt_radio_slot(), at = i;
+    set[i++] = 0x12; i++;
+    set[i++] = 0x08; set[i++] = 1;
+    if(preset) { set[i++] = 0x10; set[i++] = (uint8_t)preset; }
+    set[i++] = 0x38; set[i++] = 1;
+    set[i++] = 0x40; set[i++] = MT_HOP_DEFAULT;
+    set[i++] = 0x48; set[i++] = 1;
+    set[i++] = 0x58;
+    if(slot > 127) { set[i++] = (uint8_t)(slot | 0x80); set[i++] = (uint8_t)(slot >> 7); }
+    else set[i++] = (uint8_t)slot;
+    set[at + 1] = (uint8_t)(i - at - 2);
     memcpy(buf, HEAD, sizeof HEAD);
     b64_write(set, i, true, buf + sizeof HEAD - 1);
     wipe(set, sizeof set);
@@ -528,7 +545,7 @@ const char *lz_chan_result_text(lz_chan_result_t r)
     switch(r) {
         case LZ_CHAN_OK:       return "Done";
         case LZ_CHAN_THERE:    return "You already have this channel";
-        case LZ_CHAN_PUBLIC:   return "That is the public LongFast channel";
+        case LZ_CHAN_PUBLIC:   return "That is the public channel";
         case LZ_CHAN_FULL:     return "No room: 7 private channels at most";
         case LZ_CHAN_NONE:     return "There is no such channel";
         case LZ_CHAN_BAD_NAME: return "The name needs 1 to 11 characters";
@@ -569,10 +586,11 @@ void lz_chan_command(char *args, void (*print)(const char *line))
     char line[96];
     const char *what = word(&args);
     if(!strcmp(what, "position")) { lz_pos_command(print); return; }
-    if(strcmp(what, "channel") != 0) { print("usage: mt channel | mt channel add <link> | mt channel remove <n> | mt position"); return; }
+    if(strcmp(what, "channel") != 0) { print("usage: mt channel [add <link> | remove <n>] | mt preset [name] | mt slot [n] | mt position"); return; }
     what = word(&args);
     if(!what[0]) {
-        print("  0  LongFast     public");
+        snprintf(line, sizeof line, "  0  %-11s  public", mt_radio_name());
+        print(line);
         for(int slot = 1; slot < MT_CHANNELS; slot++) {
             const mt_channel_t *c = mt_channel_get(slot);
             if(!c) continue;
@@ -594,8 +612,12 @@ void lz_chan_command(char *args, void (*print)(const char *line))
         lz_chan_result_t r = *link ? lz_chan_add_link(link, &got) : LZ_CHAN_BAD_LINK;
         wipe(link, strlen(link));
         if(r != LZ_CHAN_OK) snprintf(line, sizeof line, "[err] %s", lz_chan_result_text(r));
-        else snprintf(line, sizeof line, "[ok] %d channel%s added%s", got.added, got.added == 1 ? "" : "s",
-                      got.other_radio ? "; that mesh has other radio settings, it may not be heard" : "");
+        else snprintf(line, sizeof line, "[ok] %d channel%s added", got.added, got.added == 1 ? "" : "s");
+        print(line);
+        if(!got.other_radio) return;
+        if(got.preset < 0) { print("that mesh has radio settings this device does not have: it is not heard"); return; }
+        snprintf(line, sizeof line, "that mesh is not heard until you type: mt preset %s", mt_preset_by(got.preset)->name);
+        if(got.slot) snprintf(line + strlen(line), sizeof line - strlen(line), ", then: mt slot %d", got.slot);
         print(line);
         return;
     }
@@ -606,9 +628,9 @@ void lz_chan_command(char *args, void (*print)(const char *line))
         const mt_channel_t *c = *w && !*end && n > 0 && n < MT_CHANNELS ? mt_channel_get((int)n) : NULL;
         lz_chan_result_t r = c ? lz_chan_leave(c->id) : LZ_CHAN_NONE;
         if(r == LZ_CHAN_OK) snprintf(line, sizeof line, "[ok] channel %ld removed", n);
-        else snprintf(line, sizeof line, "[err] %s", *w && !*end && n == 0 ? "LongFast stays" : lz_chan_result_text(r));
+        else snprintf(line, sizeof line, "[err] %s", *w && !*end && n == 0 ? "the public channel stays" : lz_chan_result_text(r));
         print(line);
         return;
     }
-    print("usage: mt channel | mt channel add <link> | mt channel remove <n>");
+    print("usage: mt channel [add <link> | remove <n>] | mt preset [name] | mt slot [n]");
 }

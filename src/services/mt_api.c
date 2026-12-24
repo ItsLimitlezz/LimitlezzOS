@@ -1,6 +1,7 @@
 /** Meshtastic client API messages — see mt_api.h. */
 #include "mt_api.h"
 #include "gps.h"
+#include "mt_preset.h"
 #include "mt_channels.h"
 #include <math.h>
 #include <stdio.h>
@@ -310,11 +311,13 @@ static void w_config(pbw_t *w, int which, const mt_api_self_t *self)
             w_uint(w, 11, 300);
             w_uint(w, 13, lz_gps_state() == LZ_GPS_OFF ? 0 : lz_gps_state() == LZ_GPS_NONE ? 2 : 1);     /* gps_mode */
             break;
-        case 6:                                          /* lora: US LongFast, see backend_sx1262 */
-            w_uint(w, 1, 1);                             /* use_preset; LONG_FAST = 0 */
+        case 6:                                          /* lora: see mt_preset.h */
+            w_uint(w, 1, 1);                             /* use_preset */
+            if(mt_radio().p->num) w_uint(w, 2, mt_radio().p->num);
             w_uint(w, 7, 1);                             /* region US */
             w_uint(w, 8, MT_HOP_DEFAULT);
             w_uint(w, 9, 1);                             /* tx_enabled */
+            if(mt_radio().slot) w_uint(w, 11, (uint32_t)mt_radio().slot);      /* chosen by hand */
             break;
         case 7:                                          /* bluetooth */
             w_uint(w, 1, 1);

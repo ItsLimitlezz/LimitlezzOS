@@ -54,7 +54,7 @@ lz_pos_result_t lz_pos_forget(void);     /* all of it; the sharing settings stay
 const char *lz_pos_age(const lz_pos_t *p, char *buf, size_t n);     /* "now", "12 min ago" */
 
 /* ---- sharing ----
- * chan: mt_channel_t.id, 0 = LongFast. bits: precision_bits of the protocol, 0 = off, 32 = exact. */
+ * chan: mt_channel_t.id, 0 = the public one. bits: precision_bits of the protocol, 0 = off, 32 = exact. */
 #define LZ_POS_EXACT 32
 int  lz_pos_share(uint32_t chan);        /* what goes out there now */
 int  lz_pos_share_max(uint32_t chan);    /* 0 = no such channel. Never exact where anyone can have the key */

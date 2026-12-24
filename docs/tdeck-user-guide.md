@@ -159,7 +159,7 @@ messages do not have it.
 ## Private Channels
 
 Only people with the key can read a private channel. It works with every Meshtastic
-device on LongFast. You can be in seven of them, next to LongFast.
+device on the same radio preset. You can be in seven of them, next to the public one.
 
 Open Meshtastic, then the Channels tab, and choose Add channel:
 
@@ -169,7 +169,8 @@ Open Meshtastic, then the Channels tab, and choose Add channel:
   only the part after the `#`. It is easier to paste it on the serial console:
   `mt channel add <link>`.
 
-Adding a channel never removes one, and never changes the radio settings.
+Adding a channel never removes one, and never changes the radio settings. If the people in
+it use another preset, the channel's page says which one and offers to change to it.
 
 Choose a channel in the list for its page:
 
@@ -184,7 +185,7 @@ that it has none. Anyone can read it.
 
 The keys are on the SD card. Without a card you cannot add a channel. When the card
 cannot be read, messages in private channels are not sent, and you see "not sent".
-They are never sent on LongFast instead.
+They are never sent on the public channel instead.
 
 A private channel is stored on the SD card without encryption, its key and its messages,
 so whoever has the card can read it. While the debug mirror runs, everything on the
@@ -212,19 +213,37 @@ First the T-Deck has to know its position. It takes the first of these that it h
 Then open Meshtastic, Channels, choose the channel, and Share my position: Off, About 12 km,
 About 3 km, About 400 m, or Exact. The others see a point that can be off by that much.
 
-On LongFast, and in channels with a public key, everyone nearby can see your position, and it may
+On the public channel (LongFast, or as your preset is called), and in channels with a public key, everyone nearby can see your position, and it may
 end up on public maps on the internet. Exact cannot be chosen there.
 
 It is sent when you move, every 5 minutes at most, and about once an hour while you stay in one
-place, so others may see an old position for a while. What was sent before you
-turned it off stays with those who got it. The Meshtastic app shows the setting and cannot get
-around it.
+place, so others may see an old position for a while. What was sent before you turned it off
+stays with those who got it. The Meshtastic app shows the setting and cannot get around it. If
+you change the preset, each channel keeps its setting.
 
 The position and the settings are on the SD card, in `mt_pos.cfg`, without encryption. If that
 file cannot be read, nothing is shared.
 
 A contact's page shows how far away they are and in which direction, how old that is, and how
 precise. The node lists show the distance. Without a position of your own you see theirs only.
+
+## Meshtastic Preset
+
+A preset is a set of radio settings: more range, or more speed. Everybody who wants to talk
+with each other needs the same one. The T-Deck starts with LongFast. Change it only if the
+people around you use another one, in Settings > Meshtastic preset.
+
+- It asks once before it changes. From then on you no longer hear the people on the old
+  preset, and they do not hear you. Messages that still wait to be sent are shown as "not sent".
+- The public chat is called like the preset. It stays the same chat, with its messages.
+- Private channels stay, and move to the new preset with you.
+- Frequency slot: leave it on automatic, unless your group has agreed on a number.
+- With MeshCore on as well, the radio listens to one network at a time. With some presets
+  one of them misses a part of its messages. The page says how much.
+
+There are nine presets, for the US band only: LongSlow, LongModerate, LongFast, LongTurbo,
+MediumSlow, MediumFast, ShortSlow, ShortFast and ShortTurbo. An older version of LimitlezzOS
+always uses LongFast.
 
 ## Sending A Direct Message
 
@@ -273,6 +292,7 @@ Settings includes common device preferences:
 - 12-hour or 24-hour clock
 - TX power
 - MeshCore path size
+- Meshtastic preset
 - network toggles
 - power saving
 

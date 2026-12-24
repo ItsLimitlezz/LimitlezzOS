@@ -32,6 +32,7 @@ typedef enum {
     LZ_V_CHANNEL,          /* one private channel */
     LZ_V_CHANNEL_ADD,
     LZ_V_POSITION,         /* where we are */
+    LZ_V_MTPRESET,
     LZ_V_COUNT
 } lz_view_t;
 
@@ -83,7 +84,8 @@ typedef struct {
     int cal_step;          /* touch calibration: which target (0..2) */
 
     struct {
-        int region, preset, airtime, tx;      /* cycle indices */
+        int airtime, tx;                      /* cycle indices */
+        int mt_preset, mt_slot;               /* Meshtastic: as in lz_mt_radio_set(), which changes them */
         int mc_path;                          /* MeshCore path IDs of 1, 2 or 3 bytes: 0-2 */
         bool wifi, gps, dark, save;
         int bright;                           /* 5..100 */
@@ -213,8 +215,8 @@ void lz_scr_messages(lv_obj_t *root);
 bool lz_messages_key(char c);             /* single-key shortcuts on Messages */
 /* the rows of Settings: their focus indices, in the order on the screen. The last one is only
  * there while files on the SD card cannot be read */
-enum { LZ_SET_MT, LZ_SET_MC, LZ_SET_AIRTIME, LZ_SET_TX, LZ_SET_MC_PATH, LZ_SET_WIFI, LZ_SET_SOURCE, LZ_SET_GPS, LZ_SET_POS,
-       LZ_SET_BRIGHT, LZ_SET_LOOK, LZ_SET_KEYLIGHT, LZ_SET_SLEEP, LZ_SET_ZONE, LZ_SET_TIME, LZ_SET_CLOCK,
+enum { LZ_SET_MT, LZ_SET_MC, LZ_SET_AIRTIME, LZ_SET_TX, LZ_SET_MC_PATH, LZ_SET_MT_PRESET, LZ_SET_WIFI,
+       LZ_SET_SOURCE, LZ_SET_GPS, LZ_SET_POS, LZ_SET_BRIGHT, LZ_SET_LOOK, LZ_SET_KEYLIGHT, LZ_SET_SLEEP, LZ_SET_ZONE, LZ_SET_TIME, LZ_SET_CLOCK,
        LZ_SET_SAVE, LZ_SET_SYSTEM, LZ_SET_TOUCH, LZ_SET_DEV, LZ_SET_CARD, LZ_SET_N };
 bool lz_settings_key(char c);             /* Settings: letter jumps */
 bool lz_networks_key(char c);             /* Meshtastic/MeshCore tab keys */
@@ -228,6 +230,12 @@ void lz_scr_meshtastic(lv_obj_t *root);
 void lz_scr_meshcore(lv_obj_t *root);
 void lz_scr_channel(lv_obj_t *root);      /* one private channel */
 void lz_scr_channel_add(lv_obj_t *root);
+void lz_scr_mt_preset(lv_obj_t *root);
+void lz_open_mt_preset(void);
+void lz_ask_mt_preset(int preset, int slot);           /* opens it with the question whether to change to this */
+bool lz_mt_preset_live(void);
+bool lz_mt_preset_back(void);             /* as lz_channel_back() */
+bool lz_mt_preset_key(lz_key_t k, char c); /* true = taken: a digit of the frequency slot */
 void lz_open_channel(uint32_t id, const char *note);   /* note: shown on top, or NULL */
 bool lz_channel_live(void);
 bool lz_channel_back(void);               /* a step back within these two; false = leave the screen */

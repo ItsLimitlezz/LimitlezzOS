@@ -97,7 +97,7 @@ typedef struct {
 } mt_telemetry_t;
 
 /* ---- channels ----
- * Slot 0 is the public one (LongFast), 1..7 are private ones the user added. All are on the
+ * Slot 0 is the public one (LongFast, or the preset in use), 1..7 are private ones the user added. All are on the
  * frequency of slot 0. Whoever wants to send on a private channel keeps its `id`, never its
  * slot: a slot can be given to another channel, and a channel that is gone must not turn
  * into the public one. */
@@ -117,8 +117,6 @@ const mt_channel_t *mt_channel_get(int slot);                /* NULL = free or n
 int     mt_channel_slot(uint32_t id);    /* 0 for id 0; -1 = there is no such channel: do not send */
 int     mt_channel_hash_at(int slot);    /* -1 = free */
 int     mt_key_expand(const uint8_t *psk, int len, uint8_t out[32]);  /* 0 (not encrypted), 16 or 32 */
-/* what a channel without a name is called, on the air as well */
-#define MT_CHAN_DEFAULT_NAME "LongFast"
 
 /* ---- header (de)serialize ---- */
 int  mt_header_write(uint8_t *buf, const mt_frame_t *f);   /* returns bytes written */

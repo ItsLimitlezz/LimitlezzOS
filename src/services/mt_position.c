@@ -1,5 +1,6 @@
 /** Own position and its sharing — see mt_position.h. */
 #include "mt_position.h"
+#include "mt_preset.h"
 #include "mt_channels.h"
 #include "mtproto.h"
 #include "cold_mem.h"
@@ -745,7 +746,7 @@ void lz_pos_command(void (*print)(const char *line))
     for(int slot = 0; slot < MT_CHANNELS; slot++) {
         const mt_channel_t *c = mt_channel_get(slot);
         if(!c) continue;
-        snprintf(line, sizeof line, "  %d  %-11.11s  %s", slot, slot ? lz_chan_name(c) : c->name[0] ? c->name : MT_CHAN_DEFAULT_NAME,
+        snprintf(line, sizeof line, "  %d  %-11.11s  %s", slot, slot ? lz_chan_name(c) : mt_radio_name(),
                  lz_pos_share_text(lz_pos_share(c->id), a, sizeof a));
         for(char *k = line; *k; k++) if((unsigned char)*k < 32 || *k == 127) *k = '?';     /* a name that came with a link */
         print(line);

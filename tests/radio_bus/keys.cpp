@@ -119,7 +119,8 @@ static void mt_blob(const uint8_t *key, uint32_t id, const uint8_t *in, int n, u
     for(int i = 0; tag && i < 8; i++) tag[i] = (uint8_t)(h >> i);
 }
 void lz_mtpki_init(void) {}
-bool lz_mtpki_ready(void) { return on && !(held & MT_KEY); }
+bool keys_for_presets;
+bool lz_mtpki_ready(void) { return (on || keys_for_presets) && !(held & MT_KEY); }
 const uint8_t *lz_mtpki_pubkey(void) { return KEY; }
 int  lz_mtpki_encrypt(const uint8_t *k, uint32_t, uint32_t id, const uint8_t *plain, int n, uint8_t *out, int)
 {
