@@ -42,6 +42,7 @@ int  lz_backend_withdraw_position(uint32_t chan, int what) { (void)chan; sim_pos
 int  lz_backend_mt_busy_pct(void) { return sim_busy_pct; }
 void lz_backend_mt_speed(int *sf, float *bw_khz) { *sf = mt_radio().p->sf; *bw_khz = mt_radio().p->khz; }
 void lz_mtc_own_position(const lz_mt_packet_t *p) { (void)p; }
+void lz_mtc_radio_moved(void) {}
 
 void lz_backend_stats(lz_radio_stats_t *out) { sim_radio_stats(out); }
 

@@ -578,7 +578,7 @@ bool sim_radio_send(lz_mt_packet_t *p)
     /* DM (not broadcast) to a real peer: ack it, and let a chatty peer reply */
     if(p->to != LZ_BROADCAST && p->portnum == 1 /* TEXT */) {
         sim_peer_t *peer = peer_by_num(p->to);
-        if(p->id) mt_emit_ack(p->to, p->id, -5.0f);   /* delivered (real ROUTING frame) */
+        if(p->id && !sim_no_acks) mt_emit_ack(p->to, p->id, -5.0f);   /* delivered (real ROUTING frame) */
         if(peer && peer->chatty) {
             char body[80];
             snprintf(body, sizeof body, "%s", canned_reply(p->to));
@@ -596,6 +596,7 @@ static uint32_t g_next_traffic;
 static int      g_traffic_step;
 static bool     g_auto_traffic = true;   /* live sim: ambient traffic on by default */
 
+bool sim_no_acks;
 void sim_set_auto_traffic(bool on) { g_auto_traffic = on; }
 bool sim_get_auto_traffic(void) { return g_auto_traffic; }
 

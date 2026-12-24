@@ -184,7 +184,7 @@ static uint32_t checksum(const char *s, int n)
     return h;
 }
 
-static bool place_ok(int64_t lat, int64_t lon)
+bool lz_pos_place_ok(int64_t lat, int64_t lon)
 {
     return lat >= -900000000 && lat <= 900000000 && lon >= -1800000000 && lon <= 1800000000 && (lat || lon);
 }
@@ -212,7 +212,7 @@ static bool file_parse(const char *line, void *out)
         if(i == 3 && *p == '-' && p[1] == '|') { v[3] = INT32_MIN; p += 2; }       /* no altitude */
         else if(!number(&p, '|', &v[i])) return false;
     }
-    if(v[0] < LZ_POS_NONE || v[0] > LZ_POS_TYPED || (v[0] && !place_ok(v[1], v[2]))) return false;
+    if(v[0] < LZ_POS_NONE || v[0] > LZ_POS_TYPED || (v[0] && !lz_pos_place_ok(v[1], v[2]))) return false;
     f.pos.src = (lz_pos_src_t)v[0];
     f.pos.lat_i = (int32_t)v[1];
     f.pos.lon_i = (int32_t)v[2];
@@ -356,12 +356,12 @@ static void put(lz_pos_src_t src, int32_t lat_i, int32_t lon_i, bool has_alt, in
 
 void lz_pos_from_gps(int32_t lat_i, int32_t lon_i, bool has_alt, int32_t alt_m, int sats)
 {
-    if(place_ok(lat_i, lon_i)) put(LZ_POS_GPS, lat_i, lon_i, has_alt, alt_m, sats);
+    if(lz_pos_place_ok(lat_i, lon_i)) put(LZ_POS_GPS, lat_i, lon_i, has_alt, alt_m, sats);
 }
 
 void lz_pos_from_phone(int32_t lat_i, int32_t lon_i, bool has_alt, int32_t alt_m)
 {
-    if(place_ok(lat_i, lon_i)) put(LZ_POS_PHONE, lat_i, lon_i, has_alt, alt_m, 0);
+    if(lz_pos_place_ok(lat_i, lon_i)) put(LZ_POS_PHONE, lat_i, lon_i, has_alt, alt_m, 0);
 }
 
 void lz_pos_gps_off(void)
@@ -374,7 +374,7 @@ void lz_pos_gps_off(void)
 
 lz_pos_result_t lz_pos_fix(int32_t lat_i, int32_t lon_i, bool has_alt, int32_t alt_m)
 {
-    if(!place_ok(lat_i, lon_i)) return LZ_POS_BAD_TEXT;
+    if(!lz_pos_place_ok(lat_i, lon_i)) return LZ_POS_BAD_TEXT;
     if(!g_ready) return LZ_POS_HELD;
     lz_pos_t p = { LZ_POS_TYPED, lat_i, lon_i, has_alt, has_alt ? alt_m : 0, 0, false, lz_tick_ms(), lz_svc_epoch() };
     if(!save(g_share, g_share_n, &p)) return lz_store_held() & LZ_FILE_POSITION ? LZ_POS_HELD : LZ_POS_CARD;
@@ -530,6 +530,30 @@ lz_pos_result_t lz_pos_share_set(uint32_t chan, int bits)
     if(bits > was || save(g_share, g_share_n, &p)) return LZ_POS_OK;     /* less: at once, whatever the card does */
     save_in(RETRY_MS);
     return LZ_POS_CARD_LATER;
+}
+
+_Static_assert(sizeof ((lz_pos_undo_t *)0)->share == sizeof g_share, "one for each channel");
+void lz_pos_keep(lz_pos_undo_t *u)
+{
+    memcpy(u->share, g_share, sizeof g_share);
+    u->n = g_share_n;
+    u->typed = g_pos[LZ_POS_TYPED];
+}
+
+/* in memory at once; the card may be what failed */
+void lz_pos_undo(const lz_pos_undo_t *u)
+{
+    for(int i = 0; i < g_share_n; i++) {
+        int was = 0;
+        for(int k = 0; k < u->n; k++) if(u->share[k].id == g_share[i].id) was = u->share[k].bits;
+        if(g_share[i].bits > was) lz_backend_withdraw_position(g_share[i].id, LZ_WITHDRAW_CHANNEL);
+        if(!was) out_forget(g_share[i].id);
+    }
+    memcpy(g_share, u->share, sizeof g_share);
+    g_share_n = u->n;
+    g_pos[LZ_POS_TYPED] = u->typed;
+    lz_svc_pos_moved();
+    if(!save_now()) save_in(RETRY_MS);
 }
 
 static void chan_gone(bool now)

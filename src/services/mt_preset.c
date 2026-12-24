@@ -123,7 +123,10 @@ static void use(const mt_preset_t *p, int slot)
 bool lz_mt_radio_set(int preset, int slot)
 {
     if(!lz_mt_radio_ok(preset, slot)) return false;
+    const mt_preset_t *was = g_p;
+    int was_slot = mt_radio_slot();
     use(mt_preset_by(preset), slot);
+    if(g_p != was || mt_radio_slot() != was_slot) lz_core_on_mt_radio();
     if(g_save) g_save(preset, slot);
     return true;
 }

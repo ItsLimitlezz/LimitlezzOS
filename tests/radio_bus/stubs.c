@@ -19,6 +19,7 @@ void lz_core_on_mc_channel_self(const char *text, unsigned id) { core_shows(text
 __attribute__((weak)) unsigned lz_svc_packet_id(void) { static unsigned id = 0x5000; return ++id; }
 NOTHING(lz_core_on_ack)
 NOTHING(lz_core_on_nak)
+NOTHING(lz_core_on_mt_radio)
 NOTHING(lz_core_on_nodeinfo)
 NOTHING(lz_core_on_node_channel)
 NOTHING(lz_chan_by_id)

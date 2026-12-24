@@ -67,6 +67,7 @@ bool sim_inject_mt_telemetry(void);          /* a Meshtastic node sends TELEMETR
 void sim_inject_burst(void);                 /* one of everything (stress the inbox) */
 
 /* ambient traffic pump on/off (live sim toggle) */
+extern bool sim_no_acks;                 /* nobody confirms our direct messages */
 void sim_set_auto_traffic(bool on);
 bool sim_get_auto_traffic(void);
 

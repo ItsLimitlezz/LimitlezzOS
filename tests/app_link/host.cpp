@@ -8,6 +8,8 @@
  *   link <n>         the share link of channel n
  *   last <n>         the last message in its chat
  *   text <n> <text>  the user types this in the chat of channel n
+ *   dm <hex> <text>  the user writes to that node
+ *   sent <hex>       its state in that chat: 1 on its way, 2 delivered, 3 failed, then the reason (LZ_FAIL_*)
  *   state            name, short name, transmit power (0-3), 24-hour clock, contacts, muted chats, time
  *   chats            the chats of private channels, with the last message
  *   nocard <0|1>     the card is full: nothing can be saved
@@ -15,6 +17,10 @@
  *   share <n> <bits> our position on channel n, 0 = off
  *   node <hex>       where that node is, as we know it: lat_i lon_i precision altitude
  *   round <n> <bits> a coordinate as we would send it
+ *   where            our own position: 1 GPS, 2 phone, 3 typed in, then lat_i lon_i; and what is shared, per slot
+ *   gps <0|1>        the GPS switch of the T-Deck
+ *   ble <what>       a phone at the Bluetooth link: on | off | connect | pin (the one on the screen) | pair | nopair |
+ *                    leave | write <hex> | read | lax <0|1> (1 = the library lets everybody through)
  *   skip <seconds>   time passes
  * Each frame that goes on the air is printed as "air <hex>", a note on the screen as "note <text>". */
 #include <Arduino.h>
@@ -29,6 +35,7 @@ extern "C" {
 #include "services/mesh.h"
 #include "services/mt_channels.h"
 #include "services/mt_admin.h"
+#include "services/gps.h"
 #include "services/timekeep.h"
 #include "../../sim/card_fault.h"
 #include "services/mt_position.h"
@@ -44,9 +51,9 @@ void lz_mcc_usb_set_active(bool) {}
 bool btStarted(void) { return false; }
 uint32_t lz_tick_ms(void) { return millis(); }
 
-static lz_phone_settings_t g_set = { 3, false };            /* in the device: src/ui/phone.c */
+static lz_phone_settings_t g_set = { 3, false, false };            /* in the device: src/ui/phone.c */
 void lz_phone_settings(lz_phone_settings_t *out) { *out = g_set; }
-void lz_phone_settings_set(const lz_phone_settings_t *in) { g_set = *in; }
+void lz_phone_settings_set(const lz_phone_settings_t *in) { g_set = *in; lz_gps_set(g_set.gps); }
 void lz_phone_note(const char *note) { printf("note %s\n", note); }
 }
 #include "loop_watchdog.h"
@@ -90,6 +97,60 @@ size_t SerialPort::write(const uint8_t *b, size_t n)
     return n;
 }
 
+/* ---- the phone at the Bluetooth link ---- */
+NimBLEConnInfo g_phone;
+NimBLEServerCallbacks *g_ble_calls;
+NimBLECharacteristic g_chr[3];
+static NimBLEServer g_ble_srv;
+static bool g_ble_lax;
+NimBLEServer *NimBLEDevice::createServer() { return &g_ble_srv; }
+void NimBLEServer::disconnect(uint16_t conn)
+{
+    if(!g_phone.conn || conn != g_phone.conn) return;
+    NimBLEConnInfo was = g_phone;
+    g_phone = {};
+    g_ble_calls->onDisconnect(this, was, 0);
+}
+static bool ble_let(int props, int enc, int authen) { return g_ble_lax || !(props & (enc | authen)) || g_phone.paired; }
+
+extern "C" { void lz_mtc_ble_set_enabled(bool on); uint32_t lz_mtc_pair_pin(void); }
+static bool ble(const char *what)
+{
+    static uint16_t conn;
+    if(!strcmp(what, "on") || !strcmp(what, "off")) { lz_mtc_ble_set_enabled(what[1] == 'n'); return true; }
+    if(!strncmp(what, "lax ", 4)) { g_ble_lax = atoi(what + 4) != 0; return true; }
+    if(!strcmp(what, "connect")) {
+        g_phone = { ++conn, false };
+        g_ble_calls->onConnect(&g_ble_srv, g_phone);
+        return true;
+    }
+    if(!g_phone.conn) return false;                          /* we hung up, or there was none */
+    if(!strcmp(what, "pin")) { g_ble_calls->onPassKeyDisplay(); printf("%06u\n", (unsigned)lz_mtc_pair_pin()); return true; }
+    if(!strcmp(what, "pair") || !strcmp(what, "nopair")) {
+        g_phone.paired = what[0] == 'p';
+        g_ble_calls->onAuthenticationComplete(g_phone);
+        return g_phone.conn != 0;
+    }
+    if(!strcmp(what, "leave")) { g_ble_srv.disconnect(g_phone.conn); return true; }
+    if(!strcmp(what, "read")) {
+        NimBLECharacteristic &c = g_chr[0];
+        if(!ble_let(c.props, NIMBLE_PROPERTY::READ_ENC, NIMBLE_PROPERTY::READ_AUTHEN)) return false;
+        c.calls->onRead(&c, g_phone);
+        for(unsigned char b : c.value) printf("%02x", b);
+        printf("\n");
+        return true;
+    }
+    if(!strncmp(what, "write ", 6)) {
+        NimBLECharacteristic &c = g_chr[1];
+        if(!ble_let(c.props, NIMBLE_PROPERTY::WRITE_ENC, NIMBLE_PROPERTY::WRITE_AUTHEN)) return false;
+        c.value.clear();
+        for(const char *p = what + 6; p[0] && p[1]; p += 2) { char h[3] = { p[0], p[1], 0 }; c.value.push_back((char)strtol(h, nullptr, 16)); }
+        c.calls->onWrite(&c, g_phone);
+        return true;
+    }
+    return false;
+}
+
 static void say(const char *line) { printf("%s\n", line); }
 
 static bool command(char *line)
@@ -119,6 +180,18 @@ static bool command(char *line)
         lz_thread_rt *t = c && c->id ? lz_svc_chan_thread(c->id) : lz_svc_channel_thread();
         return t && lz_svc_send_text(t, text + 1);
     }
+    if(!strncmp(line, "dm ", 3) || !strncmp(line, "sent ", 5)) {
+        char *text;
+        lz_node_rt *n = lz_svc_node_by_num((uint32_t)strtoul(strchr(line, ' '), &text, 16));
+        lz_thread_rt *t = n ? lz_svc_thread_for_node(n) : nullptr;
+        const lz_msg_rt *m;
+        if(!t) return false;
+        lz_svc_open_thread(t);
+        if(line[0] == 'd') return lz_svc_send_text(t, text + 1);
+        int k = lz_svc_tail(&m);
+        if(k) printf("%d %d\n", m[k - 1].status, m[k - 1].fail_reason);
+        return k > 0;
+    }
     if(!strcmp(line, "state")) {
         const lz_node_rt *n;
         int nn = lz_svc_nodes(&n), contacts = 0, muted = 0;
@@ -138,6 +211,15 @@ static bool command(char *line)
     }
     if(!strncmp(line, "nocard ", 7)) { cf_full = atoi(line + 7) != 0; return true; }
     if(!strncmp(line, "place ", 6)) return (strcmp(line + 6, "off") ? lz_pos_type(line + 6) : lz_pos_forget()) == LZ_POS_OK;
+    if(!strcmp(line, "where")) {
+        lz_pos_t p;
+        printf(lz_pos_get(&p) ? "%d %d %d |" : "0 0 0 |", p.src, p.lat_i, p.lon_i);
+        for(int i = 0; i < MT_CHANNELS; i++) printf(" %d", mt_channel_get(i) ? lz_pos_share(mt_channel_get(i)->id) : 0);
+        printf(" | %d\n", g_set.gps);
+        return true;
+    }
+    if(!strncmp(line, "gps ", 4)) { g_set.gps = atoi(line + 4) != 0; lz_gps_set(g_set.gps); return true; }
+    if(!strncmp(line, "ble ", 4)) return ble(line + 4);
     if(!strncmp(line, "share ", 6)) {
         char *bits;
         const mt_channel_t *c = mt_channel_get((int)strtol(line + 6, &bits, 10));
@@ -190,6 +272,7 @@ int main(int argc, char **argv)
     lz_svc_init(argv[2], false);
     lz_backend_set_networks(true, false);
     sim_set_auto_traffic(false);
+    sim_no_acks = true;
     lz_mtc_set_active(true);
     say("ready");
     static char line[1200];

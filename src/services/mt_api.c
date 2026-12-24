@@ -243,10 +243,11 @@ static uint64_t g_told[CHANNELS_N];                      /* id per number, as th
 static bool g_written;                                   /* by the app, since it was told last */
 static uint8_t  g_told_pos[CHANNELS_N], g_was_pos[CHANNELS_N];   /* position precision: as the app knows it, and for mt_api_channels_changed() */
 
-void mt_api_channel_written(int index, uint32_t id, bool ok)
+void mt_api_channel_written(int index, uint32_t id, uint32_t bits, bool ok)
 {
     if(index < 0 || index >= CHANNELS_N) return;
     g_told[index] = ok ? id : NONE_OF_OURS;
+    g_told_pos[index] = (uint8_t)(bits > LZ_POS_EXACT ? LZ_POS_EXACT : bits);
     g_written = true;
 }
 
@@ -254,7 +255,7 @@ bool mt_api_channels_wrong(void)
 {
     for(int i = 0; g_written && i < CHANNELS_N; i++) {
         const mt_channel_t *c = i ? mt_channel_get(i) : NULL;
-        if(g_told[i] != (c ? c->id : 0)) return true;
+        if(g_told[i] != (c ? c->id : 0) || (!i || c ? g_told_pos[i] != lz_pos_share(c ? c->id : 0) : false)) return true;
     }
     return false;
 }
@@ -300,15 +301,12 @@ bool mt_api_channel(int index, uint32_t *id)
     return true;
 }
 
-lz_pos_result_t mt_api_channel_position(int index, uint32_t bits)
+int mt_api_channel_position(uint32_t id, uint32_t bits)
 {
-    uint32_t id;
-    if(index < 0 || index >= CHANNELS_N || !mt_api_channel(index, &id)) return LZ_POS_NO_CHANNEL;
     if(bits > LZ_POS_EXACT) bits = LZ_POS_EXACT;
-    if(bits == g_told_pos[index]) return LZ_POS_OK;
-    lz_pos_result_t r = lz_pos_share_set(id, (int)bits);
-    g_told_pos[index] = g_was_pos[index] = (uint8_t)lz_pos_share(id);
-    return r;
+    for(int i = id ? 1 : 0; i < (id ? CHANNELS_N : 1); i++)
+        if(g_told[i] == id) return bits == g_told_pos[i] ? MT_POS_KEEP : (int)bits;
+    return MT_POS_UNKNOWN;
 }
 
 bool mt_api_channels_changed(void)
@@ -505,18 +503,6 @@ int mt_api_queue_status(uint32_t frame_id, int res, int free_slots, uint32_t pac
     w_uint(&w, 2, (uint64_t)(free_slots > 0 ? free_slots : 0));
     w_uint(&w, 3, MT_API_QUEUE_LEN);
     w_uint(&w, 4, packet_id);
-    w_end(&w, m);
-    return frame_end(&w);
-}
-
-int mt_api_warning(uint32_t frame_id, uint32_t packet_id, uint32_t now, const char *message, uint8_t *out, int cap)
-{
-    pbw_t w = frame_begin(out, cap, frame_id);
-    int m = w_begin(&w, 16);
-    w_uint(&w, 1, packet_id);
-    w_fixed32(&w, 2, now);
-    w_uint(&w, 3, 30);                       /* WARNING */
-    w_str(&w, 4, message);
     w_end(&w, m);
     return frame_end(&w);
 }

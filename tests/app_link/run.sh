@@ -1,6 +1,6 @@
 #!/bin/sh
-# Channels and settings as the official Meshtastic software sees them, see app_link_test.py
-# and app_settings_test.py. PORT: the first of four TCP ports that are free (44031)
+# Channels, settings and positions as the official Meshtastic software sees them, see the four
+# *_test.py named below. PORT: the first of eight TCP ports that are free (44031)
 #   PYTHON=<a python with the packages meshtastic and cryptography> tests/app_link/run.sh
 # Needs no device and touches no serial port. KEEP: also copy the test program there. LIBDEPS: where PlatformIO put LVGL
 set -e
@@ -27,9 +27,10 @@ ${CXX:-c++} -std=c++17 $flags -DLZ_TARGET_SIM -c "$here/host.cpp" &
 wait
 ${CXX:-c++} *.o $(sdl2-config --libs) -o ../host
 [ -z "$KEEP" ] || cp ../host "$KEEP"
-"${PYTHON:-python3}" "$here/app_settings_test.py" "$out/host" > "$out/settings.log" 2>&1 & settings=$!
 bad=0
-"${PYTHON:-python3}" "$here/app_link_test.py" "$out/host" || bad=1
-wait $settings || bad=1
-cat "$out/settings.log"
+for t in app_link app_settings position bluetooth; do
+    ( "${PYTHON:-python3}" "$here/${t}_test.py" "$out/host" > "$out/$t.log" 2>&1 || echo "FAIL: ${t}_test.py ended with an error" >> "$out/$t.log" ) &
+done
+wait
+for t in app_link app_settings position bluetooth; do cat "$out/$t.log"; ! grep -q "^FAIL" "$out/$t.log" || bad=1; done
 exit $bad

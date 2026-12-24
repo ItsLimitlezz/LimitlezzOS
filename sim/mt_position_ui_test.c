@@ -119,7 +119,6 @@ int mt_position_ui_test(void)
     CHECK(glass("Everyone in this channel can see it.") && !glass("internet") && lz_nav_count() == 5, "a private channel: other words, five steps");
     enter(4);
     CHECK(lz_pos_share(id) == LZ_POS_EXACT && lz_pos_share(0) == 13 && row_says(3, "Exact"), "exact there, LongFast stays as it was");
-    mt_api_channel_position(0, 0);
     lz_pos_share_set(id, 14);                                 /* as the phone app can */
     enter(3);
     CHECK(lz_nav_count() == 6 && glass("About 1.5 km"), "a step only the phone app has is shown, too");

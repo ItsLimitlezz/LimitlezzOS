@@ -1,5 +1,7 @@
 /* What mt_companion.cpp uses of the Arduino core, ESP-IDF and NimBLE. The serial port is a
- * TCP connection (host.cpp); Bluetooth is not there: BLE.init() fails, as without memory. */
+ * TCP connection (host.cpp). Bluetooth has one phone, at most: what it does is typed in, see
+ * "ble" in host.cpp. As the library does it: a characteristic that needs a paired phone does
+ * not even call us for another one. With g_ble_lax it does, to try our own second lock. */
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
@@ -44,9 +46,11 @@ struct Preferences {
 static struct { unsigned sm_sc_only; } ble_hs_cfg;
 namespace NIMBLE_PROPERTY { enum { READ = 1, WRITE = 2, NOTIFY = 4, READ_ENC = 8, READ_AUTHEN = 16, WRITE_ENC = 32, WRITE_AUTHEN = 64 }; }
 struct NimBLEConnInfo {
-    uint16_t getConnHandle() { return 0; }
-    bool isEncrypted() { return false; }
-    bool isAuthenticated() { return false; }
+    uint16_t conn;
+    bool     paired;
+    uint16_t getConnHandle() { return conn; }
+    bool isEncrypted() { return paired; }
+    bool isAuthenticated() { return paired; }
 };
 struct NimBLECharacteristic;
 struct NimBLEServer;
@@ -61,21 +65,31 @@ struct NimBLECharacteristicCallbacks {
     virtual void onRead(NimBLECharacteristic *, NimBLEConnInfo &) {}
     virtual void onWrite(NimBLECharacteristic *, NimBLEConnInfo &) {}
 };
+extern NimBLEConnInfo g_phone;                       /* host.cpp; conn 0 = nobody is connected */
+extern NimBLEServerCallbacks *g_ble_calls;
 struct NimBLECharacteristic {
-    void setValue(const uint8_t *, size_t) {}
+    std::string value;
+    int  props = 0;
+    NimBLECharacteristicCallbacks *calls = nullptr;
+    void setValue(const uint8_t *b, size_t n) { value.assign(n ? (const char *)b : "", n); }
     void notify(const uint8_t *, size_t, uint16_t) {}
-    std::string getValue() { return ""; }
-    void setCallbacks(NimBLECharacteristicCallbacks *) {}
+    std::string getValue() { return value; }
+    void setCallbacks(NimBLECharacteristicCallbacks *c) { calls = c; }
 };
-struct NimBLEService { NimBLECharacteristic *createCharacteristic(const char *, int, int) { return nullptr; } };
+extern NimBLECharacteristic g_chr[3];                /* in the order they are made: from, to, number */
+struct NimBLEService {
+    int n = 0;
+    NimBLECharacteristic *createCharacteristic(const char *, int props, int) { g_chr[n].props = props; return &g_chr[n++]; }
+};
 struct NimBLEServer {
-    void setCallbacks(NimBLEServerCallbacks *, bool) {}
-    NimBLEService *createService(const char *) { return nullptr; }
+    NimBLEService svc;
+    void setCallbacks(NimBLEServerCallbacks *c, bool) { g_ble_calls = c; }
+    NimBLEService *createService(const char *) { svc.n = 0; return &svc; }
     void start() {}
     void updateConnParams(uint16_t, int, int, int, int) {}
     void setDataLen(uint16_t, int) {}
-    std::vector<uint16_t> getPeerDevices() { return {}; }
-    void disconnect(uint16_t) {}
+    std::vector<uint16_t> getPeerDevices() { return g_phone.conn ? std::vector<uint16_t>{ g_phone.conn } : std::vector<uint16_t>{}; }
+    void disconnect(uint16_t);
 };
 struct NimBLEAdvertising {
     void setName(const char *) {}
@@ -84,12 +98,12 @@ struct NimBLEAdvertising {
     bool isAdvertising() { return false; }
 };
 struct NimBLEDevice {
-    static bool init(const char *) { return false; }
+    static bool init(const char *) { return true; }
     static void setMTU(int) {}
     static void setSecurityAuth(bool, bool, bool) {}
     static void setSecurityIOCap(int) {}
-    static NimBLEServer *createServer() { return nullptr; }
-    static NimBLEAdvertising *getAdvertising() { return nullptr; }
+    static NimBLEServer *createServer();
+    static NimBLEAdvertising *getAdvertising() { static NimBLEAdvertising a; return &a; }
     static void startAdvertising() {}
     static void stopAdvertising() {}
     static void deinit(bool) {}

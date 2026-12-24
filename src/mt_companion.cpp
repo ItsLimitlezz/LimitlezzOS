@@ -539,14 +539,9 @@ extern "C" void lz_mtc_note_tx(uint32_t id, bool sent)
 static void pend_poll(void)
 {
     uint32_t now = millis();
-    static mt_radio_t radio;                             /* another preset or frequency: a trace that waits is over */
-    mt_radio_t r = mt_radio();
-    bool moved = radio.p && (r.p != radio.p || r.slot != radio.slot);
-    radio = r;
     for(int i = 0; g_pend && i < MTC_PEND_N; i++) {
         mtc_pend_t *e = &g_pend[i];
         if(!e->used) continue;
-        if(moved && e->pkt.portnum == MT_PORT_TRACEROUTE) { pend_fail(e, MT_ROUTE_NO_INTERFACE); continue; }
         uint32_t age = now - e->since;
         if(e->queued) {
             if(age > MTC_QUEUED_MAX_MS) pend_fail(e, not_sent_reason(&e->pkt));
@@ -559,6 +554,14 @@ static void pend_poll(void)
             else pend_fail(e, not_sent_reason(&e->pkt));
         }
     }
+}
+
+/* Another preset or frequency: who was to answer does not hear us any more, and what was meant
+ * for them is not repeated to others. */
+extern "C" void lz_mtc_radio_moved(void)
+{
+    for(int i = 0; g_pend && i < MTC_PEND_N; i++)
+        if(g_pend[i].used && g_pend[i].want_ack) pend_fail(&g_pend[i], MT_ROUTE_MAX_RETRANSMIT);
 }
 
 /* the radio heard a neighbour relay one of our packets */
@@ -653,8 +656,8 @@ static void app_channels_poll(void)
     if(mt_api_channels_wrong()) tell_rebooted();
 }
 
-/* Name, clock and LoRa can also be changed on the device: a connected app is told at once. */
-static const uint8_t PART[] = { 0, 5, 6 };               /* as for mt_api_section() */
+/* Name, fixed position, GPS, clock and LoRa can also be changed on the device: a connected app is told at once. */
+static const uint8_t PART[] = { 0, 2, 5, 6 };             /* as for mt_api_section() */
 static uint32_t g_part[sizeof PART];                     /* what it was told, as a hash */
 
 static uint32_t part_hash(int i)
@@ -727,10 +730,10 @@ static bool app_trace_ok(mt_api_packet_t *p)
 {
     static uint32_t last;
     uint32_t now = millis();
-    const char *why = last && now - last < LZ_TRACE_GAP_MS ? "TraceRoute can only be sent once every 30 seconds"
-                    : p->to == LZ_BROADCAST && p->hop_limit ? "Multi-hop traceroute to broadcast address is not allowed" : NULL;
+    const char *why = last && now - last < LZ_TRACE_GAP_MS ? "Not sent. Please wait 30 seconds between two traces."
+                    : p->to == LZ_BROADCAST && p->hop_limit ? "Not sent. A trace to everybody only works without hops." : NULL;
     if(why) {
-        emit(mt_api_warning(next_fromradio_id(), p->id, lz_svc_epoch(), why, g_w->pb, sizeof g_w->pb));
+        emit(mt_api_notice(next_fromradio_id(), p->id, lz_svc_epoch(), why, g_w->pb, sizeof g_w->pb));
         send_queue_status(0, p->id);
         return false;
     }

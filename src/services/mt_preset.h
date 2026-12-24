@@ -69,6 +69,10 @@ bool lz_mt_radio_set(int preset, int slot);
 bool lz_mt_radio_ok(int preset, int slot);          /* would it be accepted? */
 void lz_mt_radio_fit(int *preset, int *slot);       /* what does not exist becomes the default */
 void lz_mt_radio_load(int preset, int slot);        /* as saved. Does not save */
+/* Another preset or frequency is in use from now on: what waits for an answer is over, because
+ * nobody there knows of it (mesh_core.c, and mt_companion.cpp for the phone app) */
+void lz_core_on_mt_radio(void);
+void lz_mtc_radio_moved(void);
 void lz_mt_radio_on_save(void (*save)(int preset, int slot));       /* the settings: keep this */
 
 /* Console: "mt preset [name]" and "mt slot [n]". args: what follows "mt". False: not one of

@@ -13,13 +13,15 @@ void lz_phone_settings(lz_phone_settings_t *out)
 {
     out->tx = (uint8_t)S.settings.tx;
     out->clock24 = S.settings.clock24;
+    out->gps = S.settings.gps;
 }
 
 void lz_phone_settings_set(const lz_phone_settings_t *in)
 {
     S.settings.tx = in->tx;
     S.settings.clock24 = in->clock24;
-    lz_settings_save();                              /* corrects what is out of range */
+    S.settings.gps = in->gps;
+    lz_settings_save();                              /* corrects what is out of range, switches the GPS */
     lz_backend_set_tx_power(MT_ADMIN_TX_DBM[S.settings.tx]);
     lz_svc_set_clock24(S.settings.clock24);
     lz_rebuild();
@@ -76,7 +78,7 @@ bool lz_phone_key(lz_key_t k)
 
 #define NOTE_MS 6000
 #define TICK_MS 200
-static struct { char what[128]; lv_obj_t *box; int left_ms; } N;
+static struct { char what[MT_ADMIN_NOTE]; lv_obj_t *box; int left_ms; } N;
 
 static void note_hide(void)
 {

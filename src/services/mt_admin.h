@@ -16,11 +16,12 @@
 extern "C" {
 #endif
 
+#define MT_ADMIN_NOTE 176        /* enough for all kinds of changes at once */
 typedef struct {
     int         error;           /* Routing.Error for the app */
     const char *why;             /* NULL, or what the user should read on the phone */
     uint64_t    show;            /* MT_SHOW_*: tell the app again what is in force there */
-    char        note[128];       /* "", or what changed ("name, channels"): for the T-Deck's own screen */
+    char        note[MT_ADMIN_NOTE];     /* "", or what changed ("name, channels"): for the T-Deck's own screen */
 } mt_admin_out_t;
 
 /* One request that is not a question. now_ms: lz_tick_ms(). */
@@ -31,7 +32,7 @@ void mt_admin_drop(void);        /* the link is gone or starts again: what was n
 /* The settings that belong to the screens: src/ui/phone.c */
 typedef struct {
     uint8_t tx;                  /* 0-3, MT_ADMIN_TX_DBM */
-    bool    clock24;
+    bool    clock24, gps;
 } lz_phone_settings_t;
 extern const uint8_t MT_ADMIN_TX_DBM[4];
 void lz_phone_settings(lz_phone_settings_t *out);

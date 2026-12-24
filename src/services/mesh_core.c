@@ -136,6 +136,7 @@ static char          g_tz_dst_ab[6] = "UTC";     /* abbrev in daylight time */
 #define LZ_DELIVERY_LATE_MS   600000u   /* failed, but a late answer still counts */
 static struct {
     bool used, aired, echoed, nak, over;
+    bool moved;                  /* sent on another preset or frequency: not repeated on this one */
     uint8_t retries, limit;      /* repeats done; allowed */
     uint8_t refused;             /* times the backend did not take a repeat */
     uint32_t pkt_id;
@@ -143,6 +144,7 @@ static struct {
     uint32_t since;
     char addr[16];
 } g_delivery[LZ_DELIVERY_PEND];
+static uint32_t g_moved_at;                             /* epoch of that change */
 
 static lz_thread_rt *find_thread(uint32_t num);
 static void reorder_threads(void);
@@ -1542,7 +1544,9 @@ static bool delivery_resume(const char *addr, const lz_msg_rt *m)
 {
     if(delivery_find(m->pkt_id) >= 0) return true;
     int32_t age = (int32_t)(now_epoch() - m->ts);            /* s; a little negative: the clock was corrected */
-    if(lz_svc_time_synced() && age > -60 && age <= LZ_DELIVERY_RESUME_S) {
+    const lz_thread_rt *t = find_thread_by_addr(addr);
+    bool moved = g_moved_at && m->ts <= g_moved_at && t && t->net == LZ_NET_MT;
+    if(!moved && lz_svc_time_synced() && age > -60 && age <= LZ_DELIVERY_RESUME_S) {
         delivery_track(addr, m->pkt_id, m->retries, true);
         return true;
     }
@@ -2756,6 +2760,15 @@ static void delivery_fail(int i, uint8_t reason)
     g_delivery[i].since = lz_tick_ms();
 }
 
+/* Who was to get them does not hear us any more, and the people on the new preset should not
+ * hear them. The result is saved by age_sent_status(), one at a time. */
+void lz_core_on_mt_radio(void)
+{
+    g_moved_at = now_epoch();
+    for(int i = 0; i < LZ_DELIVERY_PEND; i++) if(g_delivery[i].used && !g_delivery[i].over) g_delivery[i].moved = true;
+    lz_mtc_radio_moved();
+}
+
 /* the backend accepted this message but the radio could not send it -> FAILED */
 void lz_core_on_tx_failed(uint32_t pkt_id)
 {
@@ -2790,7 +2803,7 @@ void lz_core_on_tx_sent(uint32_t pkt_id)
 void lz_core_on_nak(uint32_t from, uint32_t request_id, bool no_key)
 {
     int d = delivery_find(request_id);
-    if(d < 0 || g_delivery[d].over || !delivery_is_for(g_delivery[d].addr, from)) return;
+    if(d < 0 || g_delivery[d].over || g_delivery[d].moved || !delivery_is_for(g_delivery[d].addr, from)) return;
     if(!no_key || g_delivery[d].retries >= g_delivery[d].limit) { delivery_fail(d, LZ_FAIL_REFUSED); return; }
     g_delivery[d].nak = g_delivery[d].aired = true;
     g_delivery[d].limit = g_delivery[d].retries + 1;
@@ -2801,8 +2814,14 @@ void lz_core_on_nak(uint32_t from, uint32_t request_id, bool no_key)
 static void age_sent_status(void)
 {
     uint32_t now = lz_tick_ms();
+    bool ended = false;
     for(int i = 0; i < LZ_DELIVERY_PEND; i++) {
         if(!g_delivery[i].used) continue;
+        if(g_delivery[i].moved && !g_delivery[i].over) {
+            if(!ended) delivery_fail(i, LZ_FAIL_RETRY_LIMIT);
+            ended = true;
+            continue;
+        }
         uint32_t wait = g_delivery[i].over ? LZ_DELIVERY_LATE_MS
                       : !g_delivery[i].aired ? LZ_DELIVERY_QUEUED_MS
                       : g_delivery[i].nak ? LZ_DELIVERY_NAK_MS
@@ -3185,6 +3204,7 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
     lz_svc_channel_thread();              /* LongFast always present, even on a clean device */
     if(LZ_MESHCORE_ENABLED) lz_svc_mc_channel_thread();   /* MeshCore Public always in Channels too */
     memset(g_delivery, 0, sizeof g_delivery);
+    g_moved_at = 0;
     g_history_i = 0;
     g_radio_up = false;
     g_open = NULL;

@@ -377,17 +377,34 @@ static void test_app(void)
     CHECK(told && !r.has_reply && r.error == MT_ROUTE_NO_RESPONSE, "...also when it asks, if there is one");
     lz_pos_from_gps(LAT, LON, true, 409, 9);
 
+    /* What the app asks for a channel, by what it was told. The rest: tests/app_link/position_test.py */
+    app_sees(&me);
+    CHECK(mt_api_channel_position(a, 0) == MT_POS_KEEP && mt_api_channel_position(a, 13) == 13, "the app writes what it was told: no change");
+    CHECK(mt_api_channel_position(a, 77) == LZ_POS_EXACT, "...more than exact there is not");
+    CHECK(mt_api_channel_position(0, 0) == MT_POS_KEEP && mt_api_channel_position(0, 13) == 13, "...the same on LongFast");
+    CHECK(mt_api_channel_position(0x77, 13) == MT_POS_UNKNOWN, "a channel it was never told of");
+    lz_pos_share_set(a, 32);
     mt_api_channels_changed();
-    CHECK(mt_api_channel_position(1, 32) == LZ_POS_OK && lz_pos_share(a) == 32, "the app turns sharing on for a channel");
-    CHECK(mt_api_channel_position(0, 32) == LZ_POS_OK && lz_pos_share(0) == 16, "...on LongFast not exact, whatever it asks for");
-    CHECK(!mt_api_channels_changed(), "...it knows that already");
+    app_sees(&me);
     lz_pos_share_set(a, 0);
     CHECK(mt_api_channels_changed(), "turned off on the device: the app reads the channels again");
-    CHECK(mt_api_channel_position(1, 32) == LZ_POS_OK && !lz_pos_share(a), "an app with an old copy writes it back: it stays off");
+    CHECK(mt_api_channel_position(a, 32) == MT_POS_KEEP && !lz_pos_share(a), "an app with an old copy writes it back: it stays off");
     app_sees(&me);
-    CHECK(mt_api_channel_position(1, 13) == LZ_POS_OK && lz_pos_share(a) == 13 && !lz_pos_share(b), "...the user turns it on there: on");
-    lz_chan_leave(a);
-    CHECK(mt_api_channel_position(1, 32) == LZ_POS_NO_CHANNEL && !lz_pos_share(b) && !lz_pos_share(a), "a channel that is gone: nothing");
+    mt_api_channel_written(1, a, 32, true);
+    CHECK(mt_api_channels_wrong(), "it believes a precision that is not in force: it has to read them again");
+    mt_api_channel_written(1, a, 0, true);
+    CHECK(!mt_api_channels_wrong(), "...otherwise not");
+
+    /* all or none */
+    lz_pos_undo_t before;
+    lz_pos_t at;
+    lz_pos_share_set(b, 14);
+    lz_pos_keep(&before);
+    lz_pos_share_set(a, 32); lz_pos_share_set(b, 16); lz_pos_fix(LAT + 5000000, LON, false, 0);
+    lz_pos_undo(&before);
+    CHECK(!lz_pos_share(a) && lz_pos_share(b) == 14 && lz_pos_get(&at) && at.src == LZ_POS_GPS, "back to how it was: channels and place");
+    lz_pos_load(false);
+    CHECK(!lz_pos_share(a) && lz_pos_share(b) == 14 && lz_pos_get(&at) && at.src != LZ_POS_TYPED, "...on the card, too");
 
     lz_pos_type("1, 2");
     lz_pos_share_set(b, 32);

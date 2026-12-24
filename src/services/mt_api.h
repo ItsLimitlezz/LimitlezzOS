@@ -73,20 +73,21 @@ typedef struct {
 bool mt_api_channel(int index, uint32_t *id);
 bool mt_api_channels_changed(void);       /* since the last call: the app has to read them again */
 /* The app wrote this channel, so that is what it believes now; `ok` false: something we did not take. */
-void mt_api_channel_written(int index, uint32_t id, bool ok);
+void mt_api_channel_written(int index, uint32_t id, uint32_t bits, bool ok);
 bool mt_api_channels_wrong(void);         /* it wrote some, and believes something else than what is there */
-/* The app writes channel `index` with this position precision (0 = off). Changes the sharing
- * only if it differs from what the app was told, so that an app that writes back an old copy,
- * or a channel that is new to it, never turns anything on. Limits as in lz_pos_share_set(). */
-lz_pos_result_t mt_api_channel_position(int index, uint32_t bits);
+/* The app writes a channel that is there, with this position precision. What does it want?
+ * MT_POS_KEEP: nothing, that is what it was told, even if it is an old copy by now.
+ * MT_POS_UNKNOWN: it was never told of this channel. Else the new precision. */
+#define MT_POS_KEEP    (-1)
+#define MT_POS_UNKNOWN (-2)
+int  mt_api_channel_position(uint32_t id, uint32_t bits);
 
 int mt_api_packet(uint32_t frame_id, const mt_api_packet_t *p, uint8_t *out, int cap);
 int mt_api_queue_status(uint32_t frame_id, int res, int free_slots, uint32_t packet_id,
                         uint8_t *out, int cap);
-/* a short warning the app shows to its user, about its packet `packet_id` */
-int mt_api_warning(uint32_t frame_id, uint32_t packet_id, uint32_t now, const char *message, uint8_t *out, int cap);
 int mt_api_rebooted(uint32_t frame_id, uint8_t *out, int cap);
-int mt_api_notice(uint32_t frame_id, uint32_t reply_id, uint32_t now, const char *text, uint8_t *out, int cap);  /* the app shows it */
+/* A short text the app shows to its user, about its packet `reply_id` */
+int mt_api_notice(uint32_t frame_id, uint32_t reply_id, uint32_t now, const char *text, uint8_t *out, int cap);
 
 /* One part of the config sync by itself, to tell the app what is in force now */
 #define MT_API_CONFIGS       10           /* sections of Config, 1.. */

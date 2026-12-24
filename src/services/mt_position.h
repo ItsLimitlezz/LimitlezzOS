@@ -62,9 +62,14 @@ lz_pos_result_t lz_pos_share_set(uint32_t chan, int bits);          /* only when
 bool lz_pos_shared(void);                /* on any channel */
 const char *lz_pos_share_text(int bits, char *buf, size_t n);       /* "Off", "About 3 km", "Exact" */
 
-/* ---- for the phone app (mt_companion.cpp, mt_api.c). Channels: see mt_api_channel_position() ---- */
+/* ---- for the phone app (mt_companion.cpp, mt_api.c, mt_admin.c) ---- */
 lz_pos_result_t lz_pos_fix(int32_t lat_i, int32_t lon_i, bool has_alt, int32_t alt_m);     /* set_fixed_position: same as typed in */
+bool lz_pos_place_ok(int64_t lat_i, int64_t lon_i);
 lz_pos_result_t lz_pos_unfix(void);      /* remove_fixed_position */
+/* Several settings at once, all or none: keep how it is, and go back to it if the rest fails */
+typedef struct { struct { uint32_t id; uint8_t bits; } share[8]; int n; lz_pos_t typed; } lz_pos_undo_t;
+void lz_pos_keep(lz_pos_undo_t *u);
+void lz_pos_undo(const lz_pos_undo_t *u);
 int  lz_pos_packet(uint8_t *buf, int cap, int bits);     /* a Position message; 0 = none */
 
 /* ---- sending ---- */

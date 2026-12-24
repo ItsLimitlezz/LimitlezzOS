@@ -515,7 +515,7 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
     sim_pair_pin = 0; pump(400);
     at(LZ_V_HOME, 0);
     lz_phone_note("name"); pump(40); shot("v-phone-note");
-    lz_phone_note("name, channels, transmit power, clock format, preset LongModerate, frequency slot 208, contacts, muted chats"); pump(40); shot("v-phone-note-long");
+    lz_phone_note("name, channels, position sharing, fixed position, transmit power, clock format, GPS off, preset LongModerate, frequency slot 208, contacts, muted chats, time"); pump(40); shot("v-phone-note-long");
     pump(7000);
 
     /* where we are: not known, known, typing one in; who may know it; how far away someone is */
