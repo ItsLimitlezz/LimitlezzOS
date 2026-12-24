@@ -10,6 +10,7 @@
 #ifdef LZ_TARGET_TDECK
 
 #include <Arduino.h>
+#include "services/mt_channels.h"
 #include "services/emergency_guard.h"
 #include "services/mesh.h"
 #include "services/appstore.h"
@@ -156,6 +157,9 @@ COMMAND cmd_help(void)
         "  rxlog [on|off]       show/toggle inbound radio decode logging\n"
         "  nodes [test]         list heard nodes / test node DB schema\n"
         "  send <text>          broadcast text on the channel\n"
+        "  mt channel           list the Meshtastic channels\n"
+        "  mt channel add <link>   join the channels of a share link (the link is not shown)\n"
+        "  mt channel remove <n>   leave channel n, its key is deleted\n"
         "  stats                radio TX/RX + airtime utilization\n"
         "  ota [status|test]    cached OTA firmware manifest diagnostics\n"
         "  security [status|test|set <pin>|check <pin>|clear <pin>]\n"
@@ -938,6 +942,7 @@ static void dispatch(char *line)
     else if(!strcmp(line, "airtime")) cmd_airtime(args);
     else if(!strcmp(line, "rf"))      cmd_rf(args);
     else if(!strcmp(line, "mc"))      cmd_mc(args);
+    else if(!strcmp(line, "mt"))      lz_chan_command(args, pix_line);
     else if(!strcmp(line, "companion")) cmd_companion(args);
     else if(!strcmp(line, "feedback")) cmd_feedback(args);
     else if(!strcmp(line, "app"))     cmd_app(args);
@@ -1009,16 +1014,25 @@ void lz_cli_poll(void)
         if(c == '\n') {
             Serial.println();
             g_line[g_len] = 0;
+            int secret = lz_chan_secret_at(g_line);
+            if(secret >= 0 && g_len == sizeof g_line - 1) {      /* part of it is missing */
+                Serial.println("[err] this link is too long for the console, add it on the device");
+                g_line[0] = 0;
+            }
             lz_wdt_pause(true);            /* long lists wait for a slow terminal */
             dispatch(g_line);
             lz_wdt_pause(false);
+            if(secret >= 0) memset(g_line, 0, sizeof g_line);
             g_len = 0;
             prompt();
         } else if(c == 8 || c == 127) {        /* backspace */
             if(g_len) { g_len--; Serial.print("\b \b"); }
-        } else if(g_len < TYPED_MAX) {
+        } else {
+            g_line[g_len] = 0;
+            bool secret = lz_chan_secret_at(g_line) >= 0;       /* a link holds the key: longer lines, no echo */
+            if(g_len >= (secret ? (int)sizeof g_line - 1 : TYPED_MAX)) continue;
             g_line[g_len++] = c;
-            Serial.print(c);                    /* echo */
+            Serial.print(secret && c != ' ' ? '*' : c);         /* echo */
         }
     }
 }
