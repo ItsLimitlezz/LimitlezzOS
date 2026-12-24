@@ -72,6 +72,7 @@ T-Deck, is only read, and the T-Deck can be used meanwhile:
 ```
 python3 scripts/tdeck_backup.py                      # a new folder in ~/T-Deck-Backups
 python3 scripts/tdeck_backup.py --continue <backup>  # goes on with an unfinished one
+python3 scripts/tdeck_backup.py --continue <backup> --patient   # and waits up to a day when it is unplugged
 python3 scripts/tdeck_backup.py --compare <backup>   # is all of it still on the card?
 python3 scripts/tdeck_backup.py --compare <backup> --without maps    # not this large folder
 ```
@@ -81,6 +82,8 @@ python3 scripts/tdeck_backup.py --compare <backup> --without maps    # not this 
   mirror's recording or onto the page.
 - The folder ends with `-INCOMPLETE` until every file is there. Lost connections and
   read errors are tried again; `manifest.json` lists what is missing in the end.
+- While somebody uses the T-Deck (its screen is on and shows something new) nothing is read,
+  because that makes lists move badly. It goes on after 10 quiet seconds.
 - `--continue` keeps the files that still have the size and date of those on the card and
   copies the rest, so the T-Deck can be unplugged or updated in between.
 - Files that change while it runs are copied once more at the end.

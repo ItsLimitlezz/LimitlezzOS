@@ -67,6 +67,9 @@ class TestBackup(base.Case):
             patch = mock.patch.dict(where, {what: value})
             patch.start()
             self.addCleanup(patch.stop)
+        patch = mock.patch.object(tb, "QUIET_S", 0)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.card = self.dir / "lzdata_device"          # the simulator's SD card
         for path, data in CARD.items():
             self.put(path, data)
@@ -261,6 +264,41 @@ class TestBackup(base.Case):
         self.assertTrue(self.folder.name.endswith("-INCOMPLETE"))
         self.assertIn("waiting: ", self.said)
         self.assertEqual(self.manifest["missing"][BIG], "not reached")
+
+    def test_patient(self):
+        """Unplugged for longer than it waits otherwise: it goes on as if nothing had been."""
+        self.start()
+        ask, program, first = tb.Card._ask, self.link.program, self.link.proc
+
+        def cut(card, what):
+            if "get 131072 " in what and self.link.proc is first and self.link.program == program:
+                self.link.program = self.dir / "gone"
+                first.kill()
+                threading.Timer(4, lambda: setattr(self.link, "program", program)).start()
+            return ask(card, what)
+        with mock.patch.object(tb.Card, "_ask", cut), mock.patch.object(tm, "CARD_S", 1), \
+                mock.patch.dict(tb.CARD_S, {"": 2}):
+            self.assertEqual(self.backup("--patient"), 0, self.said)
+        self.assertIn("waiting: ", self.said)
+        self.same()
+
+    def test_gives_way(self):
+        """Nothing is read while the screen shows that somebody uses the T-Deck."""
+        self.start()
+        ask, seen, early = tm.ask, [0], []
+
+        def used(path, *args, **more):
+            if path != "/status":
+                early.extend([path] * (seen[0] < 6))
+                return ask(path, *args, **more)
+            seen[0] += 1                         # the first one is asked by main()
+            state = {"asleep": False, "texts": [[0, 0, 9, 9, str(min(seen[0], 5))]]}
+            return 200, {"card": True, "screens": {"sim": {"state": state}}}
+        with mock.patch.object(tm, "ask", used), mock.patch.object(tb, "QUIET_S", 0.4):
+            self.assertEqual(self.backup(), 0, self.said)
+        self.assertEqual(early, [])
+        self.assertEqual(self.said.count("waiting: the T-Deck is being used"), 1)
+        self.same()
 
     def test_continue(self):
         """A copy that was killed, so without a manifest: only what is missing is copied."""

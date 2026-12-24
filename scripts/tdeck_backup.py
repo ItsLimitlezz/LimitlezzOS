@@ -2,10 +2,11 @@
 """
 Copies the T-Deck's SD card to this computer over USB. The card is only read, and
 it goes through the running mirror (scripts/tdeck_mirror.py), so its page stays open
-and the T-Deck can be used meanwhile.
+and the T-Deck can be used meanwhile: the copy waits until nobody does.
 
     python3 scripts/tdeck_backup.py                      # a new folder in ~/T-Deck-Backups
     python3 scripts/tdeck_backup.py --continue <backup>  # goes on with an -INCOMPLETE one
+    ... --continue <backup> --patient                    # waits when the T-Deck is unplugged
     python3 scripts/tdeck_backup.py --compare <backup>   # is all of it still on the card?
     ... --compare <backup> --without maps                # leaves a large folder out
 
@@ -32,6 +33,8 @@ BLOCKS = 16                   # 64 KB with each request, about half a second
 # seconds without any progress until this one file is given up, or everything
 FILE_S = {"bad path": 0, "it is gone": 0, "cannot be read": 5, "damaged on the way": 20}
 CARD_S = {"no card": 20, "": 120}
+PATIENT_S = 86400             # --patient: for the T-Deck to come back
+QUIET_S = 10                  # its screen has shown nothing new for so long: nobody is using it
 SEVEN = ["{:07b}".format(i & 127) for i in range(256)]
 LEFT_OVER = re.compile(r"(.*/)?([^/]*\.tmp|[^/]*\.bad\d*|\.previous-[^/]*|\.install-[^/]*)(/.*)?")
 SENDING = 1                   # status of a message, src/services/mesh.h
@@ -58,9 +61,32 @@ class Card:
         self.src, self.http, self.said = src, http_port, ""
         self.worked = self.told = time.monotonic()
         self.got, self.total = 0, 0
+        self.limits, self.shows, self.used = dict(CARD_S), None, 0.0
+
+    def _give_way(self):
+        """Reading the card makes lists move badly, so it waits while somebody uses the T-Deck."""
+        while True:
+            try:
+                state = tm.ask("/status", self.http)[1]["screens"][self.src]["state"] or {}
+            except (OSError, TypeError, KeyError):
+                return                         # the request that follows says what is wrong
+            now = time.monotonic()
+            if state != self.shows:
+                self.shows, self.used = state, now
+            if state.get("asleep", True) or now - self.used >= QUIET_S:
+                return
+            self.worked = now                  # nothing is wrong
+            self._say("the T-Deck is being used")
+            time.sleep(0.5)
+
+    def _say(self, why: str):
+        if why != self.said:
+            print("  waiting: %s" % why, flush=True)
+            self.said = why
 
     def _ask(self, what: str) -> list:
         """The answer as [(letter, rest)]. The last one is ("e", why) if it did not work."""
+        self._give_way()
         try:
             res = tm.ask("/sd", self.http, {"src": self.src, "what": what}, timeout=60)
         except OSError as e:
@@ -73,11 +99,10 @@ class Card:
     def _again(self, why: str):
         """Nothing new came: wait for the next try, or give up."""
         waited = time.monotonic() - self.worked
-        if waited >= FILE_S.get(why, CARD_S.get(why, CARD_S[""])):
+        if waited >= FILE_S.get(why, self.limits.get(why, self.limits[""])):
             raise (Unreadable if why in FILE_S else Trouble)(why)
-        if waited > 1 and why != self.said:
-            print("  waiting: %s" % why, flush=True)
-            self.said = why
+        if waited > 1:
+            self._say(why)
         time.sleep(0.3)
 
     def _folder(self, path: str) -> list:
@@ -319,6 +344,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--compare", type=Path, metavar="BACKUP", help="read the card again, compare it with this folder")
     ap.add_argument("--continue", type=Path, metavar="BACKUP", dest="begun", help="go on with this unfinished folder")
+    ap.add_argument("--patient", action="store_true",
+                    help="wait up to a day for a T-Deck that is unplugged or switched off, not 2 minutes")
     ap.add_argument("--without", action="append", default=[], metavar="FOLDER", help="with --compare: do not look at this folder")
     ap.add_argument("--to", type=Path, default=Path("~/T-Deck-Backups"),
                     help="where the new folder goes (default: %(default)s)")
@@ -339,6 +366,8 @@ def main(argv=None) -> int:
         card = Card("sim" if a.sim else "tdeck", a.http)
         if card.src not in st[1]["screens"]:
             raise Trouble("the running mirror does not show this device")
+        if a.patient:
+            card.limits[""] = PATIENT_S
         return compare(card, a.compare, [w.strip("/") for w in a.without]) if a.compare else backup(card, a.to, a.begun)
     except (Trouble, OSError, KeyboardInterrupt) as e:
         print("stopped: %s" % (e or "by you"))
