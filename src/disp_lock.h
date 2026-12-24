@@ -59,7 +59,7 @@ static __attribute__((noinline)) uint64_t panel_bits(const panel_q_t *q, int bit
         GPIO.out_w1ts = dc;
         if(q->wait_us) delayMicroseconds(q->wait_us);
         v = 0;
-        for(int i = 63; i > 63 - bits; i--) {
+        for(int i = 63, end = 63 - (n ? q->bits : bits); i > end; i--) {      /* the next one comes as late as it did in the test */
             rest();
             if(GPIO.in1.val & sda) v |= 1ull << i;
             GPIO.out1_w1ts.val = sck;
@@ -193,18 +193,20 @@ static int lock_text(char *buf, int n)
 
 /* ---------------- what does the panel say? ---------------- */
 
-/* It is not known how this kind of panel answers 45h ("get scan line") on its data line, or if
- * something else in it can be read that follows the refresh. So all that may matter is tried.
- * The lock takes the first that counts lines, or else the first with a bit that will do. Twice
- * in a row comes first: other ST7789 are known to say 0 once after pixels (TinyGo's driver asks
- * again for that), and while a list moves every question comes after pixels. */
+/* The T-Deck's panel answers 45h ("get scan line") with one dummy bit, the line number in 16
+ * bits, then FF 00. But the first number after a while is an old one: it seems to be the line of
+ * the last question. Of other ST7789 it is said that they say 0 once after pixels. So it is asked
+ * twice, and the second answer counts. While the panel is asleep the number stands still. The
+ * other questions show what else there might be to build on.
+ * The lock takes the first that counts lines, or else the first with a bit that will do. */
 static const panel_q_t PANEL_TRY[] = {
     /* cmd bits skip draw half_ns lead wait  te line */
-    { 0x45, 64, 1, 0,  100,   0,   0, -1,  -1 },
+    { 0x45, 24, 1, 0,  100,   0,   0, -1,  -1 },
+    { 0x45, 24, 1, 0, 1000,   0,   0, -1,  -1 },     /* 70 us apart */
     { 0x45, 64, 0, 0,  100,   0,   0, -1,  -1 },
+    { 0x45, 24, 1, 1,  100,   0,   0, -1,  -1 },
+    { 0x45, 24, 1, 1, 1000,   0,   0, -1,  -1 },
     { 0x45, 64, 0, 1,  100,   0,   0, -1,  -1 },
-    { 0x45, 64, 0, 0, 1000,   0,   0, -1,  -1 },
-    { 0x45, 40, 0, 0, 4000,   0,   0, -1,  -1 },
     { 0x45, 64, 0, 0,  100,   0,  20, -1,  -1 },
     { 0x45, 64, 0, 0,  100,   0, 500, -1,  -1 },     /* does it count from the question on? */
     { 0x45, 64, 0, 0,  100, 500,   0, -1,  -1 },
@@ -328,7 +330,7 @@ static int read_test(const char *args, char *buf, int n)
     const int was = g_send;
     send_mode(DS_PACED);                     /* the bus is only taken for each block, and the sender has none */
     lock_stop();
-    static const panel_q_t ID = { 0x04, 40, 0, 0, 100, 0, 0, -1, -1 }, POWER = { 0x0A, 40, 0, 0, 100, 0, 0, -1, -1 };
+    static const panel_q_t ID = { 0x04, 40, 0, 0, 1000, 0, 0, -1, -1 }, POWER = { 0x0A, 40, 0, 0, 1000, 0, 0, -1, -1 };
     uint32_t us;
     const unsigned id = (unsigned)(panel_ask(&ID, &us) >> 32), power = (unsigned)(panel_ask(&POWER, &us) >> 32);
     Serial.printf("panel id: %08x; power mode: %08x (9c or 4e first = awake and on). Bit 0 is the first after the command\n", id, power);
@@ -357,7 +359,8 @@ static int read_test(const char *args, char *buf, int n)
 /* ---------------- `disp lock` ---------------- */
 
 /* Looks for a bit that follows the refresh, and builds on it. A line number is best: it says
- * where the refresh is when the bit goes up. */
+ * where the refresh is when the bit goes up. While a list moves every question comes after
+ * pixels, so each is tried after one. */
 static int lock_on(char *buf, int n)
 {
     panel_says_t *s = panel_paper();
@@ -368,15 +371,18 @@ static int lock_on(char *buf, int n)
     lock_stop();
     memset(&g_lock_cfg, 0, sizeof g_lock_cfg);
     for(int i = old.q.cmd ? -1 : 0; i < (int)(sizeof PANEL_TRY / sizeof *PANEL_TRY); i++) {
-        const panel_q_t *q = i < 0 ? &old.q : &PANEL_TRY[i];
-        if(q->draw) continue;                /* its pixel would show */
-        panel_listen(q, s);
+        panel_q_t q = i < 0 ? old.q : PANEL_TRY[i];
+        if(q.draw) continue;                 /* the same as another one here */
+        q.draw = 1;
+        panel_listen(&q, s);
+        q.draw = 0;                          /* it would show */
         if(s->bit < 0 || (g_lock_cfg.on && !s->counts)) continue;
-        g_lock_cfg = { 1, (uint8_t)s->bit, (int16_t)(s->counts ? LZ_PHASE_LINES + LZ_PHASE_TOP - 256 : -1), *q };
+        g_lock_cfg = { 1, (uint8_t)s->bit, (int16_t)(s->counts ? LZ_PHASE_LINES + LZ_PHASE_TOP - 256 : -1), q };
         if(i < 0 && s->bit == old.bit) { g_lock_cfg.place = old.place; break; }      /* as last time */
         if(s->counts) break;
     }
     heap_caps_free(s);
+    lv_obj_invalidate(lv_scr_act());         /* those pixels */
     lock_save();
     send_mode(was);
     if(!g_lock_cfg.on) return snprintf(buf, n, "[--] nothing the panel says follows its refresh. Frames go out as before\n");

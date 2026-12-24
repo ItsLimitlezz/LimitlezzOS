@@ -577,15 +577,15 @@ static void list(int mode, const std::string &what, double ms, double beside, in
     std::vector<std::pair<int, int>> part;
     if(!c->header) part = { { y0, 239 } };
     else { part = { { 45, c->composer ? HOLE_COLS == 2 ? 195 : 170 : 239 }, { 0, 5 } }; if(c->composer) part.push_back({ 233, 239 }); }
-    static std::vector<uint64_t> col[3][2][320], read;
-    g_on_px = [&](int x, int y, uint64_t t) { for(size_t k = 0; k < part.size(); k++) { if(y == part[k].first) col[k][0][x].push_back(t); if(y == part[k].second) col[k][1][x].push_back(t); } };
-    char b[1200];
     /* the display's own clock: so many per cent slower than we think, and to and fro in a minute */
     const double slow = env("CLOCK", 0) / 100, wobble = env("WOBBLE", 0) / 100;
     panel_clock(LZ_PHASE_LINE_NS * (1 + slow), wobble);
 #if HAS_LOCK
     if(getenv("LOCK")) lock_on_for(atof(getenv("LOCK")));
 #endif
+    static std::vector<uint64_t> col[3][2][320], read;
+    g_on_px = [&](int x, int y, uint64_t t) { for(size_t k = 0; k < part.size(); k++) { if(y == part[k].first) col[k][0][x].push_back(t); if(y == part[k].second) col[k][1][x].push_back(t); } };
+    char b[1200];
     lz_disp_cmd("", b, sizeof b);                            /* its counts start again */
     g_frames = 0; T = {}; g_pieces = 0;
     HX.every_us = (int)env("HOPS", 0);
@@ -660,7 +660,7 @@ static void list(int mode, const std::string &what, double ms, double beside, in
         for(double r = ceil(panel_lines(t0) / LZ_PHASE_LINES) + 1; panel_when((r + 1) * LZ_PHASE_LINES) < till; r++, refreshes++)
             refresh([&](int x) { return panel_when(r * LZ_PHASE_LINES + LZ_PHASE_TOP + x); }, torn);
         const double secs = (till - t0) / 1e9;
-        printf("  on this display, %+.0f %% and %.0f %% to and fro, %s: torn refreshes a second %.2f, in the list or beside a bar %.2f\n", slow * 100, wobble * 100,
+        printf("  on this display, %+.1f %% and %.0f %% to and fro, %s: torn refreshes a second %.2f, in the list or beside a bar %.2f\n", slow * 100, wobble * 100,
                getenv("LOCK") ? "in step with it" : "without the lock", torn[0] / secs, torn[1] / secs);
 #if HAS_LOCK
         if(getenv("LOCK")) { lock_text(b, sizeof b); printf("  %s", b); if(torn[1]) g_fail = true; }
@@ -912,7 +912,9 @@ static const struct { const char *name; int rises; bool counts; std::function<ui
     { "line numbers after 1 bit, 0 in the porch",   256, true,  [](const Asked &, int l) { return number(l < 10 || l >= 330 ? 0 : l, 1) | 0xFFull << 39; } },
     { "line numbers after 0 bits",                  256, true,  [](const Asked &, int l) { return number(l, 0); } },
     { "line numbers after 9 bits, the rest noise",  256, true,  [](const Asked &, int l) { return number(l, 9) | (noise() & 0x7FFFFFFFFFull); } },
-    { "line numbers, but once 0 after pixels",      256, true,  [](const Asked &q, int l) { return number(q.first ? 0 : l, 1); } },      /* known of the ST7789 */
+    { "the T-Deck's: the line of the last question", 256, true, [](const Asked &, int l) { static int last; const int is = last; last = l < 10 || l >= 330 ? 0 : l; return number(is, 1) | 0xFFull << 39; } },
+    { "line numbers, but once 0 after pixels",      256, true,  [](const Asked &q, int l) { return number(q.first ? 0 : l, 1); } },      /* said of other ST7789 */
+    { "line numbers, but 0 until 50 us after that", 256, true,  [](const Asked &q, int l) { static uint64_t t; if(q.first) t = now_ns(); return number(now_ns() - t < 50000 ? 0 : l, 1); } },
     { "one bit, but once low after pixels",           0, false, [](const Asked &q, int l) { return one_bit(l < 256 && !q.first); } },
     { "never answers",                               -1, false, nullptr },
     { "one bit, always high",                        -1, false, [](const Asked &, int) { return one_bit(true); } },
@@ -942,13 +944,16 @@ static double lock_off_by(int i)
     const double lines = panel_lines((double)now_ns() - (double)(int32_t)(us - g_lock.rise) * 1000) - PANEL[i].rises;
     return lines - round(lines / 340) * 340;
 }
-static void lock_on_for(double place_off)                /* the display says no more than one bit, and its place is this wrong */
+enum { T_DECK = 10 };
+static void lock_on_for(double place_off)                /* its display, and the place of the refresh is this wrong */
 {
     char b[1200];
-    panel_is(0);
+    panel_is(T_DECK);
     lz_disp_cmd("lock on", b, sizeof b);
+    lvgl_frame(false);                                   /* it has left a pixel */
+    snd_idle();
     if(g_lock.state != LZ_LOCK_ON) sim_error("no lock: %s", b);
-    g_lock.place = (int16_t)(((int)(panel_place(0) + place_off) % 340 + 340) % 340);
+    g_lock.place = (int16_t)(((int)(panel_place(T_DECK) + place_off) % 340 + 340) % 340);
 }
 /* `disp read`, `disp lock on` and `place` with each of them, by clocks that are right or not. The
  * frames after that must keep away from the refresh, and the picture must be right. */
@@ -973,7 +978,7 @@ static void ask(void)
         if(g_verbose) printf("%s", b);
         const bool want = p.rises >= 0, is = g_lock.state == LZ_LOCK_ON;
         bool ok = want == is && want == !strncmp(r, "[ok]", 4) && want == !!g_lock_cfg.on;
-        printf("%-44s", p.name);
+        printf("%-46s", p.name);
         if(is && want) {
             const double off = lock_off_by(i), line = g_lock.period_ns / 340.0;
             printf(": in step, off by %+.1f lines, %.0f ns a line (%.0f)", off, line, lp);
@@ -1058,13 +1063,14 @@ static void lock(int secs)
         if(!ok) g_fail = true;
         return on / n;
     };
-    static const struct { int panel; double clock; } RUN[] = { { 0, 0.988 }, { 2, 1 }, { 7, 1.03 }, { 10, 0.97 } };
+    static const struct { int panel; double clock; } RUN[] = { { 0, 0.988 }, { 2, 1 }, { 7, 1.03 }, { T_DECK, 1.016 } };      /* the last as measured */
     for(const auto &run : RUN) {
         const int i = run.panel;
         printf("%s\n", PANEL[i].name);
         panel_clock(49000 * run.clock);
         panel_is(i);
         lz_disp_cmd("lock on", b, sizeof b);
+        lvgl_frame(false);
         g_lock.place = g_lock_cfg.place = (int16_t)panel_place(i);
         if(stretch("  at a steady pace", i, secs, 25, 40) < 1) g_fail = true;
         card = true;
@@ -1102,6 +1108,7 @@ static void lock(int secs)
     panel_clock(49000, 0.01, 60);
     panel_is(0);
     lz_disp_cmd("lock on", b, sizeof b);
+    lvgl_frame(false);
     g_lock.place = (int16_t)panel_place(0);
     puts("one bit, and the clock goes 1 % to and fro in a minute");
     if(stretch("  120 s", 0, 120, 40, 20) < 1) g_fail = true;

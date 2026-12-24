@@ -193,7 +193,7 @@ void panel_clock(double line_ns, double wobble = 0, double secs = 60);
 double panel_lines(double ns);               /* lines it has shown until then, 340 a refresh */
 double panel_when(double lines);
 /* What it answers when it is asked on its data line: the first bit on top; false = nothing.
- * `first`: something else was sent since the last question. Its TE output: -1 off, else what 35h said. */
+ * `first`: something else was sent since it was last asked for its line, 45h. Its TE output: -1 off, else what 35h said. */
 struct Asked { uint8_t cmd; double lines; bool first; int te, tear_line; double wait_us; };
 extern std::function<bool(const Asked &, uint64_t &)> g_panel_says;
 extern uint32_t g_panel_asked;               /* so many questions so far, */
