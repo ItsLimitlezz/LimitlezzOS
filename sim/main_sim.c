@@ -1026,51 +1026,117 @@ static int shots(const char *dir)
  * which they are sourced to. Returns 0 on success. */
 static int g_redraws;
 static void count_redraw(void) { g_redraws++; }
-/* a model of the panel: does a frame written by columns from t = 0, taking W us,
- * cross the refresh (period P) that is at GSCAN line g when the write starts? */
-static bool phase_tears(double g, double P, double W)
+/* services/disp_phase.h with a display whose answers have a bit that goes up and down with its
+ * refresh. Its clock may wander. micros() goes round meanwhile. */
+typedef struct {
+    double   us, line;                       /* now; lines the display has shown so far */
+    double   P, wander;                      /* us per refresh; so much more and less within a minute */
+    int      from, to, every;                /* high from line .. up to line .., in every refresh or in every second */
+    int      kind;                           /* 0 = that; 1 low, 2 high for ever, 3 noise, 4 one answer in 20 is wrong, 5 every 10 ms, 6 every 25 ms, 7 comes when it likes */
+} dp_t;
+static uint32_t dp_rand(void) { static uint32_t r = 1; return (r = r * 1664525u + 1013904223u) >> 8; }
+static double dp_lines(const dp_t *d, double us) { return us * LZ_PHASE_LINES / d->P / (1 + d->wander * sin(d->us * 2 * 3.14159265 / 60e6)); }
+static void dp_pass(dp_t *d, double us) { d->line += dp_lines(d, us); d->us += us; }
+static bool dp_bit(const dp_t *d)
 {
-    double line = P / LZ_PHASE_LINES;
-    for(int pass = 0; pass < 3; pass++) {
-        double top = (pass * LZ_PHASE_LINES + LZ_PHASE_TOP - g) * line;   /* line 0 shown at */
-        int state = -1;
-        for(int c = 0; c < LZ_PHASE_VISIBLE; c++) {
-            double shown = top + c * line;
-            if(shown < 0) continue;                       /* before the write began */
-            int is_new = shown >= (c + 1) * W / LZ_PHASE_VISIBLE;
-            if(state >= 0 && is_new != state) return true;
-            state = is_new;
-        }
+    const int n = LZ_PHASE_LINES * d->every;
+    int l = (int)fmod(d->line, n), from = d->from;
+    if(d->kind == 7) from += (int)((uint32_t)(d->line / n) * 2654435761u >> 25);
+    const bool v = d->from < d->to ? l >= from && l < d->to : l >= from || l < d->to;
+    switch(d->kind) {
+        case 1: return false;
+        case 2: return true;
+        case 3: return dp_rand() & 1;
+        case 4: return v != !(dp_rand() % 20);
+        case 5: return fmod(d->us, 10000) < 5000;
+        case 6: return fmod(d->us, 25000) < 12500;
+        default: return v;
     }
-    return false;
 }
-
+/* the sender asks when it is time; now and then somebody else has the bus */
+static void dp_ask(dp_t *d, lz_lock_t *l)
+{
+    const int32_t left = (int32_t)(l->next - (uint32_t)(uint64_t)d->us);
+    if(left > 0) dp_pass(d, left);
+    dp_pass(d, dp_rand() % 40 ? 20 : 400 + dp_rand() % 800);
+    lz_lock_answer(l, (uint32_t)(uint64_t)d->us, dp_bit(d));
+}
+/* how far beside the truth it is, us: where does it take the refresh to be now? */
+static double dp_off(const dp_t *d, const lz_lock_t *l)
+{
+    const double since = (double)(int32_t)((uint32_t)(uint64_t)d->us - l->rise), n = LZ_PHASE_LINES * d->every;
+    const double lines = d->line - since * LZ_PHASE_LINES * 1000 / l->period_ns - d->from;
+    return (lines - round(lines / n) * n) * d->P / LZ_PHASE_LINES;
+}
 static int disp_phase_selftest(char *err, int cap)
 {
-    static const int P[] = { 15300, 16100, 16660, 17700, 18500 }, W[] = { 15400, 15700, 16500 };
-    static const int SH[] = { 0, 1, 8, 9 };
-    for(int p = 0; p < 5; p++) {
-        for(int w = 0; w < 3; w++) for(int g = 0; g < LZ_PHASE_LINES; g++) {
-            uint32_t wait = lz_phase_wait_us(g, P[p], W[w]);
-            double at = fmod(g + (double)wait * LZ_PHASE_LINES / P[p], LZ_PHASE_LINES);
-            if(wait > 6000 || phase_tears(at, P[p], W[w])) {
-                snprintf(err, cap, "P %d W %d line %d wait %u", P[p], W[w], g, (unsigned)wait); return 1; }
+    static const int P[] = { 15000, 15500, 16100, 16660, 17200, 18100, 19000 };
+    static const int BIT[][3] = { { 256, 340, 1 }, { 0, 256, 1 }, { 0, 170, 1 }, { 10, 330, 1 }, { 330, 10, 1 }, { 340, 680, 2 }, { 100, 260, 2 } };
+    for(int p = 0; p < 7; p++) for(int b = 0; b < 7; b++) {
+        dp_t d = { 4294967296.0 - 1e5 * (p + 1), 77 * p, P[p], 0, BIT[b][0], BIT[b][1], BIT[b][2], 0 };
+        lz_lock_t l;
+        memset(&l, 0, sizeof l);
+        lz_lock_search(&l, (uint32_t)(uint64_t)d.us);
+        while(l.state == LZ_LOCK_SEARCH && l.tries < 6) dp_ask(&d, &l);
+        const int high = ((d.to - d.from + LZ_PHASE_LINES * d.every) % (LZ_PHASE_LINES * d.every)) * 100 / (LZ_PHASE_LINES * d.every);
+        if(l.state != LZ_LOCK_ON || l.every != d.every || fabs(l.period_ns / 1000.0 - d.P) > d.P / 200 || fabs(dp_off(&d, &l)) > 600 || abs(l.high - high) > 5) {
+            snprintf(err, cap, "P %d bit %d: state %d every %d, %u ns, off by %.0f us, high %d", P[p], b, l.state, l.every, (unsigned)l.period_ns, dp_off(&d, &l), l.high); return 1; }
+        /* in step with a clock that wanders */
+        d.wander = p & 1 ? 0.003 : 0;
+        const double t0 = d.us;
+        double worst = 0;
+        l.asked = 0;
+        while(d.us - t0 < 60e6) {
+            dp_ask(&d, &l);
+            if(l.state != LZ_LOCK_ON || l.lost) { snprintf(err, cap, "P %d bit %d: lost it after %.1f s", P[p], b, (d.us - t0) / 1e6); return 2; }
+            if(fabs(dp_off(&d, &l)) > worst) worst = fabs(dp_off(&d, &l));
         }
-        for(int s = 0; s < 4; s++) {
-            uint32_t raw[80], us[80]; lz_phase_cal_t c;
-            for(int i = 0; i < 80; i++) {
-                us[i] = 4294960000u + i * 710u + (i * 37 % 11);          /* micros() wraps too */
-                uint32_t v = (uint32_t)(fmod(100.0 + (us[i] - us[0]) * (double)LZ_PHASE_LINES / P[p], LZ_PHASE_LINES));
-                raw[i] = v << (16 - SH[s]);
-            }
-            if(!lz_phase_calibrate(raw, us, 80, &c) || c.shift != SH[s] || abs((int)c.period_us - P[p]) > P[p] / 100) {
-                snprintf(err, cap, "cal P %d shift %d -> %d, %u", P[p], SH[s], c.shift, (unsigned)c.period_us); return 2; }
+        if(worst > 2500 || l.asked > 600) { snprintf(err, cap, "P %d bit %d: off by %.0f us, %u questions in a minute", P[p], b, worst, (unsigned)l.asked); return 3; }
+        /* the frames keep away from the refresh, and no two begin in the same */
+        uint32_t last = 0;
+        double before = -1e9;
+        l.place = (int16_t)((LZ_PHASE_TOP - d.from + 2 * LZ_PHASE_LINES) % LZ_PHASE_LINES);
+        for(int i = 0; i < 400; i++) {
+            const int x = (int)(dp_rand() % 100);
+            const uint32_t now = (uint32_t)(uint64_t)d.us;
+            const int32_t wait = (int32_t)(lz_lock_start(&l, x, now, &last) - now);
+            const double from = (d.line + dp_lines(&d, wait) - LZ_PHASE_TOP - x) / LZ_PHASE_LINES;       /* refreshes, since it was at column x */
+            const double us = (from - floor(from)) * d.P;
+            if(wait < 0 || wait > 5 * d.P || us < LZ_LOCK_BEHIND_US - 2500 || us > LZ_LOCK_BEHIND_US + LZ_LOCK_LATE_US + 2500 || floor(from) <= before) {
+                snprintf(err, cap, "P %d bit %d frame %d: waits %d us, %.0f us behind the refresh, %g after %g", P[p], b, i, (int)wait, us, floor(from), before); return 4; }
+            before = floor(from);
+            const double to = d.us + (wait > 3 * d.P ? wait : dp_rand() % 25000);
+            while((int32_t)(l.next - (uint32_t)(uint64_t)to) <= 0) dp_ask(&d, &l);
+            if(d.us < to) dp_pass(&d, to - d.us);
         }
+        /* and it is lost when the answers stop */
+        d.kind = 1 + (p & 1);
+        for(int i = 0; i < 400 && l.state == LZ_LOCK_ON; i++) dp_ask(&d, &l);
+        if(l.state != LZ_LOCK_SEARCH || l.lost != 1) { snprintf(err, cap, "P %d bit %d: in step with nothing", P[p], b); return 5; }
     }
-    uint32_t us[80], z[80], o[80], r[80]; lz_phase_cal_t c;
-    for(int i = 0; i < 80; i++) { us[i] = i * 710u; z[i] = 0; o[i] = 0xFFFFFFFFu; r[i] = (i * 2654435761u) & 0x00FF0000u; }
-    if(lz_phase_calibrate(z, us, 80, &c) || lz_phase_calibrate(o, us, 80, &c) || lz_phase_calibrate(r, us, 80, &c)) {
-        snprintf(err, cap, "accepted a dead line"); return 3; }
+    for(int k = 1; k < 8; k++) for(int i = 0; i < 40; i++) {
+        dp_t d = { 1000.0 * i, i, 16660, 0, 100, 300, 1, k };
+        lz_beat_t b = { 0 };
+        lz_beat_found_t f;
+        for(const double t0 = d.us; d.us - t0 < LZ_BEAT_US; dp_pass(&d, 420 + dp_rand() % 128)) lz_beat_add(&b, (uint32_t)(uint64_t)d.us, dp_bit(&d));
+        if(lz_beat_ok(&b, &f)) { snprintf(err, cap, "kind %d is no refresh", k); return 6; }
+    }
+    /* line numbers, wherever they begin in the answer. The same bit alone is none */
+    for(int at = 0; at < 24; at++) for(int only = 0; only < 2; only++) {
+        static uint32_t t[600]; static uint64_t v[600];
+        dp_t d = { 4294900000.0, 0, 16660, 0, 256, 340, 1, 0 };
+        lz_beat_t b = { 0 };
+        lz_beat_found_t f;
+        int n = 0;
+        for(const double t0 = d.us; n < 600 && d.us - t0 < LZ_BEAT_US; n++) {
+            const uint64_t line = (uint64_t)fmod(d.line, LZ_PHASE_LINES);
+            t[n] = (uint32_t)(uint64_t)d.us;
+            v[n] = (only ? line & 256 : line) << (48 - at) | (dp_rand() & 0xFFFFFF);
+            lz_beat_add(&b, t[n], v[n] >> (56 - at) & 1);
+            dp_pass(&d, 420 + dp_rand() % 128);
+        }
+        if(!lz_beat_ok(&b, &f) || lz_beat_counts(v, t, n, at + 7, &f) == only) { snprintf(err, cap, "line numbers from bit %d%s", at, only ? ", bit 8 only" : ""); return 7; }
+    }
     return 0;
 }
 
@@ -3142,7 +3208,7 @@ static int codec_selftest(void)
 
     { char perr[80] = ""; CHECK(touchq_selftest(perr, sizeof perr) == 0, "touch: no press or release lost");
       if(perr[0]) printf("      %s\n", perr); }
-    { char perr[80] = ""; CHECK(disp_phase_selftest(perr, sizeof perr) == 0, "display: tear-free start window");
+    { char perr[120] = ""; CHECK(disp_phase_selftest(perr, sizeof perr) == 0, "display: in step with the refresh");
       if(perr[0]) printf("  phase: %s\n", perr); }
 
     CHECK(strcmp(lz_view_name(LZ_V_HOME), "Home") == 0 && strcmp(lz_key_name(LZ_K_ENTER), "enter") == 0,

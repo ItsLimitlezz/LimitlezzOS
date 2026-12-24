@@ -153,17 +153,11 @@ static void touchcal_register(int rx, int ry)
 
 /* ---- LovyanGFX config for the LilyGO T-Deck ST7789V (landscape 320x240) ----
  * ST7789 on the shared SPI bus (SCK40/MOSI41/MISO38), CS12/DC11, invert on,
- * bus_shared so it coexists with SD + LoRa. Matches Meshtastic's T-Deck LGFX. */
+ * bus_shared so it coexists with SD + LoRa. Matches Meshtastic's T-Deck LGFX.
+ * No software reset (01h) before the library's start list: with one, 130 ms ahead of it, the
+ * glass of the real board stayed black, at every start, while all else worked. */
 class LGFX : public lgfx::LGFX_Device {
-    /* The panel has no reset line, so a restart leaves it as it was, whatever that is, and the
-     * library's start list names only some of its registers. So a software reset comes first. */
-    struct Panel : lgfx::Panel_ST7789 {
-        const uint8_t *getInitCommands(uint8_t n) const override
-        {
-            static constexpr uint8_t RESET[] = { CMD_SWRESET, 0 + CMD_INIT_DELAY, 130, 0xFF, 0xFF };      /* 120 ms until it may leave sleep mode */
-            return n ? lgfx::Panel_ST7789::getInitCommands(n - 1) : RESET;
-        }
-    } _panel;
+    lgfx::Panel_ST7789 _panel;
     lgfx::Bus_SPI      _bus;
     enum { MAD_MX = 0x40, MAD_MV = 0x20, MAD_BGR = 0x08, MAD_MH = 0x04 };
     static uint32_t be(int v) { return (uint32_t)((v >> 8 & 255) | (v & 255) << 8); }
@@ -412,96 +406,19 @@ static void disp_bus_drop(void)
  * three passes. So a refresh that covers the screen is composed in PSRAM first
  * and then sent in one go, by columns (rotation 6 is rotation 1 without the
  * row/column exchange), alongside the refresh and at nearly its speed. The two
- * then only meet if the send starts just as a pass does: disp_phase.h. There is
- * no TE pin to wait for (the T-Deck's LCD connector has none).
+ * then only meet if the send starts just as a pass does, and `disp lock` keeps it
+ * from that. There is no TE pin to wait for (the T-Deck's LCD connector has none).
  * Smaller updates keep going straight out.
  *   direct  everything in bands as it is rendered (fastest, tears)
  *   whole   composed, sent by rows in one go (one diagonal tear)
- *   scan    composed, sent by columns; a few % of changes can show one tear
- *   sync    scan, plus a look at the refresh position (GSCAN) to avoid those.
- * scan is the default until the readback is proven on the panel: reading GSCAN
- * is reported to stop the refresh of a related chip (ST7796S), so it is only
- * done once `disp mode sync` asks for it. */
-enum { DM_DIRECT, DM_WHOLE, DM_SCAN, DM_SYNC, DM_COUNT };
-static const char *const DM_NAME[DM_COUNT] = { "direct", "whole", "scan", "sync" };
+ *   scan    composed, sent by columns; without the lock a few % of changes can show one tear */
+enum { DM_DIRECT, DM_WHOLE, DM_SCAN, DM_COUNT };
+static const char *const DM_NAME[DM_COUNT] = { "direct", "whole", "scan" };
 static int         g_disp_mode = DM_SCAN;
 static lv_color_t *g_frame;              /* PSRAM; pixels in the order they are sent */
 static bool        g_composing;          /* this refresh goes to g_frame */
 static bool        g_by_columns;         /* how g_frame is laid out */
-static lz_phase_cal_t g_cal_phase;
-static uint32_t    g_send_us = 15700, g_wait_us, g_whole_n, g_phase_bad;
-
-static uint32_t gscan_raw(uint32_t *us)      /* and about when */
-{
-    *us = micros();
-    return __builtin_bswap32(lcd.getPanel()->readCommand(0x45, 0, 4));
-}
-
-/* A question to the panel on its own data line, all that many modules have: the answer comes
- * back on MOSI. For 0.1 ms clock and data leave the SPI peripheral and are moved by hand, in
- * the order of the datasheet (ST7789V3, 8.3.3). Our side lets go of the data line while the
- * clock of the command's last bit is still high. The panel drives it from the falling edge
- * on, until its select goes up. The bus is taken as for pixels, so the other two selects stay
- * high. Only with the sender idle. Returns the 32 bits after the command, the first on top;
- * *us: when the command was through. */
-static uint32_t panel_ask(uint8_t cmd, uint32_t *us)
-{
-    const uint32_t sck = 1u << (BOARD_SPI_SCK - 32), sda = 1u << (BOARD_SPI_MOSI - 32), cs = 1u << BOARD_TFT_CS, dc = 1u << BOARD_TFT_DC;
-    uint32_t v = 0;
-    snd_take();
-    const uint32_t sck_from = GPIO.func_out_sel_cfg[BOARD_SPI_SCK].val, sda_from = GPIO.func_out_sel_cfg[BOARD_SPI_MOSI].val;
-    GPIO.out_w1ts = cs;                      /* nobody listens while the pins change hands */
-    GPIO.out1_w1tc.val = sck | sda;
-    GPIO.enable1_w1ts.val = sck | sda;
-    GPIO.func_out_sel_cfg[BOARD_SPI_SCK].val = SIG_GPIO_OUT_IDX;
-    GPIO.func_out_sel_cfg[BOARD_SPI_MOSI].val = SIG_GPIO_OUT_IDX;
-    GPIO.out_w1tc = dc;
-    GPIO.out_w1tc = cs;
-    for(int i = 7; i >= 0; i--) {
-        if(cmd >> i & 1) GPIO.out1_w1ts.val = sda; else GPIO.out1_w1tc.val = sda;
-        delayMicroseconds(1);
-        GPIO.out1_w1ts.val = sck;            /* the panel takes the bit */
-        delayMicroseconds(1);
-        if(!i) GPIO.enable1_w1tc.val = sda;  /* the line is the panel's */
-        GPIO.out1_w1tc.val = sck;
-    }
-    *us = micros();
-    GPIO.out_w1ts = dc;
-    for(int i = 0; i < 32; i++) {
-        delayMicroseconds(1);
-        v = v << 1 | (GPIO.in1.val & sda ? 1 : 0);
-        GPIO.out1_w1ts.val = sck;
-        delayMicroseconds(1);
-        GPIO.out1_w1tc.val = sck;            /* the panel sends the next one */
-    }
-    GPIO.out_w1ts = cs;                      /* and lets go */
-    delayMicroseconds(1);
-    GPIO.enable1_w1ts.val = sda;
-    GPIO.func_out_sel_cfg[BOARD_SPI_SCK].val = sck_from;
-    GPIO.func_out_sel_cfg[BOARD_SPI_MOSI].val = sda_from;
-    snd_give();
-    return v;
-}
-static_assert(BOARD_SPI_SCK >= 32 && BOARD_SPI_MOSI >= 32 && BOARD_TFT_CS < 32 && BOARD_TFT_DC < 32, "panel_ask() has them in these registers");
-
-/* sample the refresh position over ~55 ms and see if it makes sense */
-static bool phase_calibrate(uint32_t (*read)(uint32_t *us))
-{
-    static const int N = 80;
-    uint32_t *raw = (uint32_t *)malloc(2 * N * sizeof(uint32_t));
-    if(!raw) return false;
-    for(int i = 0; i < N; i++) {
-        raw[i] = read(&raw[N + i]);
-        delayMicroseconds(690);
-    }
-    bool ok = lz_phase_calibrate(raw, raw + N, N, &g_cal_phase);
-    uint32_t gap = 0;
-    for(int i = 1; i < N; i++) gap = LV_MAX(gap, raw[N + i] - raw[N + i - 1]);
-    if(!ok) Serial.printf("[--] scanline readback unusable (raw %08x %08x %08x %08x, asked every %u us or less)\n",
-                          (unsigned)raw[0], (unsigned)raw[1], (unsigned)raw[N / 2], (unsigned)raw[N - 1], (unsigned)gap);
-    free(raw);
-    return ok;
-}
+static uint32_t    g_send_us, g_whole_n;
 
 /* before LVGL draws: is this another screen? Scrolling also redraws everything
  * (a list's body lies under the header too), but composing would cost it a third
@@ -557,7 +474,7 @@ static void snd_strip(int buf, int x, int w, uint32_t slot, bool first)     /* f
     j.x = x; j.w = w; j.h[0] = LZ_H;
     j.n = 1; j.at = buf * LZ_W * LZ_BAND_ROWS; j.frees = SND_BAND(buf);
     j.fl = (cpu_swaps() ? 0 : SND_LE) | (g_send == DS_PACED ? SND_PACED : 0) | (first ? SND_WAIT : 0);
-    j.slot = slot + (uint32_t)x * g_line_ns / 1000;
+    j.slot = slot + (uint32_t)x * snd_line_ns() / 1000;
     snd_put(&j);
 }
 
@@ -570,19 +487,10 @@ static void send_frame(void)
     if(g_send != DS_OLD) snd_wait(SND_BAND(0));
     memcpy(band_mem[0], g_frame, sizeof band_mem[0]);
     to_panel(band_mem[0], piece);
-    g_wait_us = 0;
-    if(g_disp_mode == DM_SYNC && g_cal_phase.period_us) {
-        if(g_send != DS_OLD) snd_idle();
-        uint32_t us;
-        int line = lz_phase_line(gscan_raw(&us), g_cal_phase.shift);
-        if(line < 0) g_phase_bad++;
-        g_wait_us = lz_phase_wait_us(line, g_cal_phase.period_us, g_send_us);   /* 0..~2 ms */
-        if(g_wait_us) delayMicroseconds(g_wait_us);       /* bus is free meanwhile */
-    }
     uint32_t t0 = micros();
     g_whole_n++;
     if(g_send != DS_OLD) {
-        uint32_t slot = snd_frame_start();
+        uint32_t slot = snd_frame_start(0);
         for(uint32_t i = 0; i < LZ_W * LZ_H / piece; i++) {
             int b = i & 1;
             if(i) {
@@ -635,12 +543,12 @@ static void sc_queue(const lz_sc_rect_t *r, int n, uint8_t fmt)
 {
     static uint32_t slot0;
     static int x0;
-    if(g_sc_first) { slot0 = snd_frame_start(); x0 = r[0].x; }
+    if(g_sc_first) { x0 = r[0].x; slot0 = snd_frame_start(x0); }
     for(int i = 0; i < n; ) {
         snd_job_t j = {};
         j.x = r[i].x; j.w = r[i].w;
         j.at = (uint16_t)(r[i].px - (lv_color_t *)band_mem);
-        j.slot = slot0 + (uint32_t)(j.x - x0) * g_line_ns / 1000;
+        j.slot = slot0 + (uint32_t)(j.x - x0) * snd_line_ns() / 1000;
         while(i < n && j.n < 3 && r[i].x == j.x && r[i].w == j.w) {
             j.y[j.n] = r[i].y;
             j.h[j.n++] = r[i++].h;
@@ -648,7 +556,7 @@ static void sc_queue(const lz_sc_rect_t *r, int n, uint8_t fmt)
         j.fl = fmt | (g_send == DS_PACED ? SND_PACED : 0) | (g_sc_first ? SND_WAIT : 0);
         if(i == n) j.frees = 1 << j.at / LZ_SC_PART_PX;
         g_sc_first = false;
-        g_sc_due = j.slot + (uint32_t)j.w * g_line_ns / 1000;
+        g_sc_due = j.slot + (uint32_t)j.w * snd_line_ns() / 1000;
         snd_put(&j);
     }
 }
@@ -724,9 +632,12 @@ static void line_save(void)
     p.end();
 }
 
+static void lock_stop(void);                /* disp_lock.h */
+static void lock_go(void);
 static void send_mode(int m)
 {
     lz_disp_release();
+    if(m != DS_PACED) lock_stop();
     if(g_send != DS_OLD) snd_idle();
     if(m == DS_OLD) {                       /* LovyanGFX's own layout and window again */
         lcd.startWrite();
@@ -735,6 +646,7 @@ static void send_mode(int m)
         lcd.setRotation(1);
     } else g_snd_panel = 0xFF;
     g_send = m;
+    lock_go();
 }
 
 /* A frame of one colour below row 50, sent from one buffer over and over */
@@ -748,16 +660,27 @@ static void test_colour(int b, uint16_t c)
 static void test_frame(int b)
 {
     snd_wait(SND_BAND(b));
-    const uint32_t slot = snd_frame_start();
+    const uint32_t slot = snd_frame_start(0);
     for(int x = 0; x < LZ_W; x += TEST_W) {
         snd_job_t j = {};
         j.x = x; j.w = TEST_W; j.y[0] = TEST_TOP; j.h[0] = TEST_ROWS;
         j.n = 1; j.at = b * LZ_W * LZ_BAND_ROWS;
         if(x + TEST_W == LZ_W) j.frees = SND_BAND(b);
-        j.slot = slot + (uint32_t)x * g_line_ns / 1000;
+        j.slot = slot + (uint32_t)x * snd_line_ns() / 1000;
         j.fl = (cpu_swaps() ? 0 : SND_LE) | (g_send == DS_PACED ? SND_PACED : 0) | (x ? 0 : SND_WAIT);
         snd_put(&j);
     }
+}
+/* the first rows of that buffer from one side to the other, at `slot` and as fast as possible */
+static void test_strip(int b, int y, int rows, uint32_t slot)
+{
+    snd_wait(SND_BAND(b));
+    snd_job_t j = {};
+    j.w = LZ_W; j.y[0] = y; j.h[0] = rows;
+    j.n = 1; j.at = b * LZ_W * LZ_BAND_ROWS; j.frees = SND_BAND(b);
+    j.slot = slot;
+    j.fl = (cpu_swaps() ? 0 : SND_LE) | SND_WAIT;
+    snd_put(&j);
 }
 
 /* Orange in one frame and blue in the next. A refresh that shows both is a torn one.
@@ -772,11 +695,11 @@ static int tear_test(int mode, int secs, char *buf, int n)
     uint32_t t0 = millis(), frames = 0;
     for(; millis() - t0 < (uint32_t)secs * 1000 && !Serial.available(); frames++) test_frame(frames & 1);
     snd_idle();
-    uint32_t ms = millis() - t0;
+    const uint32_t ms = millis() - t0, line = snd_line_ns();
     send_mode(was);
     lv_obj_invalidate(lv_scr_act());
     return snprintf(buf, n, "tear test %s: %u frames in %.1f s = %.1f/s, line %u ns\n", DS_NAME[mode],
-                    (unsigned)frames, ms / 1000.0, frames * 1000.0 / (ms ? ms : 1), (unsigned)g_line_ns);
+                    (unsigned)frames, ms / 1000.0, frames * 1000.0 / (ms ? ms : 1), (unsigned)line);
 }
 
 /* The line time by eye. A strip turns white, half a refresh later black, and so on. If the
@@ -803,13 +726,7 @@ static int strobe_test(int secs, char *buf, int n)
     uint32_t rolled = millis();
     uint64_t ns = 0;                         /* since t0; half refreshes add up without an error */
     for(int b = 0; !keep && ns < (uint64_t)secs * 1000000000u && !Serial.available(); b = !b) {
-        snd_wait(SND_BAND(b));
-        snd_job_t j = {};
-        j.w = LZ_W; j.y[0] = TOP; j.h[0] = ROWS;
-        j.n = 1; j.at = b * LZ_W * LZ_BAND_ROWS; j.frees = SND_BAND(b);
-        j.slot = t0 + (uint32_t)(ns / 1000);
-        j.fl = (cpu_swaps() ? 0 : SND_LE) | SND_WAIT;
-        snd_put(&j);
+        test_strip(b, TOP, ROWS, t0 + (uint32_t)(ns / 1000));
         if(const int d = ball_sideways()) {
             const uint32_t now = millis();
             g_line_ns = LV_CLAMP(LINE_NS_MIN, (int)g_line_ns + d * (now - rolled < 60 ? 50 : 10), LINE_NS_MAX);
@@ -827,20 +744,7 @@ static int strobe_test(int secs, char *buf, int n)
     return snprintf(buf, n, "strobe test: no click, it was at %u ns; line %u ns as before\n", (unsigned)to, (unsigned)line);
 }
 
-/* Does the panel answer on its data line? Nothing uses this yet. */
-static bool read_test(void)
-{
-    const int was = g_send;
-    send_mode(DS_PACED);                    /* the bus is only taken for each block, and the sender has none */
-    PIN_INPUT_ENABLE(GPIO_PIN_MUX_REG[BOARD_SPI_MOSI]);
-    gpio_pullup_en((gpio_num_t)BOARD_SPI_MOSI);      /* no answer reads as ones */
-    uint32_t us;
-    Serial.printf("panel id: %08x\n", (unsigned)panel_ask(0x04, &us));
-    const bool ok = phase_calibrate([](uint32_t *us) { return panel_ask(0x45, us); });
-    gpio_pullup_dis((gpio_num_t)BOARD_SPI_MOSI);
-    send_mode(was);
-    return ok;
-}
+#include "disp_lock.h"
 
 /* Breaks the rule of the bus on purpose, all the time: pulls a select low without
  * having the bus, somewhere in a block, leaves it low for a while, then reads the
@@ -898,17 +802,12 @@ static int name_of(const char *s, const char *const *names, int n)
 
 extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
 {
-    static const char USAGE[] = "usage: disp [send paced|fast|old] [mode direct|whole|scan|sync]\n"
-                                "            [swap cpu|panel] [line <ns>] [strobe [seconds]] [tear paced|fast [seconds]] [guard [seconds]] [read]\n";
+    static const char USAGE[] = "usage: disp [send paced|fast|old] [mode direct|whole|scan] [swap cpu|panel] [line <ns>] [strobe [seconds]]\n"
+                                "            [lock on|off|place] [read [<hex> [half=<ns>] [wait=<us>] ...]] [tear paced|fast [seconds]] [guard [seconds]]\n";
     if(!strncmp(args, "mode ", 5)) {
         int m = name_of(args + 5, DM_NAME, DM_COUNT);
         if(m == DM_COUNT) return snprintf(buf, n, USAGE);
         if(m != DM_DIRECT && !g_frame) return snprintf(buf, n, "[--] no PSRAM frame: direct only\n");
-        if(m == DM_SYNC && g_send != DS_OLD) snd_idle();
-        if(m == DM_SYNC && !phase_calibrate(gscan_raw)) {
-            g_disp_mode = DM_SCAN;
-            return snprintf(buf, n, "[--] the panel's scan position cannot be read; using scan\n");
-        }
         g_disp_mode = m;
     } else if(!strncmp(args, "send ", 5)) {
         int m = name_of(args + 5, DS_NAME, DS_COUNT);
@@ -934,16 +833,21 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
     } else if(!strncmp(args, "strobe", 6)) {
         int secs = args[6] ? atoi(args + 6) : 60;
         return secs < 1 || secs > 300 ? snprintf(buf, n, USAGE) : strobe_test(secs, buf, n);
-    } else if(!strcmp(args, "read")) {
+    } else if(!strncmp(args, "read", 4) || !strncmp(args, "lock ", 5)) {
+        const char *what = args + 5;
         if(!g_snd_task) return snprintf(buf, n, "[--] no display task\n");
-        if(!read_test()) return snprintf(buf, n, "[--] no scan position on the panel's data line\n");
+        if(*args == 'r') return read_test(args[4] ? what : "", buf, n);
+        if(!strcmp(what, "on")) return lock_on(buf, n);
+        if(!strcmp(what, "place")) return place_test(120, buf, n);
+        if(strcmp(what, "off")) return snprintf(buf, n, USAGE);
+        lock_off();
     } else if(!strncmp(args, "guard", 5)) {
         int secs = args[5] ? atoi(args + 5) : 10;
         return secs < 1 || secs > 600 ? snprintf(buf, n, USAGE) : guard_test(secs, buf, n);
     } else if(*args) return snprintf(buf, n, USAGE);
 
-    int k = snprintf(buf, n, "sending: %s; full-screen changes: %s, %u so far, last took %.1f ms after a %.1f ms wait\n",
-                     DS_NAME[g_send], DM_NAME[g_disp_mode], (unsigned)g_whole_n, g_send_us / 1000.0, g_wait_us / 1000.0);
+    int k = snprintf(buf, n, "sending: %s; full-screen changes: %s, %u so far, last took %.1f ms\n",
+                     DS_NAME[g_send], DM_NAME[g_disp_mode], (unsigned)g_whole_n, g_send_us / 1000.0);
     if(g_send == DS_OLD) k += snprintf(buf + k, n - k, "longest bus hold since last asked: %.2f ms\n", g_hold_max / 1000.0);
     else k += snprintf(buf + k, n - k,
         "since last asked: longest bus hold %.2f ms, longest wait for the bus %.2f ms\n"
@@ -953,12 +857,11 @@ extern "C" int lz_disp_cmd(const char *args, char *buf, int n)
         "  not kept off the pixels: %u; longest wait %.1f ms, %u raised; guard takes %u ns a block\n",
         g_snd_st.hold_max / 1000.0, g_snd_st.wait_max / 1000.0, (unsigned)g_snd_st.blocks, (unsigned)g_snd_st.late,
         SND_LATE_US / 1000.0, g_snd_st.late_max / 1000.0, g_snd_st.gap_min == UINT32_MAX ? -1 : (int)g_snd_st.gap_min,
-        cpu_swaps() ? "CPU" : "panel", (unsigned)g_line_ns, g_line_ns == LZ_PHASE_LINE_NS ? "" : " (set by hand)", (unsigned)uxTaskGetStackHighWaterMark(g_snd_task),
+        cpu_swaps() ? "CPU" : "panel", (unsigned)snd_line_ns(), g_lock.state && g_lock.period_ns ? " (measured)" : g_line_ns == LZ_PHASE_LINE_NS ? "" : " (set by hand)",
+        (unsigned)uxTaskGetStackHighWaterMark(g_snd_task),
         (unsigned)g_snd_sel.before[0], (unsigned)g_snd_sel.during[0], (unsigned)g_snd_sel.before[1], (unsigned)g_snd_sel.during[1],
         (unsigned)g_snd_sel.missed, g_snd_sel.wait_max / 1000.0, (unsigned)g_snd_sel.raised, (unsigned)g_snd_sel.ns);
-    if(g_cal_phase.period_us && k < n)
-        k += snprintf(buf + k, n - k, "panel refresh measured: %.2f ms (%.1f Hz), so a line takes %u ns; %u bad position reads\n",
-                      g_cal_phase.period_us / 1000.0, 1e6 / g_cal_phase.period_us, (unsigned)(g_cal_phase.period_us * 1000 / LZ_PHASE_LINES), (unsigned)g_phase_bad);
+    if(g_snd_task && k < n) k += lock_text(buf + k, n - k);
     g_hold_max = 0;
     g_snd_st.hold_max = g_snd_st.wait_max = g_snd_st.late = g_snd_st.late_max = g_snd_st.blocks = 0;
     g_snd_st.gap_min = UINT32_MAX;
@@ -1373,6 +1276,7 @@ void setup()
     g_frame = (lv_color_t *)heap_caps_malloc(LZ_W * LZ_H * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
     if(!g_frame) { g_disp_mode = DM_DIRECT; Serial.println("[--] no PSRAM frame: screen changes go out in bands"); }
     line_load();
+    lock_load();
     if(LZ_DISP_TASK && snd_start()) g_send = DS_PACED;
     else Serial.println("[--] no display task: sending from the UI task");
     disp_drv.render_start_cb = render_start_cb;
@@ -1554,6 +1458,9 @@ static void boot_step(void)
         sd_probe();
         boot_look_save();
         g_boot_stage++;
+#if LZ_DISP_FAST
+        lock_go();                       /* everybody on the bus has started */
+#endif
         lz_dbg_log(LZ_DBG_SYS, NULL, "boot: all services up");
         Serial.println("=== boot complete ===");
         break;

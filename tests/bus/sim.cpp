@@ -156,7 +156,7 @@ void yield(void) { g_yield = true; me->since = g_now; resched(); }
 uint32_t micros(void) { spend(400); return (uint32_t)(g_now / 1000 + 0xFFF00000u); }
 uint32_t millis(void) { spend(400); return (uint32_t)(g_now / 1000000) + 1; }
 void delayMicroseconds(uint32_t us) { spend(us * 1000ull); }
-uint32_t EspT::getCycleCount(void) { return (uint32_t)(g_now * 240 / 1000); }
+uint32_t EspT::getCycleCount(void) { spend(50); return (uint32_t)(g_now * 240 / 1000); }
 EspT ESP;
 
 struct Obj { bool mutex; int n, max; Task *own; std::deque<std::vector<uint8_t>> q; size_t size; char full; };
@@ -284,11 +284,21 @@ struct Pin { bool latch = true; uint32_t sel = SIG_GPIO_OUT_IDX; Task *by = null
 static Pin g_pin[54];
 enum { PIN_DC = 11, PIN_SCK = 40, PIN_MOSI = 41, SIG_SCK = 101, SIG_MOSI = 103 };
 static bool wired(void) { return g_bus.sck && g_bus.mosi && g_pin[PIN_SCK].sel == SIG_SCK && g_pin[PIN_MOSI].sel == SIG_MOSI; }
-/* the display's answer on the data line */
-static struct { bool drives, bit, asked; uint64_t bits, until; } A;
-static int g_answer_bits = -1;
-static uint32_t g_line_ns_true = 49000;
-void panel_answers(int bits, uint32_t line_ns) { g_answer_bits = bits; g_line_ns_true = line_ns; }
+/* the display's clock */
+static double g_lp = 49000, g_wobble, g_wobble_ns = 60e9;
+void panel_clock(double line_ns, double wobble, double secs) { g_lp = line_ns; g_wobble = wobble; g_wobble_ns = secs * 1e9; }
+double panel_lines(double ns) { const double w = 2 * M_PI / g_wobble_ns; return (ns + g_wobble / w * (1 - cos(w * ns))) / g_lp; }
+double panel_when(double lines)
+{
+    double t = lines * g_lp;
+    for(int i = 0; i < 6; i++) t += (lines - panel_lines(t)) * g_lp;
+    return t;
+}
+/* its answer on the data line */
+std::function<bool(const Asked &, uint64_t &)> g_panel_says;
+uint32_t g_panel_asked;
+uint64_t g_panel_ns;
+static struct { bool drives, bit, asked, fresh, other; uint64_t bits, until, from, fell; Asked q; } A;
 static uint32_t g_in_sel[256];
 static bool level(int p)
 {
@@ -404,7 +414,16 @@ static void by_hand(void)
             if(++c->hands == 8) { c->hands = 0; c->take(c->hand, level(PIN_DC), c->by == me); }
         }
     }
-    if(!clk && was && A.asked) { A.drives = true; A.bit = A.bits >> 63; A.bits <<= 1; }
+    if(!clk && was && A.asked) {
+        if(A.drives) { A.bit = A.bits >> 63; A.bits <<= 1; }
+        else { A.drives = A.fresh = true; A.bit = A.q.cmd == 0x0A; A.fell = g_now; }      /* the first bit is a dummy one, or the top of a small number, or of 9Ch */
+    }
+    if(clk && !was && A.fresh) {                         /* only now it is known how long it has had for the rest */
+        A.fresh = false;
+        A.q.wait_us = (g_now - A.fell) / 1e3;
+        if(!g_panel_says(A.q, A.bits)) A.bits = ~0ull;
+        A.bits <<= 1;
+    }
     was = clk;
     if((A.drives || g_now < A.until) && (sda.out || sda.sel != SIG_GPIO_OUT_IDX)) fault(F_FIGHT, 0, false, "%s", me->name);
 }
@@ -530,25 +549,27 @@ uint16_t g_panel[320][240];
 std::function<void(int, int, uint64_t)> g_on_px;
 static struct Panel : Chip {
     Panel() : Chip("display", 12) {}
-    uint8_t cmd = 0, a[4], hi = 0; int n = 0, c0 = 0, c1 = 0, r0 = 0, r1 = 0, c = 0, r = 0; bool rows = true, le = true, half = false;
-    bool bits16 = false, on = false; uint64_t reset = 0;       /* what it is like after a restart nobody knows */
-    void select(bool l) override { if(!l && A.drives) A.until = g_now + 50; if(!l) A.drives = A.asked = false; }
+    uint8_t cmd = 0, a[4], hi = 0; int n = 0, c0 = 0, c1 = 0, r0 = 0, r1 = 0, c = 0, r = 0; bool rows = true, le = false, half = false;
+    int te = -1, tear_line = 0;
+    void select(bool l) override
+    {
+        if(l) { A.from = g_now; return; }
+        if(A.drives) { A.until = g_now + 50; g_panel_asked++; g_panel_ns += g_now - A.from; }
+        A.drives = A.asked = A.fresh = false;
+    }
     uint8_t take(uint8_t v, bool dc, bool) override
     {
         if(!dc) {
             cmd = v; n = 0; half = false;
-            if(reset && g_now - reset < 5000000) sim_error("a command %.1f ms after the display's reset", (g_now - reset) / 1e6);
-            if(v == 0x01) { rows = le = bits16 = on = false; reset = g_now; }
-            if(v == 0x11) { if(reset && g_now - reset < 120000000) sim_error("the display leaves sleep mode %.1f ms after its reset", (g_now - reset) / 1e6); on = true; }
             if(v == 0x2C) { c = c0; r = r0; }
-            A.asked = g_answer_bits >= 0 && (v == 0x45 || v == 0x04);
-            if(v == 0x45) A.bits = g_now / g_line_ns_true % 340 << (48 - g_answer_bits);
-            if(v == 0x04) A.bits = 0x858552ull << 39;
+            if(v == 0x34) te = -1;
+            const bool ask = v == 0x04 || (v >= 0x09 && v <= 0x0F) || v == 0x45;
+            if(ask && g_panel_says) { A.asked = true; A.q = { v, panel_lines(g_now), A.other, te, tear_line, 0 }; }
+            A.other = !ask;
             return 0xFF;
         }
         if(cmd == 0x2C) {
             if(!half) { hi = v; half = true; return 0xFF; }
-            if(!on || !bits16) sim_error("pixels for a display that is %s", on ? "not set to 16 bits" : "asleep");
             half = false;
             uint16_t px = le ? hi | v << 8 : hi << 8 | v;
             int x = rows ? c : r, y = rows ? r : c;
@@ -563,8 +584,9 @@ static struct Panel : Chip {
         if(n < 4) a[n] = v;
         n++;
         if(cmd == 0x36) rows = v & 0x20;
-        else if(cmd == 0x3A) bits16 = v == 0x55;
         else if(cmd == 0xB0 && n == 2) le = v & 8;
+        else if(cmd == 0x35) te = v & 1;
+        else if(cmd == 0x44 && n == 2) { tear_line = a[0] << 8 | a[1]; te = 0; }
         else if(cmd == 0x2A && n == 4) { c0 = a[0] << 8 | a[1]; c1 = a[2] << 8 | a[3]; }
         else if(cmd == 0x2B && n == 4) { r0 = a[0] << 8 | a[1]; r1 = a[2] << 8 | a[3]; }
         return 0xFF;

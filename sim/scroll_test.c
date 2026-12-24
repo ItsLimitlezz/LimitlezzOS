@@ -898,7 +898,7 @@ static int at_the_end(int c, const char *how)
     int bad = 0;
     char last[16] = END_TEXT;
     lv_obj_t *b = lz_nav_scroll();
-    for(int i = 0; i < 60; i++) loop_once(3000);
+    for(int i = 0; i < 100; i++) loop_once(3000);        /* at rest LVGL draws the lines again, strip by strip: up to 65 with LZ_SC_OLD=1 */
     if(TALL[c].n) snprintf(last, sizeof last, "Node %03d", TALL[c].n);
     if(lv_obj_get_scroll_bottom(b) > 0 || !shows(b, last))
         { bad++; printf("  %s, %s: stops at %d, %d px before the end\n", TALL[c].name, how, lv_obj_get_scroll_y(b), lv_obj_get_scroll_bottom(b)); }
