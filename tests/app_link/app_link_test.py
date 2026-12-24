@@ -8,7 +8,7 @@ from meshtastic.protobuf import apponly_pb2, channel_pb2, mesh_pb2, portnums_pb2
 from meshtastic.tcp_interface import TCPInterface
 from pubsub import pub
 
-PORT, fails = 44031, 0
+PORT, fails = int(os.environ.get("LZ_TEST_PORT", 44031)), 0        # two runs at a time need different ones
 K16, K32 = os.urandom(16), os.urandom(32)
 CHANNELS = [("Family", K32), ("Trail", K16), ("Club", b"\x01")]
 
