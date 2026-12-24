@@ -305,6 +305,8 @@ may connect over Bluetooth, the PIN card and the note. Bluetooth itself needs a 
 each change from the app. The PIN, names and keys are never in the trace.
 `tests/app_link/stock_firmware_test.py` puts the official firmware, built for this computer, on
 the other side of the simulated radio. Its header says how to build that.
+`tests/app_link/stock_presets_test.py` does the same on each radio preset and compares the
+frequency, the slot and the unit of the waits. The ports are parameters, so that several can run.
 
 If the radio hangs all the same, the driver notices it within 20 ms of its next command,
 resets the chip and sets it up again. That takes about 0.15 s, and the screen stands
@@ -322,6 +324,13 @@ MeshCore; `mc path 1`, `mc path 2` and `mc path 3` set it, like "MeshCore path s
 Settings. MeshCore's own name for it is `path.hash.mode`, which counts from 0. When nobody
 repeats us any more with 2 or 3 bytes, look at the repeaters nearby: MeshCore 1.13 and older
 drops such packets.
+
+`mt preset` shows Meshtastic's radio preset, the frequency and the list; `mt preset MediumFast`
+changes to one at once, like the page in Settings. `mt slot 7` sets the frequency slot by hand,
+`mt slot 0` makes it automatic again. When nobody is heard after a change, compare the
+frequency with that of the others: `rf` has it in the line "Meshtastic:". What the hopping has
+learned about preambles begins anew with each change. If `rf` says "sharing: slots (they hear
+more with this preset)", that was calculated and is no fault.
 
 `rf dump` reads two of the chip's settings. The answer "(change pending)" means: not
 now, ask again. It comes while a new setting waits, and during a gain control reset

@@ -1,5 +1,6 @@
 /** Meshtastic client API messages — see mt_api.h. */
 #include "mt_api.h"
+#include "mt_preset.h"
 #include "mt_channels.h"
 #include <math.h>
 #include <stdio.h>
@@ -315,12 +316,14 @@ static void w_config_body(pbw_t *w, int which, const mt_api_self_t *self)
         case 5:                                          /* display */
             w_uint(w, 12, self->clock24 ? 0 : 1);        /* use_12h_clock */
             break;
-        case 6:                                          /* lora: US LongFast, see backend_sx1262 */
-            w_uint(w, 1, 1);                             /* use_preset; LONG_FAST = 0 */
+        case 6:                                          /* lora: see mt_preset.h */
+            w_uint(w, 1, 1);                             /* use_preset */
+            if(mt_radio().p->num) w_uint(w, 2, mt_radio().p->num);
             w_uint(w, 7, 1);                             /* region US */
             w_uint(w, 8, MT_HOP_DEFAULT);
             w_uint(w, 9, 1);                             /* tx_enabled */
             w_uint(w, 10, self->tx_dbm);
+            if(mt_radio().slot) w_uint(w, 11, (uint32_t)mt_radio().slot);      /* chosen by hand */
             break;
         case 7:                                          /* bluetooth */
             w_uint(w, 1, 1);                             /* mode RANDOM_PIN = 0 */

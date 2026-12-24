@@ -1226,6 +1226,7 @@ static int touchq_selftest(char *err, int cap)
 
 int mt_api_selftest(void);
 int mt_channels_selftest(void);
+int mt_preset_selftest(void);
 int mt_channels_dump(const char *path);
 
 static long path_size(const char *path)       /* -1 = no such file */
@@ -1442,7 +1443,7 @@ static int codec_selftest(void)
         uint8_t bad_psk[3] = { 1, 2, 3 };
         mt_set_channel("LongFast", bad_psk, (int)sizeof bad_psk);
         CHECK(mt_channel_hash() == 0x08, "invalid PSK length falls back to LongFast default");
-        mt_set_channel("LongFast", NULL, 0);
+        mt_set_channel("", NULL, 0);
 
         uint8_t tiny[20];
         CHECK(mt_build_text(tiny, sizeof tiny, from, to, 0x10203040u, 3, false,
@@ -1510,6 +1511,7 @@ static int codec_selftest(void)
     /* 4c. client API + routing rules, against the official protobufs (mt_api_test.c) */
     fails += mt_api_selftest();
     fails += mt_channels_selftest();
+    fails += mt_preset_selftest();
 
     /* 5. POSITION decode: lat/lon fixed32, altitude varint, precision_bits */
     {
@@ -2036,7 +2038,7 @@ static int codec_selftest(void)
         lz_user_settings_t s; memset(&s, 0, sizeof s);
         s.net_mt = true; s.net_mc = true; s.airtime = LZ_AIRTIME_MC_FIRST;
         s.tx = 2; s.gps = true; s.bright = 61; s.timeout = 4; s.kb_light = 1;
-        s.tz_idx = 5; s.clock24 = true; s.save = true; s.developer = true; s.mc_path = 1;
+        s.tz_idx = 5; s.clock24 = true; s.save = true; s.developer = true; s.mc_path = 1; s.mt_preset = 9; s.mt_slot = 45;
         lz_store_save_settings(&s);
 
         lz_user_settings_t got; memset(&got, 0, sizeof got);
@@ -2044,14 +2046,14 @@ static int codec_selftest(void)
         CHECK(got.net_mt && got.net_mc && got.airtime == LZ_AIRTIME_MC_FIRST &&
               got.tx == 2 && got.gps && got.bright == 61 && got.timeout == 4 &&
               got.kb_light == 1 && got.tz_idx == 5 && got.clock24 &&
-              got.save && got.developer && got.mc_path == 1,
+              got.save && got.developer && got.mc_path == 1 && got.mt_preset == 9 && got.mt_slot == 45,
               "store: settings v3 round-trip fields");
         FILE *sf = fopen("./settings.cfg", "rb");
         char line[160] = {0};
         bool line_ok = sf && fgets(line, sizeof line, sf) != NULL;
         if(sf) fclose(sf);
-        CHECK(line_ok && strcmp(line, "5 1 1 2 2 1 61 4 1 5 1 1 1 0 0 1\n") == 0,
-              "store: settings save writes schema v5, the path size after what older firmware reads");
+        CHECK(line_ok && strcmp(line, "5 1 1 2 2 1 61 4 1 5 1 1 1 0 0 1 9 45\n") == 0,
+              "store: settings save writes schema v5, path size and preset after what older firmware reads");
 
         sf = fopen("./settings.cfg", "wb");
         if(sf) { fputs("1 1 0 2 1 66 3 2 4 1 1\n", sf); fclose(sf); }
@@ -3870,7 +3872,7 @@ int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
-    if(argc >= 2 && strcmp(argv[1], "--chantest") == 0) return mt_channels_selftest() != 0;
+    if(argc >= 2 && strcmp(argv[1], "--chantest") == 0) return mt_channels_selftest() + mt_preset_selftest() != 0;
     if(argc >= 3 && strcmp(argv[1], "--chandump") == 0) return mt_channels_dump(argv[2]);
     if(argc >= 2 && strcmp(argv[1], "--store") == 0)    return appstore_cli(argc - 2, argv + 2);
 
@@ -3987,8 +3989,9 @@ int main(int argc, char **argv)
         if(strcmp(argv[1], "--apptest") == 0)
             return app_rt_selftest(datadir, NULL, NULL) + (getenv("LZ_CARD_ONLY") ? card_selftest() : 0) ? 1 : 0;
         extern int mt_channels_ui_test(void);
+        extern int mt_preset_ui_test(void);
         extern int mt_phone_ui_test(void);
-        if(strcmp(argv[1], "--chanuitest") == 0) return mt_channels_ui_test() != 0;
+        if(strcmp(argv[1], "--chanuitest") == 0) return mt_channels_ui_test() + mt_preset_ui_test() + settings_selftest() != 0;
         if(strcmp(argv[1], "--phonetest") == 0) return mt_phone_ui_test() != 0;
         if(scrolltest) return scroll_selftest(fb, false);
         if(newstest) return news_selftest(fb, &flushed_px, false);
@@ -4000,7 +4003,7 @@ int main(int argc, char **argv)
         bad += focus_selftest(fb, &flushed_px);
         bad += news_selftest(fb, &flushed_px, true);
         bad += scroll_selftest(fb, true);
-        if(all) bad += mt_channels_ui_test() + mt_phone_ui_test();
+        if(all) bad += mt_channels_ui_test() + mt_preset_ui_test() + mt_phone_ui_test();
         bad += heard_selftest() + settings_selftest();
         if(all) bad += app_rt_selftest(datadir, NULL, NULL);
         if(all) bad += card_selftest();

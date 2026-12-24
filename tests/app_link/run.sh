@@ -1,6 +1,6 @@
 #!/bin/sh
 # Channels and settings as the official Meshtastic software sees them, see app_link_test.py
-# and app_settings_test.py. APP_LINK_PORT: the first of four TCP ports on this computer that are free (44031)
+# and app_settings_test.py. PORT: the first of four TCP ports that are free (44031)
 #   PYTHON=<a python with the packages meshtastic and cryptography> tests/app_link/run.sh
 # Needs no device and touches no serial port. KEEP: also copy the test program there. LIBDEPS: where PlatformIO put LVGL
 set -e

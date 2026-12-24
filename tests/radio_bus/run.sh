@@ -18,7 +18,8 @@ R=$deps/RadioLib/src
 flags="-g -O1 -w -DARDUINO=10819 -DESP32 -DLZ_TARGET_TDECK -DLV_CONF_INCLUDE_SIMPLE
        -I$here -I$out/inc -I$R -I$tree/src -I$tree/include -I$deps/lvgl"
 cd "$out"
-for f in "$here/stubs.c" "$tree"/src/services/mtproto.c "$tree"/src/services/mc*.c; do ${CC:-cc} $flags -ULZ_TARGET_TDECK -c "$f" & done
+presets=$(ls "$tree"/src/services/mt_preset.c 2>/dev/null || true)          # older trees have none
+for f in "$here/stubs.c" "$tree"/src/services/mtproto.c $presets "$tree"/src/services/mc*.c; do ${CC:-cc} $flags -ULZ_TARGET_TDECK -c "$f" & done
 for f in "$here"/*.cpp "$R/Module.cpp" "$R/Hal.cpp" "$R/ArduinoHal.cpp" \
          "$R/modules/SX126x/SX126x.cpp" "$R/modules/SX126x/SX1262.cpp" \
          "$R/protocols/PhysicalLayer/PhysicalLayer.cpp" "$R/utils/CRC.cpp"; do ${CXX:-c++} -std=c++17 $flags -c "$f" & done

@@ -41,7 +41,7 @@ The roadmap should therefore focus on preserving the simple end-user product whi
 The roadmap should preserve these constraints:
 
 - The OS is for ordinary users who want to "just play with mesh", not radio enthusiasts.
-- LongFast-only Meshtastic defaults are intentional; avoid exposing region/preset complexity in first-run or everyday UI.
+- LongFast is the Meshtastic default and needs no choice; the preset is one row in Settings, not part of first-run or everyday UI.
 - Meshtastic and MeshCore should coexist automatically through the radio scheduler.
 - Heavy or novelty features, especially maps, should be optional App Store installs rather than built into the base OS.
 - Terminal and power-user diagnostics should move behind Developer Mode.

@@ -3,6 +3,7 @@
  *   host <port> <data folder>
  * Commands on stdin, one a line, each answered with "ok" or "err":
  *   console <line>   "mt <line>" of the serial console
+ *   wait             the unit of the random waits, in ms
  *   hear <hex>       a frame arrives over LoRa
  *   link <n>         the share link of channel n
  *   last <n>         the last message in its chat
@@ -25,6 +26,7 @@ extern "C" {
 #include "services/mt_admin.h"
 #include "services/timekeep.h"
 #include "../../sim/card_fault.h"
+#include "services/mt_preset.h"
 #include "../../sim/sim_radio.h"
 void lz_mtc_poll(void);
 void lz_mtc_ble_poll(void);
@@ -85,7 +87,11 @@ static void say(const char *line) { printf("%s\n", line); }
 
 static bool command(char *line)
 {
-    if(!strncmp(line, "console ", 8)) { lz_chan_command(line + 8, say); return true; }
+    if(!strncmp(line, "console ", 8)) {
+        if(!lz_mt_radio_command(line + 8, -1, say)) lz_chan_command(line + 8, say);
+        return true;
+    }
+    if(!strcmp(line, "wait")) { printf("%u\n", (unsigned)mt_preset_slot_ms(mt_radio().p)); return true; }
     if(!strncmp(line, "link ", 5)) {                         /* our share link, as in the QR code */
         char link[LZ_CHAN_LINK_MAX];
         const mt_channel_t *c = mt_channel_get(atoi(line + 5));

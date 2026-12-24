@@ -66,6 +66,7 @@ static const lz_search_setting_t LZ_SEARCH_SETTINGS[] = {
 #if LZ_MESHCORE_ENABLED
     { "MeshCore path size", "Settings \xC2\xB7 Radio",    LZ_V_SETTINGS, LZ_SET_MC_PATH },
 #endif
+    { "Meshtastic preset", "Settings \xC2\xB7 Radio",   LZ_V_SETTINGS, LZ_SET_MT_PRESET },
     { "GPS",           "Settings \xC2\xB7 Connectivity", LZ_V_SETTINGS, LZ_SET_GPS },
     { "Brightness",    "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_BRIGHT },
     { "Look",          "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_LOOK },

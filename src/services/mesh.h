@@ -425,7 +425,7 @@ void lz_svc_set_identity(const char *long_name, const char *short_name);
 void lz_svc_set_node_num(uint32_t num);                   /* real node id (from MAC); call before init */
 
 /* ---- persisted user settings ---- */
-#define LZ_SETTINGS_SCHEMA_VERSION 5   /* v5 adds look, and mc_path at the end, which older firmware skips; v4 app_source; loads v1-v4 */
+#define LZ_SETTINGS_SCHEMA_VERSION 5   /* v5 adds look, and mc_path, mt_preset and mt_slot at the end, which older firmware skips; v4 app_source; loads v1-v4 */
 
 typedef struct {
     bool net_mt, net_mc;
@@ -442,6 +442,7 @@ typedef struct {
     int  app_source;
     int  look;                   /* 0 Glass, 1 Solid, 2 Outdoor (lq_look_t) */
     int  mc_path;                /* MeshCore path IDs of 1, 2 or 3 bytes: 0-2, its path.hash.mode */
+    int  mt_preset, mt_slot;     /* Meshtastic: as in lz_mt_radio_set() */
 } lz_user_settings_t;
 
 void lz_store_save_settings(const lz_user_settings_t *s);

@@ -29,6 +29,7 @@ const char *lz_chan_result_text(lz_chan_result_t r);     /* one short sentence f
 typedef struct {
     int      added, there;        /* `there`: known before */
     bool     other_radio;         /* the link belongs to a mesh with other radio settings than ours */
+    int      preset, slot;        /* then: what to give lz_mt_radio_set() to hear it; preset -1 = we cannot */
     uint32_t id;                  /* the first one that was added, or was there */
 } lz_chan_added_t;
 
