@@ -137,7 +137,9 @@ int mt_trace_selftest(void)
     hear(FAY, me, 0, MT_PORT_TRACEROUTE, id, p, n);
     hear(ANN, me, 0, MT_PORT_TRACEROUTE, id + 1, p, n);
     hear(ANN, FAY, 0, MT_PORT_TRACEROUTE, id, p, n);
-    CHECK(state(ANN) == LZ_TRACE_SILENT, "answers of others, or to something else, do not count");
+    CHECK(lz_chan_new("Side", &club) == LZ_CHAN_OK, "(another channel)");
+    hear(ANN, me, 1, MT_PORT_TRACEROUTE, id, p, n);
+    CHECK(state(ANN) == LZ_TRACE_SILENT, "answers of others, to something else, or on another channel, do not count");
     hear(ANN, me, 0, MT_PORT_TRACEROUTE, id, p, n);
     CHECK(lz_trace_get(ANN, &got, NULL) == LZ_TRACE_DONE && got.there.nodes == 2 && got.back.snrs == 2 && got.back.snr[1] == -20, "a late answer still counts, with the signal we heard");
     CHECK(lz_trace_next_hop(ANN) == 2 && !lz_trace_next_hop(DOT), "the first device on the way is the next hop from now on");
