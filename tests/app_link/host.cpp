@@ -98,19 +98,6 @@ size_t SerialPort::write(const uint8_t *b, size_t n)
 }
 
 /* ---- the phone at the Bluetooth link ---- */
-NimBLEConnInfo g_phone;
-NimBLEServerCallbacks *g_ble_calls;
-NimBLECharacteristic g_chr[3];
-static NimBLEServer g_ble_srv;
-static bool g_ble_lax;
-NimBLEServer *NimBLEDevice::createServer() { return &g_ble_srv; }
-void NimBLEServer::disconnect(uint16_t conn)
-{
-    if(!g_phone.conn || conn != g_phone.conn) return;
-    NimBLEConnInfo was = g_phone;
-    g_phone = {};
-    g_ble_calls->onDisconnect(this, was, 0);
-}
 static bool ble_let(int props, int enc, int authen) { return g_ble_lax || !(props & (enc | authen)) || g_phone.paired; }
 
 extern "C" { void lz_mtc_ble_set_enabled(bool on); uint32_t lz_mtc_pair_pin(void); }

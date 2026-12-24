@@ -128,9 +128,10 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
   MTU, and characteristic IO counters for phone-app drop captures; the companion
   handshake follows the client API of Meshtastic 2.7.26 (latest stable) and
   reports `2.7.26.limitlezz`. A phone pairs with a 6-digit PIN from the T-Deck's
-  screen, and the app can change names, private channels, preset and frequency slot,
-  transmit power, clock and favorites; everything else, OTA included, is refused with a reason (tested with the
-  official Python package, not yet with a phone).
+  screen, and the app can change names, private channels, how precisely each channel sees
+  the position, a fixed position, the GPS switch, preset and frequency slot, transmit power,
+  clock and favorites; everything else, OTA included, is refused with a reason (tested with
+  the official Python package, not yet with a phone).
   2026-06-17 COM8 photo
   evidence shows Android connected to `limitlessdeck`, populated nodes, and
   LongFast send/receive through the app. Remaining checks: reconnect,

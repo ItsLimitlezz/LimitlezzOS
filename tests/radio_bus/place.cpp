@@ -17,7 +17,6 @@ extern "C" {
 bool inside_rx(int net, const void *data, int len);
 bool lz_backend_send(lz_mt_packet_t *p);
 /* what mt_position.c needs of the rest */
-uint32_t lz_tick_ms(void) { return millis(); }
 bool lz_chan_known(void) { return true; }
 const char *lz_chan_name(const mt_channel_t *c) { return c->name; }
 bool lz_chan_is_open(const mt_channel_t *c) { return c->psk_len <= 1; }

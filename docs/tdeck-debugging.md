@@ -298,14 +298,16 @@ trees and compare the files to see whether a change touches what goes on the air
 
 `tests/app_link/run.sh` lets the official Meshtastic Python package talk to the phone link of
 the firmware over TCP, with a simulated radio: it reads the channels, and sends and receives
-on them, and changes settings (`app_settings_test.py`). It needs that package
-(`PYTHON=<python of a venv>`) and no device. `.pio/build/native/program --phonetest` tests who
-may connect over Bluetooth, the PIN card and the note. Bluetooth itself needs a device:
+on them, and changes settings (`app_settings_test.py`) and the position (`position_test.py`).
+`bluetooth_test.py` is a phone at the Bluetooth link that is not paired, and then is. It needs
+that package (`PYTHON=<python of a venv>`) and no device. `.pio/build/native/program --phonetest` tests who
+may connect over Bluetooth, the PIN card and the note. The real Bluetooth library needs a device:
 `companion` shows `paired=` and the state, and the trace has a line for each failed pairing and
 each change from the app. The PIN, names and keys are never in the trace.
 `tests/app_link/stock_firmware_test.py` puts the official firmware, built for this computer, on
 the other side of the simulated radio. Its header says how to build that.
-`tests/app_link/stock_presets_test.py` does the same on each radio preset and compares the
+`tests/app_link/stock_position_test.py` compares positions and their rounding with it.
+`tests/app_link/stock_presets_test.py` talks to it on each radio preset and compares the
 frequency, the slot and the unit of the waits. The ports are parameters, so that several can run.
 
 If the radio hangs all the same, the driver notices it within 20 ms of its next command,
@@ -328,7 +330,8 @@ drops such packets.
 `mt preset` shows Meshtastic's radio preset, the frequency and the list; `mt preset MediumFast`
 changes to one at once, like the page in Settings. `mt slot 7` sets the frequency slot by hand,
 `mt slot 0` makes it automatic again. When nobody is heard after a change, compare the
-frequency with that of the others: `rf` has it in the line "Meshtastic:". What the hopping has
+frequency with that of the others: `rf` has it in the line "Meshtastic:". Direct messages that
+still wait for an answer fail at that moment ("dm ... failed" in the error log). What the hopping has
 learned about preambles begins anew with each change. If `rf` says "sharing: slots (they hear
 more with this preset)", that was calculated and is no fault.
 

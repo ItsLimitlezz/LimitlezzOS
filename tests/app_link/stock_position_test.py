@@ -68,6 +68,7 @@ assert do("console channel add "+url)[1]
 n.setURL(do("link 1")[0][0],addOnly=True); time.sleep(1.5)
 def to_stock(h): app.sendData(bytes.fromhex(h),destinationId="^all",portNum=portnums_pb2.PortNum.SIMULATOR_APP,wantAck=False)
 def drain(q):
+    time.sleep(0.2)                          # the last frame is printed just after the "ok"
     while not q.empty(): q.get()
 got=queue.Queue()
 def heard(packet, interface): got.put((interface,packet))

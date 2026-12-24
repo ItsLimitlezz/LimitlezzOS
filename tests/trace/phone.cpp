@@ -10,6 +10,12 @@
 extern "C" bool lz_mcc_usb_active(void) { return false; }
 extern "C" void lz_mcc_usb_set_active(bool) {}
 extern "C" bool btStarted(void) { return false; }
+extern "C" {
+#include "services/mt_admin.h"
+void lz_phone_settings(lz_phone_settings_t *out) { memset(out, 0, sizeof *out); }
+void lz_phone_settings_set(const lz_phone_settings_t *) {}
+void lz_phone_note(const char *) {}
+}
 
 void lz_wdt_feed(void) {}
 void esp_fill_random(void *b, size_t n) { arc4random_buf(b, n); }

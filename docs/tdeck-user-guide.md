@@ -238,8 +238,10 @@ Exact cannot be chosen there.
 
 It is sent when you move, every 5 minutes at most, and about once an hour while you stay in one
 place, so others may see an old position for a while. What was sent before you turned it off
-stays with those who got it. The Meshtastic app shows the setting and cannot get around it. If
-you change the preset, each channel keeps its setting.
+stays with those who got it. If you change the preset, each channel keeps its setting.
+
+A paired phone can change all this, too (see Companion Modes). A channel that is new on the
+T-Deck starts with Off, whatever the link or the app says: turn it on there once more.
 
 The position and the settings are on the SD card, in `mt_pos.cfg`, without encryption. If that
 file cannot be read, nothing is shared.
@@ -254,7 +256,8 @@ with each other needs the same one. The T-Deck starts with LongFast. Change it o
 people around you use another one, in Settings > Meshtastic preset.
 
 - It asks once before it changes. From then on you no longer hear the people on the old
-  preset, and they do not hear you. Messages that still wait to be sent are shown as "not sent".
+  preset, and they do not hear you. Messages that still wait to be sent, and direct messages
+  nobody has confirmed yet, are given up. They are never repeated on the new preset.
 - The public chat is called like the preset. It stays the same chat, with its messages.
 - Private channels stay, and move to the new preset with you.
 - Frequency slot: leave it on automatic, unless your group has agreed on a number.
@@ -410,12 +413,15 @@ The app can change these settings:
 - private channels, and which ones are muted. The public channel stays the main one. A channel with
   another name or key is another channel: it gets its own chat, and the old one stays to be read
 - the Meshtastic preset and the frequency slot, for the region US (see Meshtastic Preset).
-  Messages that still wait to be sent are given up then, and show as not sent
+- how precisely each channel sees your position, or not at all. Exact only in a private channel
+- a fixed position, which is the same as a place you typed in. Removing it makes the T-Deck
+  forget where it is, until the GPS or the phone says it again
+- the GPS switch
 - the transmit power: 2, 8, 17 or 22 dBm
 - 12-hour or 24-hour clock, and the time
 - favorites (contacts on the T-Deck) and muted nodes
 
-Everything else is refused, and the app shows why. The T-Deck cannot be reset, restarted or
+Everything else is refused, and the app shows why, for example how often the position is sent. The T-Deck cannot be reset, restarted or
 updated from the phone. After each change the T-Deck shows "Changed from the phone" with what
 it was. Settings that come by radio from other nodes are never used.
 

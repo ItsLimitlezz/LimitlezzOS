@@ -65,8 +65,9 @@ struct NimBLECharacteristicCallbacks {
     virtual void onRead(NimBLECharacteristic *, NimBLEConnInfo &) {}
     virtual void onWrite(NimBLECharacteristic *, NimBLEConnInfo &) {}
 };
-extern NimBLEConnInfo g_phone;                       /* host.cpp; conn 0 = nobody is connected */
-extern NimBLEServerCallbacks *g_ble_calls;
+inline NimBLEConnInfo g_phone;                       /* conn 0 = nobody is connected */
+inline NimBLEServerCallbacks *g_ble_calls;
+inline bool g_ble_lax;
 struct NimBLECharacteristic {
     std::string value;
     int  props = 0;
@@ -76,7 +77,7 @@ struct NimBLECharacteristic {
     std::string getValue() { return value; }
     void setCallbacks(NimBLECharacteristicCallbacks *c) { calls = c; }
 };
-extern NimBLECharacteristic g_chr[3];                /* in the order they are made: from, to, number */
+inline NimBLECharacteristic g_chr[3];                /* in the order they are made: from, to, number */
 struct NimBLEService {
     int n = 0;
     NimBLECharacteristic *createCharacteristic(const char *, int props, int) { g_chr[n].props = props; return &g_chr[n++]; }
@@ -89,8 +90,15 @@ struct NimBLEServer {
     void updateConnParams(uint16_t, int, int, int, int) {}
     void setDataLen(uint16_t, int) {}
     std::vector<uint16_t> getPeerDevices() { return g_phone.conn ? std::vector<uint16_t>{ g_phone.conn } : std::vector<uint16_t>{}; }
-    void disconnect(uint16_t);
+    void disconnect(uint16_t conn)
+    {
+        if(!g_phone.conn || conn != g_phone.conn) return;
+        NimBLEConnInfo was = g_phone;
+        g_phone = {};
+        g_ble_calls->onDisconnect(this, was, 0);
+    }
 };
+inline NimBLEServer g_ble_srv;
 struct NimBLEAdvertising {
     void setName(const char *) {}
     void addServiceUUID(const char *) {}
@@ -102,7 +110,7 @@ struct NimBLEDevice {
     static void setMTU(int) {}
     static void setSecurityAuth(bool, bool, bool) {}
     static void setSecurityIOCap(int) {}
-    static NimBLEServer *createServer();
+    static NimBLEServer *createServer() { return &g_ble_srv; }
     static NimBLEAdvertising *getAdvertising() { static NimBLEAdvertising a; return &a; }
     static void startAdvertising() {}
     static void stopAdvertising() {}
