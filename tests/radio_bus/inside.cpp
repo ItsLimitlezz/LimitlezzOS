@@ -112,6 +112,22 @@ extern "C" void inside_judge(int *minutes, int times)
         }
     }
 }
+/* both networks on, nothing measured yet: what we expect to hear with each preset */
+extern "C" void inside_plan(int sf, float bw, int cr, int airtime, float *ms, float *hop, float *slots, bool *slots_chosen)
+{
+    rf_prof_t was = g_prof[PROF_MT];
+    int mode = g_airtime_mode;
+    g_airtime_mode = airtime;
+    g_prof[PROF_MT].sf = (uint8_t)sf; g_prof[PROF_MT].bw = bw; g_prof[PROF_MT].cr = (uint8_t)cr;
+    hop_learn_reset(0); hop_learn_reset(1);
+    g_hop_retune_ms = 0.41f;                                /* as measured */
+    hop_rf_build();
+    for(int i = 0; i < 2; i++) { ms[i] = g_hrf[i].sniff_us / 1000.0f; hop[i] = g_hop_est[i][0]; slots[i] = g_slot_est[i]; }
+    *slots_chosen = g_plan_hop + HOP_WORSE < g_plan_slots;
+    g_prof[PROF_MT] = was;
+    g_airtime_mode = mode;
+    hop_rf_build();
+}
 #else
 extern "C" void inside_catch(float, float, inside_windows_t *) {}
 extern "C" bool inside_learn(const float *, int, const float *, int, int, inside_windows_t *) { return false; }

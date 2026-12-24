@@ -27,3 +27,11 @@ int  echo_by(uint32_t id);                       /* so many neighbours repeated 
 void echo_shown(const char *text, uint32_t id); /* the chat shows this message of ours, sent as packet `id` */
 void echo_alarm(const char *line);              /* a line in the error log */
 bool echo_finish(void);
+
+/* Meshtastic's presets, see presets.cpp */
+bool presets_plan(void);
+void presets_scene(int networks, ns_t end);     /* 1 = Meshtastic, 3 = both */
+void presets_run(ns_t now);                     /* in every pass of the main loop */
+void presets_text(const char *text);
+void presets_failed(uint32_t id);
+bool presets_finish(ns_t end);
