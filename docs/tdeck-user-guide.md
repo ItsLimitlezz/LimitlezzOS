@@ -9,6 +9,7 @@ you need diagnostics.
 LimitlezzOS is a handheld mesh OS for the T-Deck. The main experience is:
 
 - send and receive Meshtastic LongFast channel messages
+- join and make private Meshtastic channels, and share them with a QR code
 - send and receive encrypted Meshtastic direct messages
 - keep a unified inbox with clear network labels
 - use the trackball, keyboard, and touch screen without a phone
@@ -153,6 +154,42 @@ Under your last sent message you see "sent", and once nearby nodes rebroadcast
 it, "heard by N nodes". The count is the number of different nodes that
 relayed it. The count is kept until the device restarts. This is Meshtastic
 only.
+
+## Private Channels
+
+Only people with the key can read a private channel. It works with every Meshtastic
+device on LongFast. You can be in seven of them, next to LongFast.
+
+Open Meshtastic, then the Channels tab, and choose Add channel:
+
+- New channel: type a name. The T-Deck makes a random key.
+- Join with a key: the name and the key, exactly as the others have them.
+- Join with a link: the link from the Meshtastic app (`https://meshtastic.org/e/#...`), or
+  only the part after the `#`. It is easier to paste it on the serial console:
+  `mt channel add <link>`.
+
+Adding a channel never removes one, and never changes the radio settings.
+
+Choose a channel in the list for its page:
+
+- Open chat: the same chat that is in Messages, under Channels.
+- Share: a QR code for the Meshtastic app. Whoever has it can read and write in the
+  channel. Turn the brightness up if a phone does not read it.
+- Show key: the name and the key as text.
+- Leave channel: asks first. The key is deleted. The messages stay on the SD card.
+
+"Not private" on a channel means that its key is a well-known one, such as `AQ==`, or
+that it has none. Anyone can read it.
+
+The keys are on the SD card. Without a card you cannot add a channel. When the card
+cannot be read, messages in private channels are not sent, and you see "not sent".
+They are never sent on LongFast instead.
+
+Over USB or Bluetooth the Meshtastic app sees the private channels and can use them, but
+it gets no keys. So a channel shared from the app does not work: share it on the T-Deck.
+Channels also cannot be changed from the app.
+
+An older version of LimitlezzOS does not show these channels. They are back after an update.
 
 ## Sending A Direct Message
 

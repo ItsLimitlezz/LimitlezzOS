@@ -47,6 +47,7 @@ Status labels:
 | Feature | Status | Evidence | Gap / Next Action |
 | --- | --- | --- | --- |
 | LongFast public channel | Functional, needs validation | `mtproto.*`, `backend_sx1262.cpp`, channel thread | Add interop test notes with stock Meshtastic devices. |
+| Private channels | Functional, needs a test on the air | `mtproto.*` (slots), `mt_channels.*` (keys in `mt_chan.cfg`, share links), chats in `mt_chats.idx`, `scr_channels.c`, `mt channel` on the console. Selftest vectors come from the official Python package; `tests/app_link` lets that package talk to `mt_companion.cpp` | Send both ways with a stock device; scan the QR code with a phone. |
 | Channel send/receive | Functional, needs validation | `lz_svc_channel_thread`, `lz_core_on_text`, `lz_backend_send`, immediate failed bubble for backend TX rejection | Add stock-device interop notes and hardware TX-failure validation. |
 | Node discovery | Functional, needs validation | NodeInfo parse, heard-node table, 250-node cap | Add role/hardware enum coverage beyond current minimal parse. |
 | Node table persistence | Functional | `nodes.db` save/load with schema header v2, legacy-row migration selftest, serial `nodes test`, and position/telemetry round-trip coverage | Add future migrations as the node schema grows. |

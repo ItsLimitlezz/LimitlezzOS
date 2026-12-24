@@ -29,7 +29,7 @@ glyph, grouped settings cards).
 |------|---------|
 | **Display** | 320x240 ST7789 TFT, double PSRAM framebuffers, tear-free full-frame push, 5-100% LEDC PWM backlight |
 | **Input** | Trackball focus engine (row-major grid), GT911 capacitive touch (3-tap calibration), ESP32-C3 QWERTY keyboard |
-| **Meshtastic** | LongFast channel send/receive, PKI DMs (X25519 + AES-256-CCM), node discovery (250 max), message history, delivery status (sending/delivered/failed + long-press resend) |
+| **Meshtastic** | LongFast channel send/receive, up to 7 private channels (new, by key or by link; QR code to share), PKI DMs (X25519 + AES-256-CCM), node discovery (250 max), message history, delivery status (sending/delivered/failed + long-press resend) |
 | **MeshCore** | Public-channel chat, encrypted DMs, self-advert Ed25519 signing, time-division multiplexed on the same SX1262 radio, wire-compatible with MeshCore v1.19.0 (Ed25519-verified adverts, encrypted PATH delivery ACKs, UTF-8 validated text) |
 | **Companion bridges** | Meshtastic over USB serial (official app), BLE GATT service (advertising + ToRadio/FromRadio), MeshCore MC0 over USB (v0) |
 | **Time** | NTP sync over Wi-Fi, named timezone picker (EST, PST...), automatic US/EU DST, 12-hour (AM/PM) or 24-hour format, manual clock editor |
@@ -55,6 +55,8 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Touchscreen** — tap items/tabs/buttons/toggles; **3-tap on-screen calibration** (Settings > Calibrate touch) that any T-Deck can run, persisted across reboot.
 - **Clock** — status-bar time, NTP sync over Wi-Fi, named timezone picker, automatic DST (US/EU), **12-hour (AM/PM) or 24-hour** format.
 - **Meshtastic channel messaging (LongFast)** — send **and** receive on the public channel.
+- **Private Meshtastic channels** — up to seven, each with a chat of its own. Checked against
+  the official Python package (frames, share links, the app link); not yet on the air.
 - **Meshtastic direct messages (PKI)** — encrypted DMs both ways with real nodes
   (X25519 + AES-256-CCM), keys exchanged via NodeInfo and **persisted across
   reboots**; we send a ROUTING ack so the sender sees "delivered". Hardware-verified.

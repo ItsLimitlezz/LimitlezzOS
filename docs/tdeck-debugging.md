@@ -277,6 +277,13 @@ seconds it counts how much is heard of random traffic, the same for every source
 tests/radio_bus/run.sh . "both networks, a task sends" 5400
 ```
 
+`RADIO_SENT=<file>` writes every frame that was sent into a file. Run it for two source
+trees and compare the files to see whether a change touches what goes on the air.
+
+`tests/app_link/run.sh` lets the official Meshtastic Python package talk to the phone link of
+the firmware over TCP, with a simulated radio: it reads the channels, and sends and receives
+on them. It needs that package (`PYTHON=<python of a venv>`) and no device.
+
 If the radio hangs all the same, the driver notices it within 20 ms of its next command,
 resets the chip and sets it up again. That takes about 0.15 s, and the screen stands
 still for less than 50 ms. `rf` counts it ("radio chip: ok, reset 1 times"), and
@@ -365,6 +372,7 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp strobe [s]`, `disp line <ns>`, `disp tear paced\|fast [s]`, `disp read`, `disp guard [s]`. |
 | `stats`            | Radio and mesh statistics.                              |
 | `rxlog on`         | Log incoming radio packets.                             |
+| `mt channel`       | List the Meshtastic channels; `mt channel add <link>` joins, `mt channel remove <n>` leaves. A typed link is shown as `*`, keys are never printed. |
 
 The log never contains typed characters or message text. `dbg screen` does print
 everything visible, including messages and a password being typed, so check its
