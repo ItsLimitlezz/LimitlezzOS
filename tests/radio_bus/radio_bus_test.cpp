@@ -389,7 +389,7 @@ static void finish(void)
     const char *name = SCENE[scene_no].name;
     const board_faults_t &f = board_faults;
     const auto &w = board_radio.wild;
-    bool ok = !endless && !f.early && !f.foreign && !f.fights && !f.clashes && !f.ended && !f.low && !w.fsk && !w.band && !w.old;
+    bool ok = !endless && !f.early && !f.foreign && !f.fights && !f.clashes && !f.ended && !f.low && !w.fsk && !w.band && !w.old && !w.other && !board_radio.cut;
     printf("%-34s early %u  foreign %u  both on MISO %u  clashes %u  bus ended %u  low without the bus %.1f ms\n",
            name, f.early, f.foreign, f.fights, f.clashes, f.ended, f.low / 1e6);
     if(endless) printf("%-34s the loop never came back\n", "");
@@ -404,7 +404,9 @@ static void finish(void)
     }
     printf("%-34s sent %zu; hangs %u, resets %u; slowest loop %.1f ms, slowest call of the driver %.1f ms\n", "",
            board_radio.sent.size(), board_radio.hangs, board_radio.resets, worst_loop / 1e6, worst_call / 1e6);
-    if(w.fsk || w.band || w.old) printf("%-34s WRONG TRANSMITS: %u in FSK mode, %u outside the band, %u of an old frame\n", "", w.fsk, w.band, w.old);
+    if(w.fsk || w.band || w.old || w.other)
+        printf("%-34s WRONG TRANSMITS: %u in FSK mode, %u outside the band, %u of an old frame, %u of something else than the frame\n", "", w.fsk, w.band, w.old, w.other);
+    if(board_radio.cut) printf("%-34s PARAMETERS MISSING: %u commands, the last one 0x%02X\n", "", board_radio.cut, board_radio.cut_op);
     if(sender.blocks) printf("%-34s the display waited more than 0.2 ms for %.1f %% of its blocks, at most %.2f ms\n", "",
                              100.0 * sender.waits / sender.blocks, sender.worst / 1e6);
     static char b[5000];
