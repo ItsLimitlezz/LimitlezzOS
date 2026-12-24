@@ -19,6 +19,7 @@
 #include "ui/lq/lq.h"
 #include "services/wifi.h"
 #include "services/mt_channels.h"
+#include "services/mt_preset.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -352,7 +353,7 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
         { LZ_V_MESSAGES, "v-end-messages" }, { LZ_V_CONVO, "v-end-convo" }, { LZ_V_MESHTASTIC, "v-end-meshtastic" },
         { LZ_V_MESHCORE, "v-end-meshcore" }, { LZ_V_CONTACTS, "v-end-contacts" }, { LZ_V_CONTACT, "v-end-contact" },
         { LZ_V_SETTINGS, "v-end-settings" }, { LZ_V_SYSTEM, "v-end-system" }, { LZ_V_TERMINAL, "v-end-terminal" },
-        { LZ_V_FILES, "v-end-files" }, { LZ_V_WIFI, "v-end-wifi" }, { LZ_V_TZPICK, "v-end-tz" },
+        { LZ_V_FILES, "v-end-files" }, { LZ_V_WIFI, "v-end-wifi" }, { LZ_V_TZPICK, "v-end-tz" }, { LZ_V_MTPRESET, "v-end-preset" },
         { LZ_V_APPSTORE, "v-end-store" }, { LZ_V_LOCALAPP, "v-end-local-app" },
     };
     S.msg_tab = LZ_TAB_DMS; S.msg_filter = LZ_FILT_ALL; S.mt_tab = S.mc_tab = 0;
@@ -462,6 +463,32 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
     S.msg_tab = LZ_TAB_CHANNELS; at(LZ_V_MESSAGES, 0); pump(40); shot("v-messages-private");
     for(int i = 0; i < 7; i++) if((id = ids[i]) != 0) lz_chan_leave(id);
     S.convo = NULL; S.mt_tab = 0;
+
+    /* the Meshtastic preset: the list, the question, the frequency slot, a channel from elsewhere */
+    {
+        bool mt = S.net_mt, mc = S.net_mc;
+        S.net_mt = true; S.net_mc = LZ_MESHCORE_ENABLED;
+        S.view = LZ_V_SETTINGS; S.nav_depth = 0; lz_open_mt_preset(); pump(40); shot("v-preset");
+        S.focus = 1; lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-preset-ask");
+        lz_ui_key(LZ_K_BACK, 0);
+        S.focus = 9; lz_rebuild(); pump(40); shot("v-preset-slot-row");
+        lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-preset-slot");
+        lz_ui_key(LZ_K_DEL, 0); lz_ui_key(LZ_K_DEL, 0); pump(40); shot("v-preset-slot-empty");
+        lz_mt_radio_set(1, 208);
+        S.view = LZ_V_SETTINGS; S.nav_depth = 0; lz_open_mt_preset(); pump(40); shot("v-preset-longslow");
+        at(LZ_V_SETTINGS, LZ_SET_MT_PRESET); pump(40); shot("v-settings-preset");
+        S.view = LZ_V_MESHTASTIC; S.nav_depth = 0; S.mt_tab = 1; lz_go(LZ_V_CHANNEL_ADD);
+        S.focus = 2; lz_ui_key(LZ_K_ENTER, 0);
+        for(const char *k = "#CgoSBQECAwQFGgFBEgoIATgBQANIAVgU"; *k; k++) lz_ui_key(LZ_K_CHAR, *k);
+        lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-preset-elsewhere");
+        while(lz_chan_at(0) && lz_chan_leave(lz_chan_at(0)->id) == LZ_CHAN_OK) {}
+        S.view = LZ_V_MESHTASTIC; S.nav_depth = 0; lz_go(LZ_V_CHANNEL_ADD);
+        S.focus = 2; lz_ui_key(LZ_K_ENTER, 0);
+        for(const char *k = "#CgMSAQESCggBOAFAA0gBWBQ"; *k; k++) lz_ui_key(LZ_K_CHAR, *k);
+        lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-preset-public-link");
+        lz_mt_radio_set(0, 0);
+        S.net_mt = mt; S.net_mc = mc; S.mt_tab = 0;
+    }
 
     /* files on the card that cannot be read; no card at all */
     static const unsigned HELD[] = { LZ_FILE_SETTINGS, LZ_FILE_IDENTITY, LZ_FILE_MC_KEY, LZ_FILE_MT_KEY,

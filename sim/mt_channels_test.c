@@ -669,7 +669,7 @@ int mt_channels_ui_test(void)
     CHECK(console(cmd, "[ok] 1 channel added") && !leaked(strchr(link, '#') + 1), "console: added by link");
     CHECK(console("channel", "Hike") && saw("Ridge") && saw("LongFast") && !leaked(key), "console: the list");
     CHECK(console(cmd, "[err] You already have"), "console: the same link again");
-    CHECK(console("channel add", "[err]") && console("channel add x", "[err]") && console("channel remove 0", "LongFast stays") &&
+    CHECK(console("channel add", "[err]") && console("channel add x", "[err]") && console("channel remove 0", "the public channel stays") &&
           console("channel remove", "[err]") && console("channel remove 7", "[err]") && console("channel remove 1x", "[err]") &&
           console("", "usage") && console("channel nonsense", "usage") && lz_chan_count() == 2, "console: wrong input changes nothing");
     CHECK(console("channel remove 1", "[ok]") && console("channel remove 2", "[ok]") && lz_chan_count() == 0, "console: removed");
