@@ -44,7 +44,8 @@ python3 scripts/tdeck_mirror.py --shot now.png   # one screenshot, prints the pa
   or a lost connection the page says "Restarting..." for the first 20 seconds.
 - Only one program can use the port, so close `tdeck_monitor.py` first, or lend it
   the port (see below).
-- While the mirror runs, the UI is a little slower. Turn it off to measure speed.
+- While a list moves, the page stands still. It catches up as soon as the list rests, so
+  watching does not slow the T-Deck down. Everything else is a little slower with the mirror.
 
 The protocol is described in `src/services/debug_mirror.h`.
 
