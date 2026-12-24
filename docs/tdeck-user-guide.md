@@ -190,8 +190,8 @@ A private channel is stored on the SD card without encryption, its key and its m
 so whoever has the card can read it. While the debug mirror runs, everything on the
 screen is in its log too, the QR code and a shown key included.
 
-Over USB or Bluetooth the Meshtastic app sees the private channels and can use them, but
-it gets no keys. So a channel shared from the app does not work: share it on the T-Deck.
+Over USB or Bluetooth the Meshtastic app sees the private channels with their keys. It can
+use, share, add, change and remove them (see Companion Modes).
 Channels also cannot be changed from the app.
 
 An older version of LimitlezzOS does not show these channels. They are back after an update.
@@ -316,11 +316,36 @@ API are still roadmap work.
 Meshtastic companion mode lets an external app use the T-Deck radio through the
 firmware bridge.
 
-- USB companion mode is the hardware-tested companion path.
-- BLE companion firmware support exists, but phone app validation is still a
-  tracked gap in the roadmap.
-- Only one external companion transport should own the bridge at a time.
-- Leaving companion mode should return the serial console for diagnostics.
+Open Meshtastic, then the Nodes tab, and choose Phone app. There you switch Bluetooth and
+the USB cable on and off. Only one of them works at a time, and Bluetooth switches Wi-Fi off.
+While the USB cable is used by an app, there is no serial console.
+
+To pair a phone:
+
+1. Switch Bluetooth on, and choose `Limitlezz-<your short name>` in the Meshtastic app.
+2. The T-Deck shows a PIN with six digits, also when it is locked or asleep.
+3. Type it on the phone within a minute.
+
+Each pairing has a new PIN, and without one no phone can read or change anything. If you
+did not start the pairing, choose Cancel. After three failed tries in a row the PIN no longer
+lights up the screen. The T-Deck remembers 6 phones; a new one takes the place of the oldest.
+"Forget paired phones" removes all of them.
+
+If a phone cannot connect, for example because it was used before there was a PIN: remove
+the T-Deck in the phone's Bluetooth settings, then connect again.
+
+The app can change these settings:
+
+- the long name (23 letters) and the short name (4)
+- private channels, and which ones are muted. LongFast stays the main channel. A channel with
+  another name or key is another channel: it gets its own chat, and the old one stays to be read
+- the transmit power: 2, 8, 17 or 22 dBm
+- 12-hour or 24-hour clock, and the time
+- favorites (contacts on the T-Deck) and muted nodes
+
+Everything else is refused, and the app shows why. The T-Deck cannot be reset, restarted or
+updated from the phone. After each change the T-Deck shows "Changed from the phone" with what
+it was. Settings that come by radio from other nodes are never used.
 
 ## Developer Mode
 

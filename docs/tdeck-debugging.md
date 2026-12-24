@@ -298,7 +298,11 @@ trees and compare the files to see whether a change touches what goes on the air
 
 `tests/app_link/run.sh` lets the official Meshtastic Python package talk to the phone link of
 the firmware over TCP, with a simulated radio: it reads the channels, and sends and receives
-on them. It needs that package (`PYTHON=<python of a venv>`) and no device.
+on them, and changes settings (`app_settings_test.py`). It needs that package
+(`PYTHON=<python of a venv>`) and no device. `.pio/build/native/program --phonetest` tests who
+may connect over Bluetooth, the PIN card and the note. Bluetooth itself needs a device:
+`companion` shows `paired=` and the state, and the trace has a line for each failed pairing and
+each change from the app. The PIN, names and keys are never in the trace.
 `tests/app_link/stock_firmware_test.py` puts the official firmware, built for this computer, on
 the other side of the simulated radio. Its header says how to build that.
 
