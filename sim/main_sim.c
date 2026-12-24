@@ -118,6 +118,11 @@ int  draw_count_run(const lv_color_t *fb);
 uint32_t lz_tick_ms(void) { return draw_count_now ? draw_count_now : SDL_GetTicks() + g_tick_skip; }
 #else
 static uint32_t g_shot_ms;            /* --shots: the clock moves only in pump(), so two runs draw the same */
+void sim_pass(uint32_t ms)            /* tests: so much time goes by */
+{
+    if(g_shot_ms) g_shot_ms += ms; else g_tick_skip += ms;
+    lz_svc_loop();
+}
 uint32_t lz_tick_ms(void) { return sim_clock_us ? (uint32_t)(sim_clock_us / 1000) : g_shot_ms ? g_shot_ms : SDL_GetTicks() + g_clock_ahead + g_tick_skip; }
 #endif
 void sim_clock_set(bool own)
@@ -1226,6 +1231,7 @@ static int touchq_selftest(char *err, int cap)
 
 int mt_api_selftest(void);
 int mt_channels_selftest(void);
+int mt_trace_selftest(void);
 int mt_channels_dump(const char *path);
 
 static long path_size(const char *path)       /* -1 = no such file */
@@ -1510,6 +1516,7 @@ static int codec_selftest(void)
     /* 4c. client API + routing rules, against the official protobufs (mt_api_test.c) */
     fails += mt_api_selftest();
     fails += mt_channels_selftest();
+    fails += mt_trace_selftest();
 
     /* 5. POSITION decode: lat/lon fixed32, altitude varint, precision_bits */
     {
@@ -3871,11 +3878,13 @@ int main(int argc, char **argv)
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
     if(argc >= 2 && strcmp(argv[1], "--chantest") == 0) return mt_channels_selftest() != 0;
+    if(argc >= 2 && strcmp(argv[1], "--tracetest") == 0) return mt_trace_selftest() != 0;
     if(argc >= 3 && strcmp(argv[1], "--chandump") == 0) return mt_channels_dump(argv[2]);
     if(argc >= 2 && strcmp(argv[1], "--store") == 0)    return appstore_cli(argc - 2, argv + 2);
 
     bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0 ||
-                                strcmp(argv[1], "--apptest") == 0 || strcmp(argv[1], "--chanuitest") == 0);
+                                strcmp(argv[1], "--apptest") == 0 || strcmp(argv[1], "--chanuitest") == 0 ||
+                                strcmp(argv[1], "--traceuitest") == 0);
     bool scrolltest = argc >= 2 && strcmp(argv[1], "--scrolltest") == 0;
     bool newstest = argc >= 2 && strcmp(argv[1], "--newstest") == 0;
     uitest = uitest || scrolltest || newstest;
@@ -3986,6 +3995,8 @@ int main(int argc, char **argv)
         if(strcmp(argv[1], "--apptest") == 0)
             return app_rt_selftest(datadir, NULL, NULL) + (getenv("LZ_CARD_ONLY") ? card_selftest() : 0) ? 1 : 0;
         extern int mt_channels_ui_test(void);
+        extern int mt_trace_ui_test(void);
+        if(strcmp(argv[1], "--traceuitest") == 0) return mt_trace_ui_test() != 0;
         if(strcmp(argv[1], "--chanuitest") == 0) return mt_channels_ui_test() != 0;
         if(scrolltest) return scroll_selftest(fb, false);
         if(newstest) return news_selftest(fb, &flushed_px, false);
@@ -3997,7 +4008,7 @@ int main(int argc, char **argv)
         bad += focus_selftest(fb, &flushed_px);
         bad += news_selftest(fb, &flushed_px, true);
         bad += scroll_selftest(fb, true);
-        if(all) bad += mt_channels_ui_test();
+        if(all) bad += mt_channels_ui_test() + mt_trace_ui_test();
         bad += heard_selftest() + settings_selftest();
         if(all) bad += app_rt_selftest(datadir, NULL, NULL);
         if(all) bad += card_selftest();

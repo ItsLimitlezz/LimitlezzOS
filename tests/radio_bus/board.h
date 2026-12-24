@@ -54,6 +54,7 @@ struct board_radio_t {
                                                    reset; outside 902-928 MHz; of what was sent before; of anything
                                                    else than the frame that was written to its buffer last */
     uint32_t cut;                               /* commands that came without all of their parameters */
+    int      snr = 20;                          /* of all it hears, in quarters of a dB */
     uint8_t  cut_op;                            /* the last one of them */
 };
 extern board_radio_t board_radio;

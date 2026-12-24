@@ -408,6 +408,34 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
         snprintf(n->name, sizeof n->name, "%s", keep[0]); snprintf(t->name, sizeof t->name, "%s", keep[1]);
     }
 
+    /* a trace: asked, answered (or not), and what the contact page says of it */
+    {
+        extern void sim_pass(uint32_t ms);
+        extern void sim_backend_mute(bool on);
+        lz_node_rt *n = lz_svc_node_by_name("Ava Reyes"), *b = lz_svc_node_by_name("Base-01");
+        S.net_mt = true; lz_apply_networks();
+        S.nav_depth = 0; S.view = LZ_V_CONTACT; S.contact_sel = n;
+        if(n) {
+            lz_open_trace(n); pump(40); shot("v-trace-asking");
+            at(LZ_V_CONTACT, 2); pump(40); shot("v-trace-contact-asking");
+            for(int i = 0; i < 8; i++) sim_pass(500);
+            at(LZ_V_CONTACT, 2); pump(40); shot("v-trace-contact-wait");
+            lz_open_trace(n); pump(40); shot("v-trace-done");
+            end_check(pump, shot, "v-trace-end");
+        }
+        if(b) {
+            lz_open_trace(b); pump(40); shot("v-trace-never");
+            for(int i = 0; i < 62; i++) sim_pass(500);
+            sim_backend_mute(true);
+            lz_open_trace(b);
+            for(int i = 0; i < 130; i++) sim_pass(500);
+            at(LZ_V_TRACE, 0); pump(40); shot("v-trace-silent");
+            sim_backend_mute(false);
+            S.contact_sel = b; at(LZ_V_CONTACT, 1); pump(40); shot("v-trace-contact-router");
+        }
+        S.contact_sel = n;
+    }
+
     /* onboarding, every step, both ends */
     for(int step = 0; step < 4; step++) {
         char nm[32]; snprintf(nm, sizeof nm, "v-onboard-%d", step);
