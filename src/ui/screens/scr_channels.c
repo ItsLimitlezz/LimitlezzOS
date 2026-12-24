@@ -4,6 +4,7 @@
 #include "../ui.h"
 #include "../lq/lq.h"
 #include "../../services/mt_channels.h"
+#include "../../services/mt_preset.h"
 #include "../../services/cold_mem.h"
 #include "src/extra/libs/qrcode/qrcodegen.h"
 #include <stdio.h>
@@ -35,7 +36,7 @@ static void row(lv_obj_t *g, int idx, const char *icon, lq_tile_color_t color, c
 /* ===== the page of one channel ===== */
 
 typedef enum { P_PAGE, P_QR, P_KEY, P_LEAVE } page_t;
-static struct { uint32_t id; page_t at; const char *note; bool had; } P;
+static struct { uint32_t id; page_t at; const char *note; bool had, away; int preset, slot; } P;      /* preset: that of the link it came with, -1 = ours */
 
 static void page_to(page_t at)
 {
@@ -48,8 +49,16 @@ static void page_to(page_t at)
 
 void lz_open_channel(uint32_t id, const char *note)
 {
-    P.id = id; P.at = P_PAGE; P.note = note;
+    P.id = id; P.at = P_PAGE; P.note = note; P.preset = -1;
     lz_go(LZ_V_CHANNEL);
+}
+
+/* its mesh uses another preset or slot, which we have too */
+static bool elsewhere(void)
+{
+    if(P.preset < 0) return false;
+    if(P.preset != mt_radio().p->num) return true;
+    return (P.slot ? P.slot : mt_preset_auto_slot(mt_radio().p, "")) != mt_radio_slot();
 }
 
 static const char *page_name(void)
@@ -91,12 +100,13 @@ static void page_activate(int idx)
         return;
     }
     if(P.at != P_PAGE) { page_to(P_PAGE); return; }
+    if(has && elsewhere() && idx-- == 0) { lz_ask_mt_preset(P.preset, P.slot); return; }
     if(!has && idx > 0) idx = 3;        /* no key: nothing to share */
     if(idx == 0) { lz_thread_rt *t = lz_svc_chan_thread(P.id); if(t) lz_open_convo(t); }
     else page_to(idx == 1 ? P_QR : idx == 2 ? P_KEY : P_LEAVE);
 }
 
-bool lz_channel_live(void) { return (lz_chan_by_id(P.id) != NULL) == P.had; }
+bool lz_channel_live(void) { return (lz_chan_by_id(P.id) != NULL) == P.had && P.away == elsewhere(); }
 
 /* The code as large as fits, on white with the border readers need */
 static void qr(lv_obj_t *body)
@@ -134,6 +144,7 @@ void lz_scr_channel(lv_obj_t *root)
     const mt_channel_t *c = lz_chan_by_id(P.id);
     lz_thread_rt *t = lz_svc_chan_thread(P.id);
     P.had = c != NULL;
+    P.away = elsewhere();
     if(!c && P.at != P_LEAVE) P.at = P_PAGE;
     bool open = c && lz_chan_is_open(c);
     lv_obj_t *body = lq_body(root, false);
@@ -169,13 +180,21 @@ void lz_scr_channel(lv_obj_t *root)
         row(g, 1, NULL, LQ_TILE_SLATE, c ? "Leave channel" : "Remove chat", NULL, false);
         count = 2;
     } else {
-        if(P.note) text(body, P.note, LQ_INK_PRIMARY);
+        if(c && P.away) {
+            char where[24] = "", say[150];
+            if(P.preset == mt_radio().p->num) snprintf(where, sizeof where, "frequency slot %d", P.slot ? P.slot : mt_preset_auto_slot(mt_radio().p, ""));
+            else snprintf(where, sizeof where, "%s", mt_preset_by(P.preset)->name);
+            snprintf(say, sizeof say, "The people in this channel use %s. This device is on %s and does not hear them.", where, mt_radio_name());
+            if(P.preset == mt_radio().p->num) snprintf(say, sizeof say, "The people in this channel use %s. This device is on slot %d and does not hear them.", where, mt_radio_slot());
+            text(body, say, LQ_INK_PRIMARY);
+        } else if(P.note) text(body, P.note, LQ_INK_PRIMARY);
         if(open) text(body, "Not private: its key is public, so anyone can read this channel.", LQ_INK_DANGER);
         else if(!c) text(body, !lz_chan_known() ? "The keys on the SD card cannot be read. Until then nothing is sent or received here."
                                : t ? "This device no longer has the key. You can read the chat, but not send."
                                    : "You are no longer in this channel.", LQ_INK_MUTED);
         lv_obj_t *g = t || c ? lq_group(body) : NULL;
         count = 0;
+        if(c && P.away) row(g, count++, LZ_I_HUB, LQ_TILE_CYAN, "Change to theirs", "Asks first", true);
         if(g) row(g, count++, LZ_I_CHAT, LQ_TILE_TEAL, "Open chat", t && t->muted ? "Muted" : NULL, true);
         if(c) {
             row(g, count++, LZ_I_GROUP, LQ_TILE_BLUE, "Share", "Shows a QR code", true);
@@ -196,6 +215,7 @@ static struct {
     char  name[MT_CHAN_NAME_MAX + 1];
     char *buf;                          /* what is typed, LZ_CHAN_INPUT_MAX, in PSRAM */
     const char *error;
+    char  other[130];                   /* what `error` may point to */
     lv_obj_t *box, *label, *err;
 } A;
 
@@ -278,10 +298,22 @@ static void add_submit(void)
         case A_LINK: {
             lz_chan_added_t got;
             r = lz_chan_add_link(A.buf, &got);
-            if(r == LZ_CHAN_OK) {
-                done(got.added + got.there > 1 ? 0 : got.id, got.other_radio
-                     ? "You joined, but the link is from a mesh with other radio settings. This device stays on LongFast and may not hear it."
-                     : "You joined.");
+            if(r == LZ_CHAN_OK || (r == LZ_CHAN_THERE && got.other_radio)) {
+                done(got.added + got.there > 1 && !got.other_radio ? 0 : got.id, !got.other_radio ? "You joined."
+                     : "You joined, but the people in this channel use radio settings this device does not have. It does not hear them.");
+                if(got.other_radio && got.preset >= 0) { P.preset = got.preset; P.slot = got.slot; lz_rebuild(); }
+                return;
+            }
+            if(r == LZ_CHAN_PUBLIC && got.other_radio) {
+                if(got.preset < 0) A.error = "This link is for radio settings this device does not have";
+                else {
+                    snprintf(A.other, sizeof A.other, "This is the public channel of %s. You can change to it in Settings, Meshtastic preset", mt_preset_by(got.preset)->name);
+                    if(got.preset == mt_radio().p->num)
+                        snprintf(A.other, sizeof A.other, "This is the public channel on frequency slot %d. You can change to it in Settings, Meshtastic preset",
+                                 got.slot ? got.slot : mt_preset_auto_slot(mt_radio().p, ""));
+                    A.error = A.other;
+                }
+                lz_rebuild();
                 return;
             }
             break;

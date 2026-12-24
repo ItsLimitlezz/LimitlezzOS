@@ -331,6 +331,7 @@ static struct {
     uint32_t stay_off[2];                  /* no stays since then (0 = allowed) */
     uint8_t  look_n[2], look_over[2];      /* packets measured in the check; those hopping misses */
     uint8_t  round[2];                     /* counts the windows, for the long ones */
+    bool     planned;                      /* slots from the start, see hop_start(). Written by the loop only */
 } H;
 
 static bool us_reached(uint32_t now, uint32_t t) { return (int32_t)(now - t) >= 0; }
@@ -537,6 +538,7 @@ static void __attribute__((noinline)) hop_judge(void)
         g_judge.bad = 0;
         g_judge.fell_ms = ms;
         g_hop_fell = true;
+        H.planned = false;
         g_hs.fallbacks++;
         if(g_timing.faults >= 3) lz_dbg_log(LZ_DBG_ERR, NULL, "radio: chip faults, using slots");
         else lz_dbg_log(LZ_DBG_ERR, NULL, "radio: slots should hear more than hopping (%d against %d %%), using slots", (int)slots, (int)hop);
@@ -1062,6 +1064,9 @@ static bool hop_start(void)
     g_hand[0].state = g_hand[1].state = HAND_EMPTY;
     g_hop_fell = false;
     memset(&g_judge, 0, sizeof g_judge);
+    /* With some presets of Meshtastic it is clear from the start that slots hear more.
+     * hop_judge() goes on looking, and starts to hop if that changes. */
+    if(g_plan_hop + HOP_WORSE < g_plan_slots) H.planned = g_hop_fell = true;
     g_timing.ready = false;
     g_hop_parked = g_hop_stop = false;
     lz_radio_shares_bus = !g_hop_inline;

@@ -3,6 +3,7 @@
 #include "../lq/lq.h"
 #include "../vlist.h"
 #include "../../services/mt_channels.h"
+#include "../../services/mt_preset.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -142,7 +143,7 @@ static void mt_companion_header(lv_obj_t *content)
     snprintf(nm, sizeof nm, "%s \xC2\xB7 %s", me->long_name, me->short_name);
     lq_label(col, nm, LQ_F_ROW, LQ_INK_PRIMARY);
     char idline[48];
-    snprintf(idline, sizeof idline, "%s \xC2\xB7 US \xC2\xB7 LongFast", me->id);
+    snprintf(idline, sizeof idline, "%s \xC2\xB7 US \xC2\xB7 %s", me->id, mt_radio_name());
     lq_label(col, idline, LQ_F_META, LQ_INK_MUTED);
 
     /* two small glass capsules: companion toggles (focus 0 = USB, 1 = BLE) */
@@ -235,7 +236,7 @@ void lz_scr_meshtastic(lv_obj_t *root)
     } else {
         g_channels_look = channels_look();
         lv_obj_t *grp = lq_group(body);
-        lv_obj_t *row = lq_row(grp, "LongFast", "Public - everyone nearby can read it", S.focus == 0, false);
+        lv_obj_t *row = lq_row(grp, mt_radio_name(), "Public - everyone nearby can read it", S.focus == 0, false);
         lq_row_lead_tile(row, LZ_I_TAG, LQ_TILE_TEAL);
         lq_row_pill(row, "PRIMARY", LQ_INK_MESH);
         lz_nav_track_lens(row, 0, LQ_R_ROW);

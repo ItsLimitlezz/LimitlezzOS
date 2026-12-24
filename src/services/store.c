@@ -17,6 +17,7 @@
  * everything RAM-only.
  */
 #include "mesh.h"
+#include "mt_preset.h"
 #include "mc_crypto.h"
 #include "debug_trace.h"
 #include "cold_mem.h"
@@ -3143,7 +3144,8 @@ static bool threads_save(const lz_thread_rt *t, int n, bool priv, unsigned file,
         if((t[i].chan != 0) != priv || t[i].left) continue;
         char text[sizeof t[i].last_text], tname[sizeof t[i].name];
         one_line(text, sizeof text, t[i].last_text, false);
-        one_line(tname, sizeof tname, t[i].name, true);
+        /* the public channel is called like the preset; an older version knows only this one */
+        one_line(tname, sizeof tname, strcmp(t[i].addr, "longfast") ? t[i].name : "LongFast", true);
         fprintf(f, "%s|%d|%u|%u|%d|%d|%s|%s|%s\n",
                 t[i].addr, (int)t[i].net, (unsigned)t[i].node_num,
                 (unsigned)t[i].last_ts, t[i].unread, t[i].messageable ? 1 : 0,
@@ -3556,7 +3558,7 @@ void lz_store_save_settings(const lz_user_settings_t *s)
 {
     if(!g_persist || !s) return;
     char line[LZ_LINE_MAX];
-    snprintf(line, sizeof line, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+    snprintf(line, sizeof line, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
             LZ_SETTINGS_SCHEMA_VERSION,
             s->net_mt ? 1 : 0, s->net_mc ? 1 : 0, lz_airtime_mode_clamp(s->airtime),
             s->tx, s->gps ? 1 : 0,
@@ -3564,7 +3566,8 @@ void lz_store_save_settings(const lz_user_settings_t *s)
             s->clock24 ? 1 : 0, s->save ? 1 : 0, s->developer ? 1 : 0,
             lz_app_source_clamp(s->app_source),
             (s->look >= 0 && s->look <= 2) ? s->look : 0,
-            (s->mc_path >= 0 && s->mc_path <= 2) ? s->mc_path : 0);
+            (s->mc_path >= 0 && s->mc_path <= 2) ? s->mc_path : 0,
+            s->mt_preset, s->mt_slot);
     line_save(LZ_FILE_SETTINGS, "settings.cfg", line, settings_parse);
 }
 
@@ -3605,12 +3608,12 @@ static bool settings_parse_line(const char *line, lz_user_settings_t *s)
     int ver = 0;
     if(sscanf(line, "%d", &ver) != 1) return false;
     int mt, mc, airtime = LZ_AIRTIME_DEFAULT, tx, gps, bright, timeout, kb, tz, clock24, save;
-    int developer = 0, app_source = LZ_APP_SOURCE_OFFICIAL, look = 0, mc_path = 0;
+    int developer = 0, app_source = LZ_APP_SOURCE_OFFICIAL, look = 0, mc_path = 0, mt_preset = MT_PRESET_DEFAULT, mt_slot = 0;
     if(ver == LZ_SETTINGS_SCHEMA_VERSION) {
-        int got = sscanf(line, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+        int got = sscanf(line, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
                          &ver, &mt, &mc, &airtime, &tx, &gps, &bright, &timeout, &kb, &tz,
-                         &clock24, &save, &developer, &app_source, &look, &mc_path);
-        if(got < 15) return false;                 /* 15: written before there was mc_path */
+                         &clock24, &save, &developer, &app_source, &look, &mc_path, &mt_preset, &mt_slot);
+        if(got < 15) return false;                 /* 15: written before there was mc_path, 16: before the presets */
     } else if(ver == 4) {
         int got = sscanf(line, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d",
                          &ver, &mt, &mc, &airtime, &tx, &gps, &bright, &timeout, &kb, &tz,
@@ -3644,6 +3647,9 @@ static bool settings_parse_line(const char *line, lz_user_settings_t *s)
     s->app_source = lz_app_source_clamp(app_source);
     s->look = (look >= 0 && look <= 2) ? look : 0;
     s->mc_path = (mc_path >= 0 && mc_path <= 2) ? mc_path : 0;
+    lz_mt_radio_fit(&mt_preset, &mt_slot);
+    s->mt_preset = mt_preset;
+    s->mt_slot = mt_slot;
     return true;
 }
 
@@ -3719,6 +3725,19 @@ bool lz_store_settings_selftest(char *err, int err_cap)
                             settings_parse_line("5 1 0 2 1 1 42 0 2 9 1 0 1 1 2 -1", &s) && s.look == 2 && s.mc_path == 0,
                             err, err_cap, "unknown path size accepted"))
         return false;
+    #define V5 "5 1 0 2 1 1 42 0 2 9 1 0 1 1 2 2"
+    if(!settings_test_check(settings_parse_line(V5, &s) && s.mt_preset == 0 && s.mt_slot == 0 &&
+                            settings_parse_line(V5 " 9 52", &s) && s.mc_path == 2 && s.mt_preset == 9 && s.mt_slot == 52 &&
+                            settings_parse_line(V5 " 1 208", &s) && s.mt_preset == 1 && s.mt_slot == 208,
+                            err, err_cap, "v5 preset failed"))
+        return false;
+    if(!settings_test_check(settings_parse_line(V5 " 2 5", &s) && s.mt_preset == 0 && s.mt_slot == 0 &&
+                            settings_parse_line(V5 " 77 5", &s) && s.mt_preset == 0 && s.mt_slot == 0 &&
+                            settings_parse_line(V5 " 9 53", &s) && s.mt_preset == 9 && s.mt_slot == 0 &&
+                            settings_parse_line(V5 " 4 -1", &s) && s.mt_preset == 4 && s.mt_slot == 0 && s.mc_path == 2,
+                            err, err_cap, "unknown preset or slot accepted"))
+        return false;
+    #undef V5
     if(!settings_test_check(!settings_parse_line("5 1 0 2 1 1 42 0 2 9 1 0 1 1", &s),
                             err, err_cap, "truncated v5 accepted"))
         return false;

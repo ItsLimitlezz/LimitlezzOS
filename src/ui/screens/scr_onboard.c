@@ -5,6 +5,7 @@
  * Painted with the liquid-glass kit (lq.h). */
 #include "../ui.h"
 #include "../lq/lq.h"
+#include "../../services/mt_preset.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -168,7 +169,9 @@ void lz_scr_onboard(lv_obj_t *root)
 
         lv_obj_t *g = lq_group(col);
         lv_obj_set_width(g, 250);
-        lv_obj_t *row = lq_row(g, "Meshtastic", "US \xC2\xB7 LongFast \xC2\xB7 ready", S.focus == 0, false);
+        char sub[40];
+        snprintf(sub, sizeof sub, "US \xC2\xB7 %s \xC2\xB7 ready", mt_radio_name());
+        lv_obj_t *row = lq_row(g, "Meshtastic", sub, S.focus == 0, false);
         lq_row_lead_tile(row, LZ_I_HUB, LQ_TILE_TEAL);
         lq_row_toggle(row, S.net_mt, false);
         lz_nav_track_lens(row, 0, LQ_R_ROW);
