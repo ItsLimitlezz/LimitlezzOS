@@ -1,5 +1,6 @@
 /** Meshtastic client API messages — see mt_api.h. */
 #include "mt_api.h"
+#include "mt_channels.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -214,14 +215,54 @@ static void w_metadata(pbw_t *w)
     w_uint(w, 12, 0x7DFFFu);
 }
 
-#define CHANNELS_N 8
+/* ---------- channels ----------
+ * The app goes by the number of a channel. If ours changed since it was told, a message it
+ * sends to a number could reach other people than the user sees on the phone: then it is
+ * not sent, until the app has read the channels again. */
+#define CHANNELS_N MT_CHANNELS
+static uint32_t g_told[CHANNELS_N];                      /* id per number, as the app knows it */
+
+/* The key of a private channel does not go to the app: it is shown on the device's screen
+ * only, and Bluetooth without a PIN is open to anyone nearby. The app gets a stand-in that
+ * is always the same for a channel. It needs none, we encrypt. */
 static void w_channel(pbw_t *w, int index)
 {
+    const mt_channel_t *c = index > 0 ? mt_channel_get(index) : NULL;
     w_int(w, 1, index);
     int s = w_begin(w, 2);
     if(index == 0) { uint8_t psk = 1; w_bytes(w, 2, &psk, 1); }  /* default key, default name */
+    if(c) {
+        uint8_t key[32];
+        if(!lz_chan_is_open(c)) { lz_chan_stand_in(c, key); w_bytes(w, 2, key, 32); }
+        else if(c->psk_len) w_bytes(w, 2, c->psk, c->psk_len);
+        w_str(w, 3, c->name);
+    }
     w_end(w, s);
-    w_uint(w, 3, index == 0 ? 1 : 0);                    /* PRIMARY / DISABLED */
+    w_uint(w, 3, index == 0 ? 1 : c ? 2 : 0);            /* PRIMARY / SECONDARY / DISABLED */
+    if(index >= 0 && index < CHANNELS_N) g_told[index] = c ? c->id : 0;
+}
+
+bool mt_api_channel(int index, uint32_t *id)
+{
+    *id = 0;
+    if(index == 0) return true;
+    const mt_channel_t *c = mt_channel_get(index);
+    if(!c || index >= CHANNELS_N || g_told[index] != c->id) return false;
+    *id = c->id;
+    return true;
+}
+
+bool mt_api_channels_changed(void)
+{
+    static uint32_t was[CHANNELS_N];
+    bool changed = false;
+    for(int i = 1; i < CHANNELS_N; i++) {
+        const mt_channel_t *c = mt_channel_get(i);
+        uint32_t id = c ? c->id : 0;
+        changed |= id != was[i];
+        was[i] = id;
+    }
+    return changed;
 }
 
 #define CONFIG_LAST 10

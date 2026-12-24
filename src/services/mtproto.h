@@ -96,22 +96,47 @@ typedef struct {
     float    pressure_hpa;
 } mt_telemetry_t;
 
-/* ---- channel ---- */
-void    mt_set_channel(const char *name, const uint8_t *psk, int psk_len);
-uint8_t mt_channel_hash(void);           /* hash of the configured channel */
+/* ---- channels ----
+ * Slot 0 is the public one (LongFast), 1..7 are private ones the user added. All are on the
+ * frequency of slot 0. Whoever wants to send on a private channel keeps its `id`, never its
+ * slot: a slot can be given to another channel, and a channel that is gone must not turn
+ * into the public one. */
+#define MT_CHANNELS      8
+#define MT_CHAN_NAME_MAX 11
+typedef struct {
+    uint32_t id;                         /* 0 = slot is free (slot 0: always 0 and never free) */
+    char     name[MT_CHAN_NAME_MAX + 1];
+    uint8_t  psk[32];                    /* as given: may be short or empty, see mt_key_expand() */
+    uint8_t  psk_len;
+} mt_channel_t;
+
+void    mt_set_channel(const char *name, const uint8_t *psk, int psk_len);   /* slot 0 */
+uint8_t mt_channel_hash(void);           /* hash of slot 0 */
+bool    mt_channel_set(int slot, const mt_channel_t *c);     /* slots 1..7; NULL = free it */
+const mt_channel_t *mt_channel_get(int slot);                /* NULL = free or no such slot */
+int     mt_channel_slot(uint32_t id);    /* 0 for id 0; -1 = there is no such channel: do not send */
+int     mt_channel_hash_at(int slot);    /* -1 = free */
+int     mt_key_expand(const uint8_t *psk, int len, uint8_t out[32]);  /* 0 (not encrypted), 16 or 32 */
+/* what a channel without a name is called, on the air as well */
+#define MT_CHAN_DEFAULT_NAME "LongFast"
 
 /* ---- header (de)serialize ---- */
 int  mt_header_write(uint8_t *buf, const mt_frame_t *f);   /* returns bytes written */
 bool mt_header_read(const uint8_t *buf, int len, mt_frame_t *f);
 
 /* ---- payload crypto (AES-CTR over the Data protobuf) ---- */
-void mt_crypt(uint8_t *data, int len, uint32_t from, uint32_t packet_id);
+void mt_crypt(uint8_t *data, int len, uint32_t from, uint32_t packet_id);      /* slot 0 */
+bool mt_crypt_at(int slot, uint8_t *data, int len, uint32_t from, uint32_t packet_id);  /* false = free slot, data untouched */
 
 /* ---- protobuf Data ---- */
 int  mt_data_encode(uint8_t *buf, int cap, const mt_data_t *d);
 bool mt_data_decode(const uint8_t *buf, int len, mt_data_t *d);
 bool mt_position_decode(const uint8_t *buf, int len, mt_position_t *p);
 bool mt_telemetry_decode(const uint8_t *buf, int len, mt_telemetry_t *t);
+
+/* Try every channel with the packet's hash until the content makes sense (two can have the
+ * same hash). Returns the slot, -1 = none of ours. `f` stays as it is. */
+int  mt_channel_open(const mt_frame_t *f, mt_data_t *d);
 
 /* ---- routing rules shared by the radio backend and the companion ---- */
 uint8_t mt_relay_id(uint32_t node_num);   /* header relay/next-hop byte for a node (never 0) */
@@ -125,6 +150,8 @@ int     mt_routing_error(const uint8_t *buf, int len);  /* error_reason; 0 = ACK
 /* convenience: build a full TX frame for a text message */
 int  mt_build_text(uint8_t *out, int cap, uint32_t from, uint32_t to,
                    uint32_t id, uint8_t hop_limit, bool want_ack, const char *text);
+int  mt_build_text_at(int slot, uint8_t *out, int cap, uint32_t from, uint32_t to,
+                      uint32_t id, uint8_t hop_limit, bool want_ack, const char *text);
 
 #ifdef __cplusplus
 }

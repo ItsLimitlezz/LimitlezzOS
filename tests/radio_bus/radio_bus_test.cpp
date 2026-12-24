@@ -99,6 +99,7 @@ const lz_identity_t *lz_svc_identity(void)
     return &us;
 }
 void lz_core_on_text(uint32_t from, uint32_t, const char *text, int, float) { heard(0, text); keys_text(from, text); }
+void lz_core_on_channel_text(uint32_t, uint32_t from, uint32_t, const char *text, int, float) { heard(0, text); keys_text(from, text); }
 void lz_core_on_mc_channel_text(const char *, const char *text, float) { heard(1, text); keys_text(0, text); }
 void lz_backend_rf_wake(bool on);
 extern int rf_wake_missing;

@@ -65,6 +65,11 @@ typedef struct {
     mt_data_t data;
 } mt_api_packet_t;
 
+/* Which channel does the app mean by this number? false = none, or not the one it was told
+ * about: do not send. id 0 = LongFast. */
+bool mt_api_channel(int index, uint32_t *id);
+bool mt_api_channels_changed(void);       /* since the last call: the app has to read them again */
+
 int mt_api_packet(uint32_t frame_id, const mt_api_packet_t *p, uint8_t *out, int cap);
 int mt_api_queue_status(uint32_t frame_id, int res, int free_slots, uint32_t packet_id,
                         uint8_t *out, int cap);

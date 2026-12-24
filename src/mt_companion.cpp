@@ -547,7 +547,7 @@ extern "C" void lz_mtc_note_echo(uint32_t id)
 }
 
 /* A received, decrypted packet. d->want_response already includes the bitfield. */
-extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float snr, int rssi, bool pki)
+extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float snr, int rssi, bool pki, int slot)
 {
     if(d->portnum == MT_PORT_ROUTING && d->request_id && f->to == lz_svc_identity()->num) {
         mtc_pend_t *e = pend_find(d->request_id);        /* ack or error: stop repeating */
@@ -565,6 +565,7 @@ extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float 
     p.next_hop = f->next_hop; p.relay_node = f->relay_node;
     p.want_ack = f->want_ack; p.via_mqtt = f->via_mqtt;
     p.pki = pki;
+    p.channel = (uint8_t)slot;
     p.pubkey = pki && lz_svc_node_pubkey(f->from, pub) ? pub : NULL;
     p.over_lora = true;
     p.rx_time = lz_svc_epoch();
@@ -617,7 +618,10 @@ static void app_packet(mt_api_packet_t *p)
     if(recent_seen(p->id)) { send_queue_status(0, p->id); return; }
     if(p->to == g_self.num) { app_local_packet(p); return; }
     if(p->to == 0) { app_packet_failed(p, 0, MT_ROUTE_BAD_REQUEST); return; }
-    if(p->channel != 0 && !p->pki) {                     /* we only have the primary channel */
+    /* a DM with the keys needs no channel; everything else goes on the one the app names, or not at all */
+    uint32_t chan = 0;
+    bool with_keys = p->pki && p->to != LZ_BROADCAST && mt_port_uses_pki(p->data.portnum);
+    if(!with_keys && !mt_api_channel(p->channel, &chan)) {
         app_packet_failed(p, 0, MT_ROUTE_NO_CHANNEL);
         return;
     }
@@ -625,6 +629,7 @@ static void app_packet(mt_api_packet_t *p)
     lz_mt_packet_t &out = g_w->out;
     memset(&out, 0, sizeof out);
     out.to = p->to;
+    out.chan = chan;
     out.from = g_self.num;
     out.id = p->id;
     out.hop_limit = p->hop_limit || !p->want_ack ? p->hop_limit : MT_HOP_DEFAULT;
@@ -941,6 +946,8 @@ extern "C" void lz_mtc_ble_poll(void)
     }
 
     pend_poll();                         /* called every loop, so it also serves USB */
+    if(mt_api_channels_changed() && (g_companion || g_ble_connected) && work_ready())
+        emit(mt_api_rebooted(next_fromradio_id(), g_w->pb, sizeof g_w->pb));     /* the app reads everything again */
     ble_config_poll();
     ble_notify_poll();
 

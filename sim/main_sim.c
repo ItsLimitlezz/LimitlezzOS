@@ -126,7 +126,7 @@ void sim_clock_set(bool own)
     if(!own) g_clock_ahead = now - SDL_GetTicks() - g_tick_skip;
 }
 
-static int sim_read_file(const char *path, uint8_t *buf, int cap)
+int sim_read_file(const char *path, uint8_t *buf, int cap)
 {
     FILE *f = fopen(path, "rb");
     if(!f) return -1;
@@ -188,7 +188,7 @@ static void dbg_stderr_sink(const char *line) { fprintf(stderr, "%s\n", line); }
 
 /* sim_reset_dir() lives in sim_fs.c (recursive, Windows-safe) — included via sim_fs.h */
 
-static void sim_mkdirs(const char *path)
+void sim_mkdirs(const char *path)
 {
     char cmd[256];
 #ifdef _WIN32
@@ -1160,6 +1160,8 @@ static int touchq_selftest(char *err, int cap)
 }
 
 int mt_api_selftest(void);
+int mt_channels_selftest(void);
+int mt_channels_dump(const char *path);
 
 static long path_size(const char *path)       /* -1 = no such file */
 {
@@ -1442,6 +1444,7 @@ static int codec_selftest(void)
 
     /* 4c. client API + routing rules, against the official protobufs (mt_api_test.c) */
     fails += mt_api_selftest();
+    fails += mt_channels_selftest();
 
     /* 5. POSITION decode: lat/lon fixed32, altitude varint, precision_bits */
     {
@@ -3695,6 +3698,8 @@ int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
+    if(argc >= 2 && strcmp(argv[1], "--chantest") == 0) return mt_channels_selftest() != 0;
+    if(argc >= 3 && strcmp(argv[1], "--chandump") == 0) return mt_channels_dump(argv[2]);
     if(argc >= 2 && strcmp(argv[1], "--store") == 0)    return appstore_cli(argc - 2, argv + 2);
 
     bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0 ||

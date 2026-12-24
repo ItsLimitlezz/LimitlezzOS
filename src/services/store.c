@@ -200,7 +200,7 @@ static void set_aside(const char *path)
 static const struct { unsigned file; const char *name; } FILES[] = {
     { LZ_FILE_SETTINGS, "settings.cfg" }, { LZ_FILE_IDENTITY, "identity.txt" }, { LZ_FILE_MC_KEY, "mc_id.txt" },
     { LZ_FILE_MT_KEY, "mt_pki.txt" }, { LZ_FILE_THREADS, "threads.idx" }, { LZ_FILE_NODES, "nodes.db" },
-    { LZ_FILE_HOME, "home.cfg" },
+    { LZ_FILE_HOME, "home.cfg" }, { LZ_FILE_CHANNELS, "mt_chan.cfg" }, { LZ_FILE_CHATS, "mt_chats.idx" },
 };
 
 const char *lz_store_file_name(unsigned file)
@@ -306,12 +306,26 @@ static bool power_cut(void) { return lz_store_test_cut > 0 && --lz_store_test_cu
 static inline bool power_cut(void) { return false; }
 #endif
 
+/* The channel table is longer than the other lines. The loop task has no stack for that. */
+#define LZ_WIDE_MAX 640
+static char      *g_wide;                    /* two lines, kept once it was needed */
+static lz_line_fn g_wide_parse;
+
+static char *line_buf(lz_line_fn parse, int which, char *small, int *cap)
+{
+    bool wide = g_wide && parse == g_wide_parse;
+    *cap = wide ? LZ_WIDE_MAX : LZ_LINE_MAX;
+    return wide ? g_wide + which * LZ_WIDE_MAX : small;
+}
+
 static int line_read(const char *path, bool is_tmp, lz_line_fn parse, void *out)
 {
     FILE *f = fopen(path, "r");
     if(!f) return not_there() ? LINE_NONE : LINE_ERROR;
-    char line[LZ_LINE_MAX];
-    bool ok = fgets(line, sizeof line, f) != NULL, failed = ferror(f) != 0;
+    char small[LZ_LINE_MAX];
+    int cap;
+    char *line = line_buf(parse, 0, small, &cap);
+    bool ok = fgets(line, cap, f) != NULL, failed = ferror(f) != 0;
     fclose(f);
     if(failed) return LINE_ERROR;                      /* also with half a line in hand */
     if(!ok) return LINE_BAD;
@@ -358,7 +372,9 @@ static bool line_get(unsigned file, const char *name, lz_line_fn parse, void *ou
 static bool line_save(unsigned file, const char *name, const char *text, lz_line_fn parse)
 {
     if(!g_persist || (g_held & file)) return false;
-    char path[128], tmp[132], back[LZ_LINE_MAX];
+    char path[128], tmp[132], small[LZ_LINE_MAX];
+    int cap;
+    char *back = line_buf(parse, 1, small, &cap);
     snprintf(path, sizeof path, "%s/%s", g_dir, name);
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     /* finish an interrupted save first: its .tmp may be the only good copy. And a
@@ -386,7 +402,7 @@ static bool line_save(unsigned file, const char *name, const char *text, lz_line
     if(fclose(f) != 0) ok = false;
     if(power_cut()) return false;
     f = ok ? fopen(tmp, "r") : NULL;
-    ok = f && fgets(back, sizeof back, f) && strcmp(back, text) == 0;
+    ok = f && fgets(back, cap, f) && strcmp(back, text) == 0;
     if(f) fclose(f);
     if(!ok) {
         lz_dbg_log(LZ_DBG_ERR, NULL, "store: write failed %s", dbg_base(tmp));
@@ -3112,26 +3128,32 @@ static const char *one_line(char *out, size_t cap, const char *in, bool field)
     return out;
 }
 
-bool lz_store_save_threads(const lz_thread_rt *t, int n)
+/* Private channels are not in threads.idx. A version that does not know them would take such
+ * a chat for LongFast, and what is typed there would go out for all to read. */
+static bool threads_save(const lz_thread_rt *t, int n, bool priv, unsigned file, const char *name)
 {
     if(!g_persist) return true;
-    if(g_held & LZ_FILE_THREADS) return false;
+    if(g_held & file) return false;
     char path[128], tmp[132];
-    path_for(path, sizeof path, "threads.idx");
+    path_for(path, sizeof path, name);
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = save_begin(tmp, path);
     if(!f) return false;
     for(int i = 0; i < n; i++) {
-        char text[sizeof t[i].last_text], name[sizeof t[i].name];
+        if((t[i].chan != 0) != priv || t[i].left) continue;
+        char text[sizeof t[i].last_text], tname[sizeof t[i].name];
         one_line(text, sizeof text, t[i].last_text, false);
-        one_line(name, sizeof name, t[i].name, true);
+        one_line(tname, sizeof tname, t[i].name, true);
         fprintf(f, "%s|%d|%u|%u|%d|%d|%s|%s|%s\n",
                 t[i].addr, (int)t[i].net, (unsigned)t[i].node_num,
                 (unsigned)t[i].last_ts, t[i].unread, t[i].messageable ? 1 : 0,
-                t[i].path, name, text);
+                t[i].path, tname, text);
     }
-    return commit_tmp(f, tmp, path, LZ_FILE_THREADS);
+    return commit_tmp(f, tmp, path, file);
 }
+
+bool lz_store_save_threads(const lz_thread_rt *t, int n) { return threads_save(t, n, false, LZ_FILE_THREADS, "threads.idx"); }
+bool lz_store_save_chats(const lz_thread_rt *t, int n)   { return threads_save(t, n, true, LZ_FILE_CHATS, "mt_chats.idx"); }
 
 static char *field(char **cur)
 {
@@ -3425,14 +3447,14 @@ static bool line_damaged(const char *line, int cap, FILE *f)
 }
 
 /* What could be read is returned in any case; lz_store_held() tells if that is all. */
-int lz_store_load_threads(lz_thread_rt *out, int cap)
+static int threads_load(lz_thread_rt *out, int cap, bool priv, unsigned file, const char *fname)
 {
     if(!g_persist) return 0;
     char path[128];
-    path_for(path, sizeof path, "threads.idx");
+    path_for(path, sizeof path, fname);
     bool failed, bad = false;
     FILE *f = open_or_tmp(path, &failed);
-    lz_store_hold(LZ_FILE_THREADS, failed, "threads.idx");
+    lz_store_hold(file, failed, fname);
     if(!f) return 0;
     char line[256];
     int n = 0;
@@ -3446,6 +3468,8 @@ int lz_store_load_threads(lz_thread_rt *out, int cap)
              *ts = field(&cur), *unread = field(&cur), *msgable = field(&cur),
              *pathf = field(&cur), *name = field(&cur), *text = cur;
         if(!addr || !net || !num || !ts || !unread || !msgable || !pathf || !name || !text) continue;
+        uint32_t chan = 0;
+        if(priv && (strncmp(addr, "ch", 2) || !(chan = (uint32_t)strtoul(addr + 2, NULL, 16)))) continue;
         lz_thread_rt *t = &out[n++];
         memset(t, 0, sizeof *t);
         snprintf(t->addr, sizeof t->addr, "%s", addr);
@@ -3455,14 +3479,39 @@ int lz_store_load_threads(lz_thread_rt *out, int cap)
         t->unread = atoi(unread);
         t->messageable = atoi(msgable) != 0;
         t->is_channel = (t->node_num == LZ_BROADCAST);   /* broadcast = channel */
+        if(priv) { t->chan = chan; t->is_channel = true; t->node_num = 0; t->net = LZ_NET_MT; }
         snprintf(t->path, sizeof t->path, "%s", pathf);
         snprintf(t->name, sizeof t->name, "%s", name);
         snprintf(t->last_text, sizeof t->last_text, "%s", text);
     }
-    lz_store_hold(LZ_FILE_THREADS, ferror(f) != 0, "threads.idx");
+    lz_store_hold(file, ferror(f) != 0, fname);
     fclose(f);
-    if(bad) lz_store_damaged(LZ_FILE_THREADS, "threads.idx");
+    if(bad) lz_store_damaged(file, fname);
     return n;
+}
+
+int lz_store_load_threads(lz_thread_rt *out, int cap) { return threads_load(out, cap, false, LZ_FILE_THREADS, "threads.idx"); }
+int lz_store_load_chats(lz_thread_rt *out, int cap)   { return threads_load(out, cap, true, LZ_FILE_CHATS, "mt_chats.idx"); }
+
+/* ---- keys of the private Meshtastic channels, see mt_channels.c ---- */
+static bool wide_ready(lz_line_fn parse)
+{
+    if(!g_wide) g_wide = (char *)lz_cold_calloc(2, LZ_WIDE_MAX);
+    g_wide_parse = parse;
+    return g_wide != NULL;
+}
+
+/* 1 = read, 0 = no file, or a damaged one (it is kept), -1 = cannot be read, or no card */
+int lz_store_load_channels(lz_line_fn parse, void *out)
+{
+    if(!g_persist || !wide_ready(parse)) return -1;
+    if(line_get(LZ_FILE_CHANNELS, "mt_chan.cfg", parse, out)) return 1;
+    return g_held & LZ_FILE_CHANNELS ? -1 : 0;
+}
+
+bool lz_store_save_channels(const char *text, lz_line_fn parse)
+{
+    return wide_ready(parse) && line_save(LZ_FILE_CHANNELS, "mt_chan.cfg", text, parse);
 }
 
 /* ---- identity (set once during onboarding) ---- */

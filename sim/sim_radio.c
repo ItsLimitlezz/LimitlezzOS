@@ -207,14 +207,9 @@ static void mt_rx_frame(const uint8_t *buf, int len, float snr)
     lz_core_on_heard(f.from, snr);
     g_stats.rx_count++;
 
-    if(f.channel_hash != mt_channel_hash() || f.plen == 0) return;  /* not our PSK chan */
-    uint8_t dec[251];
-    int dl = f.plen;
-    memcpy(dec, f.payload, dl);
-    mt_crypt(dec, dl, f.from, f.id);               /* CTR decrypt */
-
     mt_data_t d;
-    if(!mt_data_decode(dec, dl, &d)) return;
+    int slot = mt_channel_open(&f, &d);
+    if(slot < 0) return;                           /* none of our channels */
     int hops_used = (int)f.hop_start - (int)f.hop_limit;
     if(hops_used < 0) hops_used = 0;
 
@@ -222,7 +217,7 @@ static void mt_rx_frame(const uint8_t *buf, int len, float snr)
         char text[LZ_TEXT_MAX];
         int tl = d.plen < (int)sizeof text - 1 ? d.plen : (int)sizeof text - 1;
         memcpy(text, d.payload, tl); text[tl] = 0;
-        lz_core_on_text(f.from, f.to, text, hops_used, snr);
+        lz_core_on_channel_text(mt_channel_get(slot)->id, f.from, f.to, text, hops_used, snr);
     } else if(d.portnum == MT_PORT_NODEINFO) {
         /* parse the User protobuf the same way parse_user() does */
         const uint8_t *b = d.payload; int n = d.plen, pos = 0;
@@ -508,10 +503,32 @@ static void pump_replies(void)
  *  Outbound: firmware -> air. Route, ACK and maybe auto-reply.
  * ======================================================================== */
 
+static uint8_t g_air[MT_LORA_MAX];
+static int     g_air_len;
+int sim_radio_last_air(uint8_t *out) { int n = g_air_len; memcpy(out, g_air, n); g_air_len = 0; return n; }
+void sim_radio_hear(const uint8_t *frame, int len) { mt_rx_frame(frame, len, -5.0f); }
+
 bool sim_radio_send(lz_mt_packet_t *p)
 {
     if(!p) return false;
     if(!tuned(LZ_NET_MT)) return false;
+    /* the frame as it would go on the air, channel by the same rule as in the real backend */
+    int slot = mt_channel_slot(p->chan);
+    if(slot < 0) return false;
+    mt_data_t d;
+    memset(&d, 0, sizeof d);
+    d.portnum = p->portnum; d.plen = p->plen; d.has_bitfield = true;
+    memcpy(d.payload, p->payload, p->plen);
+    mt_frame_t f;
+    memset(&f, 0, sizeof f);
+    f.to = p->to; f.from = p->from; f.id = p->id;
+    f.hop_limit = p->hop_limit; f.hop_start = p->hop_start; f.want_ack = p->want_ack;
+    f.relay_node = mt_relay_id(p->from);
+    f.channel_hash = (uint8_t)mt_channel_hash_at(slot);
+    int pn = mt_data_encode(g_air + MT_HEADER_LEN, (int)sizeof g_air - MT_HEADER_LEN, &d);
+    if(pn < 0 || !mt_crypt_at(slot, g_air + MT_HEADER_LEN, pn, p->from, p->id)) return false;
+    mt_header_write(g_air, &f);
+    g_air_len = MT_HEADER_LEN + pn;
     g_stats.tx_count++;
     if(lz_dbg_on(LZ_DBG_RADIO))
         lz_dbg_log(LZ_DBG_RADIO, NULL, "sim tx to !%08x id 0x%08x port %d",

@@ -32,40 +32,85 @@ static const uint8_t DEFAULT_PSK[16] = {
     0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01,
 };
 
-static char    g_chan_name[16] = "LongFast";
-static uint8_t g_psk[32]       = {0};
-static int     g_psk_len       = 16;
+static mt_channel_t g_chan[MT_CHANNELS] = { { 0, MT_CHAN_DEFAULT_NAME, { 1 }, 1 } };
 
 void mt_set_channel(const char *name, const uint8_t *psk, int psk_len)
 {
-    snprintf(g_chan_name, sizeof g_chan_name, "%s", name ? name : "");
+    mt_channel_t *c = &g_chan[0];
+    snprintf(c->name, sizeof c->name, "%s", name ? name : "");
+    memset(c->psk, 0, sizeof c->psk);
     if(psk && (psk_len == 16 || psk_len == 32)) {
-        memcpy(g_psk, psk, psk_len);
-        g_psk_len = psk_len;
+        memcpy(c->psk, psk, psk_len);
+        c->psk_len = (uint8_t)psk_len;
     } else {
-        memcpy(g_psk, DEFAULT_PSK, 16);
-        g_psk_len = 16;
+        c->psk[0] = 1;
+        c->psk_len = 1;
     }
 }
 
-static void ensure_channel(void)
+bool mt_channel_set(int slot, const mt_channel_t *c)
 {
-    static bool init;
-    if(!init) { memcpy(g_psk, DEFAULT_PSK, 16); g_psk_len = 16; init = true; }
+    if(slot < 1 || slot >= MT_CHANNELS || (c && (!c->id || c->psk_len > sizeof c->psk))) return false;
+    if(c) {
+        g_chan[slot] = *c;
+        g_chan[slot].name[MT_CHAN_NAME_MAX] = 0;
+    } else memset(&g_chan[slot], 0, sizeof g_chan[slot]);
+    return true;
+}
+
+const mt_channel_t *mt_channel_get(int slot)
+{
+    return slot >= 0 && slot < MT_CHANNELS && (slot == 0 || g_chan[slot].id) ? &g_chan[slot] : NULL;
+}
+
+int mt_channel_slot(uint32_t id)
+{
+    if(!id) return 0;
+    for(int i = 1; i < MT_CHANNELS; i++) if(g_chan[i].id == id) return i;
+    return -1;
+}
+
+/* Channels::getKey: one byte is a number, 0 = no encryption, n = the default key with n - 1
+ * added to its last byte. Anything else that is too short is filled up with zeros. */
+int mt_key_expand(const uint8_t *psk, int len, uint8_t out[32])
+{
+    memset(out, 0, 32);
+    if(len <= 0) return 0;
+    if(len == 1) {
+        if(!psk[0]) return 0;
+        memcpy(out, DEFAULT_PSK, 16);
+        out[15] = (uint8_t)(out[15] + psk[0] - 1);
+        return 16;
+    }
+    if(len > 32) len = 32;
+    memcpy(out, psk, len);
+    return len <= 16 ? 16 : 32;
+}
+
+/* a private channel without a key uses that of slot 0 */
+static int slot_key(int slot, uint8_t out[32])
+{
+    const mt_channel_t *c = &g_chan[slot];
+    if(!c->psk_len) c = &g_chan[0];
+    return mt_key_expand(c->psk, c->psk_len, out);
 }
 
 /* Channels::generateHash (Channels.cpp): xor-fold the channel name, xor-fold
  * the expanded PSK, then xor the two. May legitimately be 0. The firmware
  * hashes the *effective* name ("LongFast" for the default preset), not "".
  * Verified: xorHash("LongFast")=0x0A ^ xorHash(defaultPSK)=0x02 = 0x08. */
-uint8_t mt_channel_hash(void)
+int mt_channel_hash_at(int slot)
 {
-    ensure_channel();
-    uint8_t h = 0;
-    for(const char *p = g_chan_name; *p; p++) h ^= (uint8_t)*p;
-    for(int i = 0; i < g_psk_len; i++) h ^= g_psk[i];
+    const mt_channel_t *c = mt_channel_get(slot);
+    if(!c) return -1;
+    uint8_t h = 0, key[32];
+    int n = slot_key(slot, key);
+    for(const char *p = c->name[0] ? c->name : MT_CHAN_DEFAULT_NAME; *p; p++) h ^= (uint8_t)*p;
+    for(int i = 0; i < n; i++) h ^= key[i];
     return h;
 }
+
+uint8_t mt_channel_hash(void) { return (uint8_t)mt_channel_hash_at(0); }
 
 /* ---- header ----
  * Meshtastic PacketHeader (RadioInterface.h), little-endian on the wire:
@@ -128,9 +173,12 @@ bool mt_header_read(const uint8_t *buf, int len, mt_frame_t *f)
  * [8..11], CTR counter in [12..15] starting at 0. Meshtastic sets a 4-byte
  * counter; mbedTLS increments the full 128-bit block, which is identical for
  * any payload under 2^32 blocks (ours are <=16 blocks). */
-void mt_crypt(uint8_t *data, int len, uint32_t from, uint32_t packet_id)
+bool mt_crypt_at(int slot, uint8_t *data, int len, uint32_t from, uint32_t packet_id)
 {
-    ensure_channel();
+    if(!mt_channel_get(slot)) return false;
+    uint8_t key[32];
+    int key_len = slot_key(slot, key);
+    if(!key_len) return true;            /* a channel that is not encrypted */
     uint8_t nonce[16];
     memset(nonce, 0, sizeof nonce);
     put_u32(nonce + 0, packet_id);   /* [0..3]; [4..7] stay 0 (u64 high word) */
@@ -140,7 +188,7 @@ void mt_crypt(uint8_t *data, int len, uint32_t from, uint32_t packet_id)
     mbedtls_aes_context ctx;
     mbedtls_aes_init(&ctx);
     /* CTR uses the encrypt key schedule for both directions */
-    mbedtls_aes_setkey_enc(&ctx, g_psk, g_psk_len * 8);
+    mbedtls_aes_setkey_enc(&ctx, key, key_len * 8);
     size_t nc_off = 0;
     uint8_t stream_block[16];
     memset(stream_block, 0, sizeof stream_block);
@@ -150,6 +198,12 @@ void mt_crypt(uint8_t *data, int len, uint32_t from, uint32_t packet_id)
 #else
     (void)data; (void)len;
 #endif
+    return true;
+}
+
+void mt_crypt(uint8_t *data, int len, uint32_t from, uint32_t packet_id)
+{
+    mt_crypt_at(0, data, len, from, packet_id);
 }
 
 /* ---- protobuf (Data submessage, mesh.proto) ----
@@ -313,6 +367,39 @@ bool mt_data_decode(const uint8_t *buf, int len, mt_data_t *d)
     }
     if(d->has_bitfield && (d->bitfield & 0x02u)) d->want_response = true;
     return true;
+}
+
+/* Did the right key open this? Every sender writes the port first. With a wrong key the
+ * bytes are random, and mt_data_decode() alone would take a few in a hundred for a message. */
+static bool data_makes_sense(const uint8_t *b, int len)
+{
+    static const uint8_t WIRE[10] = { 9, 0, 2, 0, 5, 5, 5, 5, 5, 0 };
+    if(len < 2 || b[0] != 0x08) return false;
+    int pos = 0;
+    while(pos < len) {
+        uint64_t tag, v;
+        int at;
+        if(!pb_read_varint(b, len, &pos, &tag) || tag < 8 || tag > 0xFFFFFFFFu) return false;
+        if((tag >> 3) < sizeof WIRE && WIRE[tag >> 3] != (tag & 7)) return false;
+        at = pos;
+        if((tag >> 3) == 1 && (!pb_read_varint(b, len, &at, &v) || !v || v > 511)) return false;
+        if((tag >> 3) == 2 && (!pb_read_varint(b, len, &at, &v) || v > MT_DATA_PAYLOAD_MAX)) return false;
+        if(!pb_skip(b, len, &pos, (int)(tag & 7))) return false;
+    }
+    return true;
+}
+
+int mt_channel_open(const mt_frame_t *f, mt_data_t *d)
+{
+    uint8_t dec[sizeof f->payload];
+    if(!f->plen || f->plen > sizeof dec) return -1;
+    for(int i = 0; i < MT_CHANNELS; i++) {
+        if(mt_channel_hash_at(i) != f->channel_hash) continue;
+        memcpy(dec, f->payload, f->plen);
+        if(mt_crypt_at(i, dec, f->plen, f->from, f->id) && data_makes_sense(dec, f->plen) &&
+           mt_data_decode(dec, f->plen, d)) return i;
+    }
+    return -1;
 }
 
 /* ---- routing rules ----
@@ -498,6 +585,12 @@ bool mt_telemetry_decode(const uint8_t *buf, int len, mt_telemetry_t *t)
 int mt_build_text(uint8_t *out, int cap, uint32_t from, uint32_t to,
                   uint32_t id, uint8_t hop_limit, bool want_ack, const char *text)
 {
+    return mt_build_text_at(0, out, cap, from, to, id, hop_limit, want_ack, text);
+}
+
+int mt_build_text_at(int slot, uint8_t *out, int cap, uint32_t from, uint32_t to,
+                     uint32_t id, uint8_t hop_limit, bool want_ack, const char *text)
+{
     mt_data_t d;
     memset(&d, 0, sizeof d);
     d.portnum = MT_PORT_TEXT;
@@ -511,14 +604,14 @@ int mt_build_text(uint8_t *out, int cap, uint32_t from, uint32_t to,
     int pn = mt_data_encode(plain, sizeof plain, &d);
     if(pn < 0) return -1;
 
-    mt_crypt(plain, pn, from, id);     /* encrypt in place */
+    if(!mt_crypt_at(slot, plain, pn, from, id)) return -1;     /* encrypt in place */
 
     mt_frame_t f;
     memset(&f, 0, sizeof f);
     f.to = to; f.from = from; f.id = id;
     f.hop_limit = hop_limit; f.hop_start = hop_limit;
     f.want_ack = want_ack;
-    f.channel_hash = mt_channel_hash();
+    f.channel_hash = (uint8_t)mt_channel_hash_at(slot);
     f.next_hop = 0; f.relay_node = mt_relay_id(from);
 
     if(cap < MT_HEADER_LEN + pn || MT_HEADER_LEN + pn > MT_LORA_MAX) return -1;

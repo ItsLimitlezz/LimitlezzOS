@@ -45,6 +45,8 @@ extern "C" {
 /* ---- lifecycle (called from backend_sim.c) ---- */
 void sim_radio_init(void);
 void sim_radio_loop(void);                 /* periodic traffic pump + deferred replies */
+int  sim_radio_last_air(uint8_t *out);     /* tests: the last frame that was sent (255 bytes), once */
+void sim_radio_hear(const uint8_t *frame, int len);   /* tests: a frame arrives */
 bool sim_radio_send(lz_mt_packet_t *p);    /* firmware -> air: route, ACK, maybe reply */
 void sim_radio_set_networks(bool mt, bool mc);
 void sim_radio_set_airtime(int mode);

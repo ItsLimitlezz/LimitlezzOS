@@ -187,6 +187,9 @@ typedef struct {
     bool     messageable;
     bool     is_channel;         /* true = broadcast channel (e.g. LongFast) */
     bool     muted;              /* silenced: no notification / unread badge (v0.44) */
+    bool     left;               /* private channel the user has left: not in the list any more */
+    uint32_t chan;               /* private Meshtastic channel (mt_channel_t.id), 0 = none. Its
+                                  * node_num is 0: whoever overlooks this field sends to nobody */
 } lz_thread_rt;
 
 /* delivery status for our own DMs */
@@ -380,6 +383,11 @@ void lz_svc_toggle_mute(lz_thread_rt *t); /* silence/unsilence a chat (no notify
 lz_thread_rt *lz_svc_thread_at(int display_idx);        /* newest-first */
 lz_thread_rt *lz_svc_thread_for_node(lz_node_rt *n);    /* find or create */
 lz_thread_rt *lz_svc_channel_thread(void);              /* LongFast broadcast channel */
+/* private Meshtastic channels: the chats that go with mt_channels.c */
+lz_thread_rt *lz_svc_chan_thread(uint32_t id);          /* NULL = no such chat */
+void lz_svc_chan_changed(void);                         /* the table changed: every channel has a chat */
+int  lz_svc_chan_left(uint32_t id, bool left);          /* 1 = done, 0 = no such chat, -1 = cannot be saved */
+void lz_svc_random(uint8_t *out, int n);                /* for keys: hash it, do not use it as it is */
 void lz_svc_open_thread(lz_thread_rt *t);               /* load tail, clear unread */
 int  lz_svc_tail(const lz_msg_rt **out);                /* tail of the open thread */
 unsigned lz_svc_tail_gone(void);                        /* how many made room at its start since boot */
@@ -440,7 +448,8 @@ bool lz_store_settings_selftest(char *err, int err_cap);
 /* Files that are saved as a whole. One that is there but could not be read is
  * held: nothing is saved over it until it was read again. */
 enum { LZ_FILE_SETTINGS = 1, LZ_FILE_IDENTITY = 2, LZ_FILE_MC_KEY = 4, LZ_FILE_MT_KEY = 8,
-       LZ_FILE_THREADS = 16, LZ_FILE_NODES = 32, LZ_FILE_HOME = 64 };
+       LZ_FILE_THREADS = 16, LZ_FILE_NODES = 32, LZ_FILE_HOME = 64,
+       LZ_FILE_CHANNELS = 128, LZ_FILE_CHATS = 256 };
 unsigned lz_store_held(void);
 void lz_store_hold(unsigned file, bool on, const char *name);
 void lz_store_damaged(unsigned file, const char *name);    /* the next save keeps it as <name>.bad */
@@ -553,6 +562,8 @@ typedef struct {
     bool     want_response;              /* ask the peer's app layer to answer (not an ack) */
     uint16_t portnum;                    /* Meshtastic PortNum, up to 511 */
     uint32_t request_id, reply_id, emoji;
+    uint32_t chan;                       /* private channel (mt_channel_t.id), 0 = LongFast. If it is
+                                          * gone when this is sent, it is not sent */
     uint8_t  payload[237];
     uint8_t  plen;
 } lz_mt_packet_t;
@@ -597,6 +608,7 @@ int  lz_mcc_usb_selftest(char *buf, int n);
 
 /* called by backends on radio events */
 void lz_core_on_text(uint32_t from, uint32_t to, const char *text, int hops_used, float snr);
+void lz_core_on_channel_text(uint32_t chan, uint32_t from, uint32_t to, const char *text, int hops_used, float snr);
 void lz_core_on_nodeinfo(uint32_t from, const char *id, const char *long_name,
                          const char *short_name, int role, const char *hw, float snr);
 void lz_core_on_heard(uint32_t from, float snr);        /* any packet from a node */

@@ -31,7 +31,7 @@ extern "C" void lz_store_save_mc_key(const uint8_t *prv32);
 extern "C" bool lz_store_load_mc_key(uint8_t *prv32);
 
 /* Meshtastic companion bridge (mt_companion.cpp) */
-extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float snr, int rssi, bool pki);
+extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float snr, int rssi, bool pki, int slot);
 extern "C" void lz_mtc_note_echo(uint32_t id);
 extern "C" void lz_mtc_note_tx(uint32_t id, bool sent);   /* a queued message left the radio, or never will */
 
@@ -195,9 +195,9 @@ static bool mc_seen_before(const uint8_t *payload, int len)
     return false;
 }
 
-static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id = 0, uint32_t delay_ms = 0);
-static void send_routing(uint32_t to, uint32_t req_id, int error, uint8_t hop_limit, bool again = false);
-static void answer_nodeinfo(const mt_frame_t *f);
+static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id = 0, uint32_t delay_ms = 0, uint32_t chan = 0);
+static void send_routing(uint32_t to, uint32_t req_id, int error, uint8_t hop_limit, uint32_t chan = 0, bool again = false);
+static void answer_nodeinfo(const mt_frame_t *f, uint32_t chan);
 static bool key_ask(uint32_t to);
 static void pend_fail(int i);
 
@@ -864,14 +864,14 @@ static void relay_dup(uint8_t *buf, int len, mt_frame_t *f, float snr)
 
 /* acks we sent lately (ms = when they went out): when one gets lost the sender
  * repeats its packet */
-static struct { uint32_t from, id, ms; uint8_t hops; } g_acked[8];
+static struct { uint32_t from, id, ms, chan; uint8_t hops; } g_acked[8];
 static int g_acked_head;
 
-static void ack_packet(const mt_frame_t *f, uint8_t hops)
+static void ack_packet(const mt_frame_t *f, uint32_t chan, uint8_t hops)
 {
-    g_acked[g_acked_head] = { f->from, f->id, millis(), hops };
+    g_acked[g_acked_head] = { f->from, f->id, millis(), chan, hops };
     g_acked_head = (g_acked_head + 1) % 8;
-    send_routing(f->from, f->id, MT_ROUTE_NONE, hops);
+    send_routing(f->from, f->id, MT_ROUTE_NONE, hops, chan);
 }
 
 static bool ack_queued(uint32_t id)
@@ -888,24 +888,25 @@ static void ack_again(const mt_frame_t *f)
         if(g_acked[i].from != f->from || g_acked[i].id != f->id) continue;
         if((uint32_t)(millis() - g_acked[i].ms) < 3000u) return;
         g_acked[i].ms = millis();
-        if(!ack_queued(f->id)) send_routing(f->from, f->id, MT_ROUTE_NONE, g_acked[i].hops, true);
+        if(!ack_queued(f->id)) send_routing(f->from, f->id, MT_ROUTE_NONE, g_acked[i].hops, g_acked[i].chan, true);
         return;
     }
 }
 
-/* answer a decoded packet addressed to us the way firmware 2.7.26 does */
-static void acknowledge(const mt_frame_t *f, const mt_data_t *d)
+/* answer a decoded packet addressed to us the way firmware 2.7.26 does: on the channel it
+ * came in on (`chan`, 0 for LongFast and for a DM with the keys) */
+static void acknowledge(const mt_frame_t *f, const mt_data_t *d, uint32_t chan)
 {
     uint8_t hops = mt_reply_hop_limit(f, d->has_bitfield);
     bool is_reply = d->request_id || d->reply_id;
     if(d->want_response && d->portnum == MT_PORT_NODEINFO) return;    /* our NodeInfo is the answer */
     if(d->want_response && !is_reply && d->portnum != MT_PORT_TEXT) { /* nothing here can answer it */
-        send_routing(f->from, f->id, MT_ROUTE_NO_RESPONSE, hops);
+        send_routing(f->from, f->id, MT_ROUTE_NO_RESPONSE, hops, chan);
     } else if(f->want_ack && (d->portnum == MT_PORT_TEXT || !is_reply)) {
-        if(d->portnum != MT_PORT_ROUTING) ack_packet(f, hops);
+        if(d->portnum != MT_PORT_ROUTING) ack_packet(f, chan, hops);
     } else if((f->want_ack && mt_hops_away(f, d->has_bitfield) == 0) ||
               (f->next_hop == mt_relay_id(lz_svc_identity()->num) && f->hop_limit > 0)) {
-        ack_packet(f, 0);         /* a reply, or handed to us by a relay: only stop the last hop */
+        ack_packet(f, chan, 0);         /* a reply, or handed to us by a relay: only stop the last hop */
     }
 }
 
@@ -980,17 +981,14 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
                       f.channel_hash, (unsigned)f.from, (unsigned)f.to, (unsigned)f.id,
                       f.plen, f.to == me ? " <-US" : "");
 
-    /* recover the plaintext Data: PSK channel crypt (our channel hash), or a
-     * PKI DM addressed to us (channel byte 0, decrypt with the sender's key) */
-    uint8_t dec[251];
-    int dl = -1;
+    /* recover the plaintext Data: a PKI DM addressed to us (channel byte 0, decrypt with the
+     * sender's key), else every channel with that hash, a private one can have 0 as well */
+    mt_data_t d;
+    int slot = 0;
     bool pki = false, no_key = false, decoded = false;
-    if(f.channel_hash == mt_channel_hash() && f.plen > 0) {
-        dl = f.plen;
-        memcpy(dec, f.payload, dl);
-        mt_crypt(dec, dl, f.from, f.id);             /* CTR: decrypt == encrypt */
-    } else if(f.channel_hash == 0 && f.to == me && f.plen > 12) {
-        uint8_t sender_pub[32];
+    if(f.channel_hash == 0 && f.to == me && f.plen > 12) {
+        uint8_t dec[251], sender_pub[32];
+        int dl = -1;
         bool have = lz_mtpki_ready() && lz_svc_node_pubkey(f.from, sender_pub);
         if(have) {
             pk_job_t j = pk_secret(PK_MT, sender_pub);
@@ -999,82 +997,84 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
         }
         pki = dl > 0;
         no_key = !have;
+        decoded = pki && mt_data_decode(dec, dl, &d);
         if(g_rxlog) Serial.printf("[rx]   PKI DM to us: have_key=%d decrypt=%s\n",
                                   have, dl > 0 ? "OK" : "FAIL");
     }
-    if(dl > 0) {
-        mt_data_t d;
-        if(mt_data_decode(dec, dl, &d)) {
-            if(g_rxlog) Serial.printf("[rx]   decoded portnum=%d len=%d%s\n",
-                                      d.portnum, d.plen, d.want_response ? " want_response" : "");
-            decoded = true;
-            if(f.to == me) acknowledge(&f, &d);
-            else if(d.request_id) relay_cancel(f.to, d.request_id, "it was answered");
-            int hops_used = (int)f.hop_start - (int)f.hop_limit;
-            if(hops_used < 0) hops_used = 0;
-            /* companion mode: hand the whole decoded packet to the phone app */
-            if(f.to == me || f.to == MT_BROADCAST || d.portnum == MT_PORT_NODEINFO)
-                lz_mtc_on_packet(&f, &d, snr, rssi, pki);
-            if(d.portnum == MT_PORT_TEXT && d.plen) {
-                char text[LZ_TEXT_MAX];
-                int tl = d.plen < (int)sizeof text - 1 ? d.plen : (int)sizeof text - 1;
-                memcpy(text, d.payload, tl);
-                text[tl] = 0;
-                lz_core_on_text(f.from, f.to, text, hops_used, snr);
-            } else if(d.portnum == MT_PORT_NODEINFO) {
-                parse_user(d.payload, d.plen, f.from, snr);
-                /* a targeted NodeInfo request -> reply with ours (incl. our key) */
-                if(d.want_response) answer_nodeinfo(&f);
-            } else if(d.portnum == MT_PORT_POSITION) {
-                mt_position_t pos;
-                if(mt_position_decode(d.payload, d.plen, &pos) && pos.has_lat && pos.has_lon) {
-                    if(g_rxlog)
-                        Serial.printf("[rx]   position lat_i=%ld lon_i=%ld alt=%ld prec=%u\n",
-                                      (long)pos.latitude_i, (long)pos.longitude_i,
-                                      pos.has_alt ? (long)pos.altitude_m : 0L,
-                                      (unsigned)pos.precision_bits);
-                    lz_core_on_position(f.from, pos.latitude_i, pos.longitude_i,
-                                        pos.has_alt, pos.altitude_m, pos.time,
-                                        pos.precision_bits, snr);
-                }
-            } else if(d.portnum == MT_PORT_TELEMETRY) {
-                mt_telemetry_t mt;
-                if(mt_telemetry_decode(d.payload, d.plen, &mt)) {
-                    lz_node_telemetry_t tel;
-                    memset(&tel, 0, sizeof tel);
-                    tel.has_battery = mt.has_battery;
-                    tel.battery_pct = mt.battery_level;
-                    tel.has_voltage = mt.has_voltage;
-                    tel.voltage = mt.voltage;
-                    tel.has_uptime = mt.has_uptime;
-                    tel.uptime_s = mt.uptime_s;
-                    tel.has_temperature = mt.has_temperature;
-                    tel.temperature_c = mt.temperature_c;
-                    tel.has_humidity = mt.has_humidity;
-                    tel.humidity_pct = mt.humidity_pct;
-                    tel.has_pressure = mt.has_pressure;
-                    tel.pressure_hpa = mt.pressure_hpa;
-                    if(g_rxlog)
-                        Serial.printf("[rx]   telemetry batt=%s volt=%s env=%s\n",
-                                      mt.has_battery ? "Y" : "n",
-                                      mt.has_voltage ? "Y" : "n",
-                                      (mt.has_temperature || mt.has_humidity || mt.has_pressure) ? "Y" : "n");
-                    lz_core_on_telemetry(f.from, &tel, snr);
-                }
-            } else if(d.portnum == MT_PORT_ROUTING && d.request_id) {
-                int err = mt_routing_error(d.payload, d.plen);
-                if(lz_dbg_on(LZ_DBG_RADIO))
-                    lz_dbg_log(LZ_DBG_RADIO, NULL, "ack for 0x%08x from !%08x error %d",
-                               (unsigned)d.request_id, (unsigned)f.from, err);
-                /* `from` stays that of the receiver when others relay its answer. The core
-                 * checks that it is the node the message went to. */
-                if(f.to == me && (err == MT_ROUTE_NONE || err == MT_ROUTE_NO_CHANNEL ||
-                                  err == MT_ROUTE_PKI_FAILED || err == MT_ROUTE_PKI_UNKNOWN_PUBKEY)) {
-                    msg_cancel(d.request_id, f.from);       /* a repeat may be waiting to go out */
-                    if(err == MT_ROUTE_PKI_UNKNOWN_PUBKEY) send_nodeinfo(f.from, false);   /* they lack our key */
-                    if(err == MT_ROUTE_NONE) lz_core_on_ack(f.from, d.request_id);         /* delivered */
-                    else lz_core_on_nak(f.from, d.request_id, err == MT_ROUTE_PKI_UNKNOWN_PUBKEY);
-                }
+    if(!pki) {
+        slot = mt_channel_open(&f, &d);
+        decoded = slot >= 0;
+    }
+    if(decoded) {
+        uint32_t chan = mt_channel_get(slot)->id;
+        if(g_rxlog) Serial.printf("[rx]   decoded portnum=%d len=%d%s\n",
+                                  d.portnum, d.plen, d.want_response ? " want_response" : "");
+        if(f.to == me) acknowledge(&f, &d, chan);
+        else if(d.request_id) relay_cancel(f.to, d.request_id, "it was answered");
+        int hops_used = (int)f.hop_start - (int)f.hop_limit;
+        if(hops_used < 0) hops_used = 0;
+        /* companion mode: hand the whole decoded packet to the phone app */
+        if(f.to == me || f.to == MT_BROADCAST || d.portnum == MT_PORT_NODEINFO)
+            lz_mtc_on_packet(&f, &d, snr, rssi, pki, slot);
+        if(d.portnum == MT_PORT_TEXT && d.plen) {
+            char text[LZ_TEXT_MAX];
+            int tl = d.plen < (int)sizeof text - 1 ? d.plen : (int)sizeof text - 1;
+            memcpy(text, d.payload, tl);
+            text[tl] = 0;
+            lz_core_on_channel_text(chan, f.from, f.to, text, hops_used, snr);
+        } else if(d.portnum == MT_PORT_NODEINFO) {
+            parse_user(d.payload, d.plen, f.from, snr);
+            /* a targeted NodeInfo request -> reply with ours (incl. our key) */
+            if(d.want_response) answer_nodeinfo(&f, chan);
+        } else if(d.portnum == MT_PORT_POSITION) {
+            mt_position_t pos;
+            if(mt_position_decode(d.payload, d.plen, &pos) && pos.has_lat && pos.has_lon) {
+                if(g_rxlog)
+                    Serial.printf("[rx]   position lat_i=%ld lon_i=%ld alt=%ld prec=%u\n",
+                                  (long)pos.latitude_i, (long)pos.longitude_i,
+                                  pos.has_alt ? (long)pos.altitude_m : 0L,
+                                  (unsigned)pos.precision_bits);
+                lz_core_on_position(f.from, pos.latitude_i, pos.longitude_i,
+                                    pos.has_alt, pos.altitude_m, pos.time,
+                                    pos.precision_bits, snr);
+            }
+        } else if(d.portnum == MT_PORT_TELEMETRY) {
+            mt_telemetry_t mt;
+            if(mt_telemetry_decode(d.payload, d.plen, &mt)) {
+                lz_node_telemetry_t tel;
+                memset(&tel, 0, sizeof tel);
+                tel.has_battery = mt.has_battery;
+                tel.battery_pct = mt.battery_level;
+                tel.has_voltage = mt.has_voltage;
+                tel.voltage = mt.voltage;
+                tel.has_uptime = mt.has_uptime;
+                tel.uptime_s = mt.uptime_s;
+                tel.has_temperature = mt.has_temperature;
+                tel.temperature_c = mt.temperature_c;
+                tel.has_humidity = mt.has_humidity;
+                tel.humidity_pct = mt.humidity_pct;
+                tel.has_pressure = mt.has_pressure;
+                tel.pressure_hpa = mt.pressure_hpa;
+                if(g_rxlog)
+                    Serial.printf("[rx]   telemetry batt=%s volt=%s env=%s\n",
+                                  mt.has_battery ? "Y" : "n",
+                                  mt.has_voltage ? "Y" : "n",
+                                  (mt.has_temperature || mt.has_humidity || mt.has_pressure) ? "Y" : "n");
+                lz_core_on_telemetry(f.from, &tel, snr);
+            }
+        } else if(d.portnum == MT_PORT_ROUTING && d.request_id) {
+            int err = mt_routing_error(d.payload, d.plen);
+            if(lz_dbg_on(LZ_DBG_RADIO))
+                lz_dbg_log(LZ_DBG_RADIO, NULL, "ack for 0x%08x from !%08x error %d",
+                           (unsigned)d.request_id, (unsigned)f.from, err);
+            /* `from` stays that of the receiver when others relay its answer. The core
+             * checks that it is the node the message went to. */
+            if(f.to == me && (err == MT_ROUTE_NONE || err == MT_ROUTE_NO_CHANNEL ||
+                              err == MT_ROUTE_PKI_FAILED || err == MT_ROUTE_PKI_UNKNOWN_PUBKEY)) {
+                msg_cancel(d.request_id, f.from);       /* a repeat may be waiting to go out */
+                if(err == MT_ROUTE_PKI_UNKNOWN_PUBKEY) send_nodeinfo(f.from, false);   /* they lack our key */
+                if(err == MT_ROUTE_NONE) lz_core_on_ack(f.from, d.request_id);         /* delivered */
+                else lz_core_on_nak(f.from, d.request_id, err == MT_ROUTE_PKI_UNKNOWN_PUBKEY);
             }
         }
     }
@@ -1278,8 +1278,10 @@ static uint32_t g_last_nodeinfo;                        /* last broadcast, 0 = n
 static uint32_t g_nodeinfo_next;                        /* next one is due then */
 static char     g_nodeinfo_name[32];                    /* names it carried */
 
-static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id, uint32_t delay_ms)
+static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id, uint32_t delay_ms, uint32_t chan)
 {
+    int slot = mt_channel_slot(chan);
+    if(slot < 0) return false;
     /* without our name or key on hand this would tell others we changed */
     if(lz_store_held() & (LZ_FILE_IDENTITY | LZ_FILE_MT_KEY)) return false;
     const lz_identity_t *id = lz_svc_identity();
@@ -1312,7 +1314,7 @@ static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id, 
     int pn = mt_data_encode(plain, sizeof plain, &d);
     if(pn < 0) return false;
     uint32_t pid = lz_svc_packet_id();
-    mt_crypt(plain, pn, id->num, pid);
+    mt_crypt_at(slot, plain, pn, id->num, pid);
 
     mt_frame_t f;
     memset(&f, 0, sizeof f);
@@ -1320,7 +1322,7 @@ static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id, 
     f.hop_limit = 3; f.hop_start = 3;
     f.want_ack = false;
     f.relay_node = mt_relay_id(id->num);
-    f.channel_hash = mt_channel_hash();
+    f.channel_hash = (uint8_t)mt_channel_hash_at(slot);
 
     uint8_t frame[160];
     mt_header_write(frame, &f);
@@ -1346,7 +1348,7 @@ static void broadcast_nodeinfo(uint32_t now)
 /* somebody asks for our NodeInfo: always answer a direct request (it is how keys
  * are exchanged). A node that just started asks everybody at once; it needs our
  * answer too, since our own broadcasts are hours apart. */
-static void answer_nodeinfo(const mt_frame_t *f)
+static void answer_nodeinfo(const mt_frame_t *f, uint32_t chan)
 {
     static uint32_t last;
     uint32_t now = millis();
@@ -1354,14 +1356,15 @@ static void answer_nodeinfo(const mt_frame_t *f)
         if(last && now - last < NODEINFO_ANSWER_MS) return;
         last = now | 1;
     } else if(f->to != lz_svc_identity()->num) return;
-    send_nodeinfo(f->from, false, f->id, f->to == MT_BROADCAST ? 2 * contention_ms() : contention_ms());
+    send_nodeinfo(f->from, false, f->id, f->to == MT_BROADCAST ? 2 * contention_ms() : contention_ms(), chan);
 }
 
 /* report on a received packet: error NONE = "delivered", anything else tells the
  * sender why not. Goes out PSK on the channel (ROUTING is not PKI-encrypted). */
-static void send_routing(uint32_t to, uint32_t req_id, int error, uint8_t hop_limit, bool again)
+static void send_routing(uint32_t to, uint32_t req_id, int error, uint8_t hop_limit, uint32_t chan, bool again)
 {
-    if(!g_ok) return;
+    int slot = mt_channel_slot(chan);
+    if(!g_ok || slot < 0) return;
     const lz_identity_t *id = lz_svc_identity();
     mt_data_t d;
     memset(&d, 0, sizeof d);
@@ -1373,14 +1376,14 @@ static void send_routing(uint32_t to, uint32_t req_id, int error, uint8_t hop_li
     int pn = mt_data_encode(plain, sizeof plain, &d);
     if(pn < 0) return;
     uint32_t pid = lz_svc_packet_id();
-    mt_crypt(plain, pn, id->num, pid);
+    mt_crypt_at(slot, plain, pn, id->num, pid);
 
     mt_frame_t f;
     memset(&f, 0, sizeof f);
     f.to = to; f.from = id->num; f.id = pid;
     f.hop_limit = hop_limit; f.hop_start = hop_limit;
     f.relay_node = mt_relay_id(id->num);
-    f.channel_hash = mt_channel_hash();
+    f.channel_hash = (uint8_t)mt_channel_hash_at(slot);
 
     uint8_t frame[96];
     mt_header_write(frame, &f);
@@ -2278,6 +2281,8 @@ extern "C" int lz_backend_tx_free(void) { return txq_free(); }
 bool lz_backend_send(lz_mt_packet_t *p)
 {
     if(!g_ok || !g_net_mt) return false;        /* Meshtastic TX needs the MT network on */
+    int slot = mt_channel_slot(p->chan);
+    if(slot < 0) return false;                  /* that private channel is gone: never on another one */
     if(lz_dbg_on(LZ_DBG_RADIO))
         lz_dbg_log(LZ_DBG_RADIO, NULL, "tx mt to !%08x id 0x%08x port %d len %d hop %d%s",
                    (unsigned)p->to, (unsigned)p->id, (int)p->portnum, (int)p->plen,
@@ -2343,8 +2348,8 @@ bool lz_backend_send(lz_mt_packet_t *p)
         memcpy(frame + MT_HEADER_LEN, blob, bl);
         payload_len = bl;
     } else {
-        mt_crypt(plain, pn, p->from, p->id);             /* AES-CTR with the channel PSK */
-        f.channel_hash = mt_channel_hash();
+        mt_crypt_at(slot, plain, pn, p->from, p->id);    /* AES-CTR with the channel PSK */
+        f.channel_hash = (uint8_t)mt_channel_hash_at(slot);
         if(MT_HEADER_LEN + pn > (int)sizeof frame) return false;
         mt_header_write(frame, &f);
         memcpy(frame + MT_HEADER_LEN, plain, pn);

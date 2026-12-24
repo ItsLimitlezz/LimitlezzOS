@@ -4,6 +4,7 @@
  * real SX1262 driver both call the lz_core_on_* hooks below.
  */
 #include "mesh.h"
+#include "mt_channels.h"
 #include "appstore.h"
 #include "debug_trace.h"
 #include "cold_mem.h"
@@ -58,6 +59,8 @@ bool lz_store_update_delivery(const char *addr, uint32_t old_pkt_id,
                               uint8_t retries, uint8_t fail_reason);
 bool lz_store_save_threads(const lz_thread_rt *t, int n);
 int  lz_store_load_threads(lz_thread_rt *out, int cap);
+bool lz_store_save_chats(const lz_thread_rt *t, int n);         /* those of private channels, in a file of their own */
+int  lz_store_load_chats(lz_thread_rt *out, int cap);
 bool lz_store_save_nodes(const lz_node_rt *nodes, int n);
 int  lz_store_save_nodes_step(const lz_node_rt *nodes, int n, int lines);
 int  lz_store_load_nodes(lz_node_rt *out, int cap);
@@ -76,6 +79,7 @@ static lz_node_rt   *g_nodes;     /* 45 KB node DB — PSRAM-backed on T-Deck (a
 static int           g_node_count;
 static lz_thread_rt  g_threads[LZ_MAX_THREADS];   /* stable: never reordered */
 static int           g_thread_count;
+static int           g_left_n;            /* of those: private channels that were left, last in g_order */
 static int           g_order[LZ_MAX_THREADS];     /* display order, newest first */
 static lz_msg_rt     g_tail[LZ_TAIL_MAX];
 static int           g_tail_count;
@@ -251,6 +255,7 @@ static bool local_app_expand_session(lz_local_app_session_t *s)
  * before the ADC, Wi-Fi and Bluetooth are used, so take a seed from it at the
  * start of the boot and mix it into every number. */
 static uint64_t g_rng;
+static uint32_t g_pool[8];                       /* the same for keys */
 
 /* The device calls this first of all in setup(): the noise source takes the ADC and
  * must not run once the ADC, Wi-Fi or Bluetooth has been used. */
@@ -262,10 +267,15 @@ void lz_svc_seed_random(void)
         esp_rom_delay_us(20);                   /* let new noise come in */
         g_rng = (g_rng << 13 | g_rng >> 51) ^ esp_random();
     }
+    for(int i = 0; i < 32; i++) {
+        esp_rom_delay_us(20);
+        g_pool[i & 7] = (g_pool[i & 7] << 7 | g_pool[i & 7] >> 25) ^ esp_random();
+    }
     bootloader_random_disable();
 #else
     static uint32_t n;
     g_rng ^= ((uint64_t)time(NULL) << 32) ^ ((uint64_t)clock() << 8) ^ (uintptr_t)&g_rng ^ ++n;
+    for(int i = 0; i < 8; i++) g_pool[i] ^= (uint32_t)(g_rng >> (i * 4)) * 2654435761u;
 #endif
 }
 
@@ -279,6 +289,18 @@ static uint32_t rng_next(void)                   /* splitmix64 */
     z ^= esp_random();
 #endif
     return (uint32_t)z;
+}
+
+void lz_svc_random(uint8_t *out, int n)
+{
+    static uint32_t count;
+    for(int i = 0; i < n; i++) {
+        if(!(i & 3)) {
+            uint32_t v = rng_next();
+            g_pool[count++ & 7] += v ^ lz_tick_ms();
+        }
+        out[i] = (uint8_t)(i < (int)sizeof g_pool ? ((const uint8_t *)g_pool)[i] : rng_next());
+    }
 }
 
 static int delivery_find(uint32_t pkt_id)
@@ -607,9 +629,36 @@ static void nodes_flush(void)
     if(r < 0) nodes_mark_dirty(LZ_NODES_LATER_MS);      /* card trouble: try again later */
 }
 
+/* The chats of private channels, only when there is something new in them. */
+static uint32_t g_chats_sum;
+static uint32_t chats_sum(void)
+{
+    uint32_t h = 0;
+    for(int i = 0; i < g_thread_count; i++) {
+        const lz_thread_rt *t = &g_threads[i];
+        if(!t->chan || t->left) continue;
+        uint32_t w[3] = { t->chan, t->last_ts, (uint32_t)t->unread }, k = 2166136261u;
+        for(int j = 0; j < 3; j++) k = (k ^ w[j]) * 16777619u;
+        for(const char *p = t->last_text; *p; p++) k = (k ^ (uint8_t)*p) * 16777619u;
+        for(const char *p = t->name; *p; p++) k = (k ^ (uint8_t)*p) * 16777619u;
+        h += k | 1;
+    }
+    return h;
+}
+
+static bool chats_save(void)
+{
+    uint32_t sum = chats_sum();
+    if(sum == g_chats_sum) return true;
+    if(!lz_store_save_chats(g_threads, g_thread_count)) return false;
+    g_chats_sum = sum;
+    return true;
+}
+
 static void threads_save_now(void)
 {
     bool ok = lz_store_save_threads(g_threads, g_thread_count);
+    ok = chats_save() && ok;
     g_threads_dirty = !ok;               /* card trouble: try again later */
     if(!ok) g_threads_due = lz_tick_ms() + LZ_NODES_LATER_MS;
     g_threads_saved_n = g_thread_count;
@@ -1116,12 +1165,17 @@ void lz_svc_set_identity(const char *long_name, const char *short_name)
 /* ---------- threads ---------- */
 
 /* rebuild the newest-first display index over the stable thread array */
+static bool thread_before(const lz_thread_rt *a, const lz_thread_rt *b)
+{
+    return a->left != b->left ? !a->left : a->last_ts > b->last_ts;
+}
+
 static void reorder_threads(void)
 {
     for(int i = 0; i < g_thread_count; i++) g_order[i] = i;
     for(int i = 1; i < g_thread_count; i++) {
         int key = g_order[i], j = i - 1;
-        while(j >= 0 && g_threads[g_order[j]].last_ts < g_threads[key].last_ts) {
+        while(j >= 0 && thread_before(&g_threads[key], &g_threads[g_order[j]])) {
             g_order[j + 1] = g_order[j];
             j--;
         }
@@ -1129,7 +1183,7 @@ static void reorder_threads(void)
     }
 }
 
-int lz_svc_thread_count_all(void) { return g_thread_count; }
+int lz_svc_thread_count_all(void) { return g_thread_count - g_left_n; }
 
 /* most-recent thread with unread messages — drives the lock-screen notification */
 lz_thread_rt *lz_svc_top_unread(void)
@@ -1171,14 +1225,14 @@ void lz_svc_toggle_mute(lz_thread_rt *t)
 
 lz_thread_rt *lz_svc_thread_at(int display_idx)
 {
-    if(display_idx < 0 || display_idx >= g_thread_count) return NULL;
+    if(display_idx < 0 || display_idx >= g_thread_count - g_left_n) return NULL;
     return &g_threads[g_order[display_idx]];
 }
 
 static lz_thread_rt *find_thread(uint32_t num)
 {
     for(int i = 0; i < g_thread_count; i++)
-        if(g_threads[i].node_num == num) return &g_threads[i];
+        if(g_threads[i].node_num == num && !g_threads[i].chan) return &g_threads[i];
     return NULL;
 }
 
@@ -1210,6 +1264,8 @@ static bool delivery_waits(const char *addr)
 static lz_thread_rt *thread_new(void)
 {
     lz_thread_rt *t = g_thread_count < LZ_MAX_THREADS ? &g_threads[g_thread_count++] : NULL;
+    for(int i = 0; !t && i < g_thread_count; i++)      /* a channel that was left, unless its chat is still on the screen */
+        if(g_threads[i].left && &g_threads[i] != g_open) { t = &g_threads[i]; g_left_n--; g_threads_saved_n = -1; mark_dirty_now(); }
     if(!t) {
         for(int i = 0; i < g_thread_count; i++) {
             lz_thread_rt *o = &g_threads[i];
@@ -1300,6 +1356,94 @@ lz_thread_rt *lz_svc_mc_channel_thread(void)
     t->messageable = true;
     t->is_channel = true;
     return t;
+}
+
+/* ---- chats of private channels ---- */
+
+lz_thread_rt *lz_svc_chan_thread(uint32_t id)
+{
+    for(int i = 0; id && i < g_thread_count; i++)
+        if(g_threads[i].chan == id && !g_threads[i].left) return &g_threads[i];
+    return NULL;
+}
+
+static lz_thread_rt *chan_ensure(uint32_t id)
+{
+    const mt_channel_t *c = lz_chan_by_id(id);
+    char addr[16];
+    snprintf(addr, sizeof addr, "ch%08x", (unsigned)id);
+    lz_thread_rt *t = find_thread_by_addr(addr);
+    if(t && !t->left && t->chan == id) return t;
+    if(t && t->left && c) {              /* joined again: the messages are still there */
+        t->left = false;
+        g_left_n--;
+        g_threads_saved_n = -1;
+        return t;
+    }
+    if(t || !c || !(t = thread_new())) return NULL;
+    t->chan = id;
+    t->net = LZ_NET_MT;
+    snprintf(t->addr, sizeof t->addr, "%s", addr);
+    snprintf(t->name, sizeof t->name, "%s", lz_chan_name(c));
+    snprintf(t->path, sizeof t->path, "Private");
+    t->messageable = true;
+    t->is_channel = true;
+    lz_msg_rt *m = (lz_msg_rt *)calloc(1, sizeof *m);         /* joined again: its last message */
+    if(m && lz_store_load_tail(t->addr, m, 1) == 1) touch_thread_meta(t, m->text, m->ts, false);
+    free(m);
+    return t;
+}
+
+void lz_svc_chan_changed(void)
+{
+    for(int i = 0; lz_chan_at(i); i++) chan_ensure(lz_chan_at(i)->id);
+    reorder_threads();
+    if(g_thread_count != g_threads_saved_n) threads_save_now();
+    mark_dirty_now();
+}
+
+int lz_svc_chan_left(uint32_t id, bool left)
+{
+    for(int i = 0; i < g_thread_count; i++) {
+        lz_thread_rt *t = &g_threads[i];
+        if(t->chan != id || t->left == left) continue;
+        int unread = t->unread;
+        t->left = left;
+        g_left_n += left ? 1 : -1;
+        if(left) t->unread = 0;
+        bool ok = chats_save();
+        if(!ok && left) { t->left = false; g_left_n--; t->unread = unread; }
+        reorder_threads();
+        mark_dirty_now();
+        return ok ? 1 : -1;
+    }
+    return 0;
+}
+
+/* The saved ones, at the start or once the file can be read again. One without a key in the
+ * table stays in the list: it can be read, and what is sent there fails. */
+static void chats_load(void)
+{
+    enum { MAX = 2 * MT_CHANNELS };
+    lz_thread_rt *f = (lz_thread_rt *)lz_cold_calloc(MAX, sizeof *f);
+    if(!f) return;
+    int n = lz_store_load_chats(f, MAX);
+    bool all = !(lz_store_held() & LZ_FILE_CHATS);
+    for(int i = 0; i < n; i++) {
+        char addr[16];
+        snprintf(addr, sizeof addr, "ch%08x", (unsigned)f[i].chan);
+        lz_thread_rt *t = find_thread_by_addr(addr);
+        if(t) {
+            if(f[i].last_ts > t->last_ts) touch_thread_meta(t, f[i].last_text, f[i].last_ts, false);
+            if(t != g_open && f[i].unread > t->unread) t->unread = f[i].unread;
+        } else if((t = thread_new()) != NULL) {
+            *t = f[i];
+            snprintf(t->addr, sizeof t->addr, "%s", addr);
+            t->messageable = true;
+        }
+    }
+    free(f);
+    if(all) g_chats_sum = chats_sum();
 }
 
 static void track_loaded_delivery(lz_thread_rt *t);
@@ -1469,7 +1613,16 @@ static bool send_text_packet(lz_thread_rt *t, const char *text, uint32_t pid)
     if(!t || !text) return false;
     lz_mt_packet_t p;
     memset(&p, 0, sizeof p);
-    p.to = t->node_num;                  /* LZ_BROADCAST for the channel */
+    /* Which channel? Only LongFast itself may go out on the public one. A private channel that
+     * is gone, or whose key could not be read, or a chat we do not know: not sent. */
+    if(t->chan) {
+        if(t->left || !lz_chan_by_id(t->chan)) return false;
+        p.chan = t->chan;
+        p.to = LZ_BROADCAST;
+    } else if(t->is_channel || t->node_num == LZ_BROADCAST) {
+        if(strcmp(t->addr, "longfast") != 0) return false;
+        p.to = LZ_BROADCAST;
+    } else p.to = t->node_num;
     p.from = g_id.num;
     p.id = pid;
     p.hop_limit = 3;
@@ -2266,13 +2419,18 @@ void lz_core_on_heard(uint32_t from, float snr)
 
 void lz_core_on_text(uint32_t from, uint32_t to, const char *text, int hops_used, float snr)
 {
+    lz_core_on_channel_text(0, from, to, text, hops_used, snr);
+}
+
+void lz_core_on_channel_text(uint32_t chan, uint32_t from, uint32_t to, const char *text, int hops_used, float snr)
+{
     bool broadcast = (to == LZ_BROADCAST);
     lz_node_rt *n = ensure_node(from, NULL, LZ_NET_MT);   /* may be NULL only if every slot is a saved contact */
     if(n) { if(!isnan(snr)) n->snr = snr; n->last_heard = now_epoch(); }
 
     /* broadcasts go to the LongFast channel (a group chat); directed messages
      * go to that sender's DM thread (which needs the node) */
-    lz_thread_rt *t = broadcast ? lz_svc_channel_thread() : (n ? ensure_thread(n) : NULL);
+    lz_thread_rt *t = broadcast ? (chan ? chan_ensure(chan) : lz_svc_channel_thread()) : (n ? ensure_thread(n) : NULL);
     if(!t) return;                       /* no thread (DM w/o node, or table full): drop, never corrupt */
     if(!broadcast) {
         if(hops_used <= 0) snprintf(t->path, sizeof t->path, "direct");
@@ -2766,11 +2924,12 @@ static lz_thread_rt *thread_to_drop(const lz_thread_rt *saved, int n)
     lz_thread_rt *old = NULL;
     for(int i = 0; i < g_thread_count; i++) {
         lz_thread_rt *t = &g_threads[i];
-        if(t != g_open && !in_list(saved, n, t->addr) && (!old || t->last_ts < old->last_ts)) old = t;
+        if(t != g_open && !t->chan && !in_list(saved, n, t->addr) && (!old || t->last_ts < old->last_ts)) old = t;
     }
     return old;
 }
 
+static void chats_again(unsigned files);
 static bool g_wait_chat;                 /* the merge waits until the open chat is closed */
 
 /* The saved chats all come back. New ones stay as far as there is room. The screen
@@ -2809,6 +2968,14 @@ static void threads_again(void)
     reorder_threads();
     threads_save_now();
     free(f);
+}
+
+static void chats_again(unsigned files)
+{
+    if(files & LZ_FILE_CHANNELS) lz_chan_load();
+    if(files & LZ_FILE_CHATS) { chats_load(); g_chats_sum = 0; }     /* what came in meanwhile is saved */
+    lz_svc_chan_changed();
+    threads_save_now();
 }
 
 void lz_svc_chat_closed(void)
@@ -2867,6 +3034,7 @@ static lz_retry_t storage_retry(bool restart)
     g_saving = lz_store_unsaved() != 0;
     if(held & LZ_FILE_NODES) nodes_again();
     if(held & LZ_FILE_THREADS) threads_again();
+    if(held & (LZ_FILE_CHANNELS | LZ_FILE_CHATS)) chats_again(held);
     if(held & LZ_FILE_IDENTITY) {
         lz_identity_t mine = g_id;
         load_identity();
@@ -2903,6 +3071,7 @@ bool lz_svc_storage_give_up(unsigned files)
     unsigned gone = was & ~lz_store_held();
     if(gone & LZ_FILE_NODES) { g_nodes_writing = false; nodes_mark_dirty(0); }
     if(gone & LZ_FILE_THREADS) threads_save_now();
+    if(gone & (LZ_FILE_CHANNELS | LZ_FILE_CHATS)) chats_again(gone);
     if((gone & LZ_FILE_IDENTITY) && g_have_identity) lz_svc_set_identity(g_id.long_name, g_id.short_name);
     if(gone & (LZ_FILE_MC_KEY | LZ_FILE_MT_KEY)) lz_backend_keys_again();
     mark_dirty_now();
@@ -2975,6 +3144,10 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
         load_identity();                  /* absent -> UI shows onboarding first */
         g_node_count = lz_store_load_nodes(g_nodes, LZ_MAX_NODES);
         g_thread_count = lz_store_load_threads(g_threads, LZ_MAX_THREADS);
+        g_left_n = 0;
+        g_open = NULL;
+        lz_chan_load();
+        chats_load();
         if(!lz_store_held() || !lz_store_file_root()) break;
     }
     g_threads_saved_n = g_thread_count;
@@ -2991,6 +3164,7 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
     }
 
     if(seed_demo && g_thread_count == 0 && !lz_store_held()) lz_seed_demo();
+    lz_svc_chan_changed();
     lz_svc_channel_thread();              /* LongFast always present, even on a clean device */
     if(LZ_MESHCORE_ENABLED) lz_svc_mc_channel_thread();   /* MeshCore Public always in Channels too */
     memset(g_delivery, 0, sizeof g_delivery);
