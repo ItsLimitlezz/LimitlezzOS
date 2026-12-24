@@ -241,6 +241,9 @@ static void w_metadata(pbw_t *w)
 #define NONE_OF_OURS (1ull << 32)
 static uint64_t g_told[CHANNELS_N];                      /* id per number, as the app knows it */
 static bool g_written;                                   /* by the app, since it was told last */
+/* The precision of our position there that it has read, or wrote with success. What it wrote and
+ * did not get is not in here: when the user tries again, that is no old copy. */
+static struct { bool ok; uint32_t id; uint8_t bits; } g_read[CHANNELS_N];
 static uint8_t  g_told_pos[CHANNELS_N], g_was_pos[CHANNELS_N];   /* position precision: as the app knows it, and for mt_api_channels_changed() */
 
 void mt_api_channel_written(int index, uint32_t id, uint32_t bits, bool ok)
@@ -249,6 +252,25 @@ void mt_api_channel_written(int index, uint32_t id, uint32_t bits, bool ok)
     g_told[index] = ok ? id : NONE_OF_OURS;
     g_told_pos[index] = (uint8_t)(bits > LZ_POS_EXACT ? LZ_POS_EXACT : bits);
     g_written = true;
+}
+
+static void read_put(int i, uint32_t id, uint8_t bits)
+{
+    for(int k = 0; k < CHANNELS_N; k++) if(g_read[k].id == id) g_read[k].ok = false;
+    g_read[i].ok = true;
+    g_read[i].id = id;
+    g_read[i].bits = bits;
+}
+
+void mt_api_channels_taken(void)
+{
+    for(int i = 0; i < CHANNELS_N; i++) {
+        const mt_channel_t *c = mt_channel_get(i);
+        if(!c || g_told[i] != c->id) continue;
+        read_put(i, c->id, g_told_pos[i]);
+        /* it asked for more than it got: until it has read again, only turning down is clear */
+        if(g_told_pos[i] != lz_pos_share(c->id)) g_read[i].ok = false;
+    }
 }
 
 bool mt_api_channels_wrong(void)
@@ -288,7 +310,10 @@ static void w_channel(pbw_t *w, int index)
     }
     w_end(w, s);
     w_uint(w, 3, index == 0 ? 1 : c ? 2 : 0);            /* PRIMARY / SECONDARY / DISABLED */
-    if(index >= 0 && index < CHANNELS_N) { g_told[index] = c ? c->id : 0; g_told_pos[index] = (uint8_t)share; }
+    if(index < 0 || index >= CHANNELS_N) return;
+    g_told[index] = c ? c->id : 0;
+    g_told_pos[index] = (uint8_t)share;
+    if(!index || c) read_put(index, c ? c->id : 0, (uint8_t)share);
 }
 
 bool mt_api_channel(int index, uint32_t *id)
@@ -304,8 +329,8 @@ bool mt_api_channel(int index, uint32_t *id)
 int mt_api_channel_position(uint32_t id, uint32_t bits)
 {
     if(bits > LZ_POS_EXACT) bits = LZ_POS_EXACT;
-    for(int i = id ? 1 : 0; i < (id ? CHANNELS_N : 1); i++)
-        if(g_told[i] == id) return bits == g_told_pos[i] ? MT_POS_KEEP : (int)bits;
+    for(int i = 0; i < CHANNELS_N; i++)
+        if(g_read[i].ok && g_read[i].id == id) return bits == g_read[i].bits ? MT_POS_KEEP : (int)bits;
     return MT_POS_UNKNOWN;
 }
 

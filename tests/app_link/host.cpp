@@ -13,6 +13,7 @@
  *   state            name, short name, transmit power (0-3), 24-hour clock, contacts, muted chats, time
  *   chats            the chats of private channels, with the last message
  *   nocard <0|1>     the card is full: nothing can be saved
+ *   fail <n>         the n-th write to the card from here on fails, once; 0 = none. Says whether the last one was hit
  *   place <lat, lon> the user types in where they are; "off" = forget it
  *   share <n> <bits> our position on channel n, 0 = off
  *   node <hex>       where that node is, as we know it: lat_i lon_i precision altitude
@@ -197,6 +198,7 @@ static bool command(char *line)
         return true;
     }
     if(!strncmp(line, "nocard ", 7)) { cf_full = atoi(line + 7) != 0; return true; }
+    if(!strncmp(line, "fail ", 5)) { int n = atoi(line + 5); puts(cf_plan_hit() ? "hit" : "-"); cf_plan(n ? CF_WRITE : CF_NONE, n); return true; }
     if(!strncmp(line, "place ", 6)) return (strcmp(line + 6, "off") ? lz_pos_type(line + 6) : lz_pos_forget()) == LZ_POS_OK;
     if(!strcmp(line, "where")) {
         lz_pos_t p;

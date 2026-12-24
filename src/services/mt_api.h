@@ -75,9 +75,10 @@ bool mt_api_channels_changed(void);       /* since the last call: the app has to
 /* The app wrote this channel, so that is what it believes now; `ok` false: something we did not take. */
 void mt_api_channel_written(int index, uint32_t id, uint32_t bits, bool ok);
 bool mt_api_channels_wrong(void);         /* it wrote some, and believes something else than what is there */
+void mt_api_channels_taken(void);                        /* ...and now it is in force */
 /* The app writes a channel that is there, with this position precision. What does it want?
- * MT_POS_KEEP: nothing, that is what it was told, even if it is an old copy by now.
- * MT_POS_UNKNOWN: it was never told of this channel. Else the new precision. */
+ * MT_POS_KEEP: nothing, that is what it has read, even if it is an old copy by now.
+ * MT_POS_UNKNOWN: it has never read this channel. Else the new precision. */
 #define MT_POS_KEEP    (-1)
 #define MT_POS_UNKNOWN (-2)
 int  mt_api_channel_position(uint32_t id, uint32_t bits);

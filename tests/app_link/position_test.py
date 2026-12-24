@@ -119,6 +119,34 @@ def precision(dev, app):
     app, _ = said(app, 1)
     app.ask(**begin); app.ask(**turn_on)
     check(app.ask(**commit) == (R.NONE, None) and dev.shared(1) == 32, "all taken: in force")
+    # in one change the last word counts
+    app.ask(**begin)
+    app.ask(set_channel=chan(1, "Friends", K2, position_precision=14))
+    app.ask(**turn_on)
+    app.ask(**commit)
+    check(dev.shared(1) == 32, "written twice in one change, the second time as it was: that counts")
+    # the card fails at any one write in between: all of it, or as it was, on the card as well
+    app.ask(set_channel=chan(1, "Friends", K2, position_precision=13))
+    app, _ = said(app, 1)
+    was, table, failed, done = dev.where(), st.channels(app), 0, False
+    for n in range(1, 40):
+        dev.do(f"fail {n}")
+        app.ask(**begin); app.ask(**turn_on)
+        app.ask(set_fixed_position=PLACE)
+        app.ask(set_channel=chan(2, role=st.Role.DISABLED))
+        err, _ = app.ask(**commit)
+        hit = dev.do("fail 0")[0][0] == "hit"
+        now = dev.where()
+        if err == R.NONE:
+            done = now[1][1] == 32 and now[0] == (TYPED, LAT, LON) and now[1][2] == 0
+            break
+        failed += hit and now == was
+        if now != was or not hit:
+            break
+    check(done and failed >= 2, f"the card fails at one of the first {failed} writes: nothing has changed. After that: all of it")
+    app, _ = said(app, 1)
+    check(len(st.channels(app)) == len(table) - 1, "the channel is gone then")
+    app.ask(set_channel=chan(2, "Open", b"\x01"))
     # the app closes a gap: the channel moves, its sharing goes with it
     app, _ = said(app, 1)
     app.ask(**begin)

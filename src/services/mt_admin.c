@@ -304,13 +304,11 @@ static int channel_read(const uint8_t *b, int n, int *at_index, mt_admin_out_t *
     } else if(lz_chan_is_public(&c)) err = BAD(lz_chan_result_text(LZ_CHAN_PUBLIC));
     else {
         share = share_take(c.id, bits);
-        if(share < 0 && g_d->ch[index].id == c.id) share = g_d->share[index];
         /* Apps close a gap by writing the channels behind it again, one slot lower. One that
          * is there already is therefore moved, it cannot be there twice. */
         for(int i = 1; i < MT_CHANNELS; i++)
             if(i != (int)index && g_d->ch[i].id == c.id) {
                 if(mute < 0) mute = g_d->mute[i];
-                if(share < 0) share = g_d->share[i];
                 memset(&g_d->ch[i], 0, sizeof c);
                 g_d->mute[i] = g_d->share[i] = -1;
             }
@@ -318,7 +316,7 @@ static int channel_read(const uint8_t *b, int n, int *at_index, mt_admin_out_t *
         g_d->channels = true;
     }
     if(err == MT_ROUTE_NONE) {
-        if(index == 0 && (share = share_take(0, bits)) < 0) share = g_d->share[0];
+        if(index == 0) share = share_take(0, bits);
         g_d->mute[index] = mute;
         g_d->share[index] = (int8_t)share;
         mt_api_channel_written((int)index, index ? c.id : 0, bits, true);
@@ -430,6 +428,7 @@ static int apply(mt_admin_out_t *out)
         lz_pos_unfix();
     }
     out->why = g_d->tell;
+    mt_api_channels_taken();
     if(strcmp(me->long_name, g_d->long_name) || strcmp(me->short_name, g_d->short_name)) {
         lz_svc_set_identity(g_d->long_name, g_d->short_name);
         say(out, "name");
