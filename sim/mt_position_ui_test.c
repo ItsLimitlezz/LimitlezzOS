@@ -116,7 +116,7 @@ int mt_position_ui_test(void)
     lz_open_channel(id, NULL); look();
     CHECK(row_says(3, "Off"), "a new private channel: off, whatever LongFast has");
     enter(3);
-    CHECK(glass("Everyone in this channel can see it, as precisely as you choose.") && !glass("internet") && lz_nav_count() == 5, "a private channel: other words, five steps");
+    CHECK(glass("Everyone in this channel can see it.") && !glass("internet") && lz_nav_count() == 5, "a private channel: other words, five steps");
     enter(4);
     CHECK(lz_pos_share(id) == LZ_POS_EXACT && lz_pos_share(0) == 13 && row_says(3, "Exact"), "exact there, LongFast stays as it was");
     mt_api_channel_position(0, 0);
@@ -149,8 +149,10 @@ int mt_position_ui_test(void)
     /* the others */
     static lz_node_rt n;
     memset(&n, 0, sizeof n);
-    if(!lz_svc_node_by_num(0x5A5A01)) lz_core_on_position(0x5A5A01, 1000, 1000, false, 0, 0, 0, 5);
-    lz_node_rt *ava = lz_svc_node_by_num(0x5A5A01);
+    const lz_node_rt *all;                                    /* any other one; the tests before can have filled the list */
+    int count = lz_svc_nodes(&all);
+    if(!count) { lz_core_on_position(0x5A5A01, 1000, 1000, false, 0, 0, 0, 5); count = lz_svc_nodes(&all); }
+    lz_node_rt *ava = count ? (lz_node_rt *)&all[count - 1] : NULL;
     if(ava) {
         n = *ava;
         ava->pos_flags = LZ_NODE_POS_VALID | LZ_NODE_POS_PREC;

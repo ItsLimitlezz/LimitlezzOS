@@ -213,8 +213,9 @@ First the T-Deck has to know its position. It takes the first of these that it h
 Then open Meshtastic, Channels, choose the channel, and Share my position: Off, About 12 km,
 About 3 km, About 400 m, or Exact. The others see a point that can be off by that much.
 
-On the public channel (LongFast, or as your preset is called), and in channels with a public key, everyone nearby can see your position, and it may
-end up on public maps on the internet. Exact cannot be chosen there.
+On the public channel (LongFast, or as your preset is called), and in channels with a public
+key, everyone nearby can see your position, and it may end up on public maps on the internet.
+Exact cannot be chosen there.
 
 It is sent when you move, every 5 minutes at most, and about once an hour while you stay in one
 place, so others may see an old position for a while. What was sent before you turned it off

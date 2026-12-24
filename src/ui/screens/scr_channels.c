@@ -141,7 +141,7 @@ static int where(lv_obj_t *body, bool open)
     int now = lz_pos_share(P.id), n = 0;
     if(P.note) text(body, P.note, LQ_INK_PRIMARY);
     if(open) text(body, "Everyone nearby can see your position here, and it may end up on public maps on the internet.", LQ_INK_DANGER);
-    else text(body, "Everyone in this channel can see it, as precisely as you choose.", LQ_INK_MUTED);
+    else text(body, "Everyone in this channel can see it.", LQ_INK_MUTED);
     if(!lz_pos_ready() && !P.note) text(body, lz_pos_result_text(LZ_POS_HELD), LQ_INK_DANGER);
     lv_obj_t *g = lq_group(body);
     for(int i = 0; i < (int)(sizeof STEP / sizeof STEP[0]); i++) {
