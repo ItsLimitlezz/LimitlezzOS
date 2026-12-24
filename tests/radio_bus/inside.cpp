@@ -137,6 +137,36 @@ extern "C" float inside_search(int, float, int *) { return 0; }
 extern "C" bool inside_restart(void) { return true; }
 #endif
 
+#if __has_include("services/mt_preset.h")
+/* the waits with one preset, shortest and longest of many, in ms */
+extern "C" void inside_waits(const mt_preset_t *p, inside_waits_t *w)
+{
+    const mt_preset_t *was = g_mt;
+    rf_prof_t prof = g_prof[PROF_MT];
+    g_mt = p;
+    g_prof[PROF_MT].sf = p->sf; g_prof[PROF_MT].bw = p->khz; g_prof[PROF_MT].cr = p->cr;
+    memset(w, 0, sizeof *w);
+    txq_t e = {};
+    e.prof = PROF_MT;
+    for(int i = 0; i < 20000; i++) {
+        uint32_t ms[4] = { relay_delay_ms(10), relay_delay_ms(-20), contention_ms(), tx_backoff_ms(&e) };
+        for(int k = 0; k < 4; k++) {
+            if(!i || ms[k] < w->least[k]) w->least[k] = ms[k];
+            if(ms[k] > w->most[k]) w->most[k] = ms[k];
+        }
+    }
+    w->hold = hold_ms(PROF_MT);
+    w->ack = ack_dwell_mt();
+    w->overdue[0] = overdue_ms(&e);
+    e.flags = TXF_RELAY; w->overdue[1] = overdue_ms(&e);
+    e.flags = TXF_ACK;   w->overdue[2] = overdue_ms(&e);
+    w->frame = prof_airtime_us(&g_prof[PROF_MT], 255) / 1000;
+    w->receive = mt_wait_long(2000);
+    g_mt = was;
+    g_prof[PROF_MT] = prof;
+}
+#endif
+
 /* a packet from the hopper, both networks on */
 extern "C" int inside_waiting(void) { return (int)(g_rxq_head - g_rxq_tail); }
 extern "C" int inside_lost(void) { return (int)g_hs.rxq_full; }

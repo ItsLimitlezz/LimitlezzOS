@@ -11,14 +11,41 @@
 #include <map>
 extern "C" {
 void inside_plan(int sf, float bw, int cr, int airtime, float *ms, float *hop, float *slots, bool *slots_chosen);
+void inside_waits(const mt_preset_t *p, inside_waits_t *w);
 int  lz_backend_tdm_info(char *buf, int n);
 bool lz_backend_mc_send_public(const char *text);
+}
+
+/* The waits go by the unit the official firmware uses, in ms: tests/app_link/stock_presets_test.py */
+static bool waits(void)
+{
+    static const int UNIT[MT_PRESETS] = { 89, 48, 28, 17, 17, 12, 10, 8, 8 };
+    bool all = true;
+    for(int i = 0; i < MT_PRESETS; i++) {
+        const mt_preset_t *p = mt_preset_at(i);
+        inside_waits_t w;
+        inside_waits(p, &w);
+        uint32_t u = UNIT[i];
+        bool ok = mt_preset_slot_ms(p) == u &&
+                  w.least[0] == 16 * u && w.most[0] == (16 + 255) * u &&      /* a relay: the farther away, the sooner */
+                  w.least[1] == 16 * u && w.most[1] == (16 + 7) * u &&
+                  w.least[2] == 30 * u / 28 && w.most[2] == 157 * u / 28 && w.least[3] == 50 * u / 28 && w.most[3] == 305 * u / 28 &&
+                  w.hold > w.most[2] && w.hold > w.most[3] &&
+                  w.ack >= 7 * u + 6 * mt_preset_symbol_ms(p) &&              /* a neighbour's ack: its wait and the start of its preamble */
+                  w.receive * 100 >= w.frame * 90 && w.overdue[0] >= 60000 && w.overdue[1] >= 5000 && w.overdue[2] >= 10000 &&
+                  w.overdue[1] >= 2 * w.frame;
+        if(p->num == 0) ok &= w.hold == 450 && w.ack == 300 && w.receive == 2000 && w.overdue[0] == 60000 && w.overdue[1] == 5000 && w.overdue[2] == 10000;
+        printf("waits %-13s relay %u-%u ms, our own %u-%u, ack window %u, too late after %u/%u/%u s%s\n", p->name, (unsigned)w.least[0], (unsigned)w.most[0],
+               (unsigned)w.least[2], (unsigned)w.most[2], (unsigned)w.ack, (unsigned)w.overdue[0] / 1000, (unsigned)w.overdue[1] / 1000, (unsigned)w.overdue[2] / 1000, ok ? "" : "   WRONG");
+        all &= ok;
+    }
+    return all;
 }
 
 /* the share that both networks hear is what the screens tell the user (mt_preset_heard) */
 bool presets_plan(void)
 {
-    bool all = true;
+    bool all = waits();
     puts("preset         kHz SF CR      MHz | symbol, preamble   | windows MT / MC    | hopping hears | slots hear   |");
     for(int i = 0; i < MT_PRESETS; i++) for(int mode = 0; mode < LZ_AIRTIME_COUNT; mode++) {
         const mt_preset_t *p = mt_preset_at(i);

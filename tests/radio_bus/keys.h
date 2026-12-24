@@ -30,6 +30,7 @@ bool echo_finish(void);
 
 /* Meshtastic's presets, see presets.cpp */
 bool presets_plan(void);
+typedef struct { uint32_t least[4], most[4], hold, ack, overdue[3], frame, receive; } inside_waits_t;     /* relay (strong, weak), contention, backoff; message, relay, ack */
 void presets_scene(int networks, ns_t end);     /* 1 = Meshtastic, 3 = both */
 void presets_run(ns_t now);                     /* in every pass of the main loop */
 void presets_text(const char *text);
