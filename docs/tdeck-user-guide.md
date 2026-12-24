@@ -196,6 +196,36 @@ Channels also cannot be changed from the app.
 
 An older version of LimitlezzOS does not show these channels. They are back after an update.
 
+## Sharing Your Position
+
+Nobody sees where you are until you turn it on, for each channel separately.
+
+First the T-Deck has to know its position. It takes the first of these that it has:
+
+- a place you typed in: Settings, My position, Type a place. Write `47.3769, 8.5417`, as map
+  apps copy it. It is used until you choose Forget my position, also while the GPS knows better.
+- a GPS: turn on GPS in Settings. The T-Deck Plus has one built in; another one can be plugged
+  into the port on the side. The row says what it found: "Searching", "12 satellites" or
+  "No GPS found". The first search under open sky can take some minutes.
+- the phone: the Meshtastic app sends the phone's position to the T-Deck if you allow it there.
+
+Then open Meshtastic, Channels, choose the channel, and Share my position: Off, About 12 km,
+About 3 km, About 400 m, or Exact. The others see a point that can be off by that much.
+
+On LongFast, and in channels with a public key, everyone nearby can see your position, and it may
+end up on public maps on the internet. Exact cannot be chosen there.
+
+It is sent when you move, every 5 minutes at most, and about once an hour while you stay in one
+place, so others may see an old position for a while. What was sent before you
+turned it off stays with those who got it. The Meshtastic app shows the setting and cannot get
+around it.
+
+The position and the settings are on the SD card, in `mt_pos.cfg`, without encryption. If that
+file cannot be read, nothing is shared.
+
+A contact's page shows how far away they are and in which direction, how old that is, and how
+precise. The node lists show the distance. Without a position of your own you see theirs only.
+
 ## Sending A Direct Message
 
 1. Open Messages or Contacts.

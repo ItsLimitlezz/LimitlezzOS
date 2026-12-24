@@ -3,6 +3,7 @@
 #include "../lq/lq.h"
 #include "../vlist.h"
 #include "../../services/mt_channels.h"
+#include "../../services/mt_position.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -27,8 +28,7 @@ static void open_contact(int idx)
 static void channels_activate(int idx)
 {
     const mt_channel_t *c = idx > 0 ? lz_chan_at(idx - 1) : NULL;
-    if(idx == 0) lz_open_convo(lz_svc_channel_thread());
-    else if(c) lz_open_channel(c->id, NULL);
+    if(idx == 0 || c) lz_open_channel(c ? c->id : 0, NULL);
     else lz_go(LZ_V_CHANNEL_ADD);
 }
 
@@ -107,7 +107,8 @@ static lv_obj_t *mt_node_row_cb(lv_obj_t *content, int index, int y, bool focuse
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
     lq_label(right, snrs, LQ_F_ROW, LQ_INK_PRIMARY);
-    lq_label(right, n->dist, LQ_F_META, LQ_INK_MUTED);
+    char far[16];
+    lq_label(right, lz_pos_to_short(n, far, sizeof far) ? far : n->dist, LQ_F_META, LQ_INK_MUTED);
 
     lq_row_chevron(row);
     lz_nav_track_lens(row, index + MT_HEADER_ROWS, LQ_R_ROW);   /* focus 0/1 are the companion toggles */
@@ -284,8 +285,8 @@ static lv_obj_t *mc_node_row_cb(lv_obj_t *content, int index, int y, bool focuse
 {
     lz_node_rt *n = vis_nodes[index];
     char ago[8]; lz_fmt_ago(n->last_heard, ago, sizeof ago);
-    char meta[56];
-    snprintf(meta, sizeof meta, "%s \xC2\xB7 %s \xC2\xB7 %s", n->role, n->dist, ago);
+    char meta[56], far[16];
+    snprintf(meta, sizeof meta, "%s \xC2\xB7 %s \xC2\xB7 %s", n->role, lz_pos_to_short(n, far, sizeof far) ? far : n->dist, ago);
     lv_obj_t *row = lq_row(content, n->name, meta, focused, false);
     lv_obj_set_pos(row, g_mc_inset, y);
     lv_obj_set_width(row, LZ_W - 2 * (LQ_MARGIN_CONTENT + g_mc_inset));

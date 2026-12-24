@@ -4,6 +4,7 @@
 #include "../ui.h"
 #include "../lq/lq.h"
 #include "../../services/appstore.h"
+#include "../../services/gps.h"
 #include <stdio.h>
 
 static const char *TXPOW[]    = { "Low", "Medium", "High", "Max" };
@@ -24,6 +25,7 @@ static const struct { const char *label, *icon; lq_tile_color_t tile; } SROWS[LZ
     [LZ_SET_WIFI]     = { "Wi-Fi",              LZ_I_WIFI,       LQ_TILE_BLUE   },
     [LZ_SET_SOURCE]   = { "App source",         LZ_I_STOREFRONT, LQ_TILE_PURPLE },
     [LZ_SET_GPS]      = { "GPS",                LZ_I_LOCATION,   LQ_TILE_GREEN  },
+    [LZ_SET_POS]      = { "My position",        LZ_I_MAP,        LQ_TILE_CYAN   },
     [LZ_SET_BRIGHT]   = { "Brightness",         LZ_I_BRIGHTNESS, LQ_TILE_AMBER  },
     [LZ_SET_LOOK]     = { "Look",               LZ_I_DARK_MODE,  LQ_TILE_BLUE   },
     [LZ_SET_KEYLIGHT] = { "Keyboard light",     LZ_I_BRIGHTNESS, LQ_TILE_SLATE  },
@@ -113,6 +115,7 @@ static void settings_activate(int f)
         case LZ_SET_WIFI: lz_go(LZ_V_WIFI); return;          /* Wi-Fi setup */
         case LZ_SET_SOURCE: cycle(&S.settings.app_source, LZ_APP_SOURCE_COUNT); lz_as_select(S.settings.app_source); break;
         case LZ_SET_GPS: S.settings.gps = !S.settings.gps; break;
+        case LZ_SET_POS: lz_go(LZ_V_POSITION); return;
         case LZ_SET_BRIGHT: return;                          /* slider: left/right adjusts */
         case LZ_SET_LOOK: cycle(&S.settings.look, 3); lq_set_look((lq_look_t)S.settings.look); break;
         case LZ_SET_KEYLIGHT: cycle(&S.settings.kb_light, 3); break;
@@ -150,8 +153,8 @@ bool lz_settings_key(char c)
 
 static void value_chevron(lv_obj_t *row, const char *value) { lq_row_value(row, value); lq_row_chevron(row); }
 
-/* what changes while one looks at it: heard MeshCore nodes, the clock, the battery */
-enum { LIVE_MC, LIVE_CLOCK, LIVE_BATTERY, LIVE_N };
+/* what changes while one looks at it: heard MeshCore nodes, the clock, the battery, the GPS */
+enum { LIVE_MC, LIVE_CLOCK, LIVE_BATTERY, LIVE_GPS, LIVE_POS, LIVE_N };
 static lv_obj_t *g_live[LIVE_N];     /* labels, NULL = that row is not built yet */
 static void live_text(int what, char *out, size_t cap)
 {
@@ -165,6 +168,11 @@ static void live_text(int what, char *out, size_t cap)
         lz_fmt_now(now, sizeof now);
         if(lz_svc_time_source()) snprintf(out, cap, "%s \xC2\xB7 %s", now, lz_svc_time_source_name());
         else                     snprintf(out, cap, "%s", now);
+    } else if(what == LIVE_GPS) {
+        if(S.settings.gps) lz_gps_text(out, cap);
+        else out[0] = 0;                      /* the toggle says so */
+    } else if(what == LIVE_POS) {
+        snprintf(out, cap, "%s", lz_position_from());
     } else {
         lz_sysinfo_t si;
         lz_svc_sysinfo(&si);
@@ -217,7 +225,6 @@ static lv_obj_t *settings_row(lv_obj_t *card, int f)
         case LZ_SET_WIFI: value_chevron(row, lz_wifi_connected() ? lz_wifi_connected()
                                   : (lz_wifi_enabled() ? "On" : "Off")); break;
         case LZ_SET_SOURCE: value_chevron(row, lz_app_source_label(S.settings.app_source)); break;
-        case LZ_SET_GPS: lq_row_toggle(row, S.settings.gps, false); break;
         case LZ_SET_BRIGHT: {
             /* brightness slider (left/right adjusts while focused) */
             lv_obj_t *track = lz_box(row);
@@ -247,12 +254,13 @@ static lv_obj_t *settings_row(lv_obj_t *card, int f)
         case LZ_SET_ZONE: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
                        TZ[S.settings.tz_idx].name, lz_svc_tz_abbrev());
                    value_chevron(row, zb); break; }
-        case LZ_SET_TIME: case LZ_SET_SYSTEM: {
-            int what = f == LZ_SET_TIME ? LIVE_CLOCK : LIVE_BATTERY;
+        case LZ_SET_TIME: case LZ_SET_SYSTEM: case LZ_SET_GPS: case LZ_SET_POS: {
+            int what = f == LZ_SET_TIME ? LIVE_CLOCK : f == LZ_SET_GPS ? LIVE_GPS : f == LZ_SET_POS ? LIVE_POS : LIVE_BATTERY;
             live_text(what, bval, sizeof bval);
             lq_row_value(row, bval);
             g_live[what] = lv_obj_get_child(row, -1);
-            lq_row_chevron(row);
+            if(f == LZ_SET_GPS) lq_row_toggle(row, S.settings.gps, false);
+            else lq_row_chevron(row);
             break;
         }
         case LZ_SET_CLOCK: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
@@ -354,7 +362,7 @@ void lz_scr_settings(lv_obj_t *root)
 
     /* --- grouped rows --- */
     static const struct { const char *title; int first, count; } GROUPS[6] = {
-        { "RADIO",   LZ_SET_AIRTIME, 3 }, { "CONNECTIVITY", LZ_SET_WIFI,   3 },
+        { "RADIO",   LZ_SET_AIRTIME, 3 }, { "CONNECTIVITY", LZ_SET_WIFI,   4 },
         { "DISPLAY", LZ_SET_BRIGHT,  4 }, { "TIME",         LZ_SET_ZONE,   3 },
         { "POWER",   LZ_SET_SAVE,    1 }, { "DEVICE",       LZ_SET_SYSTEM, 3 },
     };
@@ -425,6 +433,8 @@ static const struct { unsigned file; const char *title, *lost; } LOST[] = {
       "Until then nothing is sent or received in them." },
     { LZ_FILE_CHATS, "Channel chats",
       "You lose the list of chats in private channels. The messages stay on the card, and channels you are in keep a chat." },
+    { LZ_FILE_POSITION, "My position",
+      "You lose the saved position and in which channels you share it. It is shared nowhere until you turn it on again." },
 };
 #define LOST_N ((int)(sizeof LOST / sizeof LOST[0]))
 

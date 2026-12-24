@@ -18,6 +18,7 @@
 #include "ui/scroller.h"
 #include "ui/lq/lq.h"
 #include "services/mt_channels.h"
+#include "services/mt_position.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
 #include <SDL.h>
@@ -108,6 +109,11 @@ static void s_channels(void)
 static void s_channel(void)      { s_channels(); lz_open_channel(g_chan, NULL); }
 static void s_channel_name(void) { s_channels(); lz_go(LZ_V_CHANNEL_ADD); lz_ui_key(LZ_K_ENTER, 0); }
 static void s_channel_link(void) { s_channels(); lz_go(LZ_V_CHANNEL_ADD); S.focus = 2; lz_ui_key(LZ_K_ENTER, 0); }
+static void s_settings(void);
+static void s_where(void)        { s_channel(); S.focus = 3; lz_ui_key(LZ_K_ENTER, 0); }
+static void s_longfast(void)     { s_channels(); lz_open_channel(0, NULL); }
+static void s_position(void)     { at(LZ_V_POSITION); if(!S.focus) lz_pos_type("47.3769, 8.5417"); }
+static void s_place(void)        { s_settings(); lz_go(LZ_V_POSITION); lz_ui_key(LZ_K_ENTER, 0); }
 static void s_mc(void)       { at(LZ_V_MESHCORE); S.mc_tab = 0; }
 static void s_store(void)    { at(LZ_V_APPSTORE); }
 static void s_store_dev(void){ at(LZ_V_APPSTORE); S.settings.developer = true; }
@@ -210,6 +216,9 @@ static const struct {
     { "Meshtastic nodes",      s_mt,        D8 D8 D8 D8 D8 "uuuu" U8 U8 U8 U8 U8 "ddd]d]]u[[d[[[[uu", 0, 70 },
     { "Meshtastic channels",   s_channels,  D8 U8 "dduu]d]u[[d", 0, 14 },
     { "One channel",           s_channel,   "dddduuuu", 0, 6 },
+    { "Who sees where we are", s_where,     "dddduuuu", 0, 6 },
+    { "LongFast",              s_longfast,  "du", 0, 2 },
+    { "My position",           s_position,  "du", 0, 2 },
     { "MeshCore contacts",     s_mc,        D8 D8 U8 U8 "dd", 0, LZ_MESHCORE_ENABLED ? 10 : 0 },
     { "App Store",             s_store,     D8 "dddd" U8 "uuuudd]u", 0, 20 },
     { "App Store, developer",  s_store_dev, D8 "dddd" U8 "uuuu", 0, 20 },
@@ -232,6 +241,7 @@ static const struct {
     { "Onboarding name",       s_name,      "Jessica Longname of the ridge<<<<<<", 1, 0 },
     { "Wi-Fi password",        s_wifi_pw,   "trailpass 1234 that is quite a long one<<<<", 1, 0 },
     { "Channel name",          s_channel_name, "Hike 12 and more<<<<<<<<<<<", 2, 0 },
+    { "Place",                 s_place,     "47.3769, 8.5417<<<<<<<<", 2, 0 },
     { "Channel link",          s_channel_link, "https://meshtastic.org/e/?add=true#CjESIFx0N2l5c2x5dGhpcyBpcyBub3QgYSByZWFsIGtleSBvZiBhbnlib2R5IGhlcmUgYXQgYWxsLiBub3Qgb25lLCBub3QgdHdvLCBub3QgdGhyZWU<<<<<<", 1, 0 },
     { "Terminal input",        s_term,      "mc login base secret and more<<<<<<<<<<<<<<<<<<<", 1, 0 },
     { "Chat, channel",         s_chat_channel,  "dddd]]u[[d[ud", 0, 0 },
@@ -255,7 +265,7 @@ static void begin(int c, int look)
     S.nav_depth = 0; S.settings.developer = false; S.msg_filter = LZ_FILT_ALL;
     S.settings.look = look; lq_set_look((lq_look_t)look);
     CASES[c].setup();
-    g_typing = CASES[c].setup == s_name || CASES[c].setup == s_wifi_pw || CASES[c].setup == s_channel_name || CASES[c].setup == s_channel_link || CASES[c].setup == s_term || CASES[c].setup == s_chat_typing;
+    g_typing = CASES[c].setup == s_name || CASES[c].setup == s_wifi_pw || CASES[c].setup == s_channel_name || CASES[c].setup == s_channel_link || CASES[c].setup == s_place || CASES[c].setup == s_term || CASES[c].setup == s_chat_typing;
     lz_nav_forget_place();
     lz_rebuild();
     if(S.view == LZ_V_CONVO) lv_obj_scroll_to_y(scroller(), 0, LV_ANIM_OFF);     /* it opens at its end */

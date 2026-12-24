@@ -403,6 +403,7 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `stats`            | Radio and mesh statistics.                              |
 | `rxlog on`         | Log incoming radio packets.                             |
 | `mt channel`       | List the Meshtastic channels; `mt channel add <link>` joins, `mt channel remove <n>` leaves. A typed link is shown as `*`, keys are never printed. |
+| `mt position`      | Our own position, where it is from, and how precisely each channel gets it. The only place outside the screen that prints it: the log, the trace and `dbg screen` never do. |
 
 The log never contains typed characters or message text. `dbg screen` does print
 everything visible, including messages and a password being typed, so check its

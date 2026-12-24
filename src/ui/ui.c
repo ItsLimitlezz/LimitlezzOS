@@ -7,6 +7,8 @@
 #include "perf/lz_perf.h"
 #include "../services/debug_trace.h"
 #include "../services/debug_mirror.h"
+#include "../services/gps.h"
+#include "../services/mt_position.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -266,6 +268,7 @@ void lz_settings_save(void)
 {
     lz_user_settings_t p = settings_get();
     lz_store_save_settings(&p);
+    lz_gps_set(S.settings.gps);
     g_bright_dirty = false;      /* any full save also commits brightness */
     lz_dbg_log(LZ_DBG_SYS, NULL, "settings %s: mt %d mc %d airtime %d tx %d bright %d",
                lz_store_held() & LZ_FILE_SETTINGS ? "kept in memory" : "saved",
@@ -287,6 +290,7 @@ static void settings_apply_runtime(void)
     lz_apply_networks();
     lz_backend_set_tx_power(tx_dbm_for_idx(S.settings.tx));
     lz_backend_set_mc_path(S.settings.mc_path);
+    lz_gps_set(S.settings.gps);
     lq_set_look((lq_look_t)S.settings.look);
 }
 
@@ -320,10 +324,11 @@ uint32_t lz_hash(uint32_t h, const void *p, size_t n)
 uint32_t lz_node_look(const lz_node_rt *n)
 {
     lz_node_rt c = *n;
-    char ago[8] = { 0 };
+    char ago[8] = { 0 }, far[16] = { 0 };
     lz_fmt_ago(n->last_heard, ago, sizeof ago);
+    lz_pos_to_short(n, far, sizeof far);  /* it changes when we move, too */
     c.last_heard = 0;                    /* this is how it is shown */
-    return lz_hash(lz_hash(0, &c, sizeof c), ago, strlen(ago));
+    return lz_hash(lz_hash(lz_hash(0, &c, sizeof c), ago, strlen(ago)), far, strlen(far));
 }
 
 /* Show in place what has changed. False: this screen needs a rebuild for it. */
@@ -340,6 +345,7 @@ static bool live(void)
         case LZ_V_CONTACT:    return lz_contact_live();
         case LZ_V_SETTINGS:   return lz_settings_live();
         case LZ_V_CHANNEL:    return lz_channel_live();
+        case LZ_V_POSITION:   return lz_position_live();
         /* these show nothing of it */
         case LZ_V_APPSTORE: case LZ_V_STOREAPP: case LZ_V_LOCALAPP: case LZ_V_LOCALAPP_RUN:
         case LZ_V_FILES: case LZ_V_STORAGE: case LZ_V_WIFI: case LZ_V_TERMINAL:
@@ -359,7 +365,7 @@ void lz_ui_refresh(void)
 static void live_cb(lv_timer_t *t)
 {
     (void)t;
-    if(!unseen() && !lz_sc_busy() && (S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS)) live();
+    if(!unseen() && !lz_sc_busy() && (S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS || S.view == LZ_V_POSITION) && !live() && S.view == LZ_V_POSITION) lz_rebuild();
 }
 
 static void onboard_if_needed(void)
@@ -739,6 +745,7 @@ static void build_screen(void)
     lq_lens_detach();        /* its target is about to be deleted too */
     lv_obj_clean(g_root);
     lz_channels_tidy();
+    lz_position_tidy();
     lq_build_begin();
     /* screens style the root itself (flex flow, bg) — reset it fully so
      * layout from the previous screen can't leak into the next build */
@@ -773,6 +780,7 @@ static void build_screen(void)
         case LZ_V_STORAGE:    lz_scr_storage(g_root); break;
         case LZ_V_CHANNEL:    lz_scr_channel(g_root); break;
         case LZ_V_CHANNEL_ADD: lz_scr_channel_add(g_root); break;
+        case LZ_V_POSITION:   lz_scr_position(g_root); break;
         default: break;
     }
     lq_build_lay(g_root);
@@ -848,7 +856,7 @@ void lz_go_focus(lz_view_t v, int focus)
 void lz_back(void)
 {
     if(S.view == LZ_V_HOME && lz_home_back()) return;
-    if(lz_channel_back()) return;
+    if(lz_channel_back() || lz_position_back()) return;
     g_visit++;
     lz_settings_flush();
     S.hints = false;
@@ -1083,7 +1091,7 @@ void lz_ui_key(lz_key_t k, char c)
      * Wi-Fi password, onboarding name, or terminal command. */
     if(k == LZ_K_CHAR && c == '"' &&
        S.view != LZ_V_CONVO && S.view != LZ_V_ONBOARD && S.view != LZ_V_TERMINAL &&
-       S.view != LZ_V_SEARCH && !lz_channel_typing() &&
+       S.view != LZ_V_SEARCH && !lz_channel_typing() && !lz_position_typing() &&
        !(S.view == LZ_V_WIFI && S.wifi_pw_mode)) {
         lz_lock();
         return;
@@ -1091,12 +1099,13 @@ void lz_ui_key(lz_key_t k, char c)
     if(S.view == LZ_V_LOCALAPP_RUN && lz_app_run_key(k, c)) return;
     /* '?' toggles keyboard shortcut hint badges (except where it's typed) */
     if(k == LZ_K_CHAR && c == '?' && S.view != LZ_V_CONVO && S.view != LZ_V_ONBOARD &&
-       S.view != LZ_V_TERMINAL && S.view != LZ_V_SEARCH && S.view != LZ_V_SETTIME && !lz_channel_typing() &&
+       S.view != LZ_V_TERMINAL && S.view != LZ_V_SEARCH && S.view != LZ_V_SETTIME && !lz_channel_typing() && !lz_position_typing() &&
        !(S.view == LZ_V_WIFI && S.wifi_pw_mode)) { S.hints = !S.hints; lz_rebuild(); return; }
     if(k == LZ_K_BACK && S.hints) { S.hints = false; lz_rebuild(); return; }
     if(S.view == LZ_V_ONBOARD) { onboard_key(k, c); return; }
     if(S.view == LZ_V_WIFI && S.wifi_pw_mode) { wifi_pw_key(k, c); return; }
     if(lz_channel_typing()) { lz_channel_key(k, c); return; }
+    if(lz_position_typing()) { lz_position_key(k, c); return; }
     if(S.view == LZ_V_SETTIME) { lz_settime_key(k, c); return; }
     if(S.view == LZ_V_TERMINAL && k != LZ_K_UP && k != LZ_K_DOWN) { lz_term_key(k, c); return; }   /* up/down scroll */
     if(S.view == LZ_V_SEARCH && lz_search_key(k, c)) return;

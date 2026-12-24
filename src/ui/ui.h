@@ -31,6 +31,7 @@ typedef enum {
     LZ_V_STOREAPP,
     LZ_V_CHANNEL,          /* one private channel */
     LZ_V_CHANNEL_ADD,
+    LZ_V_POSITION,         /* where we are */
     LZ_V_COUNT
 } lz_view_t;
 
@@ -212,7 +213,7 @@ void lz_scr_messages(lv_obj_t *root);
 bool lz_messages_key(char c);             /* single-key shortcuts on Messages */
 /* the rows of Settings: their focus indices, in the order on the screen. The last one is only
  * there while files on the SD card cannot be read */
-enum { LZ_SET_MT, LZ_SET_MC, LZ_SET_AIRTIME, LZ_SET_TX, LZ_SET_MC_PATH, LZ_SET_WIFI, LZ_SET_SOURCE, LZ_SET_GPS,
+enum { LZ_SET_MT, LZ_SET_MC, LZ_SET_AIRTIME, LZ_SET_TX, LZ_SET_MC_PATH, LZ_SET_WIFI, LZ_SET_SOURCE, LZ_SET_GPS, LZ_SET_POS,
        LZ_SET_BRIGHT, LZ_SET_LOOK, LZ_SET_KEYLIGHT, LZ_SET_SLEEP, LZ_SET_ZONE, LZ_SET_TIME, LZ_SET_CLOCK,
        LZ_SET_SAVE, LZ_SET_SYSTEM, LZ_SET_TOUCH, LZ_SET_DEV, LZ_SET_CARD, LZ_SET_N };
 bool lz_settings_key(char c);             /* Settings: letter jumps */
@@ -233,6 +234,13 @@ bool lz_channel_back(void);               /* a step back within these two; false
 bool lz_channel_typing(void);
 void lz_channel_key(lz_key_t k, char c);  /* while lz_channel_typing() */
 void lz_channels_tidy(void);              /* before each build: wipes what was typed on a screen that is gone */
+void lz_scr_position(lv_obj_t *root);     /* Settings -> My position */
+const char *lz_position_from(void);       /* "GPS", "Typed in", "Not known" */
+bool lz_position_live(void);
+bool lz_position_back(void);
+bool lz_position_typing(void);
+void lz_position_key(lz_key_t k, char c);
+void lz_position_tidy(void);
 /* One shared copy of the app lists. On the stack they took 6 KB of the loop's 8,
  * and reading a manifest needs 2 more: opening the App Store crashed. */
 typedef struct {

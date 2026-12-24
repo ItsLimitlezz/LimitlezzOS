@@ -10,7 +10,7 @@ const char *lz_view_name(lz_view_t v)
         "Meshtastic", "MeshCore", "AppStore",
         "LocalApp", "LocalAppRun", "Contacts", "Contact", "Settings",
         "System", "Terminal", "Files", "WiFi", "SetTime", "TZPick",
-        "TouchCal", "Control", "Search", "Storage", "StoreApp", "Channel", "ChannelAdd",
+        "TouchCal", "Control", "Search", "Storage", "StoreApp", "Channel", "ChannelAdd", "Position",
     };
     _Static_assert(sizeof N / sizeof N[0] == LZ_V_COUNT, "name every view");
     return (unsigned)v < LZ_V_COUNT ? N[v] : "?";
@@ -26,7 +26,7 @@ const char *lz_key_name(lz_key_t k)
 bool lz_dbg_typing(void)
 {
     return S.view == LZ_V_CONVO || S.view == LZ_V_ONBOARD || S.view == LZ_V_TERMINAL ||
-           S.view == LZ_V_SEARCH || S.view == LZ_V_LOCALAPP_RUN || lz_channel_typing() || (S.view == LZ_V_WIFI && S.wifi_pw_mode);
+           S.view == LZ_V_SEARCH || S.view == LZ_V_LOCALAPP_RUN || lz_channel_typing() || lz_position_typing() || (S.view == LZ_V_WIFI && S.wifi_pw_mode);
 }
 
 static char g_last_input[32];
