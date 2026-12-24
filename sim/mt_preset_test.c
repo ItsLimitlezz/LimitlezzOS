@@ -117,8 +117,8 @@ static bool con(const char *cmd, int airtime, const char *want) { s_out[0] = 0; 
 
 static void test_app_and_console(void)
 {
-    static const uint8_t LF[] = { 0x32, 8, 0x08, 1, 0x38, 1, 0x40, 3, 0x48, 1 }, LT[] = { 0x32, 10, 0x08, 1, 0x10, 9, 0x38, 1, 0x40, 3, 0x48, 1 },
-                         LS[] = { 0x32, 13, 0x08, 1, 0x10, 1, 0x38, 1, 0x40, 3, 0x48, 1, 0x58, 0xD0, 1 };
+    static const uint8_t LF[] = { 0x32, 10, 0x08, 1, 0x38, 1, 0x40, 3, 0x48, 1, 0x68, 1 }, LT[] = { 0x32, 12, 0x08, 1, 0x10, 9, 0x38, 1, 0x40, 3, 0x48, 1, 0x68, 1 },
+                         LS[] = { 0x32, 15, 0x08, 1, 0x10, 1, 0x38, 1, 0x40, 3, 0x48, 1, 0x58, 0xD0, 1, 0x68, 1 };
     lz_mt_radio_set(LONGFAST, 0);  bool a = config(LF, sizeof LF);
     lz_mt_radio_set(LONGTURBO, 0); bool b = config(LT, sizeof LT);
     lz_mt_radio_set(LONGSLOW, 208); bool c = config(LS, sizeof LS);

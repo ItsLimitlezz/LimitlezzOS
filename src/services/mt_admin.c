@@ -1,6 +1,7 @@
 /** Settings from the phone app — see mt_admin.h. */
 #include "mt_admin.h"
 #include "mt_channels.h"
+#include "mt_preset.h"
 #include "cold_mem.h"
 #include "timekeep.h"
 #include <stdio.h>
@@ -22,6 +23,7 @@ typedef struct {
     uint64_t show;
     char     long_name[24], short_name[6];
     lz_phone_settings_t set;
+    int      preset, slot;                        /* as in lz_mt_radio_set() */
     bool     channels;                            /* ch[] is wanted */
     mt_channel_t ch[MT_CHANNELS];
     int8_t   mute[MT_CHANNELS];                   /* -1 = as it is */
@@ -46,6 +48,8 @@ static bool draft_ready(void)
     snprintf(g_d->long_name, sizeof g_d->long_name, "%s", me->long_name);
     snprintf(g_d->short_name, sizeof g_d->short_name, "%s", me->short_name);
     lz_phone_settings(&g_d->set);
+    g_d->preset = mt_radio().p->num;
+    g_d->slot = mt_radio().slot;
     for(int i = 1; i < MT_CHANNELS; i++) if(mt_channel_get(i)) g_d->ch[i] = *mt_channel_get(i);
     memset(g_d->mute, -1, sizeof g_d->mute);
     g_d->used = true;
@@ -131,10 +135,24 @@ static int set_owner(const mt_api_self_t *self, const uint8_t *b, int n, mt_admi
 
 static int set_lora(const uint8_t *b, int n, const uint8_t *own, int on, mt_admin_out_t *out)
 {
-    /* the preset (2) and the frequency slot (11) come here */
-    int other = other_change(own, on, b, n, (const uint8_t *)"\12", true);
+    /* May differ: preset 2, power 10, slot 11. And 3 to 5, bandwidth and the like: with a preset
+     * they mean nothing, but the official firmware puts them in its share links. */
+    int other = other_change(own, on, b, n, (const uint8_t *)"\2\3\4\5\12\13", true);
     if(other < 0) return BAD(NULL);
-    if(other) return NO("LoRa: only the transmit power can be changed from the phone");
+    if(!field_of(b, n, 1).v) return NO("The T-Deck only has presets, no LoRa settings of your own");
+    if(field_of(b, n, 7).v != 1) return NO("The T-Deck is for the region US only");
+    if(field_of(b, n, 14).v) return NO("The T-Deck has frequency slots, but no frequency of your own");
+    if(other) return NO("LoRa: only preset, frequency slot and transmit power can be changed from the phone");
+    uint64_t preset = field_of(b, n, 2).v, slot = field_of(b, n, 11).v;
+    const mt_preset_t *p = preset < 256 ? mt_preset_by((int)preset) : NULL;
+    if(!p) return BAD("The T-Deck does not have this preset");
+    if(slot > 9999 || !lz_mt_radio_ok(p->num, (int)slot)) {
+        static char why[64];
+        snprintf(why, sizeof why, "%s has the frequency slots 1 to %d, 0 = automatic", p->name, mt_preset_slots(p));
+        return BAD(why);
+    }
+    g_d->preset = p->num;
+    g_d->slot = (int)slot;
     uint64_t dbm = field_of(b, n, 10).v;          /* 0 = as much as there is */
     for(int i = 0; i < 4; i++) if(dbm == MT_ADMIN_TX_DBM[i] || (!dbm && i == 3)) { g_d->set.tx = (uint8_t)i; return MT_ROUTE_NONE; }
     return BAD("Transmit power: 2, 8, 17 or 22 dBm");
@@ -195,7 +213,7 @@ static int channel_take(const uint8_t *b, int n, mt_admin_out_t *out)
         g_d->mute[index] = -1;
         return MT_ROUTE_NONE;
     }
-    if(index ? role == 1 : role != 1) return NO("LongFast stays the main channel");
+    if(index ? role == 1 : role != 1) return NO("The public channel stays the main one");
     for(int at = 0; at < sn; ) {                  /* 1 and 4 mean nothing to a radio */
         if(!mt_api_field(s, sn, &at, &f)) return BAD(NULL);
         if(f.field == 2 && f.wire == 2) psk = f;
@@ -219,7 +237,7 @@ static int channel_take(const uint8_t *b, int n, mt_admin_out_t *out)
     if(!lz_chan_make(&c, name.v ? (const char *)name.p : "", name.v > 99 ? 99 : (int)name.v, psk.p, (int)psk.v))
         return BAD(lz_chan_result_text(LZ_CHAN_BAD_NAME));
     if(index == 0) {
-        if(!lz_chan_is_public(&c) || !psk.v) err = NO("LongFast is public: its name and key cannot be changed");
+        if(!lz_chan_is_public(&c) || !psk.v) err = NO("The name and key of the public channel cannot be changed");
     } else if(lz_chan_is_public(&c)) err = BAD(lz_chan_result_text(LZ_CHAN_PUBLIC));
     else {
         /* Apps close a gap by writing the channels behind it again, one slot lower. One that
@@ -298,6 +316,13 @@ static int apply(mt_admin_out_t *out)
         lz_phone_settings_set(&g_d->set);
         if(now.tx != g_d->set.tx) say(out, "transmit power");
         if(now.clock24 != g_d->set.clock24) say(out, "clock format");
+    }
+    mt_radio_t radio = mt_radio();
+    if((radio.p->num != g_d->preset || radio.slot != g_d->slot) && lz_mt_radio_set(g_d->preset, g_d->slot)) {
+        char what[40];
+        if(radio.p->num != g_d->preset) { snprintf(what, sizeof what, "preset %s", mt_radio_name()); say(out, what); }
+        if(g_d->slot) snprintf(what, sizeof what, "frequency slot %d", g_d->slot);
+        if(g_d->slot || radio.p->num == g_d->preset) say(out, g_d->slot ? what : "frequency slot automatic");
     }
     bool muted = false, contacts = false;
     for(int i = 0; i < MT_CHANNELS; i++) {

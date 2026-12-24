@@ -187,7 +187,15 @@ def refused(dev, app):
         "another region": changed("lora", region=LORA.RegionCode.EU_868),
         "another hop limit": changed("lora", hop_limit=5),
         "sending off": changed("lora", tx_enabled=False),
-        "another preset": changed("lora", modem_preset=LORA.ModemPreset.SHORT_FAST),
+        "a preset we do not have": changed("lora", modem_preset=LORA.ModemPreset.VERY_LONG_SLOW),
+        "a preset of later firmware": changed("lora", modem_preset=77),
+        "a preset whose number ends like one of ours": changed("lora", modem_preset=256),
+        "no preset": changed("lora", use_preset=False, bandwidth=250, spread_factor=11, coding_rate=5),
+        "a frequency": changed("lora", override_frequency=915.0),
+        "a frequency offset": changed("lora", frequency_offset=0.01),
+        "slot 105 with LongFast": changed("lora", channel_num=105),
+        "slot 53 with LongTurbo": changed("lora", modem_preset=LORA.ModemPreset.LONG_TURBO, channel_num=53),
+        "a slot and hops at once": changed("lora", channel_num=20, hop_limit=7),
         "power and hops at once": changed("lora", tx_power=8, hop_limit=7),
         "screen time": changed("display", screen_on_secs=60),
         "the role": changed("device", role=cfg.DeviceConfig.Role.ROUTER),
@@ -241,6 +249,8 @@ def refused(dev, app):
         err, why = app.ask(**kw)
         ok = err not in (None, R.NONE) and bool(why) and state(dev) | {"time": 0} == was | {"time": 0}
         check(ok, f"{what}: {R.Name(err) if err is not None else 'no answer'}, \"{why}\"")
+    for what, word in (("no preset", "only has presets"), ("another region", "region US"), ("a frequency", "no frequency of your own")):
+        check(word in (app.ask(**wrong[what])[1] or ""), f"{what}: the reason says it: \"{word}\"")
     # the app believes that its main channel has another key: what it sends there would be public
     app.ask(**wrong["the key of LongFast"])
     app.sendText("thought to be private", channelIndex=0)
@@ -254,8 +264,10 @@ def refused(dev, app):
     app.sendText("public again", channelIndex=0)
     check(dev.sent("public again") == ["LongFast"], "and can send again")
     # an unknown field: 266 is not 10, the transmit power
-    err, _ = app.ask(raw=sneaky(lora))
+    err, _ = app.ask(raw=raw_lora(lora, b"\xd0\x10\x01"))
     check(err not in (None, R.NONE), "a field nobody knows, whose number ends like one that is allowed")
+    err, _ = app.ask(raw=raw_lora(lora, b"\x10\x86\x80\x80\x80\x10"))      # 2^32 + 6 is not 6, ShortFast
+    check(err not in (None, R.NONE), "a preset number of more than 32 bits")
     check(app.ask(raw=b"\x8a\x02\x7f")[0] == R.BAD_REQUEST, "a message that breaks off")
     check(not dev.notes, f"no note on the T-Deck {dev.notes}")
     dev.do("nocard 1")
@@ -268,8 +280,9 @@ def refused(dev, app):
     return app
 
 
-def sneaky(lora):
-    c = lora.SerializeToString() + b"\xd0\x10\x01"                 # field 266, varint 1
+def raw_lora(lora, more):
+    """LoRa settings with a field that the package cannot write"""
+    c = lora.SerializeToString() + more
     c = b"\x32" + bytes([len(c)]) + c                              # Config.lora
     return b"\x92\x02" + bytes([len(c)]) + c                       # set_config
 
@@ -346,6 +359,95 @@ def together(dev, app):
     return app
 
 
+def lora(dev, app):
+    print("-- preset and frequency slot")
+    P = LORA.ModemPreset
+    was = LORA()
+    was.CopyFrom(app.conf().lora)           # the package changes its own with every answer
+
+    def cfg(**kw):
+        c = config_pb2.Config(lora=was)
+        for k, v in kw.items():
+            setattr(c.lora, k, v)
+        return dict(set_config=c)
+
+    def told():
+        """what the device says it uses, each time it said so"""
+        return [(f.config.lora.modem_preset, f.config.lora.channel_num) for f in app.frames if f.config.HasField("lora")]
+
+    for what, kw, want, note in (
+            ("a preset", dict(modem_preset=P.SHORT_FAST), (P.SHORT_FAST, 0), ["preset ShortFast"]),
+            ("a slot", dict(modem_preset=P.SHORT_FAST, channel_num=20), (P.SHORT_FAST, 20), ["frequency slot 20"]),
+            ("both", dict(modem_preset=P.LONG_SLOW, channel_num=208), (P.LONG_SLOW, 208), ["preset LongSlow, frequency slot 208"]),
+            ("the automatic slot", dict(modem_preset=P.LONG_SLOW), (P.LONG_SLOW, 0), ["frequency slot automatic"]),
+            ("the same again", dict(modem_preset=P.LONG_SLOW), (P.LONG_SLOW, 0), [])):
+        dev.notes.clear()
+        err, _ = app.ask(**cfg(**kw))
+        time.sleep(1.2)                     # and not told a second time by the look at the settings
+        check(err == R.NONE and told() == [want] and dev.notes == note, f"{what}: told once {told()}, noted {dev.notes}")
+    app.ask(**cfg(modem_preset=P.LONG_SLOW, channel_num=30))
+    app.ask(set_owner=mesh_pb2.User(long_name="Only the name"))
+    c = config_pb2.Config(display=app.conf().display)
+    app.ask(set_config=c)
+    app.close()
+    app = fresh()
+    c = app.conf().lora
+    check((c.modem_preset, c.channel_num) == (P.LONG_SLOW, 30), "another setting leaves preset and slot alone")
+    app.ask(**cfg(modem_preset=P.LONG_SLOW))
+    base.CHANNELS.append(("LongSlow", b"\x01"))
+    app.sendText("on the new preset", channelIndex=0)
+    check(dev.sent("on the new preset") == ["LongSlow"], "without a new connection the app sends there, under the name of the new preset")
+    base.CHANNELS.pop()
+    app.close()
+    app = fresh()
+    c = app.conf().lora
+    check((c.use_preset, c.modem_preset, c.channel_num) == (True, P.LONG_SLOW, 0), "and it is read back")
+
+    # an official device writes bandwidth and the like next to the preset, and its links do too
+    err, _ = app.ask(**cfg(modem_preset=P.MEDIUM_FAST, bandwidth=250, spread_factor=9, coding_rate=5, sx126x_rx_boosted_gain=True))
+    c = [f.config.lora for f in app.frames if f.config.HasField("lora")][-1]
+    check(err == R.NONE and c.modem_preset == P.MEDIUM_FAST and not c.bandwidth, "the LoRa settings of an official device")
+    err, why = app.ask(**cfg(modem_preset=P.MEDIUM_FAST, sx126x_rx_boosted_gain=False))
+    check(err != R.NONE and why, f"the receiver's boost cannot be switched off: \"{why}\"")
+
+    # together with other settings: all or none
+    def both(slot=0):
+        return [app.ask(**k)[0] for k in (dict(begin_edit_settings=True), dict(set_owner=mesh_pb2.User(long_name="With LoRa")), cfg(modem_preset=P.LONG_TURBO, channel_num=slot))]
+
+    before = state(dev)["long"]
+    dev.notes.clear()
+    check(both() == [R.NONE] * 3 and not dev.notes, "begun")
+    app.close()
+    app = fresh()
+    check(app.conf().lora.modem_preset == P.MEDIUM_FAST and state(dev)["long"] == before, "the link broke in the middle: still the old preset")
+    check(both(53)[2] != R.NONE and app.ask(commit_edit_settings=True)[0] != R.NONE and state(dev)["long"] == before, "a slot that does not exist: nothing of it")
+    both()
+    app.ask(set_channel=chan(6, "Card", K1))
+    dev.do("nocard 1")
+    err, _ = app.ask(commit_edit_settings=True)
+    dev.do("nocard 0")
+    check(err != R.NONE and told()[-1][0] == P.MEDIUM_FAST and state(dev)["long"] == before and not dev.notes, "the card is full: still the old preset")
+    both()
+    err, _ = app.ask(commit_edit_settings=True)
+    check(err == R.NONE and told() == [(P.LONG_TURBO, 0)] and dev.notes == ["name, preset LongTurbo"], f"both at the end: {dev.notes}")
+
+    print("-- changed on the T-Deck while the app is connected")
+    time.sleep(2.6)                         # the channel that was refused: the app reads everything again
+    for line, want in (("console preset MediumSlow", (P.MEDIUM_SLOW, 0)), ("console slot 7", (P.MEDIUM_SLOW, 7)), ("console preset LongFast", None)):
+        app.frames.clear()
+        dev.do(line)
+        time.sleep(1.2)
+        check(len(told()) == 1 and (want is None or told() == [want]), f"{line[8:]}: the app is told once {told()}")
+        check(not any(f.rebooted for f in app.frames), "without reading everything again")
+    dev.do("console slot auto")
+    app.frames.clear()
+    time.sleep(1.2)
+    app.frames.clear()
+    time.sleep(1.2)
+    check(not told(), "nothing changed: nothing is said")
+    return app
+
+
 def by_radio(dev, app):
     print("-- by radio")
     was = state(dev)
@@ -368,7 +470,7 @@ if __name__ == "__main__":
         dev = Device(sys.argv[1], data)
         app = App()
         try:
-            for part in (written, refused, together, by_radio):
+            for part in (written, refused, together, lora, by_radio):
                 app = part(dev, app)
         finally:
             app.close()

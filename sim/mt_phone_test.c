@@ -219,13 +219,15 @@ static void test_note(void)
     to(LZ_V_HOME, 0);
     lz_phone_note("name");
     lz_phone_note("channels, name");
-    CHECK(shown("Changed from the phone") && shown("name, channels") && lv_obj_get_child_cnt(lv_layer_sys()) == 1, "the note: one for changes that come one by one");
+    CHECK(shown("Changed from the phone") && shown("channels, name") && lv_obj_get_child_cnt(lv_layer_sys()) == 1, "the note: one for changes that come one by one");
     lz_ui_key(LZ_K_ENTER, 0);
     CHECK(S.view != LZ_V_HOME, "it is in nobody's way");
     pass(5000);
-    CHECK(shown("name, channels"), "it stays for some seconds");
+    CHECK(shown("channels, name"), "it stays for some seconds");
     pass(1500);
-    CHECK(!shown("name, channels") && !lv_obj_get_child_cnt(lv_layer_sys()), "then it goes");
+    CHECK(!shown("channels, name") && !lv_obj_get_child_cnt(lv_layer_sys()), "then it goes");
+    lz_phone_note("preset LongSlow, frequency slot 200"); lz_phone_note("preset ShortFast, frequency slot automatic");
+    CHECK(shown("preset ShortFast, frequency slot automatic"), "of two presets it names the last");
     lz_phone_note("a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z, aa, bb, cc, dd, ee, ff, gg, hh, ii");
     pass(7000);
     sleep_();

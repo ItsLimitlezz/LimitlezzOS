@@ -615,6 +615,35 @@ static void app_channels_poll(void)
     if(mt_api_channels_wrong()) tell_rebooted();
 }
 
+/* Name, clock and LoRa can also be changed on the device: a connected app is told at once. */
+static const uint8_t PART[] = { 0, 5, 6 };               /* as for mt_api_section() */
+static uint32_t g_part[sizeof PART];                     /* what it was told, as a hash */
+
+static uint32_t part_hash(int i)
+{
+    uint32_t h = 2166136261u;
+    int n = mt_api_section(PART[i], &g_self, g_w->pb, sizeof g_w->pb);
+    for(int k = 0; k < n; k++) h = (h ^ g_w->pb[k]) * 16777619u;
+    return h;
+}
+
+static void app_settings_poll(void)
+{
+    static uint32_t s_ms;
+    static bool s_known;
+    if(!g_companion && !g_ble_connected) { s_known = false; return; }
+    if((s_known && millis() - s_ms < 500) || !work_ready()) return;
+    s_ms = millis();
+    self_update();
+    for(unsigned i = 0; i < sizeof PART; i++) {
+        uint32_t h = part_hash(i);
+        if(s_known && h != g_part[i])
+            emit(mt_api_show(next_fromradio_id(), PART[i] ? MT_SHOW_CONFIG(PART[i]) : MT_SHOW_OWNER, &g_self, g_w->pb, sizeof g_w->pb));
+        g_part[i] = h;
+    }
+    s_known = true;
+}
+
 /* The app changes a setting. It always gets an answer, a refusal with its reason, and then
  * what is in force now: its own copy may say something else. */
 static void app_change(const mt_api_packet_t *p)
@@ -635,6 +664,7 @@ static void app_change(const mt_api_packet_t *p)
     if(a.why) emit(mt_api_notice(next_fromradio_id(), p->id, lz_svc_epoch(), a.why, g_w->pb, sizeof g_w->pb));
     for(int i = 0; i < 64; i++)
         if(a.show >> i & 1) emit(mt_api_show(next_fromradio_id(), 1ull << i, &g_self, g_w->pb, sizeof g_w->pb));
+    for(unsigned i = 0; i < sizeof PART; i++) if(a.show >> PART[i] & 1) g_part[i] = part_hash(i);
     if(ours) tell_rebooted();
 }
 
@@ -1101,6 +1131,7 @@ extern "C" void lz_mtc_ble_poll(void)
     if(mt_api_channels_changed() && (g_companion || g_ble_connected) && work_ready())
         tell_rebooted();                 /* the app reads everything again */
     if((g_companion || g_ble_connected) && work_ready()) app_channels_poll();
+    app_settings_poll();
     ble_config_poll();
     ble_notify_poll();
 

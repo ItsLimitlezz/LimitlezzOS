@@ -193,7 +193,6 @@ screen is in its log too, the QR code and a shown key included.
 
 Over USB or Bluetooth the Meshtastic app sees the private channels with their keys. It can
 use, share, add, change and remove them (see Companion Modes).
-Channels also cannot be changed from the app.
 
 An older version of LimitlezzOS does not show these channels. They are back after an update.
 
@@ -357,8 +356,10 @@ the T-Deck in the phone's Bluetooth settings, then connect again.
 The app can change these settings:
 
 - the long name (23 letters) and the short name (4)
-- private channels, and which ones are muted. LongFast stays the main channel. A channel with
+- private channels, and which ones are muted. The public channel stays the main one. A channel with
   another name or key is another channel: it gets its own chat, and the old one stays to be read
+- the Meshtastic preset and the frequency slot, for the region US (see Meshtastic Preset).
+  Messages that still wait to be sent are given up then, and show as not sent
 - the transmit power: 2, 8, 17 or 22 dBm
 - 12-hour or 24-hour clock, and the time
 - favorites (contacts on the T-Deck) and muted nodes

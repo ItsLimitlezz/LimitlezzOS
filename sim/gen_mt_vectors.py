@@ -56,7 +56,7 @@ CONFIGS = [
     C(device=C.DeviceConfig(node_info_broadcast_secs=10800)),
     C(position=C.PositionConfig(gps_mode=C.PositionConfig.NOT_PRESENT)),
     C(power=C.PowerConfig()), C(network=C.NetworkConfig()), C(display=C.DisplayConfig(use_12h_clock=True)),
-    C(lora=C.LoRaConfig(use_preset=True, region=C.LoRaConfig.US, hop_limit=3, tx_enabled=True, tx_power=17)),
+    C(lora=C.LoRaConfig(use_preset=True, region=C.LoRaConfig.US, hop_limit=3, tx_enabled=True, tx_power=17, sx126x_rx_boosted_gain=True)),
     C(bluetooth=C.BluetoothConfig(enabled=True, mode=C.BluetoothConfig.RANDOM_PIN)),
     C(security=C.SecurityConfig(public_key=KEY, serial_enabled=True)),
     C(sessionkey=C.SessionkeyConfig()), C(),

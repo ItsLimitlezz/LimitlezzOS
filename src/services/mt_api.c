@@ -324,6 +324,7 @@ static void w_config_body(pbw_t *w, int which, const mt_api_self_t *self)
             w_uint(w, 9, 1);                             /* tx_enabled */
             w_uint(w, 10, self->tx_dbm);
             if(mt_radio().slot) w_uint(w, 11, (uint32_t)mt_radio().slot);      /* chosen by hand */
+            w_uint(w, 13, 1);                            /* sx126x_rx_boosted_gain: we do, and share links say so */
             break;
         case 7:                                          /* bluetooth */
             w_uint(w, 1, 1);                             /* mode RANDOM_PIN = 0 */

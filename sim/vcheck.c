@@ -486,7 +486,7 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
     sim_pair_pin = 0; pump(400);
     at(LZ_V_HOME, 0);
     lz_phone_note("name"); pump(40); shot("v-phone-note");
-    lz_phone_note("channels, transmit power, clock format, contacts, muted chats"); pump(40); shot("v-phone-note-long");
+    lz_phone_note("name, channels, transmit power, clock format, preset LongModerate, frequency slot 208, contacts, muted chats"); pump(40); shot("v-phone-note-long");
     pump(7000);
 
     /* the Meshtastic preset: the list, the question, the frequency slot, a channel from elsewhere */

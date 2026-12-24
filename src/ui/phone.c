@@ -76,7 +76,7 @@ bool lz_phone_key(lz_key_t k)
 
 #define NOTE_MS 6000
 #define TICK_MS 200
-static struct { char what[96]; lv_obj_t *box; int left_ms; } N;
+static struct { char what[128]; lv_obj_t *box; int left_ms; } N;
 
 static void note_hide(void)
 {
@@ -87,15 +87,17 @@ static void note_hide(void)
 /* what: the kinds of things that changed, "name, channels" */
 void lz_phone_note(const char *what)
 {
-    char all[sizeof N.what], one[32];
-    snprintf(all, sizeof all, "%s", N.what);         /* apps send their changes one by one */
-    for(const char *p = what; *p; ) {
-        int n = (int)strcspn(p, ",");
-        snprintf(one, sizeof one, "%.*s", n, p);
+    char all[sizeof N.what] = "";
+    const char *part[2] = { N.what, what };          /* apps send their changes one by one */
+    for(int i = 0; i < 2; i++) for(const char *p = part[i]; *p; ) {
+        int n = (int)strcspn(p, ","), kind = (int)strcspn(p, ", ");
+        bool again = false;                          /* "preset LongSlow", then "preset ShortFast": only the last counts */
+        for(const char *q = i ? "" : what; *q; q += strcspn(q, ","), q += strspn(q, ", "))
+            again = again || ((int)strcspn(q, ", ") == kind && !strncmp(q, p, (size_t)kind));
         size_t at = strlen(all);
-        if(!strstr(all, one)) snprintf(all + at, sizeof all - at, "%s%s", at ? ", " : "", one);
+        if(!again) snprintf(all + at, sizeof all - at, "%s%.*s", at ? ", " : "", n, p);
         p += n;
-        while(*p == ',' || *p == ' ') p++;
+        p += strspn(p, ", ");
     }
     note_hide();
     snprintf(N.what, sizeof N.what, "%s", all);
