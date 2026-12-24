@@ -35,6 +35,8 @@ bool lz_backend_send(lz_mt_packet_t *p)
 void lz_backend_stats(lz_radio_stats_t *out) { sim_radio_stats(out); }
 
 void lz_backend_set_tx_power(int dbm) { (void)dbm; }   /* no real radio in the sim */
+int sim_mc_path = -1;                                  /* what Settings told the radio */
+void lz_backend_set_mc_path(int mode) { sim_mc_path = mode; }
 
 void lz_backend_set_networks(bool mt, bool mc) { sim_radio_set_networks(mt, mc); }
 

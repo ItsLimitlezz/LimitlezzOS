@@ -29,10 +29,16 @@ bool mc_parse(const uint8_t *buf, int len, mc_pkt_t *o)
     if(i >= len) return false;                                /* path overruns, or empty payload */
     /* every repeater adds itself at the end; in a direct packet the path is the way still to go */
     bool flood = o->route_type == MC_ROUTE_FLOOD || o->route_type == MC_ROUTE_TRANSPORT_FLOOD;
-    o->relay = flood && path ? buf[i - size] : 0;
+    o->relay = 0;
+    if(flood && path) for(int k = i - size; k < i; k++) o->relay = o->relay << 8 | buf[k];
     o->payload = buf + i;
     o->payload_len = len - i;
     return true;
+}
+
+void mc_set_path_mode(uint8_t *frame, int mode)
+{
+    if((frame[0] & MC_ROUTE_MASK) == MC_ROUTE_FLOOD && !frame[1]) frame[1] = (uint8_t)(mode << 6);
 }
 
 uint32_t mc_payload_hash(const mc_pkt_t *p)

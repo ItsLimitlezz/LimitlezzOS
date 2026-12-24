@@ -717,7 +717,7 @@ static int shots(const char *dir)
     lz_ui_key(LZ_K_BACK, 0); pump(30);
 
     /* toggle MeshCore off in Settings -> airtime rebalances to 100% */
-    S.view = LZ_V_SETTINGS; S.focus = 1; lz_rebuild();
+    S.view = LZ_V_SETTINGS; S.focus = LZ_SET_MC; lz_rebuild();
     lz_ui_key(LZ_K_ENTER, 0);
     pump(60);
     snprintf(path, sizeof path, "%s/14-settings-mc-off.bmp", dir);
@@ -797,7 +797,7 @@ static int shots(const char *dir)
     /* regression: focus moving below the fold must autoscroll (settings
      * rows are nested in group cards -> needs recursive scroll-to-view) */
     S.view = LZ_V_SETTINGS; S.focus = 0; lz_rebuild();
-    for(int i = 0; i < 9 && S.focus != 7; i++) lz_ui_key(LZ_K_DOWN, 0);   /* down to Brightness */
+    for(int i = 0; i < 9 && S.focus != LZ_SET_BRIGHT; i++) lz_ui_key(LZ_K_DOWN, 0);
     pump(60);
     snprintf(path, sizeof path, "%s/25-settings-autoscroll.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
@@ -852,7 +852,7 @@ static int shots(const char *dir)
     write_bmp(path); printf("wrote %s\n", path);
 
     /* settings scrolled to the TIME group */
-    S.view = LZ_V_SETTINGS; S.focus = 11; lz_rebuild(); pump(40);
+    S.view = LZ_V_SETTINGS; S.focus = LZ_SET_ZONE; lz_rebuild(); pump(40);
     snprintf(path, sizeof path, "%s/34-settings-time.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
@@ -888,7 +888,7 @@ static int shots(const char *dir)
     S.hints = false; lz_rebuild(); pump(10);
 
     /* Settings in hint mode ('?'): keycap badges on shortcut rows */
-    S.hints = true; S.view = LZ_V_SETTINGS; S.focus = 4; lz_rebuild(); pump(40);
+    S.hints = true; S.view = LZ_V_SETTINGS; S.focus = LZ_SET_WIFI; lz_rebuild(); pump(40);
     snprintf(path, sizeof path, "%s/43-settings-hints.bmp", dir); write_bmp(path);
     printf("wrote %s\n", path);
     /* Meshtastic + Contacts in hint mode ('?'): tab keycaps / row number badges */
@@ -1001,7 +1001,7 @@ static int shots(const char *dir)
         pump(1500);
         SHOT_CHECK(lz_svc_time_source() == LZ_TIME_MESH && !on_screen(lz_ui_root(), "--:--"), "lock: a time from the mesh shows by itself");
         S.view = LZ_V_SETTIME; lz_settime_enter(); lz_rebuild(); HOME_SHOT("o-set-time-mesh");
-        S.view = LZ_V_SETTINGS; S.focus = 12; lz_rebuild(); pump(400); HOME_SHOT("p-settings-mesh");
+        S.view = LZ_V_SETTINGS; S.focus = LZ_SET_TIME; lz_rebuild(); pump(400); HOME_SHOT("p-settings-mesh");
         lz_svc_forget_time();
         S.view = LZ_V_LOCK; lz_rebuild(); pump(100);
         lz_svc_set_time(now);
@@ -1890,7 +1890,7 @@ static int codec_selftest(void)
         lz_user_settings_t s; memset(&s, 0, sizeof s);
         s.net_mt = true; s.net_mc = true; s.airtime = LZ_AIRTIME_MC_FIRST;
         s.tx = 2; s.gps = true; s.bright = 61; s.timeout = 4; s.kb_light = 1;
-        s.tz_idx = 5; s.clock24 = true; s.save = true; s.developer = true;
+        s.tz_idx = 5; s.clock24 = true; s.save = true; s.developer = true; s.mc_path = 1;
         lz_store_save_settings(&s);
 
         lz_user_settings_t got; memset(&got, 0, sizeof got);
@@ -1898,14 +1898,14 @@ static int codec_selftest(void)
         CHECK(got.net_mt && got.net_mc && got.airtime == LZ_AIRTIME_MC_FIRST &&
               got.tx == 2 && got.gps && got.bright == 61 && got.timeout == 4 &&
               got.kb_light == 1 && got.tz_idx == 5 && got.clock24 &&
-              got.save && got.developer,
+              got.save && got.developer && got.mc_path == 1,
               "store: settings v3 round-trip fields");
         FILE *sf = fopen("./settings.cfg", "rb");
         char line[160] = {0};
         bool line_ok = sf && fgets(line, sizeof line, sf) != NULL;
         if(sf) fclose(sf);
-        CHECK(line_ok && strncmp(line, "5 ", 2) == 0,
-              "store: settings save writes schema v5");
+        CHECK(line_ok && strcmp(line, "5 1 1 2 2 1 61 4 1 5 1 1 1 0 0 1\n") == 0,
+              "store: settings save writes schema v5, the path size after what older firmware reads");
 
         sf = fopen("./settings.cfg", "wb");
         if(sf) { fputs("1 1 0 2 1 66 3 2 4 1 1\n", sf); fclose(sf); }
@@ -2806,6 +2806,22 @@ static int codec_selftest(void)
               "MeshCore GRP_TXT round-trip decodes");
         CHECK(rm.timestamp == 0x12345678u && strcmp(rm.sender, "Bob") == 0 &&
               strcmp(rm.text, "hi there") == 0, "MeshCore GRP_TXT round-trip fields");
+        /* the path byte: bits 0-5 = hops, none yet; bits 6-7 = bytes per repeater - 1. tests/radio_bus has it on the air */
+        for(int mode = 0; mode < 3; mode++) {
+            static const uint8_t WANT[3] = { 0x00, 0x40, 0x80 };
+            uint8_t to_all[200], near[2] = { MC_PAYLOAD_ADVERT << MC_TYPE_SHIFT | MC_ROUTE_DIRECT, 0 };
+            memcpy(to_all, out, (size_t)ol);
+            mc_set_path_mode(to_all, mode);
+            mc_set_path_mode(near, mode);
+            CHECK(to_all[0] == 0x15 && to_all[1] == WANT[mode] && near[1] == 0 && mc_parse(to_all, ol, &rp) &&
+                  mc_group_decode(&rp, MC_PUBLIC_SECRET, &rm) && strcmp(rm.text, "hi there") == 0,
+                  "MeshCore path size: in floods only, and they can be read");
+        }
+        uint8_t way[200] = { out[0], 0x83, 1, 2, 3, 4, 5, 6, 7, 8, 9 };           /* came through three repeaters */
+        memcpy(way + 11, out + 2, (size_t)ol - 2);
+        CHECK(mc_parse(way, ol + 9, &rp) && rp.payload == way + 11 && rp.relay == 0x070809 &&
+              mc_group_decode(&rp, MC_PUBLIC_SECRET, &rm) && strcmp(rm.text, "hi there") == 0,
+              "MeshCore path 0x83: nine bytes, the last three are the repeater");
     }
 
     /* 15. MeshCore DM (TXT_MSG): ECDH derive (vs orlp/standard reference) then a
@@ -3264,7 +3280,8 @@ static const char *says_now(void)
 }
 /* Repeaters pass on our channel message: the open chat counts them, for MeshCore in the same words as
  * for Meshtastic. MeshCore packets have no number, so the frames are real ones and their hash is used,
- * as in the driver, which tests/radio_bus runs itself. */
+ * as in the driver, which tests/radio_bus runs itself. Repeaters add 1 or 3 bytes of their key there;
+ * of the three only the second one differs. */
 static int heard_selftest(void)
 {
     extern int sim_backend_sends(uint32_t *last_id);
@@ -3282,7 +3299,7 @@ static int heard_selftest(void)
     int bad = 0;
     uint32_t now = lz_svc_epoch();
     sim_backend_mute(true);                     /* only we repeat anything */
-    for(int mc = 0; mc < 2; mc++) {
+    for(int mc = 0; mc < 3; mc++) {             /* 0 = Meshtastic, 1 and 2 = MeshCore with 1 and 3 bytes */
         lz_thread_rt *t = mc ? lz_svc_mc_channel_thread() : lz_svc_channel_thread();
         lz_open_convo(t);
         uint32_t id = 0;
@@ -3294,17 +3311,22 @@ static int heard_selftest(void)
                 now += 10;
                 n = mc_group_encode(ours, sizeof ours, MC_PUBLIC_SECRET, now, "Me", "who hears this?");
                 m = mc_group_encode(other, sizeof other, MC_PUBLIC_SECRET, now + 1, "Me", "who hears this?");
+                mc_set_path_mode(ours, mc == 2 ? 2 : 0);
                 if(!mc) { lz_svc_send_text(t, "who hears this?"); sim_backend_sends(&id); }
                 else if(mc_parse(ours, n, &p)) lz_core_on_mc_channel_self("who hears this?", id = mc_payload_hash(&p));
             } else if(mc) {                     /* the frame as the last repeater sends it */
-                uint8_t f[220];
-                f[0] = ours[0]; f[1] = STEP[i].hops;
-                memcpy(f + 2, STEP[i].path, STEP[i].hops);
-                memcpy(f + 2 + STEP[i].hops, (STEP[i].other ? other : ours) + 2, (size_t)(STEP[i].other ? m : n) - 2);
-                if(mc_parse(f, (STEP[i].other ? m : n) + STEP[i].hops, &p)) lz_core_on_echo(mc_payload_hash(&p), p.relay);
+                uint8_t f[220] = { ours[0], ours[1] | STEP[i].hops };
+                int k = 2, len = STEP[i].other ? m : n;
+                for(int h = 0; h < STEP[i].hops; h++) {
+                    if(mc == 2) f[k++] = 0x9d;
+                    f[k++] = STEP[i].path[h];
+                    if(mc == 2) f[k++] = 0x11;
+                }
+                memcpy(f + k, (STEP[i].other ? other : ours) + 2, (size_t)len - 2);
+                if(mc_parse(f, k + len - 2, &p)) lz_core_on_echo(mc_payload_hash(&p), p.relay);
             } else lz_core_on_echo(STEP[i].other ? id + 1 : id, STEP[i].path[STEP[i].hops - 1]);
             const char *says = says_now();
-            if(strcmp(says, STEP[i].says)) { printf("FAIL: heard: %s, %s: \"%s\" instead of \"%s\"\n", mc ? "MeshCore" : "Meshtastic", STEP[i].what, says, STEP[i].says); bad++; }
+            if(strcmp(says, STEP[i].says)) { printf("FAIL: heard: %s, %s: \"%s\" instead of \"%s\"\n", mc > 1 ? "MeshCore, 3 bytes" : mc ? "MeshCore" : "Meshtastic", STEP[i].what, says, STEP[i].says); bad++; }
         }
         if(!mc) continue;
         lz_core_on_mc_channel_self("[not sent] who hears this?", 0);
@@ -3417,6 +3439,7 @@ int main(int argc, char **argv)
         extern int scroll_selftest(const lv_color_t *fb, bool prepared);
         extern int home_touch_test(void (*finger)(int x, int y, bool down));
         extern int news_selftest(const lv_color_t *fb, const unsigned long *flushed, bool prepared);
+        extern int settings_selftest(void);
         if(scrolltest) return scroll_selftest(fb, false);
         if(newstest) return news_selftest(fb, &flushed_px, false);
         int bad = strcmp(argv[1], "--selftest") == 0 ? lz_pix_selftest(4000, pix_line) + perf_selftest() : 0;
@@ -3426,7 +3449,7 @@ int main(int argc, char **argv)
         bad += focus_selftest(fb, &flushed_px);
         bad += news_selftest(fb, &flushed_px, true);
         bad += scroll_selftest(fb, true);
-        return bad + heard_selftest();
+        return bad + heard_selftest() + settings_selftest();
     }
     if(gallery) {
         extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));

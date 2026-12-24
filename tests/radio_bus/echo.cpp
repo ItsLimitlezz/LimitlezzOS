@@ -23,7 +23,7 @@ static const ns_t STEP = MS(10000);
 static int nets;                                /* 1 = Meshtastic, 2 = MeshCore, 3 = both */
 static int bad;
 static std::set<std::string> ours[2], repeated[2];              /* packets of ours to be repeated, and those that were */
-static std::vector<std::pair<uint32_t, uint8_t>> echoes;        /* what the driver says came back: packet, repeater */
+static std::vector<std::pair<uint32_t, uint32_t>> echoes;       /* what the driver says came back: packet, repeater */
 static uint32_t shown[60];                                      /* the packets of our MeshCore messages */
 static int alarms[2], to_one;
 static struct { ns_t at; int net; std::string data; } coming[4000];
@@ -41,7 +41,7 @@ static void wrong(const char *fmt, ...)
 }
 
 /* ---- what the driver tells the rest of the firmware ---- */
-extern "C" void lz_core_on_echo(uint32_t id, uint8_t relay) { echoes.push_back({ id, relay }); }
+extern "C" void lz_core_on_echo(uint32_t id, uint32_t relay) { echoes.push_back({ id, relay }); }
 void echo_shown(const char *text, uint32_t id)
 {
     int k;
@@ -57,8 +57,11 @@ void echo_alarm(const char *line)
 /* ---- the neighbours ---- */
 static std::string repeat(int net, std::string f, uint8_t relay)        /* as this one sends it on */
 {
-    if(net) { f.insert(f.begin() + 2 + f[1], (char)relay); f[1]++; }
-    else { f[12]--; f[15] = (char)relay; }
+    if(!net) { f[12]--; f[15] = (char)relay; return f; }
+    int size = (uint8_t)f[1] / 64 + 1;          /* so much of its key it adds; only the last byte differs */
+    const char key[3] = { 0x71, 0x17, (char)relay };
+    f.insert(2 + (f[1] & 63) * size, key + 3 - size, size);
+    f[1]++;
     return f;
 }
 static void soon(ns_t at, int net, const std::string &data) { if(coming_n < 4000) coming[coming_n++] = { at, net, data }; }
@@ -170,6 +173,8 @@ void echo_run(int networks, ns_t now)
         for(int i = 0; i < 10 && plan(k) & (DIRECT | OTHERS); i++) other(net, now + MS(1000 * i + 300 * net), plan(k) & OTHERS);
         if(plan(k) & ONE) { if(net) lz_backend_mc_advert_now(false); else dm(now + MS(500)); }
         if(!(plan(k) & SAY)) continue;
+        if(net && k <= 2) lz_backend_set_mc_path(k);        /* IDs of 1, 2 and then 3 bytes in the path */
+        if(net && k == 2) lz_backend_mc_advert_now(true);
         char text[200];
         int n = snprintf(text, sizeof text, "from us %d", k);
         if(plan(k) & LONG) for(; n < 170; n++) { text[n] = '.'; text[n + 1] = 0; }
@@ -191,17 +196,17 @@ bool echo_finish(void)
     for(int net = 0; net < 2; net++) {
         if(!(nets & 1 << net)) continue;
         for(int k = 0; k < 3; k++) {
-            uint32_t id = net ? shown[k] : 0x7000 + k;
+            uint32_t id = net ? shown[k] : 0x7000 + k, key = net ? 0x711700 & ((1 << 8 * (k + 1)) - 1) : 0;
             char by[60] = "", must[60];
             for(auto &e : echoes) if(e.first == id && strlen(by) < 50) sprintf(by + strlen(by), " %02x", e.second);
-            sprintf(must, " %02x %02x %02x", NEAR, FAR, NEAR);
-            if(net && k == 2) sprintf(must + strlen(must), " %02x", THIRD);
+            sprintf(must, " %02x %02x %02x", key | NEAR, key | FAR, key | NEAR);
+            if(net && k == 2) sprintf(must + strlen(must), " %02x", key | THIRD);
             if(!id || strcmp(by, must)) wrong("%s: message %d was repeated by%s, not by%s", NET[net], k, *by ? by : " nobody", must);
         }
         printf("%-34s %s: %zu packets of ours, %zu repeated; lines in the error log %d\n", "", NET[net], ours[net].size(), repeated[net].size(), alarms[net]);
     }
     if(to_one != (nets == 3 ? 2 : 1)) wrong("%d packets went to one node or to neighbours only", to_one);
-    for(auto &e : echoes) if(e.second == NAMESAKE) wrong("the packet of somebody with our name counts as ours");
+    for(auto &e : echoes) if((e.second & 0xFF) == NAMESAKE) wrong("the packet of somebody with our name counts as ours");
     unsigned n[4] = { 99, 99, 99, 99 }, by = 0;
     lz_backend_tdm_info(b, sizeof b);
     const char *p = strstr(b, "\nour own packets "), *a = strstr(b, "\nlast MeshCore advert ");
