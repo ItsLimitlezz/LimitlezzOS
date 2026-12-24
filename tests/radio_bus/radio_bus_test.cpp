@@ -120,18 +120,24 @@ void inside_catch(float mt, float mc, inside_windows_t *w);
 /* what it says about our own frame */
 static struct { ns_t at; unsigned failed, counted, fell; bool measured; } own;
 void lz_core_on_tx_failed(uint32_t id) { own.failed++; keys_log("not sent %x", id); }
-void lz_core_on_mc_channel_self(const char *text) { own.failed += !strncmp(text, "[not sent]", 10); }
-void lz_dbg_log(uint32_t, const char *, const char *fmt, ...)
+void core_shows(const char *text, uint32_t id) { own.failed += !strncmp(text, "[not sent]", 10); echo_shown(text, id); }
+void lz_dbg_log(uint32_t cat, const char *, const char *fmt, ...)
 {
     own.counted += strstr(fmt, "tx failed") != NULL;
     own.fell += strstr(fmt, "using slots") != NULL;
+    char line[200];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(line, sizeof line, fmt, a);
+    va_end(a);
+    if(cat == LZ_DBG_ERR) echo_alarm(line);
 }
 }
 
 /* ---- scenarios ---- */
 enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
        ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096, SLOW = 8192,
-       KEYS = 16384, DEC23 = 32768 };
+       KEYS = 16384, DEC23 = 32768, ECHO = 65536 };
 static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
@@ -244,6 +250,9 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "keys and signatures, MeshCore",      MESHCORE | TASK | KEYS,   400 },     /* once without and once with the key task */
     { "keys and signatures, Meshtastic",    MESHTASTIC | TASK | KEYS, 400 },
     { "keys and signatures, both",          BOTH | HOP | TASK | KEYS, 400 },
+    { "our packets repeated, Meshtastic",   MESHTASTIC | ECHO,    465 },
+    { "our packets repeated, MeshCore",     MESHCORE | ECHO,      465 },
+    { "our packets repeated, both",         BOTH | HOP | ECHO,    465 },
 };
 static ns_t end_at, worst_loop, worst_call;
 static ns_t hung_at, back_at, hung_loop;        /* hung_loop: slowest pass from one to the other */
@@ -358,6 +367,7 @@ static void loop_task(void *)
         }
         if(what & BAND) band_run(t0);
         if(what & KEYS) keys_run(t0);
+        if(what & ECHO) echo_run((what & BOTH) / MESHTASTIC, t0);
         bool full = keys_full();
         ns_t t1 = board_now();
         lz_backend_loop();
@@ -453,6 +463,7 @@ static void finish(void)
         printf("%-34s refused %u, bus busy %u\n", "", n, m);
     }
     if(what & KEYS) keys_finish(worst_call);
+    if(what & ECHO) ok &= echo_finish();
     printf("%-34s %s\n", "", ok ? "ok" : "FAILED");
     fflush(stdout);
     _exit(!ok);                                 /* the other tasks are still there */
@@ -572,7 +583,7 @@ int main(int argc, char **argv)
             if(as_measured) learned_until_then();
             if(what & KEYS) keys_plan((what & BOTH) / MESHTASTIC, end_at - MS(8000));
             else if(argc > 2 || as_measured) traffic_real(end_at - MS(5000));
-            else traffic_dense(what & MESHTASTIC, what & MESHCORE, end_at - MS(3000));
+            else if(!(what & ECHO)) traffic_dense(what & MESHTASTIC, what & MESHCORE, end_at - MS(3000));
             board_run(loop_task);
         }
         bad += went_wrong(p, SCENE[i].name);

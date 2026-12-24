@@ -43,6 +43,19 @@ static int grp_frame(uint8_t *f, const uint8_t secret16[16], const uint8_t *pt, 
     return n;
 }
 
+/* the copy of a frame that came through these repeaters, `pl` is its path_len */
+static bool came(const uint8_t *f, int n, int route, uint8_t pl, const uint8_t *path, mc_pkt_t *p)
+{
+    static uint8_t c[256];
+    int k = 0, len = (pl & 63) * ((pl >> 6) + 1);
+    c[k++] = (uint8_t)((f[0] & ~MC_ROUTE_MASK) | route);
+    if(route == MC_ROUTE_TRANSPORT_FLOOD || route == MC_ROUTE_TRANSPORT_DIRECT) { memset(c + k, 0x77, 4); k += 4; }
+    c[k++] = pl;
+    memcpy(c + k, path, len);
+    memcpy(c + k + len, f + 2, n - 2);
+    return mc_parse(c, k + len + n - 2, p) && p->payload_len == n - 2;
+}
+
 int main(void)
 {
     uint8_t sh[32]; for(int i = 0; i < 32; i++) sh[i] = (uint8_t)(i * 7 + 3);
@@ -57,6 +70,25 @@ int main(void)
     { uint8_t f[] = { 0x15, 0x00 }; mc_pkt_t p; CHECK(!mc_parse(f, 2, &p), "parse rejects empty payload"); }
     { uint8_t f[] = { 0x15, 0x00, 0x11 }; mc_pkt_t p; CHECK(mc_parse(f, 3, &p) && p.payload_len == 1, "parse 1-byte payload"); }
     { uint8_t f[] = { 0x15, 0xC1, 0, 0, 0, 0, 9 }; mc_pkt_t p; CHECK(!mc_parse(f, 7, &p), "parse rejects reserved hash size"); }
+
+    /* ---- copies of one packet: the last repeater, and the same hash whatever the way ---- */
+    {
+        const uint8_t way[] = { 0x31, 0x32, 0x41, 0x42, 0x51, 0x52 };
+        uint8_t ours[200], other[200];
+        mc_pkt_t p;
+        int n = mc_group_encode(ours, sizeof ours, MC_PUBLIC_SECRET, 1766534400u, "Me", "net check");
+        CHECK(mc_group_encode(other, sizeof other, MC_PUBLIC_SECRET, 1766534401u, "Me", "net check") == n, "the same text a second later");
+        CHECK(mc_parse(ours, n, &p) && p.relay == 0, "as it was sent: no repeater");
+        uint32_t h = mc_payload_hash(&p);
+        CHECK(h && mc_parse(other, n, &p) && mc_payload_hash(&p) != h, "the hash tells packets apart");
+        CHECK(came(ours, n, MC_ROUTE_FLOOD, 1, way, &p) && p.relay == 0x31 && mc_payload_hash(&p) == h, "one repeater");
+        CHECK(came(ours, n, MC_ROUTE_FLOOD, 3, way, &p) && p.relay == 0x41 && mc_payload_hash(&p) == h, "three repeaters: the last one");
+        CHECK(came(ours, n, MC_ROUTE_FLOOD, 0x40 | 2, way, &p) && p.relay == 0x41 && mc_payload_hash(&p) == h, "two bytes each: the first one of the last");
+        CHECK(came(ours, n, MC_ROUTE_FLOOD, 0x80 | 2, way, &p) && p.relay == 0x42 && mc_payload_hash(&p) == h, "three bytes each");
+        CHECK(came(ours, n, MC_ROUTE_TRANSPORT_FLOOD, 2, way, &p) && p.relay == 0x32 && mc_payload_hash(&p) == h, "with transport codes");
+        CHECK(came(ours, n, MC_ROUTE_DIRECT, 2, way, &p) && p.relay == 0, "direct: the path is the way to go");
+        CHECK(came(ours, n, MC_ROUTE_TRANSPORT_DIRECT, 2, way, &p) && p.relay == 0, "direct, with transport codes");
+    }
 
     /* ---- UTF-8 helpers ---- */
     CHECK(mc_utf8_prefix_len("hello", 32) == 5, "utf8 prefix ascii");

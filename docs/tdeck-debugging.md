@@ -292,6 +292,12 @@ resets the chip and sets it up again. That takes about 0.15 s, and the screen st
 still for less than 50 ms. `rf` counts it ("radio chip: ok, reset 1 times"), and
 `rf crash` resets the chip behind the driver's back to try it out.
 
+Does anybody hear us? Neighbours repeat our packets, and `rf` counts how many came back:
+"our own packets repeated by others: Meshtastic 12 of 14, MeshCore 5 of 6". Acks are not
+counted. If none of our last 8 packets came back while packets of others were repeated, one
+line goes into the error log. To try it on MeshCore, send an advert to all with `mc advert`:
+the next line of `rf` says how many repeaters passed it on.
+
 `rf dump` reads two of the chip's settings. The answer "(change pending)" means: not
 now, ask again. It comes while a new setting waits, and during a gain control reset
 (`rf agc`).

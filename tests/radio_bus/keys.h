@@ -12,3 +12,9 @@ bool keys_judge(void);
 void keys_text(uint32_t from, const char *text);
 void board_keys(int ms);                        /* so long it takes */
 void keys_log(const char *fmt, ...);
+
+/* Our packets, repeated by neighbours or not, see echo.cpp */
+void echo_run(int networks, ns_t now);          /* in every pass of the main loop; 1 = Meshtastic, 2 = MeshCore, 3 = both */
+void echo_shown(const char *text, uint32_t id); /* the chat shows this message of ours, sent as packet `id` */
+void echo_alarm(const char *line);              /* a line in the error log */
+bool echo_finish(void);
