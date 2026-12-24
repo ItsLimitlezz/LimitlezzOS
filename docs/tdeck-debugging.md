@@ -209,16 +209,17 @@ before the light went on.
 
 The display does not tell by itself when it refreshes. So the picture of a moving list is
 sent at the pace the display should have: 49 us per line, 60 refreshes a second. The clock
-in the display is not exact and differs from one T-Deck to the next. 1 % off makes a third
-more torn refreshes, 3 % off twice as many.
+in the display is not exact and differs from one T-Deck to the next. The first one that was
+measured needs 49.8 us. 1 % off makes a third more torn refreshes, 3 % off twice as many.
 
 There are two ways to do better. `disp lock on` asks the display. If its answers follow the
-refresh, frames keep away from it and nothing is torn. If they do not, `disp strobe` sets
-at least the pace, by eye.
+refresh, frames keep away from it and nothing is torn. The T-Deck that was measured answers
+with the number of the line it is at, which is all that is needed. If the answers do not
+follow the refresh, `disp strobe` sets at least the pace, by eye.
 
 | Command                | What it does                                                |
 |------------------------|-------------------------------------------------------------|
-| `disp read`            | Asks the display 20 different questions for 10 s. It prints the answers, which bits of them change and how often, and whether one follows the refresh. Then the screen must flicker in orange and blue for 3 s and show its page again: some displays are said to stop refreshing after such questions. If yours does, restart the device and leave the lock off. |
+| `disp read`            | Asks the display about 20 different questions for 10 s. It prints the answers, which bits of them change and how often, and whether one follows the refresh. Then the screen must flicker in orange and blue for 3 s and show its page again: some displays are said to stop refreshing after such questions. If yours does, restart the device and leave the lock off. |
 | `disp read 45 [half=1000] [wait=20] [te=0] ...` | One question of your own: the command in hex, half a clock in ns, a pause before the answer in us, 35h set to 0 or 1 meanwhile. Also `lead` (selected so many us before), `skip` (asked so many times just before), `draw=1` (after a pixel), `line` (44h) and `bits`. |
 | `disp lock on`         | Looks for a bit that follows the refresh and stays in step with it, with about five short questions a second. Kept over a restart. `disp` shows how it goes, `disp lock off` ends it. If there is no such bit, all stays as it was. |
 | `disp lock place`      | Needed once if `disp` says "frames NOT placed": then the display tells how often it refreshes, but not where it is. A white block stands on a black strip. Roll the ball sideways until the block is between the marks above and below it, and click. |

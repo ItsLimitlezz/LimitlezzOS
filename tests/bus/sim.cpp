@@ -565,7 +565,8 @@ static struct Panel : Chip {
             if(v == 0x34) te = -1;
             const bool ask = v == 0x04 || (v >= 0x09 && v <= 0x0F) || v == 0x45;
             if(ask && g_panel_says) { A.asked = true; A.q = { v, panel_lines(g_now), A.other, te, tear_line, 0 }; }
-            A.other = !ask;
+            if(v == 0x45) A.other = false;
+            else if(!ask) A.other = true;
             return 0xFF;
         }
         if(cmd == 0x2C) {
