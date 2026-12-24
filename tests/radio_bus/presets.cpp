@@ -42,10 +42,28 @@ static bool waits(void)
     return all;
 }
 
+/* What the chip has to be set to, not taken from our own table: the numbers of Meshtastic
+ * 2.7.26 for the US. tests/app_link/stock_presets_test.py asks the official firmware itself. */
+static bool table(void)
+{
+    static const struct { int num; float khz; int sf, cr; double mhz; } WANT[MT_PRESETS] = {
+        { 1, 125, 12, 8, 905.3125 }, { 7, 125, 11, 8, 902.6875 }, { 0, 250, 11, 5, 906.875 }, { 9, 500, 11, 8, 908.750 }, { 3, 250, 10, 5, 914.875 },
+        { 4, 250, 9, 5, 913.125 }, { 5, 250, 8, 5, 920.625 }, { 6, 250, 7, 5, 918.875 }, { 8, 500, 7, 5, 926.750 } };
+    bool all = true;
+    for(int i = 0; i < MT_PRESETS; i++) {
+        const mt_preset_t *p = mt_preset_by(WANT[i].num);
+        bool ok = p && p->num == WANT[i].num && p->khz == WANT[i].khz && p->sf == WANT[i].sf && p->cr == WANT[i].cr &&
+                  fabs(mt_preset_mhz(p, mt_preset_auto_slot(p, "")) - WANT[i].mhz) < 0.0005;
+        if(!ok) printf("preset %d is not that of the official firmware   WRONG\n", WANT[i].num);
+        all &= ok;
+    }
+    return all;
+}
+
 /* the share that both networks hear is what the screens tell the user (mt_preset_heard) */
 bool presets_plan(void)
 {
-    bool all = waits();
+    bool all = table() & waits();
     puts("preset         kHz SF CR      MHz | symbol, preamble   | windows MT / MC    | hopping hears | slots hear   |");
     for(int i = 0; i < MT_PRESETS; i++) for(int mode = 0; mode < LZ_AIRTIME_COUNT; mode++) {
         const mt_preset_t *p = mt_preset_at(i);
@@ -112,6 +130,7 @@ static radio_packet_t from_mt(int round, ns_t t, int slot, uint32_t to, uint32_t
 void presets_scene(int networks, ns_t end)
 {
     both = networks == 3;
+    keys_for_presets = true;
     channels_use();
     plan[0] = { mt_preset_by(0), 0 };
     for(int i = 0; i < ROUNDS; i++) plan[i + 1] = { i == ROUNDS - 1 ? mt_preset_by(0) : mt_preset_at(MT_PRESETS - 1 - i), 0 };
@@ -159,6 +178,17 @@ void presets_text(const char *text)
 }
 void presets_failed(uint32_t id) { if(asked.count(id)) failed_n[id]++; }
 
+/* A DM to somebody whose key we do not have waits for the key. The key comes after the change. */
+static uint32_t stranger(int round) { return 0xDD000000 + round; }
+static void say_to(int round, uint32_t id)
+{
+    lz_mt_packet_t p = {};
+    p.to = stranger(round); p.from = US; p.id = id; p.portnum = 1; p.hop_limit = 3; p.want_ack = true;
+    p.plen = (uint8_t)strlen(strcpy((char *)p.payload, "for you alone"));
+    asked[id] = round;
+    if(!lz_backend_send(&p)) wrong("DM %x refused", (unsigned)id);
+}
+
 static void say(int round, uint32_t id, int which)
 {
     static const uint32_t CHAN[3] = { 0, 101, 102 };
@@ -190,14 +220,22 @@ static void look(int round)
 void presets_run(ns_t now)
 {
     static int round = 0, step = 0;
-    if(round && step == 4 && now > begins(round) + MS(4000)) { step++; look(round); }
+    if(round && step == 4 && now > begins(round) + MS(4000)) {
+        step++;
+        look(round);
+        uint8_t key[32] = { 7, (uint8_t)round };
+        lz_core_on_pubkey(stranger(round - 1), key);
+    }
     if(round == ROUNDS) return;
     ns_t next = begins(round + 1);
     if(round && step == 0 && now > begins(round) + MS(3000)) {
         for(step = 1; step < 4; step++) say(round, 0xC000 + 16 * round + step, step - 1);
         if(both && !lz_backend_mc_send_public("to MeshCore")) wrong("MeshCore message refused");
     }
-    if(step == 5 && now + MS(60) > next) for(; step < 11; step++) say(round, 0xC000 + 16 * round + step, step % 3);
+    if(step == 5 && now + MS(60) > next) {
+        for(; step < 11; step++) say(round, 0xC000 + 16 * round + step, step % 3);
+        say_to(round, 0xC000 + 16 * round + step);
+    }
     if(now < next) return;
     round++; step = 0;
     if(lz_mt_radio_set(2, 0) || lz_mt_radio_set(plan[round].p->num, mt_preset_slots(plan[round].p) + 1) || lz_mt_radio_set(-1, 0) || lz_mt_radio_set(0, -1)) wrong("nonsense accepted");

@@ -79,6 +79,17 @@ static void test_names(void)
     CHECK(names, "the public chat is called like the preset, and is still the same chat");
     CHECK(mt_channel_hash_at(6) != was6 && mt_channel_hash_at(7) == was7, "on the air a channel without a name follows the preset, one with a name does not");
     mt_channel_set(6, NULL); mt_channel_set(7, NULL);
+    lz_mt_radio_set(LONGFAST, 0);
+    lz_chan_added_t in, again;
+    static const char LINK[] = "https://meshtastic.org/e/#ChISEHdpdGhvdXQgYSBuYW1lISE";     /* a private channel without a name */
+    bool same = lz_chan_add_link(LINK, &in) == LZ_CHAN_OK && in.id;
+    for(int i = 1; i < 3; i++) {
+        lz_mt_radio_set(H[i].preset, 0);
+        same &= lz_chan_add_link(LINK, &again) == LZ_CHAN_THERE && again.id == in.id;
+        lz_chan_load();                         /* as after a restart */
+        same &= lz_chan_by_id(in.id) != NULL;
+    }
+    CHECK(same, "a private channel without a name is the same one, with the same messages, on every preset");
     lz_svc_flush();
     static uint8_t b[8192];
     int n = sim_read_file(DIR_ "/threads.idx", b, sizeof b - 1);
