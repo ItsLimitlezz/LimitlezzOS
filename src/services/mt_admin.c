@@ -35,6 +35,7 @@ typedef struct {
     const char *tell;                             /* for the app, once it is applied */
     struct { uint32_t num; uint8_t what; } node[NODES_MAX];
     int      nodes;
+    uint8_t  own[128];                            /* a section as we would tell it */
 } draft_t;
 static draft_t *g_d;
 
@@ -123,8 +124,8 @@ static bool name_take(const mt_api_field_t *f, char *out, int cap)
 
 static int set_owner(const mt_api_self_t *self, const uint8_t *b, int n, mt_admin_out_t *out)
 {
-    uint8_t own[128];
-    int on = mt_api_section(0, self, own, sizeof own);
+    uint8_t *own = g_d->own;
+    int on = mt_api_section(0, self, own, sizeof g_d->own);
     out->show = MT_SHOW_OWNER;
     int other = other_change(own, on, b, n, (const uint8_t *)"\2\3", false);
     if(other < 0) return BAD(NULL);
@@ -208,8 +209,8 @@ static int set_config(const mt_api_self_t *self, const uint8_t *b, int n, mt_adm
     mt_api_field_t f;
     int at = 0;
     if(!mt_api_field(b, n, &at, &f) || at != n || f.wire != 2 || f.field < 1 || f.field > MT_API_CONFIGS) return BAD(NULL);
-    uint8_t own[128];
-    int on = mt_api_section(f.field, self, own, sizeof own);
+    uint8_t *own = g_d->own;
+    int on = mt_api_section(f.field, self, own, sizeof g_d->own);
     out->show = MT_SHOW_CONFIG(f.field);
     if(f.field == 5) return set_display(f.p, (int)f.v, own, on, out);
     if(f.field == 6) return set_lora(f.p, (int)f.v, own, on, out);

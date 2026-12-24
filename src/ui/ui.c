@@ -296,7 +296,7 @@ static void mt_radio_save(int preset, int slot)
     S.settings.mt_slot = slot;
     lz_settings_save();
     lz_svc_channel_thread();     /* the public chat is called like the preset */
-    lz_rebuild();
+    lz_svc_ui_later();           /* the phone's change comes from deep in the stack */
 }
 
 static void settings_apply_runtime(void)

@@ -28,6 +28,7 @@
 #include "services/mc_x25519.h"
 #include "mtpki.h"
 #include "services/debug_trace.h"
+#include "services/cold_mem.h"
 
 /* MeshCore identity persistence (store.c) */
 extern "C" void lz_store_save_mc_key(const uint8_t *prv32);
@@ -1128,14 +1129,16 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
     g_rx_mt++;
     busy_add(mt_airtime_ms(len) * (in_slots() ? SLOT_TOTAL_MS / slot_ms_for(PROF_MT) : 1));    /* in slots we hear a part of them */
 
-    mt_frame_t f;
+    static struct work { mt_frame_t f; mt_data_t d; } *w;          /* not on the stack: an answer is sent from in here */
+    if(!w && !(w = (struct work *)lz_cold_calloc(1, sizeof *w))) return;
+    mt_frame_t &f = w->f;
+    mt_data_t &d = w->d;
     if(!mt_header_read(buf, len, &f)) return;
     if(lz_dbg_on(LZ_DBG_RADIO))
         lz_dbg_log(LZ_DBG_RADIO, NULL, "rx mt from !%08x to !%08x id 0x%08x hop %d/%d snr %.1f len %d",
                    (unsigned)f.from, (unsigned)f.to, (unsigned)f.id,
                    (int)f.hop_start, (int)f.hop_limit, snr, (int)f.plen);
 
-    mt_data_t d;
     uint32_t me = lz_svc_identity()->num;
     if(f.from == me) {                           /* our own packet, rebroadcast by a neighbour */
         if(lz_dbg_on(LZ_DBG_RADIO))
@@ -2509,7 +2512,9 @@ bool lz_backend_send(lz_mt_packet_t *p)
                    (int)p->hop_limit, p->want_ack ? " want_ack" : "");
 
     /* wrap the service payload in a Data protobuf, encrypt, frame, transmit */
-    mt_data_t d;
+    static struct work { mt_data_t d; mt_frame_t f; uint8_t plain[251], blob[251], frame[MT_LORA_MAX]; } *w;    /* 1.3 KB: not on the stack */
+    if(!w && !(w = (struct work *)lz_cold_calloc(1, sizeof *w))) return false;
+    mt_data_t &d = w->d;
     memset(&d, 0, sizeof d);
     d.portnum = p->portnum;
     if(p->plen > MT_DATA_PAYLOAD_MAX) return false;    /* stock nodes drop longer ones */
@@ -2521,11 +2526,11 @@ bool lz_backend_send(lz_mt_packet_t *p)
     d.emoji = p->emoji;
     d.has_bitfield = true;
 
-    uint8_t plain[251];
-    int pn = mt_data_encode(plain, sizeof plain, &d);
+    uint8_t *plain = w->plain, *frame = w->frame;
+    int pn = mt_data_encode(plain, sizeof w->plain, &d);
     if(pn < 0) return false;
 
-    mt_frame_t f;
+    mt_frame_t &f = w->f;
     memset(&f, 0, sizeof f);
     f.to = p->to; f.from = p->from; f.id = p->id;
     f.hop_limit = p->hop_limit; f.hop_start = p->hop_start ? p->hop_start : p->hop_limit;
@@ -2533,7 +2538,6 @@ bool lz_backend_send(lz_mt_packet_t *p)
     f.next_hop = p->next_hop;
     f.relay_node = mt_relay_id(p->from);
 
-    uint8_t frame[MT_LORA_MAX];
     int payload_len;
 
     /* DM to a node whose public key we know -> PKI-encrypt (channel byte 0).
@@ -2559,19 +2563,18 @@ bool lz_backend_send(lz_mt_packet_t *p)
         if(!pki) return false;                       /* too many waiting: say so, don't lose it */
     }
     if(pki) {
-        uint8_t blob[251];
         const pk_job_t *s = pk_get(&j);
-        int bl = s->ok ? lz_mtpki_encrypt(s->out, p->from, p->id, plain, pn, blob, sizeof blob) : -1;
+        int bl = s->ok ? lz_mtpki_encrypt(s->out, p->from, p->id, plain, pn, w->blob, sizeof w->blob) : -1;
         if(bl < 0) return false;
         f.channel_hash = 0;                              /* PKI DM sentinel */
-        if(MT_HEADER_LEN + bl > (int)sizeof frame) return false;
+        if(MT_HEADER_LEN + bl > (int)sizeof w->frame) return false;
         mt_header_write(frame, &f);
-        memcpy(frame + MT_HEADER_LEN, blob, bl);
+        memcpy(frame + MT_HEADER_LEN, w->blob, bl);
         payload_len = bl;
     } else {
         mt_crypt_at(slot, plain, pn, p->from, p->id);    /* AES-CTR with the channel PSK */
         f.channel_hash = (uint8_t)mt_channel_hash_at(slot);
-        if(MT_HEADER_LEN + pn > (int)sizeof frame) return false;
+        if(MT_HEADER_LEN + pn > (int)sizeof w->frame) return false;
         mt_header_write(frame, &f);
         memcpy(frame + MT_HEADER_LEN, plain, pn);
         payload_len = pn;

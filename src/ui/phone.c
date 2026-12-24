@@ -24,7 +24,7 @@ void lz_phone_settings_set(const lz_phone_settings_t *in)
     lz_settings_save();                              /* corrects what is out of range, switches the GPS */
     lz_backend_set_tx_power(MT_ADMIN_TX_DBM[S.settings.tx]);
     lz_svc_set_clock24(S.settings.clock24);
-    lz_rebuild();
+    lz_svc_ui_later();                               /* not from in here: the stack is deep enough */
 }
 
 /* ===== the PIN ===== */
