@@ -12,7 +12,8 @@
  * the refresh. Two fronts moving alike do not cross, wherever the write started,
  * so there is no tear, whatever the number of rows. Sending the same bytes as fast
  * as possible would tear in every fifth refresh. A new frame starts at the
- * earliest one refresh after the last one.
+ * earliest one refresh after the last one. If the panel tells where its refresh is
+ * (disp_lock.h), the frame starts far away from it.
  *
  * LVGL's own bands (a clock, a focus step) go out by rows, unpaced, in pieces of
  * 12 rows: composing them by columns would take a whole refresh per band.
@@ -68,6 +69,15 @@ static std::atomic<uint32_t> g_snd_pending;      /* the halves of bands that are
 static uint32_t           g_line_ns = LZ_PHASE_LINE_NS;
 static uint8_t            g_snd_panel = 0xFF;    /* the panel's present state; 0xFF = unknown */
 static struct { volatile uint32_t hold_max, wait_max, late, late_max, blocks, gap_min; } g_snd_st;
+
+/* disp_lock.h: the panel's refresh, if it can be told from what the panel says */
+static lz_lock_t          g_lock;
+static void       lock_ask(void);
+static TickType_t lock_rest(void);
+static void       lock_idle(void);
+static void       lock_until(uint32_t slot);
+/* how long the panel takes for a line */
+static inline uint32_t snd_line_ns(void) { return g_lock.state && g_lock.period_ns ? g_lock.period_ns / LZ_PHASE_LINES : g_line_ns; }
 
 /* ---------------- the task ----------------
  * In internal RAM (1 KB): it wakes for every block, about 20 times per frame, in
@@ -155,6 +165,7 @@ static void IRAM_ATTR snd_take(void)
     g_snd_t0 = micros();
     if(g_snd_t0 - t > g_snd_st.wait_max) g_snd_st.wait_max = g_snd_t0 - t;
     g_snd_held = true;
+    if(g_lock.state && (int32_t)(g_snd_t0 - g_lock.next) >= 0) lock_ask();
 }
 
 static void IRAM_ATTR snd_wire(void)               /* the present transfer is through */
@@ -220,8 +231,9 @@ static void IRAM_ATTR snd_run(const snd_job_t *j)
         int n = SND_COLS - cols;         /* narrow strips share a hold */
         if(n > j->w - x) n = j->w - x;
         if(!g_snd_held && j->fl & (SND_PACED | (x ? 0 : SND_WAIT))) {
-            uint32_t slot = j->slot + (uint32_t)x * g_line_ns / 1000;
+            uint32_t slot = j->slot + (uint32_t)x * snd_line_ns() / 1000;
             if(j->fl & SND_WAIT && !x) g_snd_freed = 0;
+            if(g_lock.state) lock_until(slot);
             snd_until(slot);
             snd_take();
             int32_t late = (int32_t)(micros() - slot);
@@ -253,7 +265,7 @@ static void IRAM_ATTR snd_task(void *)
     for(;;) {
         if(xQueueReceive(g_snd_q, &j, 0) != pdTRUE) {
             snd_give();                  /* never sleep on the bus */
-            xQueueReceive(g_snd_q, &j, portMAX_DELAY);
+            while(xQueueReceive(g_snd_q, &j, lock_rest()) != pdTRUE) lock_idle();
         }
         snd_run(&j);
     }
@@ -324,13 +336,14 @@ static void snd_put(const snd_job_t *j)
     xQueueSend(g_snd_q, j, portMAX_DELAY);
 }
 
-/* the start of a frame that goes out by columns: now, or one refresh after the
- * last one started. Faster frames would never be seen, only skipped unevenly. */
-static uint32_t snd_frame_start(void)
+/* the start of a frame that goes out by columns, from column x on: now, or one refresh
+ * after the last one started. Faster frames would never be seen, only skipped unevenly. */
+static uint32_t snd_frame_start(int x)
 {
     static uint32_t last;
-    const uint32_t period = (uint32_t)((uint64_t)g_line_ns * LZ_PHASE_LINES / 1000);
+    const uint32_t period = (uint32_t)((uint64_t)snd_line_ns() * LZ_PHASE_LINES / 1000);
     uint32_t now = micros(), t = last + period;
+    if(g_lock.state == LZ_LOCK_ON && g_lock.place >= 0) return lz_lock_start(&g_lock, x, now, &last);
     /* the last one may itself still be waiting its turn: four halves of bands, so up to
      * four refreshes ahead. More than that is a clock that has gone round. */
     if((int32_t)(t - now) < 0 || t - now > 5 * period) t = now;

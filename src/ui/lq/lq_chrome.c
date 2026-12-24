@@ -91,6 +91,10 @@ lv_obj_t *lq_header(lv_obj_t *root, const char *title, const char *subtitle, boo
     if (back) {
         btn = lq_circle_btn(hdr, LZ_I_CHEV_L, false);
         lz_on_press(btn, lz_back);
+        /* A finger lands lower than it aims, and the row under it would change a setting.
+         * The flag: outside of the header it is only looked for with that. */
+        lv_obj_set_ext_click_area(btn, 12);
+        lv_obj_add_flag(hdr, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     } else {
         lv_obj_set_style_pad_left(hdr, 12, 0);
     }

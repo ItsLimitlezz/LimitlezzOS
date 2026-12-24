@@ -274,9 +274,8 @@ void lz_scr_meshtastic(lv_obj_t *root)
 
 /* ===== MeshCore ===== */
 
-/* "Coming soon" state: the single button lands on the Airtime split in
- * Settings (focus 2 = airtime scheduler row). */
-static void mc_soon_activate(int idx) { (void)idx; lz_go_focus(LZ_V_SETTINGS, 2); }
+/* "Coming soon" state: the single button lands on the Airtime split in Settings. */
+static void mc_soon_activate(int idx) { (void)idx; lz_go_focus(LZ_V_SETTINGS, LZ_SET_AIRTIME); }
 
 static int g_mc_inset;
 

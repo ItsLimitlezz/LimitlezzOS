@@ -10,12 +10,15 @@ __attribute__((weak)) int lz_backend_rf_dump(char *buf, int n) { (void)n; *buf =
 __attribute__((weak)) void lz_backend_mc_open(const char *name) { (void)name; }
 __attribute__((weak)) void lz_backend_keys_again(void) {}
 
+__attribute__((weak)) void lz_backend_rf_reset(void) {}
+/* they do not say which packet it is */
+void core_shows(const char *text, unsigned id);
+void lz_core_on_mc_channel_self(const char *text, unsigned id) { core_shows(text, id); }
+
 #define NOTHING(name) __attribute__((weak)) long name(void) { return 0; }
 __attribute__((weak)) unsigned lz_svc_packet_id(void) { static unsigned id = 0x5000; return ++id; }
 NOTHING(lz_core_on_ack)
 NOTHING(lz_core_on_nak)
-NOTHING(lz_core_on_echo)
-NOTHING(lz_core_on_mc_channel_self)
 NOTHING(lz_core_on_nodeinfo)
 NOTHING(lz_core_on_position)
 NOTHING(lz_core_on_telemetry)

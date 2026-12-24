@@ -508,3 +508,65 @@ bool keys_judge(void)                           /* of both */
     /* with both networks on, where the hopper is then makes a difference of up to a round */
     return ok && n > 20 && later <= 100 && ack_later <= (a.nets == 3 ? 200 : 100) && ack_sum <= 20 * acks && !b.keys_ms && b.loop < 15 && b.call < 1 && (a.nets != 3 || b.full_ms);
 }
+
+/* ---- what we send ourselves, with path IDs of 1, 2 and 3 bytes ---- */
+extern "C" {
+bool lz_backend_mc_send_public(const char *text);
+bool lz_backend_mc_advert_now(bool flood);
+bool lz_backend_mc_login(const char *name, const char *password);
+bool lz_backend_mc_cli(const char *name, const char *command);
+int  lz_backend_mc_selftest(char *buf, int n);
+}
+static size_t before[4];                        /* so many packets were sent when each of them began */
+void paths_plan(void)
+{
+    keys_plan(3, 0);                            /* only the others and our key */
+    lz_core_on_mc_node(mc[0].pub, mc[0].name, MC_ADV_TYPE_REPEATER, 0);
+}
+void paths_run(ns_t now)
+{
+    static int step;
+    if(step == 12 || now < MS(12000 + 4000 * step)) return;
+    const char *peer = mc[0].name;
+    const uint8_t login_ok[4] = { (uint8_t)step };          /* each answer is another one */
+    switch(step % 4) {
+        case 0:
+            before[step / 4] = board_radio.sent.size();
+            lz_backend_set_mc_path(step / 4);
+            lz_backend_mc_send_public("to all");
+            lz_backend_mc_advert_now(true);
+            lz_backend_mc_advert_now(false);
+            break;
+        case 1:
+            lz_backend_mc_dm(peer, "to you");
+            lz_backend_mc_login(peer, "password");
+            lz_backend_request_nodeinfo(0xAABB0001);        /* on Meshtastic, where these are the first bytes: no path there */
+            break;
+        case 2:                                 /* we are in, and it writes to us */
+            for(char w : { 'R', 'D' }) { key_packet_t k = to_us(mc[0], w, login_ok); inside_rx(1, k.data.data(), (int)k.data.size()); }
+            break;
+        case 3: lz_backend_mc_cli(peer, "ver"); break;
+    }
+    if(++step == 12) before[3] = (size_t)-1;
+}
+bool paths_finish(void)
+{
+    /* header and path byte: to all, our advert, the same for neighbours only, DM, login, ack, console */
+    static const char *const MUST[3] = { " 1500 1100 1200 0900 1d00 0d00 0900", " 1540 1140 1200 0940 1d40 0d40 0940", " 1580 1180 1200 0980 1d80 0d80 0980" };
+    bool ok = true;
+    for(int i = 0; i < 3; i++) {
+        char did[300] = "", b[200];
+        int asked = 0;
+        for(size_t k = before[i]; k < std::min(before[i + 1], board_radio.sent.size()) && strlen(did) < 290; k++) {
+            const std::string &d = board_radio.sent[k].data;
+            if(board_radio.sent[k].sf == 11) asked += !d.compare(0, 4, "\x01\0\xBB\xAA", 4);
+            else sprintf(did + strlen(did), " %02x%02x", (uint8_t)d[0], (uint8_t)d[1]);
+        }
+        lz_backend_set_mc_path(i);
+        lz_backend_mc_selftest(b, sizeof b);
+        bool same = !strcmp(did, MUST[i]) && asked == 1, valid = strstr(b, "=VALID") != NULL;
+        printf("%-34s IDs of %d: sent%s, to a node on Meshtastic %d%s, `mc test` %s\n", "", i + 1, did, asked, same ? "" : ": WRONG", valid ? "valid" : b);
+        ok &= same && valid;
+    }
+    return ok;
+}

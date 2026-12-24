@@ -164,7 +164,7 @@ public:
             case 3:
                 for(int i = 0; i < 5; i++) {
                     uint8_t d[3] = { (uint8_t)(R[i] >> 8), (uint8_t)R[i], _keep[i] };
-                    put(RADIOLIB_SX126X_CMD_WRITE_REGISTER, d, 3);
+                    putN(RADIOLIB_SX126X_CMD_WRITE_REGISTER, d, 3);
                 }
                 napOk = true;
                 for(int i = 0; i < 5; i++) if(peek(R[i]) != _keep[i]) napOk = false;
@@ -211,16 +211,16 @@ public:
         uint8_t *b = raw();
         b[0] = RADIOLIB_SX126X_CMD_SET_STANDBY; b[1] = RADIOLIB_SX126X_STANDBY_XOSC;
         bool rx = xfer(2) && (b[1] & 0x70) == RADIOLIB_SX126X_STATUS_MODE_RX;     /* status from before the command */
-        put(RADIOLIB_SX126X_CMD_SET_RF_FREQUENCY, f.frf, 4);
-        put(RADIOLIB_SX126X_CMD_SET_MODULATION_PARAMS, f.mod, 4);
+        putN(RADIOLIB_SX126X_CMD_SET_RF_FREQUENCY, f.frf, 4);
+        putN(RADIOLIB_SX126X_CMD_SET_MODULATION_PARAMS, f.mod, 4);
         packetParams(f, 0xFF);                          /* longest packet to accept */
         uint8_t s[4] = { RADIOLIB_SX126X_REG_LORA_SYNC_WORD_MSB >> 8, RADIOLIB_SX126X_REG_LORA_SYNC_WORD_MSB & 0xFF,
                          f.sync[0], f.sync[1] };
-        put(RADIOLIB_SX126X_CMD_WRITE_REGISTER, s, 4);
+        putN(RADIOLIB_SX126X_CMD_WRITE_REGISTER, s, 4);
         if(irq) irqParams(irq);
         put(RADIOLIB_SX126X_CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF);
         uint8_t inf[3] = { 0xFF, 0xFF, 0xFF };
-        put(RADIOLIB_SX126X_CMD_SET_RX, inf, 3);
+        putN(RADIOLIB_SX126X_CMD_SET_RX, inf, 3);
         close();
         return rx;
     }
@@ -249,8 +249,8 @@ public:
         put(RADIOLIB_SX126X_CMD_SET_STANDBY, RADIOLIB_SX126X_STANDBY_XOSC);
         irqParams(RADIOLIB_SX126X_IRQ_CAD_DONE | RADIOLIB_SX126X_IRQ_CAD_DETECTED);
         put(RADIOLIB_SX126X_CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF);
-        put(RADIOLIB_SX126X_CMD_SET_CAD_PARAMS, c, 7);
-        put(RADIOLIB_SX126X_CMD_SET_CAD, NULL, 0);
+        putN(RADIOLIB_SX126X_CMD_SET_CAD_PARAMS, c, 7);
+        put(RADIOLIB_SX126X_CMD_SET_CAD);
         close();
     }
     /* start the crystal; returns at once */
@@ -273,6 +273,7 @@ public:
         put(RADIOLIB_SX126X_CMD_CLEAR_IRQ_STATUS, 0xFF, 0xFF);
         bool right = false;
         for(int k = 0; k < 4 && !dead; k++) {
+            put(RADIOLIB_SX126X_CMD_SET_BUFFER_BASE_ADDRESS, 0, 0);      /* it sends from there, not from where we write */
             uint8_t *b = raw();
             b[0] = RADIOLIB_SX126X_CMD_WRITE_BUFFER; b[1] = 0;
             memcpy(b + 2, data, len);
@@ -293,10 +294,10 @@ public:
         uint8_t s = peek(RADIOLIB_SX126X_REG_SENSITIVITY_CONFIG);
         uint8_t w[3] = { RADIOLIB_SX126X_REG_SENSITIVITY_CONFIG >> 8, RADIOLIB_SX126X_REG_SENSITIVITY_CONFIG & 0xFF,
                          (uint8_t)(f.bw500 ? s & 0xFB : s | 0x04) };
-        put(RADIOLIB_SX126X_CMD_WRITE_REGISTER, w, 3);
+        putN(RADIOLIB_SX126X_CMD_WRITE_REGISTER, w, 3);
         if(ask(RADIOLIB_SX126X_CMD_GET_PACKET_TYPE, 1)[2] != RADIOLIB_SX126X_PACKET_TYPE_LORA) { close(); return false; }
         uint8_t none[3] = { 0, 0, 0 };
-        put(RADIOLIB_SX126X_CMD_SET_TX, none, 3);
+        putN(RADIOLIB_SX126X_CMD_SET_TX, none, 3);
         close();
         return !dead;
     }
@@ -417,14 +418,18 @@ private:
         delayMicroseconds(1);           /* BUSY takes up to 0.6 us to rise */
         return true;
     }
-    void put(uint8_t op, const uint8_t *d, int n)
+    /* Not one more put(): a literal 0 is a null pointer too, so put(op, 0, 0) would mean "no
+     * parameters". That sent the buffer base command without its addresses, and then every
+     * frame of the hopper left from the wrong place in the chip's buffer: nobody heard us. */
+    void putN(uint8_t op, const uint8_t *d, int n)
     {
         raw()[0] = op;
         if(n) memcpy(raw() + 1, d, n);
         xfer(1 + n);
     }
-    void put(uint8_t op, uint8_t a)            { put(op, &a, 1); }
-    void put(uint8_t op, uint8_t a, uint8_t b) { uint8_t d[2] = { a, b }; put(op, d, 2); }
+    void put(uint8_t op)                       { putN(op, NULL, 0); }
+    void put(uint8_t op, uint8_t a)            { putN(op, &a, 1); }
+    void put(uint8_t op, uint8_t a, uint8_t b) { uint8_t d[2] = { a, b }; putN(op, d, 2); }
     /* read command: the status comes at [1], n bytes of answer from [2] */
     uint8_t *ask(uint8_t op, int n)
     {
@@ -445,11 +450,11 @@ private:
     {
         uint8_t d[6] = { (uint8_t)(f.preamble >> 8), (uint8_t)f.preamble, RADIOLIB_SX126X_LORA_HEADER_EXPLICIT,
                          len, RADIOLIB_SX126X_LORA_CRC_ON, RADIOLIB_SX126X_LORA_IQ_STANDARD };
-        put(RADIOLIB_SX126X_CMD_SET_PACKET_PARAMS, d, 6);
+        putN(RADIOLIB_SX126X_CMD_SET_PACKET_PARAMS, d, 6);
     }
     void irqParams(uint16_t m)
     {
         uint8_t d[8] = { (uint8_t)(m >> 8), (uint8_t)m, (uint8_t)(m >> 8), (uint8_t)m, 0, 0, 0, 0 };
-        put(RADIOLIB_SX126X_CMD_SET_DIO_IRQ_PARAMS, d, 8);
+        putN(RADIOLIB_SX126X_CMD_SET_DIO_IRQ_PARAMS, d, 8);
     }
 };

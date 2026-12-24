@@ -194,6 +194,7 @@ static void settings_defaults(void)
     S.settings.timeout = 1;   /* 30s */
     S.settings.airtime = LZ_AIRTIME_DEFAULT;
     S.settings.tx = 3;        /* Max (22 dBm) - matches the radio's init power */
+    S.settings.mc_path = 0;   /* 1 byte, as MeshCore does */
     S.settings.kb_light = 0;  /* Auto */
     S.settings.tz_idx = 0;    /* Eastern (EST/EDT, DST-aware) by default */
     S.settings.clock24 = false;
@@ -207,6 +208,7 @@ static void settings_sanitize(void)
     if(!LZ_MESHCORE_ENABLED) S.net_mc = false;
     S.settings.airtime = lz_airtime_mode_clamp(S.settings.airtime);
     S.settings.tx = clamp_i(S.settings.tx, 0, 3);
+    S.settings.mc_path = clamp_i(S.settings.mc_path, 0, 2);
     S.settings.bright = clamp_i(S.settings.bright, 5, 100);
     S.settings.timeout = clamp_i(S.settings.timeout, 0, 4);
     S.settings.kb_light = clamp_i(S.settings.kb_light, 0, 2);
@@ -231,6 +233,7 @@ static void settings_put(const lz_user_settings_t *p)
     S.settings.developer = p->developer;
     S.settings.app_source = p->app_source;
     S.settings.look = p->look;
+    S.settings.mc_path = p->mc_path;
     settings_sanitize();
 }
 
@@ -241,7 +244,7 @@ static lz_user_settings_t settings_get(void)
         S.net_mt, S.net_mc, S.settings.airtime, S.settings.tx, S.settings.gps,
         S.settings.bright, S.settings.timeout, S.settings.kb_light,
         S.settings.tz_idx, S.settings.clock24, S.settings.save,
-        S.settings.developer, S.settings.app_source, S.settings.look,
+        S.settings.developer, S.settings.app_source, S.settings.look, S.settings.mc_path,
     };
     return p;
 }
@@ -283,6 +286,7 @@ static void settings_apply_runtime(void)
     lz_backend_set_airtime(S.settings.airtime);
     lz_apply_networks();
     lz_backend_set_tx_power(tx_dbm_for_idx(S.settings.tx));
+    lz_backend_set_mc_path(S.settings.mc_path);
     lq_set_look((lq_look_t)S.settings.look);
 }
 
@@ -378,6 +382,7 @@ static void storage_again(void)
             #define KEEP(f) if(mine.f != b->f) p.f = mine.f
             KEEP(net_mt); KEEP(net_mc); KEEP(airtime); KEEP(tx); KEEP(gps); KEEP(bright); KEEP(timeout);
             KEEP(kb_light); KEEP(tz_idx); KEEP(clock24); KEEP(save); KEEP(developer); KEEP(app_source); KEEP(look);
+            KEEP(mc_path);
             #undef KEEP
             settings_put(&p);
             settings_apply_runtime();
@@ -1398,8 +1403,7 @@ void lz_onboard_advance(void)
 
 bool lz_settings_slider_focused(void)
 {
-    /* settings focus order: 0 Meshtastic, 1 MeshCore, then rows; brightness is focus 7 */
-    return S.focus == 7;
+    return S.focus == LZ_SET_BRIGHT;
 }
 
 void lz_settings_bright_adjust(int delta)

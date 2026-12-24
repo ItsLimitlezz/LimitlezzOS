@@ -122,18 +122,24 @@ void inside_catch(float mt, float mc, inside_windows_t *w);
 /* what it says about our own frame */
 static struct { ns_t at; unsigned failed, counted, fell; bool measured; } own;
 void lz_core_on_tx_failed(uint32_t id) { own.failed++; keys_log("not sent %x", id); }
-void lz_core_on_mc_channel_self(const char *text) { own.failed += !strncmp(text, "[not sent]", 10); }
-void lz_dbg_log(uint32_t, const char *, const char *fmt, ...)
+void core_shows(const char *text, uint32_t id) { own.failed += !strncmp(text, "[not sent]", 10); echo_shown(text, id); }
+void lz_dbg_log(uint32_t cat, const char *, const char *fmt, ...)
 {
     own.counted += strstr(fmt, "tx failed") != NULL;
     own.fell += strstr(fmt, "using slots") != NULL;
+    char line[200];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(line, sizeof line, fmt, a);
+    va_end(a);
+    if(cat == LZ_DBG_ERR) echo_alarm(line);
 }
 }
 
 /* ---- scenarios ---- */
 enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
        ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096, SLOW = 8192,
-       KEYS = 16384, DEC23 = 32768, HELD = 65536, CHANNELS = 131072 };
+       KEYS = 16384, DEC23 = 32768, ECHO = 65536, PATHS = 131072, HELD = 262144, CHANNELS = 524288 };
 static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
@@ -249,6 +255,10 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "keys and signatures, MeshCore",      MESHCORE | TASK | KEYS,   400 },     /* once without and once with the key task */
     { "keys and signatures, Meshtastic",    MESHTASTIC | TASK | KEYS, 400 },
     { "keys and signatures, both",          BOTH | HOP | TASK | KEYS, 400 },
+    { "our packets repeated, Meshtastic",   MESHTASTIC | ECHO,    465 },
+    { "our packets repeated, MeshCore",     MESHCORE | ECHO,      465 },
+    { "our packets repeated, both",         BOTH | HOP | ECHO,    465 },
+    { "all we send, path IDs of 1 to 3",    BOTH | HOP | PATHS,   65 },
 };
 static ns_t end_at, worst_loop, worst_call;
 static ns_t hung_at, back_at, hung_loop;        /* hung_loop: slowest pass from one to the other */
@@ -335,6 +345,7 @@ static void band_run(ns_t now)
  * Whatever happens to a channel, what was meant for it goes out on it or not at all. */
 #ifdef MT_CHANNELS
 #include "../../sim/mt_channel_vectors.h"
+extern "C" bool inside_rx(int net, const void *data, int len);
 static struct { unsigned step, refused; int heard[3]; bool wrong; } chans;
 static mt_channel_t chan_of(int i)
 {
@@ -384,8 +395,37 @@ static bool chan_send(uint32_t chan, uint32_t id, const char *text)
     p.plen = (uint16_t)strlen(strcpy((char *)p.payload, text));
     return lz_backend_send(&p);
 }
+/* "I do not know your key", from a node that is on this channel */
+static void chan_no_key(int slot, uint32_t from)
+{
+    mt_data_t d = {};
+    mt_frame_t f = {};
+    uint8_t b[80];
+    f.from = from; f.to = 0x11223344; f.id = from + 1; f.channel_hash = (uint8_t)mt_channel_hash_at(slot);
+    d.portnum = MT_PORT_ROUTING; d.request_id = 0xA0F0; d.has_bitfield = true;
+    d.payload[0] = 3 << 3; d.payload[1] = MT_ROUTE_PKI_UNKNOWN_PUBKEY; d.plen = 2;
+    int n = mt_data_encode(b + MT_HEADER_LEN, sizeof b - MT_HEADER_LEN, &d);
+    mt_crypt_at(slot, b + MT_HEADER_LEN, n, f.from, f.id);
+    mt_header_write(b, &f);
+    inside_rx(0, b, MT_HEADER_LEN + n);
+}
+/* neighbours repeat what we sent on a private channel and on LongFast */
+static void chan_repeat(void)
+{
+    static size_t seen;
+    for(; seen < board_radio.sent.size(); seen++) {
+        std::string d = board_radio.sent[seen].data;
+        mt_frame_t f;
+        if(board_radio.sent[seen].sf != 11 || !mt_header_read((const uint8_t *)d.data(), d.size(), &f) || (f.id != 0xB001 && f.id != 0xB003)) continue;
+        d[12]--;
+        for(uint8_t relay : { 0x21, 0x42, 0x21 }) { d[15] = (char)relay; inside_rx(0, d.data(), (int)d.size()); }
+    }
+}
 static void chan_run(ns_t now)
 {
+    static bool told;
+    if(!told && now > MS(13500)) { told = true; chan_no_key(1, 0x433E1D30); chan_no_key(0, 0x433E1D40); }
+    chan_repeat();
     if(chans.step == 8 || now < MS(9000 + 3000 * chans.step)) return;
     switch(chans.step++) {
         case 0: chans.wrong |= !chan_send(101, 0xB001, "for one"); break;
@@ -401,7 +441,7 @@ static void chan_run(ns_t now)
 static bool chan_judge(void)
 {
     static const struct { uint32_t id; int slot; const char *text; } OUT[] = { { 0xB001, 3, "for one" }, { 0xB002, 2, "for the other" }, { 0xB003, 0, "for all" }, { 0xB008, 3, "moved" } };
-    int out[4] = {}, acks = 0, bad = 0, waited = 0;
+    int out[4] = {}, acks = 0, bad = 0, waited = 0, info[2] = {};
     for(const radio_packet_t &p : board_radio.sent) {
         const uint8_t *b = (const uint8_t *)p.data.data();
         mt_frame_t f;
@@ -410,13 +450,18 @@ static bool chan_judge(void)
         int slot = mt_channel_open(&f, &d);     /* channel 101 is in slot 3 by now */
         if(slot >= 0 && d.portnum == MT_PORT_ROUTING && d.request_id == 0xA000) { acks++; bad += slot != 3; }
         for(int i = 0; i < 4; i++) if(f.id == OUT[i].id) { out[i]++; bad += slot != OUT[i].slot || strncmp((char *)d.payload, OUT[i].text, d.plen); }
+        if(slot >= 0 && d.portnum == MT_PORT_NODEINFO && (f.to == 0x433E1D30 || f.to == 0x433E1D40)) {        /* on the channel they told us on */
+            info[f.to == 0x433E1D40]++; bad += slot != (f.to == 0x433E1D30 ? 3 : 0);
+        }
         bad += f.id == 0xB004 || f.id == 0xB006;
         if(f.id == 0xB005 || f.id == 0xB007) { waited++; bad += slot != 3; }     /* encrypted when it was typed: only that key opens it */
     }
     bool ok = !bad && !chans.wrong && out[0] == 1 && out[1] == 1 && out[2] == 1 && out[3] == 1 && acks && chans.refused == 2 && !own.failed && waited == 2 &&
-              chans.heard[0] && chans.heard[1] && chans.heard[2] && chans.step == 8;
+              chans.heard[0] && chans.heard[1] && chans.heard[2] && chans.step == 8 && info[0] == 1 && info[1] == 1 && echo_by(0xB001) == 2 && echo_by(0xB003) == 2;
     printf("%-34s heard on the channels %d, %d and LongFast %d%s; sent %d %d %d %d, acks %d, refused %u, in the queue as their channel went %d, on a wrong channel %d\n", "",
            chans.heard[0], chans.heard[1], chans.heard[2], chans.wrong ? " (WRONG)" : "", out[0], out[1], out[2], out[3], acks, chans.refused, waited, bad);
+    printf("%-34s our key to who lacked it: %d on their channel, %d on LongFast; repeaters of a private message %d, of a public one %d\n", "",
+           info[0], info[1], echo_by(0xB001), echo_by(0xB003));
     return ok;
 }
 #else                                           /* a tree from before the private channels */
@@ -475,6 +520,8 @@ static void loop_task(void *)
         if(what & KEYS) keys_run(t0);
         if(what & HELD) held_run(t0);
         if(what & CHANNELS) chan_run(t0);
+        if(what & PATHS) paths_run(t0);
+        if(what & ECHO) echo_run((what & BOTH) / MESHTASTIC, t0);
         bool full = keys_full();
         ns_t t1 = board_now();
         lz_backend_loop();
@@ -506,7 +553,7 @@ static void finish(void)
     const char *name = SCENE[scene_no].name;
     const board_faults_t &f = board_faults;
     const auto &w = board_radio.wild;
-    bool ok = !endless && !f.early && !f.foreign && !f.fights && !f.clashes && !f.ended && !f.low && !w.fsk && !w.band && !w.old;
+    bool ok = !endless && !f.early && !f.foreign && !f.fights && !f.clashes && !f.ended && !f.low && !w.fsk && !w.band && !w.old && !w.other && !board_radio.cut;
     printf("%-34s early %u  foreign %u  both on MISO %u  clashes %u  bus ended %u  low without the bus %.1f ms\n",
            name, f.early, f.foreign, f.fights, f.clashes, f.ended, f.low / 1e6);
     if(endless) printf("%-34s the loop never came back\n", "");
@@ -521,7 +568,9 @@ static void finish(void)
     }
     printf("%-34s sent %zu; hangs %u, resets %u; slowest loop %.1f ms, slowest call of the driver %.1f ms\n", "",
            board_radio.sent.size(), board_radio.hangs, board_radio.resets, worst_loop / 1e6, worst_call / 1e6);
-    if(w.fsk || w.band || w.old) printf("%-34s WRONG TRANSMITS: %u in FSK mode, %u outside the band, %u of an old frame\n", "", w.fsk, w.band, w.old);
+    if(w.fsk || w.band || w.old || w.other)
+        printf("%-34s WRONG TRANSMITS: %u in FSK mode, %u outside the band, %u of an old frame, %u of something else than the frame\n", "", w.fsk, w.band, w.old, w.other);
+    if(board_radio.cut) printf("%-34s PARAMETERS MISSING: %u commands, the last one 0x%02X\n", "", board_radio.cut, board_radio.cut_op);
     if(sender.blocks) printf("%-34s the display waited more than 0.2 ms for %.1f %% of its blocks, at most %.2f ms\n", "",
                              100.0 * sender.waits / sender.blocks, sender.worst / 1e6);
     static char b[5000];
@@ -570,6 +619,8 @@ static void finish(void)
     if(what & KEYS) keys_finish(worst_call);
     if(what & HELD) ok &= held_judge();
     if(what & CHANNELS) ok &= chan_judge();
+    if(what & ECHO) ok &= echo_finish();
+    if(what & PATHS) ok &= paths_finish();
     write_sent();
     printf("%-34s %s\n", "", ok ? "ok" : "FAILED");
     fflush(stdout);
@@ -692,7 +743,8 @@ int main(int argc, char **argv)
             else if(what & HELD) held_plan();
             else if(what & CHANNELS) chan_plan();
             else if(argc > 2 || as_measured) traffic_real(end_at - MS(5000));
-            else traffic_dense(what & MESHTASTIC, what & MESHCORE, end_at - MS(3000));
+            else if(what & PATHS) paths_plan();
+            else if(!(what & ECHO)) traffic_dense(what & MESHTASTIC, what & MESHCORE, end_at - MS(3000));
             board_run(loop_task);
         }
         bad += went_wrong(p, SCENE[i].name);

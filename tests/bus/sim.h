@@ -96,11 +96,16 @@ void noInterrupts(void);                     /* no other task on this core until
 void interrupts(void);
 inline long random(long a, long b) { return a + rand() % (b - a); }
 inline long random(long a) { return rand() % a; }
-struct SerialT { template<class... A> void printf(const char *, A...) {} template<class T> void println(T) {} template<class T> void print(T) {} bool available(void) { return false; } };
+extern int g_verbose;
+struct SerialT {
+    template<class... A> void printf(const char *f, A... a) { if(g_verbose) ::printf(f, a...); }
+    void println(const char *s) { printf("%s\n", s); }
+    void print(const char *s) { printf("%s", s); }
+    bool available(void) { return false; }
+};
 extern SerialT Serial;
 #define ARDUHAL_LOG_LEVEL 1
 #define ARDUHAL_LOG_LEVEL_ERROR 1
-extern int g_verbose;
 #define log_e(...) do { if(g_verbose > 1) { printf("    " __VA_ARGS__); puts(""); } } while(0)
 #define log_w log_e
 #define log_i(...) do { } while(0)
@@ -108,6 +113,7 @@ extern int g_verbose;
 #define log_v(...) do { } while(0)
 inline void *heap_caps_malloc(size_t n, int) { return malloc(n); }
 inline void *heap_caps_malloc_prefer(size_t n, ...) { return malloc(n); }
+inline void heap_caps_free(void *p) { free(p); }
 enum { MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_INTERNAL = 2, MALLOC_CAP_8BIT = 4 };
 
 /* ---- GPIO registers ---- */
@@ -181,6 +187,16 @@ void card_init(uint32_t sectors);
 void card_fail(int percent);                 /* so many answers are damaged */
 bool card_same(uint32_t sector, const uint8_t *data);
 bool panel_dark(void);                       /* its clock or data pin is not connected */
-void panel_answers(int bits, uint32_t line_ns);      /* a read on its data line: so many bits before the number (-1: never); it refreshes this fast */
+/* The display refreshes by a clock of its own: so many ns a line, and up to `wobble` (a share of it)
+ * more or less, to and fro in so many seconds. */
+void panel_clock(double line_ns, double wobble = 0, double secs = 60);
+double panel_lines(double ns);               /* lines it has shown until then, 340 a refresh */
+double panel_when(double lines);
+/* What it answers when it is asked on its data line: the first bit on top; false = nothing.
+ * `first`: something else was sent since it was last asked for its line, 45h. Its TE output: -1 off, else what 35h said. */
+struct Asked { uint8_t cmd; double lines; bool first; int te, tear_line; double wait_us; };
+extern std::function<bool(const Asked &, uint64_t &)> g_panel_says;
+extern uint32_t g_panel_asked;               /* so many questions so far, */
+extern uint64_t g_panel_ns;                  /* and the display was selected so long for them */
 extern uint16_t g_panel[320][240];           /* what it shows, [x][y], as RGB565 */
 extern std::function<void(int x, int y, uint64_t ns)> g_on_px;       /* called for every pixel, with the time it came */

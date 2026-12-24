@@ -497,14 +497,16 @@ bool lz_svc_ui_poll(int busy)
 }
 
 /* Heard-by tracking (RAM only): when a neighbour rebroadcasts a packet we sent,
- * the backend/sim delivers a frame whose from == our num; we count the distinct
- * non-zero relay_node bytes per sent packet id. Ring of HEARD_N slots. */
+ * the backend/sim calls lz_core_on_echo(); we count the distinct non-zero relays
+ * per sent packet id: one byte on Meshtastic, 1-3 on MeshCore, whose packets have
+ * no id, so their hash serves as one.
+ * Ring of HEARD_N slots; id 0 = the last message was not sent, nothing to count. */
 #define HEARD_N 8
 #define HEARD_RELAYS 16
 typedef struct {
     uint32_t pkt_id, seq;
     char     addr[16];
-    uint8_t  relay[HEARD_RELAYS];
+    uint32_t relay[HEARD_RELAYS];
     uint8_t  n;
     bool     used;
 } heard_slot_t;
@@ -530,12 +532,12 @@ static int heard_count_addr(const char *addr)            /* n of the NEWEST used
         if(!g_heard[i].used || strcmp(g_heard[i].addr, addr) != 0) continue;
         if(idx < 0 || g_heard[i].seq > g_heard[idx].seq) idx = i;
     }
-    return idx < 0 ? -1 : (int)g_heard[idx].n;
+    return idx < 0 || !g_heard[idx].pkt_id ? -1 : (int)g_heard[idx].n;
 }
 
-void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node)
+void lz_core_on_echo(uint32_t pkt_id, uint32_t relay)
 {
-    if(pkt_id == 0 || relay_node == 0) return;
+    if(pkt_id == 0 || relay == 0) return;
     int d = delivery_find(pkt_id);
     if(d >= 0 && !g_delivery[d].echoed) {      /* on its way: more patience, and one repeat at most */
         g_delivery[d].echoed = true;
@@ -544,23 +546,19 @@ void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node)
     for(int i = 0; i < HEARD_N; i++) {
         if(!g_heard[i].used || g_heard[i].pkt_id != pkt_id) continue;
         for(uint8_t j = 0; j < g_heard[i].n; j++)
-            if(g_heard[i].relay[j] == relay_node) return;   /* already counted */
+            if(g_heard[i].relay[j] == relay) return;   /* already counted */
         if(g_heard[i].n < HEARD_RELAYS) {
-            g_heard[i].relay[g_heard[i].n++] = relay_node;
+            g_heard[i].relay[g_heard[i].n++] = relay;
             if(lz_dbg_on(LZ_DBG_RADIO))
                 lz_dbg_log(LZ_DBG_RADIO, NULL, "echo 0x%08x relay 0x%02x -> heard %d",
-                           (unsigned)pkt_id, relay_node, g_heard[i].n);
+                           (unsigned)pkt_id, (unsigned)relay, g_heard[i].n);
             mark_dirty();
         }
         return;
     }
 }
 
-int lz_svc_heard_count(const lz_thread_rt *t)
-{
-    if(!t || t->net != LZ_NET_MT) return -1;
-    return heard_count_addr(t->addr);
-}
+int lz_svc_heard_count(const lz_thread_rt *t) { return t ? heard_count_addr(t->addr) : -1; }
 
 int lz_svc_heard_selftest(char *buf, int n)
 {
@@ -577,6 +575,8 @@ int lz_svc_heard_selftest(char *buf, int n)
     if(heard_count_addr("!selftest") != 2 || heard_count_addr("!other") != -1) fail = 1;
     heard_track("!selftest", 0x5678);
     if(heard_count_addr("!selftest") != 0) fail = 1;              /* newest slot wins */
+    heard_track("!selftest", 0);
+    if(heard_count_addr("!selftest") != -1) fail = 1;             /* not sent, nothing to count */
 
     memcpy(g_heard, save, sizeof save);
     g_heard_head = save_head;
@@ -1656,7 +1656,7 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
 
     if(!track) {
         bool sent = send_text_packet(t, text, pid);
-        if(sent) heard_track(t->addr, pid);
+        heard_track(t->addr, sent ? pid : 0);
         uint8_t status = sent ? LZ_MSG_NONE : LZ_MSG_FAILED;
         uint8_t fail = sent ? LZ_FAIL_NONE : LZ_FAIL_RADIO_SEND;
         lz_msg_rt m = { .self = true, .ts = ts, .status = status,
@@ -1725,6 +1725,7 @@ bool lz_svc_resend(int tail_idx)
     }
     if(send_text_packet(g_open, m->text, pid)) heard_track(g_open->addr, pid);
     else {
+        if(g_open->is_channel) heard_track(g_open->addr, 0);
         delivery_forget(pid);
         m->status = LZ_MSG_FAILED;
         m->sent_ms = 0;
@@ -2554,9 +2555,11 @@ void lz_core_on_mc_channel_text(const char *sender, const char *text, float snr)
 }
 
 /* our own Public-channel send -> show it in the Public thread */
-void lz_core_on_mc_channel_self(const char *text)
+void lz_core_on_mc_channel_self(const char *text, uint32_t pkt_id)
 {
-    mc_thread_append(lz_svc_mc_channel_thread(), true, text);
+    lz_thread_rt *t = lz_svc_mc_channel_thread();
+    if(t) heard_track(t->addr, pkt_id);
+    mc_thread_append(t, true, text);
 }
 
 /* a MeshCore direct message arrived from `pubkey` -> that peer's DM thread */

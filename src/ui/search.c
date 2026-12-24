@@ -61,16 +61,19 @@ typedef struct {
 
 static const lz_search_setting_t LZ_SEARCH_SETTINGS[] = {
     { "Wi-Fi",         "Settings \xC2\xB7 Connectivity", LZ_V_WIFI,     -1 },
-    { "Airtime",       "Settings \xC2\xB7 Radio",        LZ_V_SETTINGS,  2 },
-    { "TX power",      "Settings \xC2\xB7 Radio",        LZ_V_SETTINGS,  3 },
-    { "GPS",           "Settings \xC2\xB7 Connectivity", LZ_V_SETTINGS,  6 },
-    { "Brightness",    "Settings \xC2\xB7 Display",      LZ_V_SETTINGS,  7 },
-    { "Look",          "Settings \xC2\xB7 Display",      LZ_V_SETTINGS,  8 },
-    { "Keyboard light","Settings \xC2\xB7 Display",      LZ_V_SETTINGS,  9 },
-    { "Sleep after",   "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, 10 },
+    { "Airtime",       "Settings \xC2\xB7 Radio",        LZ_V_SETTINGS, LZ_SET_AIRTIME },
+    { "TX power",      "Settings \xC2\xB7 Radio",        LZ_V_SETTINGS, LZ_SET_TX },
+#if LZ_MESHCORE_ENABLED
+    { "MeshCore path size", "Settings \xC2\xB7 Radio",    LZ_V_SETTINGS, LZ_SET_MC_PATH },
+#endif
+    { "GPS",           "Settings \xC2\xB7 Connectivity", LZ_V_SETTINGS, LZ_SET_GPS },
+    { "Brightness",    "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_BRIGHT },
+    { "Look",          "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_LOOK },
+    { "Keyboard light","Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_KEYLIGHT },
+    { "Sleep after",   "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_SLEEP },
     { "Time zone",     "Settings \xC2\xB7 Time",         LZ_V_TZPICK,   -1 },
     { "Set time",      "Settings \xC2\xB7 Time",         LZ_V_SETTIME,  -1 },
-    { "Power save",    "Settings \xC2\xB7 Power",        LZ_V_SETTINGS, 14 },
+    { "Power save",    "Settings \xC2\xB7 Power",        LZ_V_SETTINGS, LZ_SET_SAVE },
     { "Battery",       NULL,                              LZ_V_SYSTEM,  -1 },
     { "System",        "Settings \xC2\xB7 Device",       LZ_V_SYSTEM,   -1 },
 };

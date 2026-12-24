@@ -42,7 +42,7 @@ glyph, grouped settings cards).
 
 ### MeshCore compatibility
 
-Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). LimitlezzOS carries its own clean-room codec (`src/services/mcproto.c`), re-verified against upstream: UTF-8 text/padding validation (DMs and channels), UTF-8-safe advert names, group text type check, `TXT_TYPE_CLI_COMMAND` (3) ignored as non-chat, encrypted `PATH` returns decoded so flood DMs show delivered, 6-byte ACKs, Ed25519 advert signature verification, and the null-key (all-zero pubkey) sink guard. Codec tests: `tests/mcproto_test.c` (runs in CI). The v1.19 changes still need a hardware retest against a live mesh.
+Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). LimitlezzOS carries its own clean-room codec (`src/services/mcproto.c`), re-verified against upstream: UTF-8 text/padding validation (DMs and channels), UTF-8-safe advert names, group text type check, `TXT_TYPE_CLI_COMMAND` (3) ignored as non-chat, encrypted `PATH` returns decoded so flood DMs show delivered, 6-byte ACKs, Ed25519 advert signature verification, the null-key (all-zero pubkey) sink guard, and path IDs of 1, 2 or 3 bytes (`path.hash.mode`: Settings > MeshCore path size, or `mc path`). Codec tests: `tests/mcproto_test.c` (runs in CI). The v1.19 changes still need a hardware retest against a live mesh.
 
 **Remote admin (repeaters / room servers):** log in and send CLI commands from the serial console or the on-device Terminal: `mc login <peer> <password>`, `mc cmd <peer> <command>`, `mc sessions`. Replies appear live in the Terminal; the password is never echoed. Logins are kept in RAM only, and the T-Deck never executes CLI commands sent to it. Needs a hardware test against a real repeater. Hardware checklist: [`docs/tdeck-meshcore-hardware-test.md`](docs/tdeck-meshcore-hardware-test.md).
 
@@ -56,7 +56,8 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Clock** — status-bar time, NTP sync over Wi-Fi, named timezone picker, automatic DST (US/EU), **12-hour (AM/PM) or 24-hour** format.
 - **Meshtastic channel messaging (LongFast)** — send **and** receive on the public channel.
 - **Private Meshtastic channels** — up to seven, each with a chat of its own. Checked against
-  the official Python package (frames, share links, the app link); not yet on the air.
+  the official Python package (frames, share links, the app link) and the official firmware
+  2.7.26 on a computer (both read each other); not yet on the air.
 - **Meshtastic direct messages (PKI)** — encrypted DMs both ways with real nodes
   (X25519 + AES-256-CCM), keys exchanged via NodeInfo and **persisted across
   reboots**; we send a ROUTING ack so the sender sees "delivered". Hardware-verified.
@@ -67,7 +68,8 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Wi-Fi** — scan, connect, saved password, auto-connect toggle, forget; T-Deck
   hardware stores saved credentials in ESP32 NVS instead of plaintext SD files.
 - **User settings** — network toggles, brightness, sleep timeout, keyboard
-  light, TX power, time zone, clock format, GPS toggle, and power saving persist.
+  light, TX power, MeshCore path size, time zone, clock format, GPS toggle, and power
+  saving persist.
 - **Battery & charging** — live percentage + charge state; System page telemetry.
 - **Keyboard backlight** — Auto / On / Off (I2C).
 - **Sleep & power saving** — idle dim/sleep, CPU down-clock.

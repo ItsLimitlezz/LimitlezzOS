@@ -49,6 +49,7 @@
 #include "ui/lq/lq.h"
 #include "ui/ui_debug.h"
 #include "services/app_permissions.h"
+#include "services/mt_channels.h"
 #include "services/mesh.h"
 #include "services/feedback.h"
 #include "services/power_policy.h"
@@ -426,10 +427,8 @@ static void sc_send(const lz_sc_rect_t *r, int n)
     }
     for(int i = 0; i < n; i++) {
         const lv_color_t *p = r[i].px;
-        for(int x = 0; x < r[i].w; x++, p += r[i].h) {
+        for(int x = 0; x < r[i].w; x++, p += r[i].h)        /* the mirror hears nothing of it, as on the device */
             for(int y = 0; y < r[i].h; y++) fb[(r[i].y + y) * LZ_W + r[i].x + x] = p[y];
-            lz_mirror_flush(r[i].x + x, r[i].y, r[i].x + x, r[i].y + r[i].h - 1, (const uint16_t *)p);
-        }
         flushed_px += (unsigned long)(r[i].w * r[i].h);
     }
     sc_left = 3;
@@ -741,7 +740,7 @@ static int shots(const char *dir)
     lz_ui_key(LZ_K_BACK, 0); pump(30);
 
     /* toggle MeshCore off in Settings -> airtime rebalances to 100% */
-    S.view = LZ_V_SETTINGS; S.focus = 1; lz_rebuild();
+    S.view = LZ_V_SETTINGS; S.focus = LZ_SET_MC; lz_rebuild();
     lz_ui_key(LZ_K_ENTER, 0);
     pump(60);
     snprintf(path, sizeof path, "%s/14-settings-mc-off.bmp", dir);
@@ -854,7 +853,7 @@ static int shots(const char *dir)
     /* regression: focus moving below the fold must autoscroll (settings
      * rows are nested in group cards -> needs recursive scroll-to-view) */
     S.view = LZ_V_SETTINGS; S.focus = 0; lz_rebuild();
-    for(int i = 0; i < 9 && S.focus != 7; i++) lz_ui_key(LZ_K_DOWN, 0);   /* down to Brightness */
+    for(int i = 0; i < 9 && S.focus != LZ_SET_BRIGHT; i++) lz_ui_key(LZ_K_DOWN, 0);
     pump(60);
     snprintf(path, sizeof path, "%s/25-settings-autoscroll.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
@@ -909,7 +908,7 @@ static int shots(const char *dir)
     write_bmp(path); printf("wrote %s\n", path);
 
     /* settings scrolled to the TIME group */
-    S.view = LZ_V_SETTINGS; S.focus = 11; lz_rebuild(); pump(40);
+    S.view = LZ_V_SETTINGS; S.focus = LZ_SET_ZONE; lz_rebuild(); pump(40);
     snprintf(path, sizeof path, "%s/34-settings-time.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
@@ -945,7 +944,7 @@ static int shots(const char *dir)
     S.hints = false; lz_rebuild(); pump(10);
 
     /* Settings in hint mode ('?'): keycap badges on shortcut rows */
-    S.hints = true; S.view = LZ_V_SETTINGS; S.focus = 4; lz_rebuild(); pump(40);
+    S.hints = true; S.view = LZ_V_SETTINGS; S.focus = LZ_SET_WIFI; lz_rebuild(); pump(40);
     snprintf(path, sizeof path, "%s/43-settings-hints.bmp", dir); write_bmp(path);
     printf("wrote %s\n", path);
     /* Meshtastic + Contacts in hint mode ('?'): tab keycaps / row number badges */
@@ -1058,7 +1057,7 @@ static int shots(const char *dir)
         pump(1500);
         SHOT_CHECK(lz_svc_time_source() == LZ_TIME_MESH && !on_screen(lz_ui_root(), "--:--"), "lock: a time from the mesh shows by itself");
         S.view = LZ_V_SETTIME; lz_settime_enter(); lz_rebuild(); HOME_SHOT("o-set-time-mesh");
-        S.view = LZ_V_SETTINGS; S.focus = 12; lz_rebuild(); pump(400); HOME_SHOT("p-settings-mesh");
+        S.view = LZ_V_SETTINGS; S.focus = LZ_SET_TIME; lz_rebuild(); pump(400); HOME_SHOT("p-settings-mesh");
         lz_svc_forget_time();
         S.view = LZ_V_LOCK; lz_rebuild(); pump(100);
         lz_svc_set_time(now);
@@ -1081,51 +1080,117 @@ static int shots(const char *dir)
  * which they are sourced to. Returns 0 on success. */
 static int g_redraws;
 static void count_redraw(void) { g_redraws++; }
-/* a model of the panel: does a frame written by columns from t = 0, taking W us,
- * cross the refresh (period P) that is at GSCAN line g when the write starts? */
-static bool phase_tears(double g, double P, double W)
+/* services/disp_phase.h with a display whose answers have a bit that goes up and down with its
+ * refresh. Its clock may wander. micros() goes round meanwhile. */
+typedef struct {
+    double   us, line;                       /* now; lines the display has shown so far */
+    double   P, wander;                      /* us per refresh; so much more and less within a minute */
+    int      from, to, every;                /* high from line .. up to line .., in every refresh or in every second */
+    int      kind;                           /* 0 = that; 1 low, 2 high for ever, 3 noise, 4 one answer in 20 is wrong, 5 every 10 ms, 6 every 25 ms, 7 comes when it likes */
+} dp_t;
+static uint32_t dp_rand(void) { static uint32_t r = 1; return (r = r * 1664525u + 1013904223u) >> 8; }
+static double dp_lines(const dp_t *d, double us) { return us * LZ_PHASE_LINES / d->P / (1 + d->wander * sin(d->us * 2 * 3.14159265 / 60e6)); }
+static void dp_pass(dp_t *d, double us) { d->line += dp_lines(d, us); d->us += us; }
+static bool dp_bit(const dp_t *d)
 {
-    double line = P / LZ_PHASE_LINES;
-    for(int pass = 0; pass < 3; pass++) {
-        double top = (pass * LZ_PHASE_LINES + LZ_PHASE_TOP - g) * line;   /* line 0 shown at */
-        int state = -1;
-        for(int c = 0; c < LZ_PHASE_VISIBLE; c++) {
-            double shown = top + c * line;
-            if(shown < 0) continue;                       /* before the write began */
-            int is_new = shown >= (c + 1) * W / LZ_PHASE_VISIBLE;
-            if(state >= 0 && is_new != state) return true;
-            state = is_new;
-        }
+    const int n = LZ_PHASE_LINES * d->every;
+    int l = (int)fmod(d->line, n), from = d->from;
+    if(d->kind == 7) from += (int)((uint32_t)(d->line / n) * 2654435761u >> 25);
+    const bool v = d->from < d->to ? l >= from && l < d->to : l >= from || l < d->to;
+    switch(d->kind) {
+        case 1: return false;
+        case 2: return true;
+        case 3: return dp_rand() & 1;
+        case 4: return v != !(dp_rand() % 20);
+        case 5: return fmod(d->us, 10000) < 5000;
+        case 6: return fmod(d->us, 25000) < 12500;
+        default: return v;
     }
-    return false;
 }
-
+/* the sender asks when it is time; now and then somebody else has the bus */
+static void dp_ask(dp_t *d, lz_lock_t *l)
+{
+    const int32_t left = (int32_t)(l->next - (uint32_t)(uint64_t)d->us);
+    if(left > 0) dp_pass(d, left);
+    dp_pass(d, dp_rand() % 40 ? 20 : 400 + dp_rand() % 800);
+    lz_lock_answer(l, (uint32_t)(uint64_t)d->us, dp_bit(d));
+}
+/* how far beside the truth it is, us: where does it take the refresh to be now? */
+static double dp_off(const dp_t *d, const lz_lock_t *l)
+{
+    const double since = (double)(int32_t)((uint32_t)(uint64_t)d->us - l->rise), n = LZ_PHASE_LINES * d->every;
+    const double lines = d->line - since * LZ_PHASE_LINES * 1000 / l->period_ns - d->from;
+    return (lines - round(lines / n) * n) * d->P / LZ_PHASE_LINES;
+}
 static int disp_phase_selftest(char *err, int cap)
 {
-    static const int P[] = { 15300, 16100, 16660, 17700, 18500 }, W[] = { 15400, 15700, 16500 };
-    static const int SH[] = { 0, 1, 8, 9 };
-    for(int p = 0; p < 5; p++) {
-        for(int w = 0; w < 3; w++) for(int g = 0; g < LZ_PHASE_LINES; g++) {
-            uint32_t wait = lz_phase_wait_us(g, P[p], W[w]);
-            double at = fmod(g + (double)wait * LZ_PHASE_LINES / P[p], LZ_PHASE_LINES);
-            if(wait > 6000 || phase_tears(at, P[p], W[w])) {
-                snprintf(err, cap, "P %d W %d line %d wait %u", P[p], W[w], g, (unsigned)wait); return 1; }
+    static const int P[] = { 15000, 15500, 16100, 16660, 17200, 18100, 19000 };
+    static const int BIT[][3] = { { 256, 340, 1 }, { 0, 256, 1 }, { 0, 170, 1 }, { 10, 330, 1 }, { 330, 10, 1 }, { 340, 680, 2 }, { 100, 260, 2 } };
+    for(int p = 0; p < 7; p++) for(int b = 0; b < 7; b++) {
+        dp_t d = { 4294967296.0 - 1e5 * (p + 1), 77 * p, P[p], 0, BIT[b][0], BIT[b][1], BIT[b][2], 0 };
+        lz_lock_t l;
+        memset(&l, 0, sizeof l);
+        lz_lock_search(&l, (uint32_t)(uint64_t)d.us);
+        while(l.state == LZ_LOCK_SEARCH && l.tries < 6) dp_ask(&d, &l);
+        const int high = ((d.to - d.from + LZ_PHASE_LINES * d.every) % (LZ_PHASE_LINES * d.every)) * 100 / (LZ_PHASE_LINES * d.every);
+        if(l.state != LZ_LOCK_ON || l.every != d.every || fabs(l.period_ns / 1000.0 - d.P) > d.P / 200 || fabs(dp_off(&d, &l)) > 600 || abs(l.high - high) > 5) {
+            snprintf(err, cap, "P %d bit %d: state %d every %d, %u ns, off by %.0f us, high %d", P[p], b, l.state, l.every, (unsigned)l.period_ns, dp_off(&d, &l), l.high); return 1; }
+        /* in step with a clock that wanders */
+        d.wander = p & 1 ? 0.003 : 0;
+        const double t0 = d.us;
+        double worst = 0;
+        l.asked = 0;
+        while(d.us - t0 < 60e6) {
+            dp_ask(&d, &l);
+            if(l.state != LZ_LOCK_ON || l.lost) { snprintf(err, cap, "P %d bit %d: lost it after %.1f s", P[p], b, (d.us - t0) / 1e6); return 2; }
+            if(fabs(dp_off(&d, &l)) > worst) worst = fabs(dp_off(&d, &l));
         }
-        for(int s = 0; s < 4; s++) {
-            uint32_t raw[80], us[80]; lz_phase_cal_t c;
-            for(int i = 0; i < 80; i++) {
-                us[i] = 4294960000u + i * 710u + (i * 37 % 11);          /* micros() wraps too */
-                uint32_t v = (uint32_t)(fmod(100.0 + (us[i] - us[0]) * (double)LZ_PHASE_LINES / P[p], LZ_PHASE_LINES));
-                raw[i] = v << (16 - SH[s]);
-            }
-            if(!lz_phase_calibrate(raw, us, 80, &c) || c.shift != SH[s] || abs((int)c.period_us - P[p]) > P[p] / 100) {
-                snprintf(err, cap, "cal P %d shift %d -> %d, %u", P[p], SH[s], c.shift, (unsigned)c.period_us); return 2; }
+        if(worst > 2500 || l.asked > 600) { snprintf(err, cap, "P %d bit %d: off by %.0f us, %u questions in a minute", P[p], b, worst, (unsigned)l.asked); return 3; }
+        /* the frames keep away from the refresh, and no two begin in the same */
+        uint32_t last = 0;
+        double before = -1e9;
+        l.place = (int16_t)((LZ_PHASE_TOP - d.from + 2 * LZ_PHASE_LINES) % LZ_PHASE_LINES);
+        for(int i = 0; i < 400; i++) {
+            const int x = (int)(dp_rand() % 100);
+            const uint32_t now = (uint32_t)(uint64_t)d.us;
+            const int32_t wait = (int32_t)(lz_lock_start(&l, x, now, &last) - now);
+            const double from = (d.line + dp_lines(&d, wait) - LZ_PHASE_TOP - x) / LZ_PHASE_LINES;       /* refreshes, since it was at column x */
+            const double us = (from - floor(from)) * d.P;
+            if(wait < 0 || wait > 5 * d.P || us < LZ_LOCK_BEHIND_US - 2500 || us > LZ_LOCK_BEHIND_US + LZ_LOCK_LATE_US + 2500 || floor(from) <= before) {
+                snprintf(err, cap, "P %d bit %d frame %d: waits %d us, %.0f us behind the refresh, %g after %g", P[p], b, i, (int)wait, us, floor(from), before); return 4; }
+            before = floor(from);
+            const double to = d.us + (wait > 3 * d.P ? wait : dp_rand() % 25000);
+            while((int32_t)(l.next - (uint32_t)(uint64_t)to) <= 0) dp_ask(&d, &l);
+            if(d.us < to) dp_pass(&d, to - d.us);
         }
+        /* and it is lost when the answers stop */
+        d.kind = 1 + (p & 1);
+        for(int i = 0; i < 400 && l.state == LZ_LOCK_ON; i++) dp_ask(&d, &l);
+        if(l.state != LZ_LOCK_SEARCH || l.lost != 1) { snprintf(err, cap, "P %d bit %d: in step with nothing", P[p], b); return 5; }
     }
-    uint32_t us[80], z[80], o[80], r[80]; lz_phase_cal_t c;
-    for(int i = 0; i < 80; i++) { us[i] = i * 710u; z[i] = 0; o[i] = 0xFFFFFFFFu; r[i] = (i * 2654435761u) & 0x00FF0000u; }
-    if(lz_phase_calibrate(z, us, 80, &c) || lz_phase_calibrate(o, us, 80, &c) || lz_phase_calibrate(r, us, 80, &c)) {
-        snprintf(err, cap, "accepted a dead line"); return 3; }
+    for(int k = 1; k < 8; k++) for(int i = 0; i < 40; i++) {
+        dp_t d = { 1000.0 * i, i, 16660, 0, 100, 300, 1, k };
+        lz_beat_t b = { 0 };
+        lz_beat_found_t f;
+        for(const double t0 = d.us; d.us - t0 < LZ_BEAT_US; dp_pass(&d, 420 + dp_rand() % 128)) lz_beat_add(&b, (uint32_t)(uint64_t)d.us, dp_bit(&d));
+        if(lz_beat_ok(&b, &f)) { snprintf(err, cap, "kind %d is no refresh", k); return 6; }
+    }
+    /* line numbers, wherever they begin in the answer. The same bit alone is none */
+    for(int at = 0; at < 24; at++) for(int only = 0; only < 2; only++) {
+        static uint32_t t[600]; static uint64_t v[600];
+        dp_t d = { 4294900000.0, 0, 16660, 0, 256, 340, 1, 0 };
+        lz_beat_t b = { 0 };
+        lz_beat_found_t f;
+        int n = 0;
+        for(const double t0 = d.us; n < 600 && d.us - t0 < LZ_BEAT_US; n++) {
+            const uint64_t line = (uint64_t)fmod(d.line, LZ_PHASE_LINES);
+            t[n] = (uint32_t)(uint64_t)d.us;
+            v[n] = (only ? line & 256 : line) << (48 - at) | (dp_rand() & 0xFFFFFF);
+            lz_beat_add(&b, t[n], v[n] >> (56 - at) & 1);
+            dp_pass(&d, 420 + dp_rand() % 128);
+        }
+        if(!lz_beat_ok(&b, &f) || lz_beat_counts(v, t, n, at + 7, &f) == only) { snprintf(err, cap, "line numbers from bit %d%s", at, only ? ", bit 8 only" : ""); return 7; }
+    }
     return 0;
 }
 
@@ -1971,7 +2036,7 @@ static int codec_selftest(void)
         lz_user_settings_t s; memset(&s, 0, sizeof s);
         s.net_mt = true; s.net_mc = true; s.airtime = LZ_AIRTIME_MC_FIRST;
         s.tx = 2; s.gps = true; s.bright = 61; s.timeout = 4; s.kb_light = 1;
-        s.tz_idx = 5; s.clock24 = true; s.save = true; s.developer = true;
+        s.tz_idx = 5; s.clock24 = true; s.save = true; s.developer = true; s.mc_path = 1;
         lz_store_save_settings(&s);
 
         lz_user_settings_t got; memset(&got, 0, sizeof got);
@@ -1979,14 +2044,14 @@ static int codec_selftest(void)
         CHECK(got.net_mt && got.net_mc && got.airtime == LZ_AIRTIME_MC_FIRST &&
               got.tx == 2 && got.gps && got.bright == 61 && got.timeout == 4 &&
               got.kb_light == 1 && got.tz_idx == 5 && got.clock24 &&
-              got.save && got.developer,
+              got.save && got.developer && got.mc_path == 1,
               "store: settings v3 round-trip fields");
         FILE *sf = fopen("./settings.cfg", "rb");
         char line[160] = {0};
         bool line_ok = sf && fgets(line, sizeof line, sf) != NULL;
         if(sf) fclose(sf);
-        CHECK(line_ok && strncmp(line, "5 ", 2) == 0,
-              "store: settings save writes schema v5");
+        CHECK(line_ok && strcmp(line, "5 1 1 2 2 1 61 4 1 5 1 1 1 0 0 1\n") == 0,
+              "store: settings save writes schema v5, the path size after what older firmware reads");
 
         sf = fopen("./settings.cfg", "wb");
         if(sf) { fputs("1 1 0 2 1 66 3 2 4 1 1\n", sf); fclose(sf); }
@@ -2758,6 +2823,22 @@ static int codec_selftest(void)
               "MeshCore GRP_TXT round-trip decodes");
         CHECK(rm.timestamp == 0x12345678u && strcmp(rm.sender, "Bob") == 0 &&
               strcmp(rm.text, "hi there") == 0, "MeshCore GRP_TXT round-trip fields");
+        /* the path byte: bits 0-5 = hops, none yet; bits 6-7 = bytes per repeater - 1. tests/radio_bus has it on the air */
+        for(int mode = 0; mode < 3; mode++) {
+            static const uint8_t WANT[3] = { 0x00, 0x40, 0x80 };
+            uint8_t to_all[200], near[2] = { MC_PAYLOAD_ADVERT << MC_TYPE_SHIFT | MC_ROUTE_DIRECT, 0 };
+            memcpy(to_all, out, (size_t)ol);
+            mc_set_path_mode(to_all, mode);
+            mc_set_path_mode(near, mode);
+            CHECK(to_all[0] == 0x15 && to_all[1] == WANT[mode] && near[1] == 0 && mc_parse(to_all, ol, &rp) &&
+                  mc_group_decode(&rp, MC_PUBLIC_SECRET, &rm) && strcmp(rm.text, "hi there") == 0,
+                  "MeshCore path size: in floods only, and they can be read");
+        }
+        uint8_t way[200] = { out[0], 0x83, 1, 2, 3, 4, 5, 6, 7, 8, 9 };           /* came through three repeaters */
+        memcpy(way + 11, out + 2, (size_t)ol - 2);
+        CHECK(mc_parse(way, ol + 9, &rp) && rp.payload == way + 11 && rp.relay == 0x070809 &&
+              mc_group_decode(&rp, MC_PUBLIC_SECRET, &rm) && strcmp(rm.text, "hi there") == 0,
+              "MeshCore path 0x83: nine bytes, the last three are the repeater");
     }
 
     /* 15. MeshCore DM (TXT_MSG): ECDH derive (vs orlp/standard reference) then a
@@ -3372,7 +3453,7 @@ static int codec_selftest(void)
 
     { char perr[80] = ""; CHECK(touchq_selftest(perr, sizeof perr) == 0, "touch: no press or release lost");
       if(perr[0]) printf("      %s\n", perr); }
-    { char perr[80] = ""; CHECK(disp_phase_selftest(perr, sizeof perr) == 0, "display: tear-free start window");
+    { char perr[120] = ""; CHECK(disp_phase_selftest(perr, sizeof perr) == 0, "display: in step with the refresh");
       if(perr[0]) printf("  phase: %s\n", perr); }
 
     { extern int appstore_selftest(void); fails += appstore_selftest(); }
@@ -3694,6 +3775,97 @@ static int store_play(const char *step)
     return g_play_fails != 0;
 }
 
+/* what the open chat says below our last message, without the time; NULL = nothing */
+static const char *sent_line(const lv_obj_t *o)
+{
+    const char *t = lv_obj_has_class(o, &lv_label_class) ? strstr(lv_label_get_text(o), " \xC2\xB7 ") : NULL;
+    if(t && (!strcmp(t + 4, "sent") || !strncmp(t + 4, "heard by ", 9))) return t + 4;
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) if((t = sent_line(lv_obj_get_child(o, (int32_t)i)))) return t;
+    return NULL;
+}
+/* the main loop a moment later: redraws the chat if there is news for it */
+static const char *says_now(void)
+{
+    g_tick_skip += 5000;
+    lz_svc_ui_poll(LZ_UI_IDLE);
+    const char *t = sent_line(lz_ui_root());
+    return t ? t : "nothing";
+}
+/* Repeaters pass on our channel message: the open chat counts them, for MeshCore in the same words as
+ * for Meshtastic. MeshCore packets have no number, so the frames are real ones and their hash is used,
+ * as in the driver, which tests/radio_bus runs itself. Repeaters add 1 or 3 bytes of their key there;
+ * of the three only the second one differs. */
+static int heard_selftest(void)
+{
+    extern int sim_backend_sends(uint32_t *last_id);
+    extern void sim_backend_mute(bool on);
+    static const struct { const char *what; uint8_t path[3], hops; bool other; const char *says; } STEP[] = {
+        { "sent",                                 { 0 },                0, false, "sent" },
+        { "one repeater",                         { 0x9d },             1, false, "heard by 1 node" },
+        { "the same one again",                   { 0x9d },             1, false, "heard by 1 node" },
+        { "a second one, by way of the first",    { 0x9d, 0x4f },       2, false, "heard by 2 nodes" },
+        { "the first one, by way of the second",  { 0x4f, 0x9d },       2, false, "heard by 2 nodes" },
+        { "another node with our name and text",  { 0x33 },             1, true,  "heard by 2 nodes" },
+        { "the next message",                     { 0 },                0, false, "sent" },
+        { "a third one",                          { 0x9d, 0x4f, 0x71 }, 3, false, "heard by 1 node" },
+    };
+    int bad = 0;
+    uint32_t now = lz_svc_epoch();
+    sim_backend_mute(true);                     /* only we repeat anything */
+    static const char *const WAY[] = { "Meshtastic", "MeshCore", "MeshCore, 3 bytes", "a private channel" };
+    uint32_t chan = 0;
+    if(lz_chan_new("Repeated", &chan) != LZ_CHAN_OK) { puts("FAIL: heard: no private channel to test with"); bad++; }
+    for(int way = 0; way < 4; way++) {
+        int mc = way < 3 ? way : 0;             /* 0 = Meshtastic, 1 and 2 = MeshCore with 1 and 3 bytes */
+        lz_thread_rt *t = way == 3 ? lz_svc_chan_thread(chan) : mc ? lz_svc_mc_channel_thread() : lz_svc_channel_thread();
+        if(!t) { bad++; continue; }
+        lz_open_convo(t);
+        uint32_t id = 0;
+        uint8_t ours[200], other[200];
+        int n = 0, m = 0;
+        for(int i = 0; i < (int)(sizeof STEP / sizeof *STEP); i++) {
+            mc_pkt_t p = { 0 };
+            if(!STEP[i].hops) {
+                now += 10;
+                n = mc_group_encode(ours, sizeof ours, MC_PUBLIC_SECRET, now, "Me", "who hears this?");
+                m = mc_group_encode(other, sizeof other, MC_PUBLIC_SECRET, now + 1, "Me", "who hears this?");
+                mc_set_path_mode(ours, mc == 2 ? 2 : 0);
+                if(!mc) { lz_svc_send_text(t, "who hears this?"); sim_backend_sends(&id); }
+                else if(mc_parse(ours, n, &p)) lz_core_on_mc_channel_self("who hears this?", id = mc_payload_hash(&p));
+            } else if(mc) {                     /* the frame as the last repeater sends it */
+                uint8_t f[220] = { ours[0], ours[1] | STEP[i].hops };
+                int k = 2, len = STEP[i].other ? m : n;
+                for(int h = 0; h < STEP[i].hops; h++) {
+                    if(mc == 2) f[k++] = 0x9d;
+                    f[k++] = STEP[i].path[h];
+                    if(mc == 2) f[k++] = 0x11;
+                }
+                memcpy(f + k, (STEP[i].other ? other : ours) + 2, (size_t)len - 2);
+                if(mc_parse(f, k + len - 2, &p)) lz_core_on_echo(mc_payload_hash(&p), p.relay);
+            } else lz_core_on_echo(STEP[i].other ? id + 1 : id, STEP[i].path[STEP[i].hops - 1]);
+            const char *says = says_now();
+            if(strcmp(says, STEP[i].says)) { printf("FAIL: heard: %s, %s: \"%s\" instead of \"%s\"\n", WAY[way], STEP[i].what, says, STEP[i].says); bad++; }
+        }
+        if(!mc) {                               /* one that is refused must not take over the count of the one before */
+            sim_backend_mute(false);
+            lz_backend_set_networks(false, S.net_mc);
+            lz_svc_send_text(t, "with the radio off");
+            if(lz_svc_heard_count(t) != -1) { printf("FAIL: heard: %s: a message that was refused counts as heard\n", WAY[way]); bad++; }
+            lz_apply_networks();
+            sim_backend_mute(true);
+            continue;
+        }
+        lz_core_on_mc_channel_self("[not sent] who hears this?", 0);
+        lz_core_on_echo(id, 0x44);
+        if(strcmp(says_now(), "nothing")) { printf("FAIL: heard: a message that did not go out says \"%s\"\n", says_now()); bad++; }
+    }
+    sim_backend_mute(false);
+    S.convo = NULL;
+    lz_chan_leave(chan);
+    if(!bad) puts("ok  : heard: repeaters of our channel messages, MeshCore and private channels say the same as LongFast");
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
@@ -3810,6 +3982,7 @@ int main(int argc, char **argv)
         extern int news_selftest(const lv_color_t *fb, const unsigned long *flushed, bool prepared);
         extern int app_rt_selftest(const char *datadir, void (*bmp)(const char *), const char *shot_dir);
         extern int card_selftest(void);           /* last: it starts the services again and again */
+        extern int settings_selftest(void);
         if(strcmp(argv[1], "--apptest") == 0)
             return app_rt_selftest(datadir, NULL, NULL) + (getenv("LZ_CARD_ONLY") ? card_selftest() : 0) ? 1 : 0;
         extern int mt_channels_ui_test(void);
@@ -3825,6 +3998,7 @@ int main(int argc, char **argv)
         bad += news_selftest(fb, &flushed_px, true);
         bad += scroll_selftest(fb, true);
         if(all) bad += mt_channels_ui_test();
+        bad += heard_selftest() + settings_selftest();
         if(all) bad += app_rt_selftest(datadir, NULL, NULL);
         if(all) bad += card_selftest();
         return bad ? 1 : 0;
@@ -3860,7 +4034,7 @@ int main(int argc, char **argv)
             services_tick();
             lv_timer_handler();
             lz_sc_run();
-            lz_mirror_poll(6);
+            lz_mirror_poll(lz_sc_moving() ? 0 : 6);
             SDL_Delay(2);
         }
         return 0;

@@ -469,7 +469,7 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
     enum { HELD_N = sizeof HELD / sizeof HELD[0] };
     for(int i = 0; i < HELD_N; i++) lz_store_hold(HELD[i], true, "test");
     at(LZ_V_LOCK, 0); pump(40); shot("v-storage-lock");
-    at(LZ_V_SETTINGS, 18); pump(40); shot("v-storage-settings");
+    at(LZ_V_SETTINGS, LZ_SET_CARD); pump(40); shot("v-storage-settings");
     for(int i = 0; i <= HELD_N; i++) {
         char nm[32]; snprintf(nm, sizeof nm, "v-storage-%d", i);
         S.view = LZ_V_SETTINGS; lz_go(LZ_V_STORAGE);

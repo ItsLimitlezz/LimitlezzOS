@@ -83,6 +83,7 @@ typedef struct {
 
     struct {
         int region, preset, airtime, tx;      /* cycle indices */
+        int mc_path;                          /* MeshCore path IDs of 1, 2 or 3 bytes: 0-2 */
         bool wifi, gps, dark, save;
         int bright;                           /* 5..100 */
         int look;                             /* lq_look_t: 0 Glass, 1 Solid, 2 Outdoor */
@@ -209,6 +210,11 @@ bool lz_storage_give_up(unsigned files);   /* LZ_FILE_*: held files the user giv
 void lz_scr_storage(lv_obj_t *root);
 void lz_scr_messages(lv_obj_t *root);
 bool lz_messages_key(char c);             /* single-key shortcuts on Messages */
+/* the rows of Settings: their focus indices, in the order on the screen. The last one is only
+ * there while files on the SD card cannot be read */
+enum { LZ_SET_MT, LZ_SET_MC, LZ_SET_AIRTIME, LZ_SET_TX, LZ_SET_MC_PATH, LZ_SET_WIFI, LZ_SET_SOURCE, LZ_SET_GPS,
+       LZ_SET_BRIGHT, LZ_SET_LOOK, LZ_SET_KEYLIGHT, LZ_SET_SLEEP, LZ_SET_ZONE, LZ_SET_TIME, LZ_SET_CLOCK,
+       LZ_SET_SAVE, LZ_SET_SYSTEM, LZ_SET_TOUCH, LZ_SET_DEV, LZ_SET_CARD, LZ_SET_N };
 bool lz_settings_key(char c);             /* Settings: letter jumps */
 bool lz_networks_key(char c);             /* Meshtastic/MeshCore tab keys */
 bool lz_contacts_key(char c);             /* Contacts: 1-9 open a contact */
