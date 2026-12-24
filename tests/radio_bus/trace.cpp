@@ -47,7 +47,7 @@ static std::string build(int i, uint8_t limit)
     d.want_response = !(c.what & BACK);
     d.has_bitfield = !(c.what & MUTE);
     if(c.what & BACK) { d.request_id = 0x1234; r.there = { { 7 }, { 9, 4 }, 1, 2 }; }
-    if(c.what & FULL) for(int k = 0; k < 8; k++) mt_way_add(&r.there, k, 1, 7);
+    if(c.what & FULL) { for(int k = 0; k < 8; k++) mt_way_add(&r.there, k, 1, 7); r.there.snrs = 7; }     /* a signal would still fit, but not our id */
     d.plen = (uint8_t)mt_route_encode(d.payload, sizeof d.payload, &r);
     if(c.what & (BROKEN | OTHER_PORT)) d.plen = (uint8_t)strlen(strcpy((char *)d.payload, "\x0a\x03" "abc"));       /* no whole node number */
     mt_channel_t c2 = OURS;

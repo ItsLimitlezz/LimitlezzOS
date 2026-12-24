@@ -740,7 +740,7 @@ static const lv_font_fmt_txt_glyph_dsc_t glyph_dsc[] = {
     {.bitmap_index = 2861, .adv_w = 224, .box_w = 13, .box_h = 12, .ofs_x = 1, .ofs_y = 1},
     {.bitmap_index = 2939, .adv_w = 224, .box_w = 14, .box_h = 10, .ofs_x = 0, .ofs_y = 2},
     {.bitmap_index = 3009, .adv_w = 224, .box_w = 12, .box_h = 12, .ofs_x = 1, .ofs_y = 1},
-    {.bitmap_index = 3081, .adv_w = 224, .box_w = 12, .box_h = 12, .ofs_x = 1, .ofs_y = 1},
+    {.bitmap_index = 3081, .adv_w = 224, .box_w = 12, .box_h = 12, .ofs_x = 1, .ofs_y = 0},
     {.bitmap_index = 3153, .adv_w = 224, .box_w = 12, .box_h = 12, .ofs_x = 1, .ofs_y = 1},
     {.bitmap_index = 3225, .adv_w = 224, .box_w = 14, .box_h = 14, .ofs_x = 0, .ofs_y = 0},
     {.bitmap_index = 3323, .adv_w = 224, .box_w = 12, .box_h = 10, .ofs_x = 1, .ofs_y = 2},
