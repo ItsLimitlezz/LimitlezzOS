@@ -249,6 +249,7 @@ void lz_scr_meshtastic(lv_obj_t *root)
         lv_obj_t *row = lq_row(grp, mt_radio_name(), "Public - everyone nearby can read it", S.focus == 0, false);
         lq_row_lead_tile(row, LZ_I_TAG, LQ_TILE_TEAL);
         lq_row_pill(row, "PRIMARY", LQ_INK_MESH);
+        lq_row_chevron(row);
         lz_nav_track_lens(row, 0, LQ_R_ROW);
         int n = 1;
         const mt_channel_t *c;
