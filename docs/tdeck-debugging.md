@@ -332,6 +332,11 @@ frequency with that of the others: `rf` has it in the line "Meshtastic:". What t
 learned about preambles begins anew with each change. If `rf` says "sharing: slots (they hear
 more with this preset)", that was calculated and is no fault.
 
+`mt trace Bob` asks for the way to a Meshtastic device, like "Trace route" on its contact page,
+and prints the answer when it comes: one line per device with the signal it heard. It sends on
+the air. With a slow preset it can take a few minutes. If nobody answers, `rf` tells whether
+others repeat us at all. A device that shows up as "Unknown device" did not add itself.
+
 `rf dump` reads two of the chip's settings. The answer "(change pending)" means: not
 now, ask again. It comes while a new setting waits, and during a gain control reset
 (`rf agc`).
@@ -416,6 +421,7 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `stats`            | Radio and mesh statistics.                              |
 | `rxlog on`         | Log incoming radio packets.                             |
 | `mt channel`       | List the Meshtastic channels; `mt channel add <link>` joins, `mt channel remove <n>` leaves. A typed link is shown as `*`, keys are never printed. |
+| `mt trace <name>` | The way to a Meshtastic device and back, by name, short name or `!id`. **Sends on the air**, up to 3 times. |
 
 The log never contains typed characters or message text. `dbg screen` does print
 everything visible, including messages and a password being typed, so check its

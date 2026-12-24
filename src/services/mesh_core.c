@@ -5,6 +5,7 @@
  */
 #include "mesh.h"
 #include "mt_channels.h"
+#include "mt_trace.h"
 #include "mt_preset.h"
 #include "appstore.h"
 #include "debug_trace.h"
@@ -540,6 +541,7 @@ static int heard_count_addr(const char *addr)            /* n of the NEWEST used
 void lz_core_on_echo(uint32_t pkt_id, uint32_t relay)
 {
     if(pkt_id == 0 || relay == 0) return;
+    lz_trace_on_echo(pkt_id);
     int d = delivery_find(pkt_id);
     if(d >= 0 && !g_delivery[d].echoed) {      /* on its way: more patience, and one repeat at most */
         g_delivery[d].echoed = true;
@@ -984,40 +986,6 @@ int lz_svc_node_count(lz_net_t net)
     for(int i = 0; i < g_node_count; i++)
         if(g_nodes[i].net == net && g_nodes[i].num != g_id.num) c++;
     return c;
-}
-
-int lz_svc_node_trace(const lz_node_rt *n, char *buf, int nbuf)
-{
-    if(!buf || nbuf <= 0) return 0;
-    buf[0] = 0;
-    if(!n) return snprintf(buf, (size_t)nbuf, "trace: no node selected");
-
-    char ago[12];
-    lz_fmt_ago(n->last_heard, ago, sizeof ago);
-
-    char route[28];
-    lz_thread_rt *t = find_thread(n->num);
-    if(t && t->path[0]) {
-        snprintf(route, sizeof route, "path %s", t->path);
-    } else if(n->dist[0] && strcmp(n->dist, "-") != 0) {
-        snprintf(route, sizeof route, "distance %s", n->dist);
-    } else {
-        snprintf(route, sizeof route, "no route path");
-    }
-
-    const char *net = n->net == LZ_NET_MC ? "MC" : "MT";
-    const char *role = n->role[0] ? n->role : "node";
-    int pos = 0;
-    pos = buf_appendf(buf, nbuf, pos, "trace: %s %s", net, role);
-    if(n->net == LZ_NET_MC && !LZ_MESHCORE_ENABLED)
-        pos = buf_appendf(buf, nbuf, pos, " gated");
-    if(!lz_node_messageable(n))
-        pos = buf_appendf(buf, nbuf, pos, " observe-only");
-    pos = buf_appendf(buf, nbuf, pos, ", %s, ", route);
-    if(isnan(n->snr)) pos = buf_appendf(buf, nbuf, pos, "SNR --");
-    else              pos = buf_appendf(buf, nbuf, pos, "SNR %+.1f", (double)n->snr);
-    pos = buf_appendf(buf, nbuf, pos, ", heard %s", ago);
-    return pos;
 }
 
 void lz_svc_add_contact(lz_node_rt *n)
@@ -2494,6 +2462,19 @@ void lz_core_on_nodeinfo(uint32_t from, const char *id, const char *long_name,
     mark_dirty_node();
 }
 
+/* Where do we know a node from? The channel of its last NodeInfo counts, as in stock
+ * firmware; before the first one that of any packet. */
+void lz_core_on_node_channel(uint32_t from, uint32_t chan, bool nodeinfo)
+{
+    lz_node_rt *n = find_node(from);
+    if(!n || n->net != LZ_NET_MT) return;
+    uint32_t was = n->chan;
+    bool pub = n->pub;
+    if(!chan) n->pub = true;
+    if(nodeinfo || (chan && !n->chan && !n->pub)) n->chan = chan;
+    if(n->chan != was || n->pub != pub) nodes_mark_dirty(LZ_NODES_LATER_MS);
+}
+
 /* MeshCore advert ingress: learn a node's name + role from a signed (and
  * unencrypted) ADVERT. Identity is keyed off the public key's leading bytes. */
 void lz_core_on_mc_node(const uint8_t *pubkey, const char *name, int adv_type, float snr)
@@ -2761,6 +2742,7 @@ static void delivery_fail(int i, uint8_t reason)
 void lz_core_on_tx_failed(uint32_t pkt_id)
 {
     if(!pkt_id) return;
+    lz_trace_on_tx(pkt_id, false);
     int d = delivery_find(pkt_id);                      /* DM */
     if(d >= 0) { if(!g_delivery[d].over) delivery_fail(d, LZ_FAIL_RADIO_SEND); return; }
     for(int i = 0; i < HEARD_N; i++) {                  /* channel message */
@@ -2776,6 +2758,7 @@ void lz_core_on_tx_failed(uint32_t pkt_id)
 /* the message has left the antenna: the wait for its answer starts now */
 void lz_core_on_tx_sent(uint32_t pkt_id)
 {
+    lz_trace_on_tx(pkt_id, true);
     int d = delivery_find(pkt_id);
     if(d < 0 || g_delivery[d].over) return;
     g_delivery[d].aired = true;
@@ -3214,6 +3197,7 @@ void lz_svc_loop(void)
     LZ_STAGE(RADIO);
     lz_backend_loop();
     age_sent_status();        /* SENDING -> FAILED after the ack timeout */
+    lz_trace_loop();
     LZ_STAGE_END(RADIO);
     LZ_STAGE(CARD);
     threads_flush();

@@ -504,7 +504,7 @@ static uint8_t radio_clock(uint8_t mosi, ns_t t)
         case 0x11: a[0] = R.type; break;
         case 0x12: a[0] = R.irq >> 8; a[1] = (uint8_t)R.irq; break;
         case 0x13: a[0] = R.rx_len; a[1] = R.rx_base; break;
-        case 0x14: a[0] = 180; a[1] = 20; a[2] = 180; break;
+        case 0x14: a[0] = 180; a[1] = (uint8_t)board_radio.snr; a[2] = 180; break;
         case 0x15: a[0] = 220; break;           /* -110 dBm */
         case 0x17: break;                       /* no errors */
         default: return status;

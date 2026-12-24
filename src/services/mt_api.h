@@ -78,6 +78,8 @@ bool mt_api_channels_wrong(void);         /* it wrote some, and believes somethi
 int mt_api_packet(uint32_t frame_id, const mt_api_packet_t *p, uint8_t *out, int cap);
 int mt_api_queue_status(uint32_t frame_id, int res, int free_slots, uint32_t packet_id,
                         uint8_t *out, int cap);
+/* a short warning the app shows to its user, about its packet `packet_id` */
+int mt_api_warning(uint32_t frame_id, uint32_t packet_id, uint32_t now, const char *message, uint8_t *out, int cap);
 int mt_api_rebooted(uint32_t frame_id, uint8_t *out, int cap);
 int mt_api_notice(uint32_t frame_id, uint32_t reply_id, uint32_t now, const char *text, uint8_t *out, int cap);  /* the app shows it */
 

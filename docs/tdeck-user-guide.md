@@ -196,6 +196,26 @@ use, share, add, change and remove them (see Companion Modes).
 
 An older version of LimitlezzOS does not show these channels. They are back after an update.
 
+## Trace Route
+
+Shows which devices pass your messages on to another Meshtastic device. Open the contact and
+choose Trace route. The T-Deck asks up to three times. You can leave the page meanwhile.
+
+- The first list is the way there, the second one the way back. They can differ.
+- Each line is a device, and how well it heard the one before: "good", "fair" or "weak".
+- "Unknown device" passed the question on, but did not say who it is. Its firmware is old, or
+  it does not have the key of the channel.
+- "No answer" means that the path is broken, the device is off, or it does not answer such
+  questions.
+- There are 30 seconds between two traces, as in the official firmware.
+
+The last result of a device stays until the T-Deck restarts. A device that you know only from
+a private channel is asked there, never on the public one.
+
+The T-Deck also takes part in the traces of others: it answers, and when it passes one on, it
+adds its number and the signal, as every official device does. On a private channel that it
+is not in, it passes the trace on unchanged.
+
 ## Meshtastic Preset
 
 A preset is a set of radio settings: more range, or more speed. Everybody who wants to talk

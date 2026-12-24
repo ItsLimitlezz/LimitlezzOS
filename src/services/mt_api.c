@@ -475,6 +475,18 @@ int mt_api_queue_status(uint32_t frame_id, int res, int free_slots, uint32_t pac
     return frame_end(&w);
 }
 
+int mt_api_warning(uint32_t frame_id, uint32_t packet_id, uint32_t now, const char *message, uint8_t *out, int cap)
+{
+    pbw_t w = frame_begin(out, cap, frame_id);
+    int m = w_begin(&w, 16);
+    w_uint(&w, 1, packet_id);
+    w_fixed32(&w, 2, now);
+    w_uint(&w, 3, 30);                       /* WARNING */
+    w_str(&w, 4, message);
+    w_end(&w, m);
+    return frame_end(&w);
+}
+
 int mt_api_rebooted(uint32_t frame_id, uint8_t *out, int cap)
 {
     pbw_t w = frame_begin(out, cap, frame_id);

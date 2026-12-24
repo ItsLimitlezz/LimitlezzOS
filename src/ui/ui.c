@@ -361,6 +361,7 @@ static bool live(void)
         case LZ_V_SETTINGS:   return lz_settings_live();
         case LZ_V_CHANNEL:    return lz_channel_live();
         case LZ_V_COMPANION:  return lz_companion_live();
+        case LZ_V_TRACE:      return lz_trace_live();
         case LZ_V_MTPRESET:   return lz_mt_preset_live();
         /* these show nothing of it */
         case LZ_V_APPSTORE: case LZ_V_STOREAPP: case LZ_V_LOCALAPP: case LZ_V_LOCALAPP_RUN:
@@ -382,7 +383,7 @@ static void live_cb(lv_timer_t *t)
 {
     (void)t;
     if(unseen() || lz_sc_busy()) return;
-    if(S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS) live();
+    if(S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS || S.view == LZ_V_CONTACT || S.view == LZ_V_TRACE) live();
     else if(S.view == LZ_V_COMPANION && !live()) lz_rebuild();      /* a phone came or went */
 }
 
@@ -801,6 +802,7 @@ static void build_screen(void)
         case LZ_V_CHANNEL:    lz_scr_channel(g_root); break;
         case LZ_V_CHANNEL_ADD: lz_scr_channel_add(g_root); break;
         case LZ_V_COMPANION:  lz_scr_companion(g_root); break;
+        case LZ_V_TRACE:      lz_scr_trace(g_root); break;
         case LZ_V_MTPRESET:   lz_scr_mt_preset(g_root); break;
         default: break;
     }

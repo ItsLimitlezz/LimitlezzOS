@@ -34,6 +34,8 @@
 #include "services/mt_api.h"
 #include "services/mt_admin.h"
 #include "services/mt_pair.h"
+#include "services/mt_trace.h"
+#include "services/mt_preset.h"
 #include "mtpki.h"
 #include "services/debug_trace.h"
 #include "services/wifi.h"   /* BLE<->WiFi are mutually exclusive (shared internal RAM) */
@@ -450,7 +452,7 @@ static void ble_config_poll(void)
 #define MTC_PEND_N        16
 #define MTC_MAX_SENDS     3
 #define MTC_QUEUED_MAX_MS 200000u     /* still not sent: give up (the backend looks for a missing key for 3 min) */
-static const uint32_t ACK_WAIT_MS[MTC_MAX_SENDS] = { 6000, 8000, 10000 };   /* after each send */
+static const uint32_t ACK_WAIT_MS[MTC_MAX_SENDS] = { 6000, 8000, 10000 };   /* after each send, with LongFast */
 
 typedef struct {
     bool     used;
@@ -537,14 +539,20 @@ extern "C" void lz_mtc_note_tx(uint32_t id, bool sent)
 static void pend_poll(void)
 {
     uint32_t now = millis();
+    static mt_radio_t radio;                             /* another preset or frequency: a trace that waits is over */
+    mt_radio_t r = mt_radio();
+    bool moved = radio.p && (r.p != radio.p || r.slot != radio.slot);
+    radio = r;
     for(int i = 0; g_pend && i < MTC_PEND_N; i++) {
         mtc_pend_t *e = &g_pend[i];
         if(!e->used) continue;
+        if(moved && e->pkt.portnum == MT_PORT_TRACEROUTE) { pend_fail(e, MT_ROUTE_NO_INTERFACE); continue; }
         uint32_t age = now - e->since;
         if(e->queued) {
             if(age > MTC_QUEUED_MAX_MS) pend_fail(e, not_sent_reason(&e->pkt));
-        } else if(age > ACK_WAIT_MS[e->sends - 1]) {
+        } else if(age > mt_answer_ms(ACK_WAIT_MS[e->sends - 1], 1)) {
             if(e->sends >= MTC_MAX_SENDS) { pend_fail(e, MT_ROUTE_MAX_RETRANSMIT); continue; }
+            if(e->sends == MTC_MAX_SENDS - 1 && e->pkt.next_hop) { e->pkt.next_hop = 0; lz_trace_forget_hop(e->pkt.to); }
             lz_mt_packet_t again = e->pkt;
             if(lz_backend_send(&again)) { e->queued = true; e->since = now; }
             else if(lz_backend_tx_free() == 0) e->since += 1000;         /* queue full: a bit later */
@@ -571,6 +579,10 @@ extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float 
             e->used = false;
             if(mt_routing_error(d->payload, d->plen) != MT_ROUTE_NONE) recent_forget(d->request_id);
         }
+    }
+    if(d->portnum == MT_PORT_TRACEROUTE && d->request_id && f->to == lz_svc_identity()->num) {
+        mtc_pend_t *e = pend_find(d->request_id);        /* the path itself is the answer */
+        if(e && e->pkt.to == f->from) e->used = false;
     }
     if((!g_companion && !g_ble_connected) || !work_ready()) return;
     mt_api_packet_t &p = g_w->tx;
@@ -683,6 +695,23 @@ static void app_local_packet(const mt_api_packet_t *p)
     if(p->want_ack || r.error != MT_ROUTE_NONE) send_routing(p->id, r.error);
 }
 
+/* A trace the app asks for: false = refused, the app has been told. Limits as in stock. */
+static bool app_trace_ok(mt_api_packet_t *p)
+{
+    static uint32_t last;
+    uint32_t now = millis();
+    const char *why = last && now - last < LZ_TRACE_GAP_MS ? "TraceRoute can only be sent once every 30 seconds"
+                    : p->to == LZ_BROADCAST && p->hop_limit ? "Multi-hop traceroute to broadcast address is not allowed" : NULL;
+    if(why) {
+        emit(mt_api_warning(next_fromradio_id(), p->id, lz_svc_epoch(), why, g_w->pb, sizeof g_w->pb));
+        send_queue_status(0, p->id);
+        return false;
+    }
+    last = now ? now : 1;
+    if(p->to != LZ_BROADCAST) p->want_ack = true;
+    return true;
+}
+
 static void app_packet(mt_api_packet_t *p)
 {
     if(!p->has_data) return;                             /* already encrypted: not supported */
@@ -699,8 +728,17 @@ static void app_packet(mt_api_packet_t *p)
         return;
     }
 
+    bool trace = p->data.portnum == MT_PORT_TRACEROUTE;
+    if(trace && !app_trace_ok(p)) return;
+    /* the app leaves the channel to us: the one we know that device from */
+    if(trace && !chan && p->to != LZ_BROADCAST && !lz_trace_channel(lz_svc_node_by_num(p->to), &chan)) {
+        app_packet_failed(p, 0, MT_ROUTE_NO_CHANNEL);
+        return;
+    }
+
     lz_mt_packet_t &out = g_w->out;
     memset(&out, 0, sizeof out);
+    out.next_hop = trace && p->to != LZ_BROADCAST ? lz_trace_next_hop(p->to) : 0;
     out.to = p->to;
     out.chan = chan;
     out.from = g_self.num;

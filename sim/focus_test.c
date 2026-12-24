@@ -220,7 +220,7 @@ static const struct {
     { "Local app running",     s_app_run,   "ddddduuuuu", 0, 4 },
     { "Contacts",              s_contacts,  D8 D8 D8 D8 "uuuu" U8 U8 U8 U8 "dd]]u[[[d", 0, 50 },
     { "Contacts, hints",       s_contacts_hint, D8 D8 U8 U8, 0, 30 },
-    { "Contact detail",        s_contact,   "rlrl", 0, 3 },
+    { "Contact detail",        s_contact,   "duddu", 0, 5 },
     { "Settings",              s_settings,  D8 D8 "dduuu" U8 U8 "ddd]d[[u", 0, 34 },
     { "Settings, hints",       s_set_hint,  D8 D8 "dd" U8 U8, 0, 32 },
     { "Files, volumes",        s_files,     "rlrl", 0, 3 },

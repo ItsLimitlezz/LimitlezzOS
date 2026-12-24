@@ -33,6 +33,7 @@ typedef enum {
     LZ_V_CHANNEL_ADD,
     LZ_V_COMPANION,        /* the Meshtastic app on a phone: Bluetooth, USB, paired phones */
     LZ_V_MTPRESET,
+    LZ_V_TRACE,            /* the path to a Meshtastic device */
     LZ_V_COUNT
 } lz_view_t;
 
@@ -180,6 +181,10 @@ bool lz_convo_live(void);
 bool lz_networks_live(void);
 bool lz_contacts_live(void);
 bool lz_contact_live(void);
+void lz_trace_row(lv_obj_t *parent, const lz_node_rt *n, int idx);      /* on the contact page */
+void lz_trace_row_live(void);
+void lz_open_trace(const lz_node_rt *n);
+bool lz_trace_live(void);
 bool lz_settings_live(void);
 uint32_t lz_hash(uint32_t h, const void *p, size_t n);      /* FNV-1a; h = 0 to begin */
 uint32_t lz_node_look(const lz_node_rt *n);                  /* for the rows of the node lists */
@@ -273,6 +278,7 @@ bool lz_app_run_closing(void);           /* its task and memory are not gone yet
 bool lz_app_run_keep(void);              /* before a rebuild: true = the running app's screen stays as it is */
 void lz_scr_contacts(lv_obj_t *root);
 void lz_scr_contact(lv_obj_t *root);
+void lz_scr_trace(lv_obj_t *root);
 void lz_scr_settings(lv_obj_t *root);
 void lz_scr_system(lv_obj_t *root);
 void lz_scr_terminal(lv_obj_t *root);
