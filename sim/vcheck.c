@@ -20,6 +20,7 @@
 #include "services/wifi.h"
 #include "services/mt_admin.h"
 #include "services/mt_channels.h"
+#include "services/mt_position.h"
 #include "services/mt_preset.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -480,8 +481,8 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
     for(int i = 5; i < 7; i++) { char nm[12]; snprintf(nm, sizeof nm, "Trail %d", i); lz_chan_new(nm, &ids[i]); }
     at(LZ_V_MESHTASTIC, 7); pump(40); shot("v-channels-full");
     for(int i = 0; i < 2; i++) {
-        static const char *const PAGE[] = { "page", "qr", "key", "leave" };
-        for(int p = 0; p < 4; p++) {
+        static const char *const PAGE[] = { "page", "qr", "key", "where", "leave" };
+        for(int p = 0; p < 5; p++) {
             char nm[40]; snprintf(nm, sizeof nm, "v-channel-%s-%s", i ? "open" : "private", PAGE[p]);
             S.view = LZ_V_MESHTASTIC; S.nav_depth = 0;
             lz_open_channel(ids[i], !p && !i ? "The channel is ready. Share it so that others can join." : NULL);
@@ -517,6 +518,34 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
     lz_phone_note("name, channels, transmit power, clock format, preset LongModerate, frequency slot 208, contacts, muted chats"); pump(40); shot("v-phone-note-long");
     pump(7000);
 
+    /* where we are: not known, known, typing one in; who may know it; how far away someone is */
+    #define TYPE(s) do { for(const char *k = s; *k; k++) lz_ui_key(LZ_K_CHAR, *k); } while(0)
+    lz_pos_forget();
+    lz_open_channel(0, NULL); pump(40); shot("v-longfast");
+    S.focus = 1; lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-longfast-where");
+    lz_ui_key(LZ_K_BACK, 0);
+    at(LZ_V_POSITION, 0); pump(40); shot("v-position-none");
+    lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-position-type-empty");
+    TYPE("here"); lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-position-type-error");
+    for(int i = 0; i < 4; i++) lz_ui_key(LZ_K_DEL, 0);
+    TYPE("47.36667, 8.55"); pump(40); shot("v-position-type");
+    lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-position");
+    lz_pos_share_set(0, 13);
+    lz_open_channel(0, NULL); pump(40); shot("v-longfast-shared");
+    S.focus = 1; lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-longfast-where-shared");
+    at(LZ_V_POSITION, 1); pump(40); shot("v-position-shared");
+    at(LZ_V_SETTINGS, LZ_SET_POS); pump(40); shot("v-settings-position");
+    if((n = lz_svc_node_by_name("Ava Reyes")) != NULL) {
+        lz_node_rt keep = *n;
+        n->pos_flags = LZ_NODE_POS_VALID | LZ_NODE_POS_ALT | LZ_NODE_POS_PREC;
+        n->lat_i = 474100000; n->lon_i = 85900000; n->alt_m = 512; n->precision_bits = 13; n->pos_time = lz_svc_epoch() - 720;
+        S.contact_sel = n;
+        at(LZ_V_CONTACT, 0); pump(40); shot("v-contact-distance");
+        at(LZ_V_MESHTASTIC, 2); pump(40); shot("v-meshtastic-distance");
+        *n = keep;
+    }
+    lz_pos_share_set(0, 0);
+    lz_pos_forget();
     /* the Meshtastic preset: the list, the question, the frequency slot, a channel from elsewhere */
     {
         bool mt = S.net_mt, mc = S.net_mc;
@@ -545,7 +574,7 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
 
     /* files on the card that cannot be read; no card at all */
     static const unsigned HELD[] = { LZ_FILE_SETTINGS, LZ_FILE_IDENTITY, LZ_FILE_MC_KEY, LZ_FILE_MT_KEY,
-                                     LZ_FILE_THREADS, LZ_FILE_NODES, LZ_FILE_HOME, LZ_FILE_CHANNELS, LZ_FILE_CHATS };
+                                     LZ_FILE_THREADS, LZ_FILE_NODES, LZ_FILE_HOME, LZ_FILE_CHANNELS, LZ_FILE_CHATS, LZ_FILE_POSITION };
     enum { HELD_N = sizeof HELD / sizeof HELD[0] };
     for(int i = 0; i < HELD_N; i++) lz_store_hold(HELD[i], true, "test");
     at(LZ_V_LOCK, 0); pump(40); shot("v-storage-lock");

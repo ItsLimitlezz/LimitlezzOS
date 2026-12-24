@@ -1,5 +1,6 @@
 /** Meshtastic client API messages — see mt_api.h. */
 #include "mt_api.h"
+#include "gps.h"
 #include "mt_preset.h"
 #include "mt_channels.h"
 #include <math.h>
@@ -162,6 +163,10 @@ static void w_self_node(pbw_t *w, const mt_api_self_t *self)
     w_uint(w, 1, self->num);
     int u = w_begin(w, 2); w_self_user(w, self); w_end(w, u);
     w_fixed32(w, 5, self->now);
+    uint8_t pos[48];
+    int n = lz_pos_packet(pos, sizeof pos, LZ_POS_EXACT);
+    if(n) w_bytes(w, 3, pos, n);
+    memset(pos, 0, sizeof pos);
     int dm = w_begin(w, 6); w_self_metrics(w, self); w_end(w, dm);
     w_uint(w, 10, 1);                                    /* is_favorite, as stock does for itself */
     w_end(w, ni);
@@ -236,6 +241,7 @@ static void w_metadata(pbw_t *w)
 #define NONE_OF_OURS (1ull << 32)
 static uint64_t g_told[CHANNELS_N];                      /* id per number, as the app knows it */
 static bool g_written;                                   /* by the app, since it was told last */
+static uint8_t  g_told_pos[CHANNELS_N], g_was_pos[CHANNELS_N];   /* position precision: as the app knows it, and for mt_api_channels_changed() */
 
 void mt_api_channel_written(int index, uint32_t id, bool ok)
 {
@@ -271,12 +277,17 @@ static void w_channel(pbw_t *w, int index)
         if(c->psk_len) w_bytes(w, 2, c->psk, c->psk_len);
         w_str(w, 3, c->name);
     }
-    if((index == 0 || c) && chan_muted(c ? c->id : 0)) {
-        int m = w_begin(w, 7); w_uint(w, 2, 1); w_end(w, m);     /* module_settings.is_muted */
+    int share = index == 0 || c ? lz_pos_share(c ? c->id : 0) : 0;
+    bool muted = (index == 0 || c) && chan_muted(c ? c->id : 0);
+    if(share || muted) {                                 /* module_settings: position_precision, is_muted */
+        int m = w_begin(w, 7);
+        if(share) w_uint(w, 1, (uint64_t)share);
+        if(muted) w_uint(w, 2, 1);
+        w_end(w, m);
     }
     w_end(w, s);
     w_uint(w, 3, index == 0 ? 1 : c ? 2 : 0);            /* PRIMARY / SECONDARY / DISABLED */
-    if(index >= 0 && index < CHANNELS_N) g_told[index] = c ? c->id : 0;
+    if(index >= 0 && index < CHANNELS_N) { g_told[index] = c ? c->id : 0; g_told_pos[index] = (uint8_t)share; }
 }
 
 bool mt_api_channel(int index, uint32_t *id)
@@ -289,6 +300,17 @@ bool mt_api_channel(int index, uint32_t *id)
     return true;
 }
 
+lz_pos_result_t mt_api_channel_position(int index, uint32_t bits)
+{
+    uint32_t id;
+    if(index < 0 || index >= CHANNELS_N || !mt_api_channel(index, &id)) return LZ_POS_NO_CHANNEL;
+    if(bits > LZ_POS_EXACT) bits = LZ_POS_EXACT;
+    if(bits == g_told_pos[index]) return LZ_POS_OK;
+    lz_pos_result_t r = lz_pos_share_set(id, (int)bits);
+    g_told_pos[index] = g_was_pos[index] = (uint8_t)lz_pos_share(id);
+    return r;
+}
+
 bool mt_api_channels_changed(void)
 {
     static uint32_t was[CHANNELS_N];
@@ -298,6 +320,12 @@ bool mt_api_channels_changed(void)
         uint32_t id = c ? c->id : 0;
         changed |= id != was[i];
         was[i] = id;
+    }
+    for(int i = 0; i < CHANNELS_N; i++) {
+        const mt_channel_t *c = mt_channel_get(i);
+        uint8_t bits = (uint8_t)(c ? lz_pos_share(c->id) : 0);
+        changed |= bits != g_was_pos[i];
+        g_was_pos[i] = bits;
     }
     return changed;
 }
@@ -311,7 +339,13 @@ static void w_config_body(pbw_t *w, int which, const mt_api_self_t *self)
             w_uint(w, 7, self->nodeinfo_secs);
             break;
         case 2:                                          /* position */
-            w_uint(w, 13, 2);                            /* gps_mode NOT_PRESENT: we never send one */
+            w_uint(w, 1, 3600);                          /* position_broadcast_secs */
+            w_uint(w, 2, 1);                             /* position_broadcast_smart_enabled */
+            { lz_pos_t p; w_uint(w, 3, lz_pos_get(&p) && p.src == LZ_POS_TYPED); }       /* fixed_position */
+            w_uint(w, 7, 0x3);                           /* position_flags: the height, above sea level */
+            w_uint(w, 10, 100);                          /* smart: metres, seconds */
+            w_uint(w, 11, 300);
+            w_uint(w, 13, lz_gps_state() == LZ_GPS_OFF ? 0 : lz_gps_state() == LZ_GPS_NONE ? 2 : 1);     /* gps_mode */
             break;
         case 5:                                          /* display */
             w_uint(w, 12, self->clock24 ? 0 : 1);        /* use_12h_clock */
@@ -658,6 +692,12 @@ void mt_api_local_request(const mt_api_self_t *self, const mt_data_t *req, mt_ap
         int m = w_begin(&w, 2); w_self_metrics(&w, self); w_end(&w, m);
         out->reply.portnum = MT_PORT_TELEMETRY;
         out->reply.plen = (uint8_t)w.n;
+        out->has_reply = true;
+    } else if(req->portnum == MT_PORT_POSITION && req->want_response) {
+        int n = lz_pos_packet(out->reply.payload, MT_DATA_PAYLOAD_MAX, LZ_POS_EXACT);
+        if(!n) { out->error = MT_ROUTE_NO_RESPONSE; return; }
+        out->reply.portnum = MT_PORT_POSITION;
+        out->reply.plen = (uint8_t)n;
         out->has_reply = true;
     } else if(req->want_response) {
         out->error = MT_ROUTE_NO_RESPONSE;

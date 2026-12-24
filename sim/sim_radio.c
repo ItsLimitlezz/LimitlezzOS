@@ -549,6 +549,7 @@ bool sim_radio_send(lz_mt_packet_t *p)
     d.portnum = p->portnum; d.plen = p->plen; d.has_bitfield = true;
     d.want_response = p->want_response; d.request_id = p->request_id;
     memcpy(d.payload, p->payload, p->plen);
+    d.want_response = p->want_response; d.request_id = p->request_id; d.reply_id = p->reply_id; d.emoji = p->emoji;
     mt_frame_t f;
     memset(&f, 0, sizeof f);
     f.to = p->to; f.from = p->from; f.id = p->id;

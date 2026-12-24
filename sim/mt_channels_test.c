@@ -655,7 +655,7 @@ int mt_channels_ui_test(void)
     enter(2);
     CHECK(saw("(hidden)"), "screen: the dump leaves the key out");
     lz_ui_key(LZ_K_BACK, 0);
-    CHECK(S.view == LZ_V_CHANNEL && lz_nav_count() == 4, "screen: Back hides the key and stays on the page");
+    CHECK(S.view == LZ_V_CHANNEL && lz_nav_count() == 5, "screen: Back hides the key and stays on the page");
     enter(0);
     CHECK(S.view == LZ_V_CONVO && S.convo && S.convo->chan == id, "screen: its chat opens");
     type("hello hikers");
@@ -668,11 +668,11 @@ int mt_channels_ui_test(void)
 
     /* leaving: a question first */
     lz_ui_key(LZ_K_BACK, 0);
-    enter(3);
+    enter(4);
     CHECK(lz_nav_count() == 2 && S.focus == 0, "screen: a question first, on the safe answer");
     enter(0);
     CHECK(lz_chan_by_id(id) != NULL, "screen: Stay changes nothing");
-    enter(3); enter(1);
+    enter(4); enter(1);
     CHECK(!lz_chan_by_id(id) && S.view == LZ_V_MESHTASTIC && !S.convo && !lz_svc_chan_thread(id), "screen: left, chat and channel are gone, the list is back");
 
     /* join with name and key */

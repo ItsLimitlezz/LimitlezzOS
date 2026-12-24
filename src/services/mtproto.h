@@ -82,7 +82,7 @@ typedef struct {
     int32_t  latitude_i, longitude_i;
     int32_t  altitude_m;
     uint32_t time;
-    uint8_t  precision_bits;
+    uint8_t  precision_bits, location_source, sats;
 } mt_position_t;
 
 typedef struct {

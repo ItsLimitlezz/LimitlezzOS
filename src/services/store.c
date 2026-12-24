@@ -202,6 +202,7 @@ static const struct { unsigned file; const char *name; } FILES[] = {
     { LZ_FILE_SETTINGS, "settings.cfg" }, { LZ_FILE_IDENTITY, "identity.txt" }, { LZ_FILE_MC_KEY, "mc_id.txt" },
     { LZ_FILE_MT_KEY, "mt_pki.txt" }, { LZ_FILE_THREADS, "threads.idx" }, { LZ_FILE_NODES, "nodes.db" },
     { LZ_FILE_HOME, "home.cfg" }, { LZ_FILE_CHANNELS, "mt_chan.cfg" }, { LZ_FILE_CHATS, "mt_chats.idx" },
+    { LZ_FILE_POSITION, "mt_pos.cfg" },
 };
 
 const char *lz_store_file_name(unsigned file)
@@ -3514,6 +3515,19 @@ int lz_store_load_channels(lz_line_fn parse, void *out)
 bool lz_store_save_channels(const char *text, lz_line_fn parse)
 {
     return wide_ready(parse) && line_save(LZ_FILE_CHANNELS, "mt_chan.cfg", text, parse);
+}
+
+/* ---- own position and where it is shared, see mt_position.c. Returns as above ---- */
+int lz_store_load_position(lz_line_fn parse, void *out)
+{
+    if(!g_persist) return -1;
+    if(line_get(LZ_FILE_POSITION, "mt_pos.cfg", parse, out)) return 1;
+    return g_held & LZ_FILE_POSITION ? -1 : 0;
+}
+
+bool lz_store_save_position(const char *text, lz_line_fn parse)
+{
+    return line_save(LZ_FILE_POSITION, "mt_pos.cfg", text, parse);
 }
 
 /* ---- identity (set once during onboarding) ---- */

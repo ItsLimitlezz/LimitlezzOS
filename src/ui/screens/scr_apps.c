@@ -8,6 +8,7 @@
 #include "../../services/appstore.h"
 #include "../../services/debug_trace.h"
 #include "../../services/cold_mem.h"
+#include "../../services/mt_position.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -569,7 +570,8 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
         lz_fmt_ago(n->last_heard, ago, sizeof ago);
         lq_label(r, ago, LQ_F_META, LQ_INK_MUTED);
     } else {
-        lq_label(r, n->dist, LQ_F_ROW, LQ_INK_PRIMARY);
+        char far[16];
+        lq_label(r, lz_pos_to_short(n, far, sizeof far) ? far : n->dist, LQ_F_ROW, LQ_INK_PRIMARY);
         lq_label(r, "MeshCore", LQ_F_META, LQ_INK_MUTED);
     }
 
@@ -730,20 +732,32 @@ void lz_scr_contact(lv_obj_t *root)
     fmt_location(n, loc, sizeof loc);
     fmt_altitude(n, alt, sizeof alt);
     fmt_telemetry(n, telem, sizeof telem);
-    const char *ks[8] = { "Node ID", "Hardware", "Location", "Altitude",
-                          "SNR", "Battery", "Telemetry", "Last heard" };
-    const char *vs[8] = { n->id, n->hw, loc, alt, snrs, batt, telem, ago };
-    static const char *const ICON[8] = { LZ_I_TAG, LZ_I_ROUTER, LZ_I_LOCATION,
-                                         LZ_I_LOCATION, LZ_I_MONITORING, LZ_I_BOLT,
-                                         LZ_I_MONITORING, LZ_I_SCHEDULE };
-    static const lq_tile_color_t TILE[8] = { LQ_TILE_SLATE, LQ_TILE_SLATE, LQ_TILE_BLUE,
-                                             LQ_TILE_CYAN, LQ_TILE_GREEN, LQ_TILE_AMBER,
-                                             LQ_TILE_TEAL, LQ_TILE_BLUE };
+    char far[32], seen[16] = "", near[28] = "";
+    bool placed = n->pos_flags & LZ_NODE_POS_VALID;
+    bool dist = lz_pos_to(n, far, sizeof far);
+    if(placed) lz_pos_within(n, near, sizeof near);
+    if(placed && n->pos_time) lz_fmt_ago(n->pos_time, seen, sizeof seen);
+    const struct { const char *title, *value, *icon; lq_tile_color_t tile; } ROW[] = {
+        { "Node ID",    n->id, LZ_I_TAG,        LQ_TILE_SLATE },
+        { "Hardware",   n->hw, LZ_I_ROUTER,     LQ_TILE_SLATE },
+        { "Distance",   dist ? far : "",    LZ_I_ROUTE,    LQ_TILE_GREEN },
+        { "Location",   loc,   LZ_I_LOCATION,   LQ_TILE_BLUE },
+        { "Precision",  near,  LZ_I_LOCATION,   LQ_TILE_BLUE },
+        { "Last seen there", seen, LZ_I_SCHEDULE, LQ_TILE_BLUE },
+        { "Altitude",   alt,   LZ_I_LOCATION,   LQ_TILE_CYAN },
+        { "SNR",        snrs,  LZ_I_MONITORING, LQ_TILE_GREEN },
+        { "Battery",    batt,  LZ_I_BOLT,       LQ_TILE_AMBER },
+        { "Telemetry",  telem, LZ_I_MONITORING, LQ_TILE_TEAL },
+        { "Last heard", ago,   LZ_I_SCHEDULE,   LQ_TILE_BLUE },
+    };
     lv_obj_t *grp = lq_group(right);
-    for(int i = 0; i < 8; i++) {
-        lv_obj_t *r = lq_row(grp, ks[i], NULL, false, false);
-        lq_row_lead_tile(r, ICON[i], TILE[i]);
-        lq_row_value(r, vs[i]);
+    for(size_t i = 0; i < sizeof ROW / sizeof ROW[0]; i++) {
+        bool ours = i == 2 || i == 4 || i == 5;        /* only there when there is something to say */
+        if(ours && !ROW[i].value[0]) continue;
+        lv_obj_t *r = lq_row(grp, ROW[i].title, NULL, false, false);
+        lq_row_lead_tile(r, ROW[i].icon, ROW[i].tile);
+        lq_row_value(r, ROW[i].value);
+        if(ROW[i].value == loc) lv_obj_add_flag(lv_obj_get_child(r, -1), LZ_FLAG_SECRET);
     }
 
     /* header last so it draws on top of the body */

@@ -21,6 +21,10 @@ void paths_plan(void);
 void paths_run(ns_t now);                       /* in every pass of the main loop */
 bool paths_finish(void);
 
+/* Our position, see place.cpp */
+void place_run(ns_t now);                       /* in every pass of the main loop */
+bool place_judge(void);
+
 /* Our packets, repeated by neighbours or not, see echo.cpp */
 void echo_run(int networks, ns_t now);          /* in every pass of the main loop; 1 = Meshtastic, 2 = MeshCore, 3 = both */
 int  echo_by(uint32_t id);                       /* so many neighbours repeated packet `id` */

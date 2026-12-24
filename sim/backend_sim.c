@@ -13,6 +13,7 @@
  */
 #include "../src/services/mt_preset.h"
 #include "../src/services/mesh.h"
+#include "../src/services/mt_position.h"
 #include "sim_radio.h"
 #include <stdio.h>
 #include <stdint.h>
@@ -26,12 +27,21 @@ static int  g_sim_sends;
 static uint32_t g_sim_last_id;
 void sim_backend_mute(bool on) { g_sim_mute = on; g_sim_sends = 0; }
 int  sim_backend_sends(uint32_t *last_id) { if(last_id) *last_id = g_sim_last_id; return g_sim_sends; }
+lz_mt_packet_t sim_sent_pos;                     /* the last position that went out, for tests */
+int sim_pos_sends, sim_pos_withdrawn[3], sim_busy_pct;
 bool lz_backend_send(lz_mt_packet_t *p)
 {
+    if(!lz_pos_gate(p)) return false;
+    if(p->portnum == 3) { sim_sent_pos = *p; sim_pos_sends++; }
     g_sim_sends++; g_sim_last_id = p->id;
     lz_core_on_tx_sent(p->id);
     return g_sim_mute ? true : sim_radio_send(p);
 }
+
+int  lz_backend_withdraw_position(uint32_t chan, int what) { (void)chan; sim_pos_withdrawn[what]++; return 0; }
+int  lz_backend_mt_busy_pct(void) { return sim_busy_pct; }
+void lz_backend_mt_speed(int *sf, float *bw_khz) { *sf = mt_radio().p->sf; *bw_khz = mt_radio().p->khz; }
+void lz_mtc_own_position(const lz_mt_packet_t *p) { (void)p; }
 
 void lz_backend_stats(lz_radio_stats_t *out) { sim_radio_stats(out); }
 

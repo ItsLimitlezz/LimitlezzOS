@@ -1,6 +1,7 @@
 /** Private Meshtastic channels — see mt_channels.h. */
 #include "mt_channels.h"
 #include "mt_trace.h"
+#include "mt_position.h"
 #include "mt_preset.h"
 #include "mesh.h"
 #include "mc_crypto.h"
@@ -638,7 +639,8 @@ void lz_chan_command(char *args, void (*print)(const char *line))
     char line[96];
     const char *what = word(&args);
     if(!strcmp(what, "trace")) { lz_trace_command(args, print); return; }
-    if(strcmp(what, "channel") != 0) { print("usage: mt channel [add <link> | remove <n>] | mt preset [name] | mt slot [n] | mt trace <name or !id>"); return; }
+    if(!strcmp(what, "position")) { lz_pos_command(print); return; }
+    if(strcmp(what, "channel") != 0) { print("usage: mt channel [add <link> | remove <n>] | mt preset [name] | mt slot [n] | mt trace <name or !id> | mt position"); return; }
     what = word(&args);
     if(!what[0]) {
         snprintf(line, sizeof line, "  0  %-11s  public", mt_radio_name());

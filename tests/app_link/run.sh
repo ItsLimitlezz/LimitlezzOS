@@ -21,7 +21,7 @@ cd "$out/o"
 names=$(sed -n 's/^[a-z].* \**\(lz_mtc_[a-z_]*\)(.*/-D\1=sim_\1/p' "$tree/sim/backend_sim.c")
 ${CC:-cc} $flags -DLZ_TARGET_SIM $names -c "$tree/sim/backend_sim.c"
 rest=$(ls "$tree"/src/services/*.c | grep -v '/app_[^/]*\.c$')           # scripted apps: not needed
-for f in $rest "$tree"/sim/sim_radio.c "$tree"/sim/wifi_sim.c "$tree"/sim/card_fault.c "$tree"/sim/sim_fs.c "$tree"/sim/appstore_port_sim.c "$here"/stubs.c; do ${CC:-cc} $flags -DLZ_TARGET_SIM -c "$f" & done
+for f in $rest "$tree"/sim/sim_radio.c "$tree"/sim/wifi_sim.c "$tree"/sim/gps_sim.c "$tree"/sim/card_fault.c "$tree"/sim/sim_fs.c "$tree"/sim/appstore_port_sim.c "$here"/stubs.c; do ${CC:-cc} $flags -DLZ_TARGET_SIM -c "$f" & done
 ${CXX:-c++} -std=c++17 $flags -DLZ_TARGET_TDECK -c "$tree/src/mt_companion.cpp" &
 ${CXX:-c++} -std=c++17 $flags -DLZ_TARGET_SIM -c "$here/host.cpp" &
 wait

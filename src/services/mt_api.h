@@ -13,6 +13,7 @@
 
 #include "mesh.h"
 #include "mtproto.h"
+#include "mt_position.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -74,6 +75,10 @@ bool mt_api_channels_changed(void);       /* since the last call: the app has to
 /* The app wrote this channel, so that is what it believes now; `ok` false: something we did not take. */
 void mt_api_channel_written(int index, uint32_t id, bool ok);
 bool mt_api_channels_wrong(void);         /* it wrote some, and believes something else than what is there */
+/* The app writes channel `index` with this position precision (0 = off). Changes the sharing
+ * only if it differs from what the app was told, so that an app that writes back an old copy,
+ * or a channel that is new to it, never turns anything on. Limits as in lz_pos_share_set(). */
+lz_pos_result_t mt_api_channel_position(int index, uint32_t bits);
 
 int mt_api_packet(uint32_t frame_id, const mt_api_packet_t *p, uint8_t *out, int cap);
 int mt_api_queue_status(uint32_t frame_id, int res, int free_slots, uint32_t packet_id,

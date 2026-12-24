@@ -11,6 +11,11 @@
  *   state            name, short name, transmit power (0-3), 24-hour clock, contacts, muted chats, time
  *   chats            the chats of private channels, with the last message
  *   nocard <0|1>     the card is full: nothing can be saved
+ *   place <lat, lon> the user types in where they are; "off" = forget it
+ *   share <n> <bits> our position on channel n, 0 = off
+ *   node <hex>       where that node is, as we know it: lat_i lon_i precision altitude
+ *   round <n> <bits> a coordinate as we would send it
+ *   skip <seconds>   time passes
  * Each frame that goes on the air is printed as "air <hex>", a note on the screen as "note <text>". */
 #include <Arduino.h>
 #include <arpa/inet.h>
@@ -26,6 +31,7 @@ extern "C" {
 #include "services/mt_admin.h"
 #include "services/timekeep.h"
 #include "../../sim/card_fault.h"
+#include "services/mt_position.h"
 #include "services/mt_preset.h"
 #include "../../sim/sim_radio.h"
 void lz_mtc_poll(void);
@@ -50,6 +56,7 @@ const uint8_t *lz_mtpki_pubkey(void) { return nullptr; }
 
 SerialPort Serial;
 static int g_app = -1;
+static uint32_t g_skip;
 static uint8_t g_in[4096];
 static int g_in_n, g_in_at;
 
@@ -57,7 +64,7 @@ uint32_t millis(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
+    return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000) + g_skip;
 }
 void delay(uint32_t ms) { usleep(ms * 1000); }
 void esp_fill_random(void *b, size_t n) { arc4random_buf(b, n); }
@@ -130,6 +137,25 @@ static bool command(char *line)
         return true;
     }
     if(!strncmp(line, "nocard ", 7)) { cf_full = atoi(line + 7) != 0; return true; }
+    if(!strncmp(line, "place ", 6)) return (strcmp(line + 6, "off") ? lz_pos_type(line + 6) : lz_pos_forget()) == LZ_POS_OK;
+    if(!strncmp(line, "share ", 6)) {
+        char *bits;
+        const mt_channel_t *c = mt_channel_get((int)strtol(line + 6, &bits, 10));
+        return c && lz_pos_share_set(c->id, atoi(bits)) == LZ_POS_OK;
+    }
+    if(!strncmp(line, "node ", 5)) {
+        const lz_node_rt *n = lz_svc_node_by_num((uint32_t)strtoul(line + 5, nullptr, 16));
+        if(!n || !(n->pos_flags & LZ_NODE_POS_VALID)) return false;
+        printf("%d %d %d %d\n", n->lat_i, n->lon_i, n->pos_flags & LZ_NODE_POS_PREC ? n->precision_bits : -1, n->pos_flags & LZ_NODE_POS_ALT ? (int)n->alt_m : -9999);
+        return true;
+    }
+    if(!strncmp(line, "round ", 6)) {
+        char *bits;
+        int32_t v = (int32_t)strtol(line + 6, &bits, 10);
+        printf("%d\n", lz_pos_round(v, atoi(bits)));
+        return true;
+    }
+    if(!strncmp(line, "skip ", 5)) { for(int s = atoi(line + 5); s > 0; s -= 6) { g_skip += 6000; lz_svc_loop(); } return true; }
     if(!strncmp(line, "hear ", 5)) {
         uint8_t b[256];
         int n = 0;
@@ -140,6 +166,8 @@ static bool command(char *line)
         int slot = mt_channel_open(&f, &d);                  /* as in backend_sx1262.cpp */
         if(slot >= 0) lz_mtc_on_packet(&f, &d, 6.5f, -80, false, slot);
         sim_radio_hear(b, n);
+        if(slot >= 0 && f.to == lz_svc_identity()->num && d.portnum == MT_PORT_POSITION && d.want_response && !d.request_id)
+            lz_pos_asked(f.from, f.id, mt_channel_get(slot)->id, 3);
         return slot >= 0;
     }
     return false;

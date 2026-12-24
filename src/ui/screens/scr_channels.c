@@ -1,9 +1,10 @@
-/* Private Meshtastic channels: the page of one channel (chat, QR code, key, leave) and
- * adding one. Keys and links are on the screen only: their labels carry LZ_FLAG_SECRET,
- * so that the screen dump leaves them out. */
+/* Meshtastic channels: the page of one (chat, QR code, key, who may see our position, leave;
+ * the public one has only the chat and the position) and adding a private one. Keys and links are on
+ * the screen only: their labels carry LZ_FLAG_SECRET, so that the screen dump leaves them out. */
 #include "../ui.h"
 #include "../lq/lq.h"
 #include "../../services/mt_channels.h"
+#include "../../services/mt_position.h"
 #include "../../services/mt_preset.h"
 #include "../../services/cold_mem.h"
 #include "src/extra/libs/qrcode/qrcodegen.h"
@@ -35,8 +36,17 @@ static void row(lv_obj_t *g, int idx, const char *icon, lq_tile_color_t color, c
 
 /* ===== the page of one channel ===== */
 
-typedef enum { P_PAGE, P_QR, P_KEY, P_LEAVE } page_t;
-static struct { uint32_t id; page_t at; const char *note; bool had, away; int preset, slot; } P;      /* preset: that of the link it came with, -1 = ours */
+typedef enum { P_PAGE, P_QR, P_KEY, P_WHERE, P_LEAVE, P_CHAT, P_THEIRS } page_t;
+static struct {
+    uint32_t id;                        /* 0 = the public channel */
+    page_t at;
+    const char *note;
+    uint32_t had;
+    bool away;
+    int preset, slot;                   /* preset: that of the link it came with, -1 = ours */
+    page_t row[6];                      /* where each row leads */
+    int step[7];                        /* the precision each row stands for */
+} P;
 
 static void page_to(page_t at)
 {
@@ -53,6 +63,7 @@ void lz_open_channel(uint32_t id, const char *note)
     lz_go(LZ_V_CHANNEL);
 }
 
+static lz_thread_rt *page_thread(void) { return P.id ? lz_svc_chan_thread(P.id) : lz_svc_channel_thread(); }
 /* its mesh uses another preset or slot, which we have too */
 static bool elsewhere(void)
 {
@@ -64,8 +75,9 @@ static bool elsewhere(void)
 static const char *page_name(void)
 {
     const mt_channel_t *c = lz_chan_by_id(P.id);
+    if(!P.id) return mt_radio_name();
     if(c) return lz_chan_name(c);
-    lz_thread_rt *t = lz_svc_chan_thread(P.id);
+    lz_thread_rt *t = page_thread();
     return t ? t->name : "Channel";
 }
 
@@ -91,22 +103,61 @@ static void leave(void)
     lz_back();
 }
 
+static void where_set(int bits)
+{
+    lz_pos_result_t r = lz_pos_share_set(P.id, bits);
+    if(r == LZ_POS_OK || r == LZ_POS_CARD_LATER) page_to(P_PAGE);
+    if(r != LZ_POS_OK) { P.note = lz_pos_result_text(r); lz_rebuild(); }
+}
+
 static void page_activate(int idx)
 {
-    bool has = lz_chan_by_id(P.id) != NULL;
     if(P.at == P_LEAVE) {
         if(idx == 1) leave();
         else page_to(P_PAGE);
         return;
     }
+    if(P.at == P_WHERE) { where_set(P.step[idx]); return; }
     if(P.at != P_PAGE) { page_to(P_PAGE); return; }
-    if(has && elsewhere() && idx-- == 0) { lz_ask_mt_preset(P.preset, P.slot); return; }
-    if(!has && idx > 0) idx = 3;        /* no key: nothing to share */
-    if(idx == 0) { lz_thread_rt *t = lz_svc_chan_thread(P.id); if(t) lz_open_convo(t); }
-    else page_to(idx == 1 ? P_QR : idx == 2 ? P_KEY : P_LEAVE);
+    if(P.row[idx] == P_THEIRS) { lz_ask_mt_preset(P.preset, P.slot); return; }
+    if(P.row[idx] == P_CHAT) { lz_thread_rt *t = page_thread(); if(t) lz_open_convo(t); }
+    else page_to(P.row[idx]);
 }
 
-bool lz_channel_live(void) { return (lz_chan_by_id(P.id) != NULL) == P.had && P.away == elsewhere(); }
+/* what the page depends on */
+static uint32_t page_look(void)
+{
+    lz_pos_t p;
+    int v[7] = { lz_chan_by_id(P.id) != NULL, lz_pos_share(P.id), lz_pos_ready(), lz_pos_get(&p), elsewhere(), mt_radio().p->num, mt_radio_slot() };
+    return lz_hash(0, v, sizeof v);
+}
+bool lz_channel_live(void) { return page_look() == P.had; }
+
+/* Who may see where we are, and how precisely: one row for each step */
+static int where(lv_obj_t *body, bool open)
+{
+    static const int STEP[] = { 0, 11, 13, 16, LZ_POS_EXACT };
+    lz_pos_t p;
+    int now = lz_pos_share(P.id), n = 0;
+    if(P.note) text(body, P.note, LQ_INK_PRIMARY);
+    if(open) text(body, "Everyone nearby can see your position here, and it may end up on public maps on the internet.", LQ_INK_DANGER);
+    else text(body, "Everyone in this channel can see it.", LQ_INK_MUTED);
+    if(!lz_pos_ready() && !P.note) text(body, lz_pos_result_text(LZ_POS_HELD), LQ_INK_DANGER);
+    lv_obj_t *g = lq_group(body);
+    for(int i = 0; i < (int)(sizeof STEP / sizeof STEP[0]); i++) {
+        /* the phone app can have set another one */
+        if(now && now != STEP[i] && now < STEP[i] && (i == 0 || now > STEP[i - 1])) P.step[n++] = now;
+        if(STEP[i] <= lz_pos_share_max(P.id)) P.step[n++] = STEP[i];
+    }
+    for(int i = 0; i < n; i++) {
+        char b[24];
+        lv_obj_t *r = lq_row(g, lz_pos_share_text(P.step[i], b, sizeof b), NULL, S.focus == i, false);
+        if(P.step[i] == now) lq_label(r, LQ_G_CHECK, LQ_I_ROW, LQ_INK_MESH);
+        lz_nav_track_lens(r, i, LQ_R_ROW);
+    }
+    if(!lz_pos_get(&p)) text(body, "No position yet. See Settings, My position.", LQ_INK_MUTED);
+    return n;
+}
 
 /* The code as large as fits, on white with the border readers need */
 static void qr(lv_obj_t *body)
@@ -142,11 +193,12 @@ void lz_scr_channel(lv_obj_t *root)
         visit = lz_nav_visit();
     }
     const mt_channel_t *c = lz_chan_by_id(P.id);
-    lz_thread_rt *t = lz_svc_chan_thread(P.id);
-    P.had = c != NULL;
+    lz_thread_rt *t = page_thread();
+    bool fast = !P.id;
+    P.had = page_look();
     P.away = elsewhere();
-    if(!c && P.at != P_LEAVE) P.at = P_PAGE;
-    bool open = c && lz_chan_is_open(c);
+    if(!c && P.at != P_LEAVE && !(fast && P.at == P_WHERE)) P.at = P_PAGE;
+    bool open = fast || (c && lz_chan_is_open(c));
     lv_obj_t *body = lq_body(root, false);
     int count = 1;
 
@@ -171,6 +223,8 @@ void lz_scr_channel(lv_obj_t *root)
         wipe(key, sizeof key);
         lv_obj_t *g = lq_group(body);
         row(g, 0, NULL, LQ_TILE_SLATE, "Hide key", NULL, false);
+    } else if(P.at == P_WHERE) {
+        count = where(body, open);
     } else if(P.at == P_LEAVE) {
         text(body, c ? "You no longer get messages from this channel, and its key is deleted from this device. To come back you need "
                        "the link or the key again. The messages so far stay on the card."
@@ -188,22 +242,27 @@ void lz_scr_channel(lv_obj_t *root)
             if(P.preset == mt_radio().p->num) snprintf(say, sizeof say, "The people in this channel use %s. This device is on slot %d and does not hear them.", where, mt_radio_slot());
             text(body, say, LQ_INK_PRIMARY);
         } else if(P.note) text(body, P.note, LQ_INK_PRIMARY);
-        if(open) text(body, "Not private: its key is public, so anyone can read this channel.", LQ_INK_DANGER);
+        if(fast) text(body, "The public channel: anyone nearby can read it.", LQ_INK_MUTED);
+        else if(open) text(body, "Not private: its key is public, so anyone can read this channel.", LQ_INK_DANGER);
         else if(!c) text(body, !lz_chan_known() ? "The keys on the SD card cannot be read. Until then nothing is sent or received here."
                                : t ? "This device no longer has the key. You can read the chat, but not send."
                                    : "You are no longer in this channel.", LQ_INK_MUTED);
-        lv_obj_t *g = t || c ? lq_group(body) : NULL;
+        lv_obj_t *g = t || c || fast ? lq_group(body) : NULL;
         count = 0;
-        if(c && P.away) row(g, count++, LZ_I_HUB, LQ_TILE_CYAN, "Change to theirs", "Asks first", true);
-        if(g) row(g, count++, LZ_I_CHAT, LQ_TILE_TEAL, "Open chat", t && t->muted ? "Muted" : NULL, true);
+        char b[24];
+        #define ROW(to, ...) do { P.row[count] = to; row(g, count++, __VA_ARGS__, true); } while(0)
+        if(c && P.away) ROW(P_THEIRS, LZ_I_HUB, LQ_TILE_CYAN, "Change to theirs", "Asks first");
+        if(g) ROW(P_CHAT, LZ_I_CHAT, LQ_TILE_TEAL, "Open chat", t && t->muted ? "Muted" : NULL);
         if(c) {
-            row(g, count++, LZ_I_GROUP, LQ_TILE_BLUE, "Share", "Shows a QR code", true);
-            row(g, count++, LZ_I_KEY, LQ_TILE_AMBER, "Show key", NULL, true);
+            ROW(P_QR, LZ_I_GROUP, LQ_TILE_BLUE, "Share", "Shows a QR code");
+            ROW(P_KEY, LZ_I_KEY, LQ_TILE_AMBER, "Show key", NULL);
         }
-        if(g && (c || lz_chan_known())) row(g, count++, LZ_I_LOCK, LQ_TILE_RED, c ? "Leave channel" : "Remove chat", NULL, true);
+        if(c || fast) ROW(P_WHERE, LZ_I_LOCATION, LQ_TILE_GREEN, "Share my position", lz_pos_share_text(lz_pos_share(P.id), b, sizeof b));
+        if(g && !fast && (c || lz_chan_known())) ROW(P_LEAVE, LZ_I_LOCK, LQ_TILE_RED, c ? "Leave channel" : "Remove chat", NULL);
+        #undef ROW
     }
     lq_header(root, page_name(), P.at == P_LEAVE ? "Leave this channel?" : P.at == P_QR ? "Share" : P.at == P_KEY ? "Key"
-                                 : !c ? "No key" : open ? "Public key" : "Private channel", true);
+                                 : P.at == P_WHERE ? "Share my position" : fast ? "Public channel" : !c ? "No key" : open ? "Public key" : "Private channel", true);
     lz_nav_set(1, count, count ? page_activate : NULL);
 }
 

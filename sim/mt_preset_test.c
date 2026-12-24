@@ -260,7 +260,7 @@ int mt_preset_ui_test(void)
     for(const char *c = chat; *c; c++) lz_ui_key(LZ_K_DEL, 0);
     for(const char *c = link; *c; c++) lz_ui_key(LZ_K_CHAR, *c);
     press(LZ_K_ENTER, 1);
-    CHECK(S.view == LZ_V_CHANNEL && shown("use LongTurbo. This device is on LongFast") && on("Change to theirs") && lz_nav_count() == 5, "a private channel from there: the page says so and offers to change");
+    CHECK(S.view == LZ_V_CHANNEL && shown("use LongTurbo. This device is on LongFast") && on("Change to theirs") && lz_nav_count() == 6, "a private channel from there: the page says so and offers to change");
     press(LZ_K_DOWN, 1); press(LZ_K_ENTER, 1);
     CHECK(S.view == LZ_V_CONVO, "the other rows do what they say");
     press(LZ_K_BACK, 1);
@@ -269,7 +269,7 @@ int mt_preset_ui_test(void)
     press(LZ_K_BACK, 1);
     CHECK(S.view == LZ_V_CHANNEL && is(LONGFAST, 0) && shown("Change to theirs"), "Back leads to the channel");
     S.focus = 0; lz_rebuild(); press(LZ_K_ENTER, 1); press(LZ_K_DOWN, 1); press(LZ_K_ENTER, 1);
-    CHECK(S.view == LZ_V_CHANNEL && is(LONGTURBO, 0) && !shown("Change to theirs") && lz_nav_count() == 4, "changed: nothing to offer any more");
+    CHECK(S.view == LZ_V_CHANNEL && is(LONGTURBO, 0) && !shown("Change to theirs") && lz_nav_count() == 5, "changed: nothing to offer any more");
     lz_chan_leave(id);
 
     S.settings = mine; S.net_mt = net_mt; S.net_mc = net_mc;

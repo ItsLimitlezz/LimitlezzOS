@@ -6,6 +6,8 @@
 #include "mesh.h"
 #include "mt_channels.h"
 #include "mt_trace.h"
+#include "mt_position.h"
+#include "gps.h"
 #include "mt_preset.h"
 #include "appstore.h"
 #include "debug_trace.h"
@@ -619,6 +621,8 @@ static bool save_due(uint32_t due)
     return late >= 0 && (!g_ui_busy || late >= (int32_t)LZ_SAVE_BUSY_MAX_MS);
 }
 
+bool lz_svc_save_due(uint32_t due_ms) { return save_due(due_ms); }
+
 static void nodes_flush(void)
 {
     static uint32_t last_step;
@@ -687,6 +691,7 @@ void lz_svc_flush(void)
     while(lz_store_save_unsaved()) {}
     if(g_threads_dirty) threads_save_now();
     if(g_nodes_dirty || g_nodes_writing) nodes_save_now();
+    lz_pos_flush();
     lz_tk_save();
 }
 
@@ -987,6 +992,17 @@ int lz_svc_node_count(lz_net_t net)
         if(g_nodes[i].net == net && g_nodes[i].num != g_id.num) c++;
     return c;
 }
+
+int lz_svc_mt_online(void)
+{
+    uint32_t now = now_epoch();
+    int c = 1;
+    for(int i = 0; i < g_node_count; i++)
+        if(g_nodes[i].net == LZ_NET_MT && g_nodes[i].num != g_id.num && now - g_nodes[i].last_heard < 7200) c++;
+    return c;
+}
+
+void lz_svc_pos_moved(void) { mark_dirty_node(); }
 
 void lz_svc_add_contact(lz_node_rt *n)
 {
@@ -1374,6 +1390,7 @@ static lz_thread_rt *chan_ensure(uint32_t id)
 
 void lz_svc_chan_changed(void)
 {
+    lz_pos_chan_changed();
     for(int i = 0; lz_chan_at(i); i++) chan_ensure(lz_chan_at(i)->id);
     reorder_threads();
     if(g_thread_count != g_threads_saved_n) threads_save_now();
@@ -2591,6 +2608,7 @@ void lz_core_on_position(uint32_t from, int32_t lat_i, int32_t lon_i,
         n->pos_flags |= LZ_NODE_POS_ALT;
         n->alt_m = alt_m;
     }
+    n->pos_flags &= (uint8_t)~LZ_NODE_POS_PREC;
     if(precision_bits) {
         n->pos_flags |= LZ_NODE_POS_PREC;
         n->precision_bits = precision_bits;
@@ -3031,6 +3049,7 @@ static lz_retry_t storage_retry(bool restart)
     if(held & LZ_FILE_NODES) nodes_again();
     if(held & LZ_FILE_THREADS) threads_again();
     if(held & (LZ_FILE_CHANNELS | LZ_FILE_CHATS)) chats_again(held);
+    if(held & LZ_FILE_POSITION) { lz_pos_load(false); lz_pos_chan_changed(); }
     if(held & LZ_FILE_IDENTITY) {
         lz_identity_t mine = g_id;
         load_identity();
@@ -3068,6 +3087,7 @@ bool lz_svc_storage_give_up(unsigned files)
     if(gone & LZ_FILE_NODES) { g_nodes_writing = false; nodes_mark_dirty(0); }
     if(gone & LZ_FILE_THREADS) threads_save_now();
     if(gone & (LZ_FILE_CHANNELS | LZ_FILE_CHATS)) chats_again(gone);
+    if(gone & LZ_FILE_POSITION) lz_pos_load(false);
     if((gone & LZ_FILE_IDENTITY) && g_have_identity) lz_svc_set_identity(g_id.long_name, g_id.short_name);
     if(gone & (LZ_FILE_MC_KEY | LZ_FILE_MT_KEY)) lz_backend_keys_again();
     mark_dirty_now();
@@ -3143,6 +3163,7 @@ void lz_svc_init_core(const char *datadir, bool seed_demo)
         g_left_n = 0;
         g_open = NULL;
         lz_chan_load();
+        lz_pos_load(true);
         chats_load();
         if(!lz_store_held() || !lz_store_file_root()) break;
     }
@@ -3205,6 +3226,8 @@ void lz_svc_loop(void)
     LZ_STAGE_END(CARD);
     lz_tk_poll();
     storage_poll();
+    lz_gps_poll();
+    lz_pos_poll();
 }
 
 void lz_svc_radio_stats(lz_radio_stats_t *out) { lz_backend_stats(out); }

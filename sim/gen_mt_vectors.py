@@ -54,7 +54,8 @@ def chan(i):
 C = config.Config
 CONFIGS = [
     C(device=C.DeviceConfig(node_info_broadcast_secs=10800)),
-    C(position=C.PositionConfig(gps_mode=C.PositionConfig.NOT_PRESENT)),
+    C(position=C.PositionConfig(position_broadcast_secs=3600, position_broadcast_smart_enabled=True, position_flags=3,
+                                broadcast_smart_minimum_distance=100, broadcast_smart_minimum_interval_secs=300)),
     C(power=C.PowerConfig()), C(network=C.NetworkConfig()), C(display=C.DisplayConfig(use_12h_clock=True)),
     C(lora=C.LoRaConfig(use_preset=True, region=C.LoRaConfig.US, hop_limit=3, tx_enabled=True, tx_power=17, sx126x_rx_boosted_gain=True)),
     C(bluetooth=C.BluetoothConfig(enabled=True, mode=C.BluetoothConfig.RANDOM_PIN)),

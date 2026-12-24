@@ -20,6 +20,7 @@ static const struct row { const char *label; const void *value; size_t size; lz_
     { "Wi-Fi",              NULL, 0, LZ_V_WIFI, 'w' },
     { "App source",         VALUE(settings.app_source) },
     { "GPS",                VALUE(settings.gps), 0, "GPS" },
+    { "My position",        NULL, 0, LZ_V_POSITION },
     { "Brightness",         NULL, 0, LZ_V_SETTINGS, 'b', "Brightness" },
     { "Look",               VALUE(settings.look), 'l', "Look" },
     { "Keyboard light",     VALUE(settings.kb_light), 'k', "Keyboard light" },

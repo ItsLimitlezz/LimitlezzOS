@@ -604,6 +604,32 @@ extern "C" void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float 
     emit(mt_api_packet(next_fromradio_id(), &p, g_w->pb, sizeof g_w->pb));
 }
 
+/* our position went out: the app shows it, too, as the others get it */
+extern "C" void lz_mtc_own_position(const lz_mt_packet_t *o)
+{
+    int slot = mt_channel_slot(o->chan);
+    if((!g_companion && !g_ble_connected) || slot < 0 || !work_ready()) return;
+    mt_api_packet_t &p = g_w->tx;
+    memset(&p, 0, sizeof p);
+    p.from = o->from; p.to = o->to; p.id = o->id;
+    p.channel = (uint8_t)slot;
+    p.hop_limit = o->hop_limit; p.hop_start = o->hop_start;
+    p.rx_time = lz_svc_epoch();
+    p.data.portnum = o->portnum;
+    p.data.request_id = o->request_id;
+    p.data.plen = o->plen;
+    memcpy(p.data.payload, o->payload, o->plen);
+    emit(mt_api_packet(next_fromradio_id(), &p, g_w->pb, sizeof g_w->pb));
+}
+
+/* The app tells its radio where the phone is. */
+static void app_position(const mt_data_t *d)
+{
+    mt_position_t m;
+    if(d->portnum == MT_PORT_POSITION && !d->request_id && mt_position_decode(d->payload, d->plen, &m) && m.has_lat && m.has_lon)
+        lz_pos_from_phone(m.latitude_i, m.longitude_i, m.has_alt, m.altitude_m);
+}
+
 /* ---------- ToRadio handling ---------- */
 #define QUEUE_NO_INTERFACE 33                            /* queueStatus.res of stock firmware */
 
@@ -684,6 +710,7 @@ static void app_change(const mt_api_packet_t *p)
 static void app_local_packet(const mt_api_packet_t *p)
 {
     mt_api_local_t &r = g_w->local;
+    app_position(&p->data);
     self_update();
     mt_api_local_request(&g_self, &p->data, &r);
     if(r.change) { app_change(p); return; }
@@ -735,6 +762,12 @@ static void app_packet(mt_api_packet_t *p)
         app_packet_failed(p, 0, MT_ROUTE_NO_CHANNEL);
         return;
     }
+    if(p->data.portnum == MT_PORT_POSITION) {            /* not more often than every 10 s, as in 2.7.26 */
+        static uint32_t last;
+        if(last && (uint32_t)(millis() - last) < 10000u) { send_queue_status(0, p->id); return; }
+        last = millis() | 1u;
+        app_position(&p->data);
+    }
 
     lz_mt_packet_t &out = g_w->out;
     memset(&out, 0, sizeof out);
@@ -765,7 +798,8 @@ static void app_packet(mt_api_packet_t *p)
     if(!lz_backend_send(&out)) {
         mtc_pend_t *e = pend_find(out.id);
         if(e) e->used = false;
-        app_packet_failed(p, QUEUE_NO_INTERFACE, MT_ROUTE_NO_INTERFACE);
+        bool kept = lz_pos_kept(&out);                   /* we do not say there where we are */
+        app_packet_failed(p, kept ? 0 : QUEUE_NO_INTERFACE, kept ? MT_ROUTE_NOT_AUTHORIZED : MT_ROUTE_NO_INTERFACE);
         return;
     }
     send_queue_status(0, p->id);                         /* accepted; the outcome follows */

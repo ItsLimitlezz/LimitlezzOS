@@ -61,6 +61,10 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Meshtastic trace route** — the way to another device and back, from its contact page; the
   T-Deck answers the traces of others and adds itself to those it relays. Compared with the
   official firmware 2.7.26 on a computer; not yet on the air.
+- **Position sharing** — from a GPS (built in on the T-Deck Plus, or plugged in), the phone app
+  or typed in. Off in every channel until you turn it on there, and as precise as you choose;
+  contacts show how far away they are. Checked against the official firmware 2.7.26 on a
+  computer; not yet with a real GPS or on the air.
 - **Meshtastic direct messages (PKI)** — encrypted DMs both ways with real nodes
   (X25519 + AES-256-CCM), keys exchanged via NodeInfo and **persisted across
   reboots**; we send a ROUTING ack so the sender sees "delivered". Hardware-verified.
