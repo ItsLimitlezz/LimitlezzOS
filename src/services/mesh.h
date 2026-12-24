@@ -387,7 +387,7 @@ lz_thread_rt *lz_svc_channel_thread(void);              /* LongFast broadcast ch
 void lz_svc_open_thread(lz_thread_rt *t);               /* load tail, clear unread */
 int  lz_svc_tail(const lz_msg_rt **out);                /* tail of the open thread */
 unsigned lz_svc_tail_gone(void);                        /* how many made room at its start since boot */
-int  lz_svc_heard_count(const lz_thread_rt *t);   /* relays heard for our last MT send in t; -1 = none tracked */
+int  lz_svc_heard_count(const lz_thread_rt *t);   /* relays heard for our last send in t; -1 = none tracked */
 int  lz_svc_heard_selftest(char *buf, int n);     /* 0 = ok */
 bool lz_svc_send_text(lz_thread_rt *t, const char *text);
 void lz_svc_seed_random(void);                /* device: first of all in setup(), before ADC, Wi-Fi and Bluetooth */
@@ -573,7 +573,7 @@ void lz_core_on_mc_node(const uint8_t *pubkey, const char *name, int adv_type, f
 /* MeshCore Public channel + DM ingress -> unified inbox threads */
 lz_thread_rt *lz_svc_mc_channel_thread(void);
 void lz_core_on_mc_channel_text(const char *sender, const char *text, float snr);
-void lz_core_on_mc_channel_self(const char *text);                       /* our Public send */
+void lz_core_on_mc_channel_self(const char *text, uint32_t pkt_id);      /* our Public send; pkt_id: see lz_core_on_echo(), 0 = it did not go out */
 void lz_core_on_mc_dm(const uint8_t *pubkey, const char *name, const char *text, float snr);
 void lz_core_on_mc_dm_self(const uint8_t *pubkey, const char *name, const char *text);  /* our DM send */
 /* Meshtastic PKI: learn a node's X25519 public key (from its NodeInfo) */

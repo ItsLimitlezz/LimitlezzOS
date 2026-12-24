@@ -3246,6 +3246,76 @@ static int perf_selftest(void)
     return !ok;
 }
 
+/* what the open chat says below our last message, without the time; NULL = nothing */
+static const char *sent_line(const lv_obj_t *o)
+{
+    const char *t = lv_obj_has_class(o, &lv_label_class) ? strstr(lv_label_get_text(o), " \xC2\xB7 ") : NULL;
+    if(t && (!strcmp(t + 4, "sent") || !strncmp(t + 4, "heard by ", 9))) return t + 4;
+    for(uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) if((t = sent_line(lv_obj_get_child(o, (int32_t)i)))) return t;
+    return NULL;
+}
+/* the main loop a moment later: redraws the chat if there is news for it */
+static const char *says_now(void)
+{
+    g_tick_skip += 5000;
+    lz_svc_ui_poll(LZ_UI_IDLE);
+    const char *t = sent_line(lz_ui_root());
+    return t ? t : "nothing";
+}
+/* Repeaters pass on our channel message: the open chat counts them, for MeshCore in the same words as
+ * for Meshtastic. MeshCore packets have no number, so the frames are real ones and their hash is used,
+ * as in the driver, which tests/radio_bus runs itself. */
+static int heard_selftest(void)
+{
+    extern int sim_backend_sends(uint32_t *last_id);
+    extern void sim_backend_mute(bool on);
+    static const struct { const char *what; uint8_t path[3], hops; bool other; const char *says; } STEP[] = {
+        { "sent",                                 { 0 },                0, false, "sent" },
+        { "one repeater",                         { 0x9d },             1, false, "heard by 1 node" },
+        { "the same one again",                   { 0x9d },             1, false, "heard by 1 node" },
+        { "a second one, by way of the first",    { 0x9d, 0x4f },       2, false, "heard by 2 nodes" },
+        { "the first one, by way of the second",  { 0x4f, 0x9d },       2, false, "heard by 2 nodes" },
+        { "another node with our name and text",  { 0x33 },             1, true,  "heard by 2 nodes" },
+        { "the next message",                     { 0 },                0, false, "sent" },
+        { "a third one",                          { 0x9d, 0x4f, 0x71 }, 3, false, "heard by 1 node" },
+    };
+    int bad = 0;
+    uint32_t now = lz_svc_epoch();
+    sim_backend_mute(true);                     /* only we repeat anything */
+    for(int mc = 0; mc < 2; mc++) {
+        lz_thread_rt *t = mc ? lz_svc_mc_channel_thread() : lz_svc_channel_thread();
+        lz_open_convo(t);
+        uint32_t id = 0;
+        uint8_t ours[200], other[200];
+        int n = 0, m = 0;
+        for(int i = 0; i < (int)(sizeof STEP / sizeof *STEP); i++) {
+            mc_pkt_t p = { 0 };
+            if(!STEP[i].hops) {
+                now += 10;
+                n = mc_group_encode(ours, sizeof ours, MC_PUBLIC_SECRET, now, "Me", "who hears this?");
+                m = mc_group_encode(other, sizeof other, MC_PUBLIC_SECRET, now + 1, "Me", "who hears this?");
+                if(!mc) { lz_svc_send_text(t, "who hears this?"); sim_backend_sends(&id); }
+                else if(mc_parse(ours, n, &p)) lz_core_on_mc_channel_self("who hears this?", id = mc_payload_hash(&p));
+            } else if(mc) {                     /* the frame as the last repeater sends it */
+                uint8_t f[220];
+                f[0] = ours[0]; f[1] = STEP[i].hops;
+                memcpy(f + 2, STEP[i].path, STEP[i].hops);
+                memcpy(f + 2 + STEP[i].hops, (STEP[i].other ? other : ours) + 2, (size_t)(STEP[i].other ? m : n) - 2);
+                if(mc_parse(f, (STEP[i].other ? m : n) + STEP[i].hops, &p)) lz_core_on_echo(mc_payload_hash(&p), p.relay);
+            } else lz_core_on_echo(STEP[i].other ? id + 1 : id, STEP[i].path[STEP[i].hops - 1]);
+            const char *says = says_now();
+            if(strcmp(says, STEP[i].says)) { printf("FAIL: heard: %s, %s: \"%s\" instead of \"%s\"\n", mc ? "MeshCore" : "Meshtastic", STEP[i].what, says, STEP[i].says); bad++; }
+        }
+        if(!mc) continue;
+        lz_core_on_mc_channel_self("[not sent] who hears this?", 0);
+        lz_core_on_echo(id, 0x44);
+        if(strcmp(says_now(), "nothing")) { printf("FAIL: heard: a message that did not go out says \"%s\"\n", says_now()); bad++; }
+    }
+    sim_backend_mute(false);
+    if(!bad) puts("ok  : heard: repeaters of our channel messages, MeshCore says the same as Meshtastic");
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
@@ -3355,7 +3425,8 @@ int main(int argc, char **argv)
         if(lz_sc_frames() == sc) { printf("FAIL: scroll: Home's page swipes did not go through the compositor\n"); bad++; }
         bad += focus_selftest(fb, &flushed_px);
         bad += news_selftest(fb, &flushed_px, true);
-        return bad + scroll_selftest(fb, true);
+        bad += scroll_selftest(fb, true);
+        return bad + heard_selftest();
     }
     if(gallery) {
         extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));

@@ -147,8 +147,9 @@ visible instead of silently losing the message.
 
 Under your last sent message you see "sent", and once nearby nodes rebroadcast
 it, "heard by N nodes". The count is the number of different nodes that
-relayed it. The count is kept until the device restarts. This is Meshtastic
-only.
+relayed it. On MeshCore only repeaters do that, and of a long message the last
+part counts. The count is kept until the device restarts. MeshCore direct
+messages do not have it.
 
 ## Sending A Direct Message
 
