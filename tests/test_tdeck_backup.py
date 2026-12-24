@@ -262,6 +262,36 @@ class TestBackup(base.Case):
         self.assertIn("waiting: ", self.said)
         self.assertEqual(self.manifest["missing"][BIG], "not reached")
 
+    def test_continue(self):
+        """A copy that was killed, so without a manifest: only what is missing is copied."""
+        for path in CARD:
+            self.put(path, CARD[path])
+            os.utime(self.card / path, (1766500000,) * 2)
+        os.utime(self.card / "all bytes", (315532800,) * 2)  # 1980: saved while the clock was not set
+        self.start()
+        self.assertEqual(self.backup(), 0, self.said)
+        done, torn = self.folder, "limitlezz/apps/demo/data/Größe & Maß (1).txt"
+        self.folder = done.rename(done.parent / (done.name + "-INCOMPLETE"))
+        self.assertEqual(self.run_it("--continue", done), 1)
+        self.assertIn("is not an unfinished backup", self.said)
+        (self.folder / "manifest.json").unlink()
+        (self.folder / "sd" / torn).write_bytes(CARD[torn][:4096])               # it was killed here
+        (self.folder / "sd" / "limitlezz" / "nodes.db").unlink()
+        self.put("limitlezz/settings.cfg", b"2|1|99|0\n")     # another value since then, as long as the old one
+        self.put("limitlezz/mc_id.txt", CARD["limitlezz/mc_id.txt"])             # saved again
+        ask, asked = tb.Card._ask, []
+        with mock.patch.object(tb.Card, "_ask", lambda card, what: asked.append(what) or ask(card, what)):
+            self.assertEqual(self.run_it("--continue", self.folder), 0, self.said)
+        self.assertEqual({w.split(" ", 3)[3] for w in asked if w.startswith("get")} - {"late"},
+                         {torn, "limitlezz/nodes.db", "limitlezz/settings.cfg", "limitlezz/mc_id.txt", "all bytes"})
+        self.folder = done
+        self.assertEqual(list(self.out.iterdir()), [done])
+        self.manifest = json.loads((done / "manifest.json").read_text("utf-8"))
+        self.assertTrue(self.manifest["complete"])
+        self.same()
+        self.assertRegex(self.said, r"%d of them are there already, 0.0 MB to go" % (len(CARD) - 5))
+        self.assertEqual(self.run_it("--compare", done), 0, self.said)
+
     def test_only_the_card(self):
         self.start()
         (self.dir / "outside").write_text(SECRET)

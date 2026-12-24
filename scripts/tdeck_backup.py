@@ -5,6 +5,7 @@ it goes through the running mirror (scripts/tdeck_mirror.py), so its page stays 
 and the T-Deck can be used meanwhile.
 
     python3 scripts/tdeck_backup.py                      # a new folder in ~/T-Deck-Backups
+    python3 scripts/tdeck_backup.py --continue <backup>  # goes on with an -INCOMPLETE one
     python3 scripts/tdeck_backup.py --compare <backup>   # is all of it still on the card?
     ... --compare <backup> --without maps                # leaves a large folder out
 
@@ -34,6 +35,7 @@ CARD_S = {"no card": 20, "": 120}
 SEVEN = ["{:07b}".format(i & 127) for i in range(256)]
 LEFT_OVER = re.compile(r"(.*/)?([^/]*\.tmp|[^/]*\.bad\d*|\.previous-[^/]*|\.install-[^/]*)(/.*)?")
 SENDING = 1                   # status of a message, src/services/mesh.h
+DATED = 978307200             # 2001: files saved before the clock was set are older, and all look alike
 
 
 class Trouble(Exception):
@@ -155,18 +157,48 @@ def local(folder: Path, path: str) -> Path:
     return folder.joinpath("sd", *parts)
 
 
-def backup(card: Card, to: Path) -> int:
-    to = to.expanduser().resolve()
+def there(folder: Path, now: dict) -> list:
+    """What an unfinished backup already has. Only a file that was copied to its end has the
+    size and the date of the one on the card."""
+    have = []
+    for path, was in now.items():
+        try:
+            st = local(folder, path).stat()
+        except (Unreadable, OSError):
+            continue
+        if was[1] > DATED and (st.st_size, int(st.st_mtime)) == was:
+            have.append(path)
+    return have
+
+
+def backup(card: Card, to: Path, begun: Path = None) -> int:
+    if begun:
+        begun = begun.expanduser().resolve()
+        if not begun.name.endswith("-INCOMPLETE") or not (begun / "sd").is_dir():
+            raise Trouble("%s is not an unfinished backup" % begun)
+    to = begun.parent if begun else to.expanduser().resolve()
     if any((d / ".git").exists() for d in (to, *to.parents)):
         raise Trouble("%s is inside a repository: private messages and keys do not belong there" % to)
     now = card.listing()
     card.total = sum(max(0, size) for size, _date in now.values())
     print("%d files, %.1f MB on the card" % (len(now), card.total / 1e6), flush=True)
-    to.mkdir(mode=0o700, parents=True, exist_ok=True)
-    name, start = datetime.now().strftime("%Y-%m-%d_%H%M%S"), time.monotonic()
-    folder = to / (name + "-INCOMPLETE")
-    folder.mkdir(mode=0o700)                   # fails if it exists
-    saved, seen, failed, stopped = {}, {}, {}, ""
+    start, saved, seen, failed, stopped = time.monotonic(), {}, {}, {}, ""
+
+    def keep(path: str, data: bytes, was: tuple):
+        seen[path] = was
+        saved[path] = {"path": path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                       "date": datetime.fromtimestamp(was[1], timezone.utc).isoformat()}
+    if begun:
+        folder, name = begun, begun.name[:-len("-INCOMPLETE")]
+        for path in there(folder, now):
+            keep(path, local(folder, path).read_bytes(), now[path])
+            card.total -= now[path][0]
+        print("%d of them are there already, %.1f MB to go" % (len(seen), card.total / 1e6), flush=True)
+    else:
+        to.mkdir(mode=0o700, parents=True, exist_ok=True)
+        name = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        folder = to / (name + "-INCOMPLETE")
+        folder.mkdir(mode=0o700)               # fails if it exists
     try:
         for turn in range(5):
             if turn:
@@ -184,9 +216,7 @@ def backup(card: Card, to: Path) -> int:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
                 os.utime(target, (max(0, was[1]),) * 2)
-                seen[path] = was
-                saved[path] = {"path": path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                               "date": datetime.fromtimestamp(was[1], timezone.utc).isoformat()}
+                keep(path, data, was)
             if not todo:
                 break
     except (Trouble, OSError, KeyboardInterrupt) as e:
@@ -288,12 +318,15 @@ def compare(card: Card, folder: Path, without=()) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--compare", type=Path, metavar="BACKUP", help="read the card again, compare it with this folder")
+    ap.add_argument("--continue", type=Path, metavar="BACKUP", dest="begun", help="go on with this unfinished folder")
     ap.add_argument("--without", action="append", default=[], metavar="FOLDER", help="with --compare: do not look at this folder")
     ap.add_argument("--to", type=Path, default=Path("~/T-Deck-Backups"),
                     help="where the new folder goes (default: %(default)s)")
     ap.add_argument("--http", type=int, default=tm.HTTP_PORT, help="web port of the mirror (default: %(default)s)")
     ap.add_argument("--sim", action="store_true", help="the simulator's card instead, to try this out")
     a = ap.parse_args(argv)
+    if a.compare and a.begun:
+        ap.error("--continue and --compare are two different things")
     if a.without and not a.compare:
         ap.error("a backup is of everything, --without is for --compare")
     os.umask(0o077)
@@ -306,7 +339,7 @@ def main(argv=None) -> int:
         card = Card("sim" if a.sim else "tdeck", a.http)
         if card.src not in st[1]["screens"]:
             raise Trouble("the running mirror does not show this device")
-        return compare(card, a.compare, [w.strip("/") for w in a.without]) if a.compare else backup(card, a.to)
+        return compare(card, a.compare, [w.strip("/") for w in a.without]) if a.compare else backup(card, a.to, a.begun)
     except (Trouble, OSError, KeyboardInterrupt) as e:
         print("stopped: %s" % (e or "by you"))
         return 1
