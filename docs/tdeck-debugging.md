@@ -283,6 +283,8 @@ trees and compare the files to see whether a change touches what goes on the air
 `tests/app_link/run.sh` lets the official Meshtastic Python package talk to the phone link of
 the firmware over TCP, with a simulated radio: it reads the channels, and sends and receives
 on them. It needs that package (`PYTHON=<python of a venv>`) and no device.
+`tests/app_link/stock_firmware_test.py` puts the official firmware, built for this computer, on
+the other side of the simulated radio. Its header says how to build that.
 
 If the radio hangs all the same, the driver notices it within 20 ms of its next command,
 resets the chip and sets it up again. That takes about 0.15 s, and the screen stands
