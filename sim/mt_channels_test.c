@@ -533,3 +533,146 @@ int mt_channels_selftest(void)
     sim_set_auto_traffic(true);
     return s_fails;
 }
+
+/* ---- the screens and the console, by key ---- */
+
+#include "../src/ui/ui.h"
+#include "../src/ui/ui_debug.h"
+#include "../src/services/debug_mirror.h"
+#include "../src/services/debug_trace.h"
+
+static char s_seen[60000];                 /* every line of the trace and the console, and each screen dump */
+static size_t s_seen_n;
+static void see(const char *line)
+{
+    int n = snprintf(s_seen + s_seen_n, sizeof s_seen - s_seen_n, "%s\n", line);
+    if(n > 0 && s_seen_n + (size_t)n < sizeof s_seen) s_seen_n += (size_t)n;
+}
+static void see_text(void *ctx, int x, int y, int w, int h, const char *t) { (void)ctx; (void)x; (void)y; (void)w; (void)h; see(t); }
+static void look(void)
+{
+    static char b[2048];
+    b[lz_mirror_ui_state(b, sizeof b - 1)] = 0;
+    see(b);
+    lz_dbg_walk_texts(see_text, NULL);
+    lz_dbg_describe_point(160, 95, b, sizeof b);
+    see(b);
+}
+static bool saw(const char *t) { return strstr(s_seen, t) != NULL; }
+static void forget(void) { s_seen_n = 0; s_seen[0] = 0; }
+static void type(const char *t) { for(; *t; t++) lz_ui_key(LZ_K_CHAR, *t); look(); }
+static void enter(int focus) { S.focus = focus; lz_ui_key(LZ_K_ENTER, 0); look(); }
+static void tab(void)
+{
+    S.nav_depth = 0; S.view = LZ_V_HOME; S.mt_tab = 1; S.convo = NULL;
+    lz_go(LZ_V_MESHTASTIC);
+}
+static bool console(const char *cmd, const char *want)
+{
+    char b[600];
+    forget();
+    snprintf(b, sizeof b, "%s", cmd);
+    lz_chan_command(b, see);
+    return saw(want);
+}
+/* any 12 characters in a row of a key or link count as shown */
+static bool leaked(const char *secret)
+{
+    size_t n = strlen(secret);
+    for(size_t i = 0; i + 12 <= n; i++) {
+        char part[13];
+        memcpy(part, secret + i, 12); part[12] = 0;
+        if(saw(part)) { printf("      seen: %s\n", part); return true; }
+    }
+    return false;
+}
+
+int mt_channels_ui_test(void)
+{
+    s_fails = 0;
+    lz_note_activity();
+    sim_set_auto_traffic(false);
+    for(const mt_channel_t *c; (c = lz_chan_at(0)) != NULL; ) if(lz_chan_leave(c->id) != LZ_CHAN_OK) break;
+    lz_dbg_set_tap(see);
+    forget();
+    char key[LZ_CHAN_KEY_TEXT], link[LZ_CHAN_LINK_MAX];
+
+    /* a new one */
+    tab();
+    enter(1);
+    CHECK(S.view == LZ_V_CHANNEL_ADD && lz_nav_count() == 3, "screen: the row after LongFast adds a channel");
+    enter(0);
+    CHECK(lz_channel_typing() && lz_dbg_typing(), "screen: typing a name");
+    type("Hike \"?\" 12345");
+    enter(0);
+    const mt_channel_t *c = lz_chan_at(0);
+    CHECK(lz_chan_count() == 1 && c && !strcmp(c->name, "Hike \"?\" 12") && c->psk_len == 32 && S.view == LZ_V_CHANNEL, "screen: it is made, with 11 characters at most, and its page opens");
+    uint32_t id = c ? c->id : 0;
+    CHECK(lz_chan_key_text(id, key, sizeof key) && lz_chan_link(id, link, sizeof link), "its key and link can be had");
+    enter(1); enter(0);                                /* the QR code */
+    enter(2);
+    CHECK(saw("(hidden)"), "screen: the dump leaves the key out");
+    lz_ui_key(LZ_K_BACK, 0);
+    CHECK(S.view == LZ_V_CHANNEL && lz_nav_count() == 4, "screen: Back hides the key and stays on the page");
+    enter(0);
+    CHECK(S.view == LZ_V_CONVO && S.convo && S.convo->chan == id, "screen: its chat opens");
+    type("hello hikers");
+    lz_ui_key(LZ_K_ENTER, 0);
+    CHECK(air("hello hikers") > 0 && !s_public, "screen: what is typed there goes out on that channel only");
+
+    /* leaving: a question first */
+    lz_ui_key(LZ_K_BACK, 0);
+    enter(3);
+    CHECK(lz_nav_count() == 2 && S.focus == 0, "screen: a question first, on the safe answer");
+    enter(0);
+    CHECK(lz_chan_by_id(id) != NULL, "screen: Stay changes nothing");
+    enter(3); enter(1);
+    CHECK(!lz_chan_by_id(id) && S.view == LZ_V_MESHTASTIC && !S.convo && !lz_svc_chan_thread(id), "screen: left, chat and channel are gone, the list is back");
+
+    /* join with name and key */
+    enter(1); enter(1);
+    type("Ridge"); enter(0);
+    type("nonsense key"); enter(0);
+    CHECK(lz_chan_count() == 0 && saw(lz_chan_result_text(LZ_CHAN_BAD_KEY)) && lz_channel_typing(), "screen: a wrong key is refused, what was typed stays");
+    for(int i = 0; i < 12; i++) lz_ui_key(LZ_K_DEL, 0);
+    type(key); enter(0);
+    char again[LZ_CHAN_KEY_TEXT];
+    CHECK(lz_chan_count() == 1 && lz_chan_key_text(lz_chan_at(0)->id, again, sizeof again) && !strcmp(again, key) && S.view == LZ_V_CHANNEL, "screen: joined by name and key");
+    lz_ui_key(LZ_K_BACK, 0);
+    CHECK(S.view == LZ_V_MESHTASTIC, "screen: Back from there leads to the list");
+
+    /* join with a link */
+    enter(2); enter(2);
+    type(link); enter(0);
+    CHECK(lz_chan_by_id(id) != NULL && S.view == LZ_V_CHANNEL, "screen: joined by link");
+    lz_open_convo(lz_svc_chan_thread(id));
+    CHECK(lz_chan_leave(id) == LZ_CHAN_OK, "removed by the console while its chat is open");
+    lz_rebuild();
+    type("nobody left");
+    sim_radio_last_air((uint8_t[256]){ 0 });
+    lz_ui_key(LZ_K_ENTER, 0);
+    CHECK(air("nobody left") == -1, "screen: nothing typed there is sent any more");
+    CHECK(!leaked(key) && !leaked(strchr(link, '#') + 1), "no key and no link in the trace, the screen dump or the mirror's state");
+    CHECK(s_seen_n < sizeof s_seen - 200, "(the test saw all of it)");
+
+    /* console */
+    char cmd[300];
+    snprintf(cmd, sizeof cmd, "channel add %s", link);
+    CHECK(console(cmd, "[ok] 1 channel added") && !leaked(strchr(link, '#') + 1), "console: added by link");
+    CHECK(console("channel", "Hike") && saw("Ridge") && saw("LongFast") && !leaked(key), "console: the list");
+    CHECK(console(cmd, "[err] You already have"), "console: the same link again");
+    CHECK(console("channel add", "[err]") && console("channel add x", "[err]") && console("channel remove 0", "LongFast stays") &&
+          console("channel remove", "[err]") && console("channel remove 7", "[err]") && console("channel remove 1x", "[err]") &&
+          console("", "usage") && console("channel nonsense", "usage") && lz_chan_count() == 2, "console: wrong input changes nothing");
+    CHECK(console("channel remove 1", "[ok]") && console("channel remove 2", "[ok]") && lz_chan_count() == 0, "console: removed");
+    CHECK(lz_chan_secret_at("mt channel add https") == 14 && lz_chan_secret_at("  mt  channel  add x") == 18 && lz_chan_secret_at("mt channel add") == -1 &&
+          lz_chan_secret_at("mt channel remove 1") == -1 && lz_chan_secret_at("send mt channel add x") == -1, "console: where a typed line holds a link");
+
+    lz_dbg_set_tap(NULL);
+    S.nav_depth = 0; S.view = LZ_V_HOME; S.mt_tab = 0; S.convo = NULL; S.draft[0] = 0;
+    lz_svc_chat_closed();
+    lz_rebuild();
+    sim_set_auto_traffic(true);
+    printf("%s\n", s_fails ? "CHANNEL SCREENS: FAILED" : "CHANNEL SCREENS: all passed");
+    return s_fails;
+}

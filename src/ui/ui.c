@@ -335,10 +335,11 @@ static bool live(void)
         case LZ_V_CONTACTS:   return lz_contacts_live();
         case LZ_V_CONTACT:    return lz_contact_live();
         case LZ_V_SETTINGS:   return lz_settings_live();
+        case LZ_V_CHANNEL:    return lz_channel_live();
         /* these show nothing of it */
         case LZ_V_APPSTORE: case LZ_V_STOREAPP: case LZ_V_LOCALAPP: case LZ_V_LOCALAPP_RUN:
         case LZ_V_FILES: case LZ_V_STORAGE: case LZ_V_WIFI: case LZ_V_TERMINAL:
-        case LZ_V_SETTIME: case LZ_V_TZPICK: case LZ_V_TOUCHCAL: return true;
+        case LZ_V_SETTIME: case LZ_V_TZPICK: case LZ_V_TOUCHCAL: case LZ_V_CHANNEL_ADD: return true;
         default: return false;
     }
 }
@@ -732,6 +733,7 @@ static void build_screen(void)
     lv_disp_enable_invalidation(NULL, false);
     lq_lens_detach();        /* its target is about to be deleted too */
     lv_obj_clean(g_root);
+    lz_channels_tidy();
     lq_build_begin();
     /* screens style the root itself (flex flow, bg) — reset it fully so
      * layout from the previous screen can't leak into the next build */
@@ -764,6 +766,8 @@ static void build_screen(void)
         case LZ_V_CONTROL:    lz_scr_control(g_root); break;
         case LZ_V_SEARCH:     lz_scr_search(g_root); break;
         case LZ_V_STORAGE:    lz_scr_storage(g_root); break;
+        case LZ_V_CHANNEL:    lz_scr_channel(g_root); break;
+        case LZ_V_CHANNEL_ADD: lz_scr_channel_add(g_root); break;
         default: break;
     }
     lq_build_lay(g_root);
@@ -839,6 +843,7 @@ void lz_go_focus(lz_view_t v, int focus)
 void lz_back(void)
 {
     if(S.view == LZ_V_HOME && lz_home_back()) return;
+    if(lz_channel_back()) return;
     g_visit++;
     lz_settings_flush();
     S.hints = false;
@@ -1073,7 +1078,7 @@ void lz_ui_key(lz_key_t k, char c)
      * Wi-Fi password, onboarding name, or terminal command. */
     if(k == LZ_K_CHAR && c == '"' &&
        S.view != LZ_V_CONVO && S.view != LZ_V_ONBOARD && S.view != LZ_V_TERMINAL &&
-       S.view != LZ_V_SEARCH &&
+       S.view != LZ_V_SEARCH && !lz_channel_typing() &&
        !(S.view == LZ_V_WIFI && S.wifi_pw_mode)) {
         lz_lock();
         return;
@@ -1081,11 +1086,12 @@ void lz_ui_key(lz_key_t k, char c)
     if(S.view == LZ_V_LOCALAPP_RUN && lz_app_run_key(k, c)) return;
     /* '?' toggles keyboard shortcut hint badges (except where it's typed) */
     if(k == LZ_K_CHAR && c == '?' && S.view != LZ_V_CONVO && S.view != LZ_V_ONBOARD &&
-       S.view != LZ_V_TERMINAL && S.view != LZ_V_SEARCH && S.view != LZ_V_SETTIME &&
+       S.view != LZ_V_TERMINAL && S.view != LZ_V_SEARCH && S.view != LZ_V_SETTIME && !lz_channel_typing() &&
        !(S.view == LZ_V_WIFI && S.wifi_pw_mode)) { S.hints = !S.hints; lz_rebuild(); return; }
     if(k == LZ_K_BACK && S.hints) { S.hints = false; lz_rebuild(); return; }
     if(S.view == LZ_V_ONBOARD) { onboard_key(k, c); return; }
     if(S.view == LZ_V_WIFI && S.wifi_pw_mode) { wifi_pw_key(k, c); return; }
+    if(lz_channel_typing()) { lz_channel_key(k, c); return; }
     if(S.view == LZ_V_SETTIME) { lz_settime_key(k, c); return; }
     if(S.view == LZ_V_TERMINAL && k != LZ_K_UP && k != LZ_K_DOWN) { lz_term_key(k, c); return; }   /* up/down scroll */
     if(S.view == LZ_V_SEARCH && lz_search_key(k, c)) return;

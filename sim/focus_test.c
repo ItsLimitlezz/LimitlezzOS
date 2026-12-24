@@ -17,6 +17,7 @@
 #include "ui/ui_debug.h"
 #include "ui/scroller.h"
 #include "ui/lq/lq.h"
+#include "services/mt_channels.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
 #include <SDL.h>
@@ -98,6 +99,15 @@ static void s_dms(void)      { at(LZ_V_MESSAGES); S.msg_tab = LZ_TAB_DMS; }
 static void s_dms_hint(void) { s_dms(); S.hints = true; }
 static void s_chans(void)    { at(LZ_V_MESSAGES); S.msg_tab = LZ_TAB_CHANNELS; }
 static void s_mt(void)       { at(LZ_V_MESHTASTIC); S.mt_tab = 0; }
+static uint32_t g_chan;
+static void s_channels(void)
+{
+    at(LZ_V_MESHTASTIC); S.mt_tab = 1;
+    if(!lz_chan_count()) { lz_chan_new("Family", &g_chan); for(int i = 0; i < 5; i++) { char n[8]; uint32_t id; snprintf(n, sizeof n, "Trail%d", i); lz_chan_new(n, &id); } }
+}
+static void s_channel(void)      { s_channels(); lz_open_channel(g_chan, NULL); }
+static void s_channel_name(void) { s_channels(); lz_go(LZ_V_CHANNEL_ADD); lz_ui_key(LZ_K_ENTER, 0); }
+static void s_channel_link(void) { s_channels(); lz_go(LZ_V_CHANNEL_ADD); S.focus = 2; lz_ui_key(LZ_K_ENTER, 0); }
 static void s_mc(void)       { at(LZ_V_MESHCORE); S.mc_tab = 0; }
 static void s_store(void)    { at(LZ_V_APPSTORE); }
 static void s_store_dev(void){ at(LZ_V_APPSTORE); S.settings.developer = true; }
@@ -198,6 +208,8 @@ static const struct {
     { "Messages, hints",       s_dms_hint,  D8 D8 U8 U8, 0, 15 },
     { "Messages, channels",    s_chans,     "ddduuu", 0, 0 },
     { "Meshtastic nodes",      s_mt,        D8 D8 D8 D8 D8 "uuuu" U8 U8 U8 U8 U8 "ddd]d]]u[[d[[[[uu", 0, 70 },
+    { "Meshtastic channels",   s_channels,  D8 U8 "dduu]d]u[[d", 0, 14 },
+    { "One channel",           s_channel,   "dddduuuu", 0, 6 },
     { "MeshCore contacts",     s_mc,        D8 D8 U8 U8 "dd", 0, LZ_MESHCORE_ENABLED ? 10 : 0 },
     { "App Store",             s_store,     D8 "dddd" U8 "uuuudd]u", 0, 20 },
     { "App Store, developer",  s_store_dev, D8 "dddd" U8 "uuuu", 0, 20 },
@@ -219,6 +231,8 @@ static const struct {
     /* typing: only the first letter and the last delete change the layout */
     { "Onboarding name",       s_name,      "Jessica Longname of the ridge<<<<<<", 1, 0 },
     { "Wi-Fi password",        s_wifi_pw,   "trailpass 1234 that is quite a long one<<<<", 1, 0 },
+    { "Channel name",          s_channel_name, "Hike 12 and more<<<<<<<<<<<", 2, 0 },
+    { "Channel link",          s_channel_link, "https://meshtastic.org/e/?add=true#CjESIFx0N2l5c2x5dGhpcyBpcyBub3QgYSByZWFsIGtleSBvZiBhbnlib2R5IGhlcmUgYXQgYWxsLiBub3Qgb25lLCBub3QgdHdvLCBub3QgdGhyZWU<<<<<<", 1, 0 },
     { "Terminal input",        s_term,      "mc login base secret and more<<<<<<<<<<<<<<<<<<<", 1, 0 },
     { "Chat, channel",         s_chat_channel,  "dddd]]u[[d[ud", 0, 0 },
     { "Chat, direct",          s_chat_direct,   "dddd]]u[[d[ud", 0, 0 },
@@ -241,7 +255,7 @@ static void begin(int c, int look)
     S.nav_depth = 0; S.settings.developer = false; S.msg_filter = LZ_FILT_ALL;
     S.settings.look = look; lq_set_look((lq_look_t)look);
     CASES[c].setup();
-    g_typing = CASES[c].setup == s_name || CASES[c].setup == s_wifi_pw || CASES[c].setup == s_term || CASES[c].setup == s_chat_typing;
+    g_typing = CASES[c].setup == s_name || CASES[c].setup == s_wifi_pw || CASES[c].setup == s_channel_name || CASES[c].setup == s_channel_link || CASES[c].setup == s_term || CASES[c].setup == s_chat_typing;
     lz_nav_forget_place();
     lz_rebuild();
     if(S.view == LZ_V_CONVO) lv_obj_scroll_to_y(scroller(), 0, LV_ANIM_OFF);     /* it opens at its end */

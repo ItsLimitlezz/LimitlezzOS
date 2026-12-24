@@ -1,5 +1,6 @@
 /* Messages (unified inbox: Direct/Channels tabs, network filter chips)
  * + Conversation (network-bound thread with tagged compose bar) */
+#include "../../services/mt_channels.h"
 #include "../ui.h"
 #include "../lq/lq.h"
 #include <stdio.h>
@@ -345,12 +346,15 @@ static lz_node_rt *convo_peer(const lz_thread_rt *t)
     return (!t->is_channel && t->node_num != LZ_BROADCAST) ? lz_svc_node_by_num(t->node_num) : NULL;
 }
 
+static void convo_channel_tap(void) { if(S.convo && S.convo->chan) lz_open_channel(S.convo->chan, NULL); }
+
 static uint32_t convo_look(const lz_thread_rt *t, const lz_node_rt *peer)
 {
     const lz_msg_rt *m;
     int n = lz_svc_tail(&m), heard = lz_svc_heard_count(t);
     uint32_t h = lz_hash(lz_hash(0, t, sizeof *t), m, (size_t)n * sizeof *m);
     h = lz_hash(lz_hash(h, &heard, sizeof heard), &peer, sizeof peer);
+    if(t->chan) { bool key = lz_chan_by_id(t->chan) != NULL; h = lz_hash(h, &key, sizeof key); }
     return peer ? lz_hash(h, peer->shortcode, sizeof peer->shortcode) : h;
 }
 static uint32_t g_convo_look;
@@ -378,7 +382,10 @@ void lz_scr_convo(lv_obj_t *root)
     if(t->messageable) lv_obj_set_style_pad_bottom(body, lv_obj_get_style_pad_bottom(body, 0) + 22, 0);
 
     char cap[64];
-    snprintf(cap, sizeof cap, "Encrypted \xC2\xB7 %s \xC2\xB7 %s", lz_net_name(t->net), t->addr);
+    const mt_channel_t *chan = t->chan ? lz_chan_by_id(t->chan) : NULL;
+    if(!t->chan) snprintf(cap, sizeof cap, "Encrypted \xC2\xB7 %s \xC2\xB7 %s", lz_net_name(t->net), t->addr);
+    else snprintf(cap, sizeof cap, "%s", !chan ? "No key for this channel: nothing is sent" :
+                  lz_chan_is_open(chan) ? "Not private: its key is public" : "Only people with the key can read this");
     lv_obj_t *caption = lq_label(body, cap, LQ_F_META, LQ_INK_MUTED);
     lv_obj_set_width(caption, lv_pct(100));
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
@@ -455,13 +462,16 @@ void lz_scr_convo(lv_obj_t *root)
     }
 
     /* glass header over the body: title + net · path */
-    char sub[40]; snprintf(sub, sizeof sub, "%s \xC2\xB7 %s", lz_net_name(t->net), t->path);
+    char sub[40]; snprintf(sub, sizeof sub, "%s \xC2\xB7 %s", lz_net_name(t->net), !t->chan ? t->path :
+                           !chan ? "No key" : lz_chan_is_open(chan) ? "Public key" : "Private");
     lv_obj_t *hdr = lq_header(root, t->name, sub, true);
     if(peer) {
         lq_avatar(lq_header_lead(hdr), peer->shortcode, t->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT, 22);
         lv_obj_t *info = lq_circle_btn(lq_header_right(hdr), "\xEE\xA2\x8E", false);   /* info glyph U+E88E */
         lv_obj_add_flag(info, LZ_FLAG_TAPPABLE);
         lv_obj_add_event_cb(info, convo_header_cb, LV_EVENT_CLICKED, peer);
+    } else if(t->chan) {
+        lz_on_click(lq_circle_btn(lq_header_right(hdr), "\xEE\xA2\x8E", false), convo_channel_tap);
     }
 
     /* read-only thread (MeshCore in Stage 1, infrastructure): no composer */

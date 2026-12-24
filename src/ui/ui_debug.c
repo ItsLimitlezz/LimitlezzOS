@@ -10,7 +10,7 @@ const char *lz_view_name(lz_view_t v)
         "Meshtastic", "MeshCore", "AppStore",
         "LocalApp", "LocalAppRun", "Contacts", "Contact", "Settings",
         "System", "Terminal", "Files", "WiFi", "SetTime", "TZPick",
-        "TouchCal", "Control", "Search", "Storage", "StoreApp",
+        "TouchCal", "Control", "Search", "Storage", "StoreApp", "Channel", "ChannelAdd",
     };
     _Static_assert(sizeof N / sizeof N[0] == LZ_V_COUNT, "name every view");
     return (unsigned)v < LZ_V_COUNT ? N[v] : "?";
@@ -26,7 +26,7 @@ const char *lz_key_name(lz_key_t k)
 bool lz_dbg_typing(void)
 {
     return S.view == LZ_V_CONVO || S.view == LZ_V_ONBOARD || S.view == LZ_V_TERMINAL ||
-           S.view == LZ_V_SEARCH || S.view == LZ_V_LOCALAPP_RUN || (S.view == LZ_V_WIFI && S.wifi_pw_mode);
+           S.view == LZ_V_SEARCH || S.view == LZ_V_LOCALAPP_RUN || lz_channel_typing() || (S.view == LZ_V_WIFI && S.wifi_pw_mode);
 }
 
 static char g_last_input[32];
@@ -90,7 +90,8 @@ static void walk_one(lv_obj_t *o, lz_dbg_walk_ctx_t *w)
         const char *t = lv_label_get_text(o);
         if(t && t[0] != '\0') {
             char clean[64];
-            clean_label_text(t, lv_label_get_recolor(o), clean, sizeof clean);
+            if(lv_obj_has_flag(o, LZ_FLAG_SECRET)) snprintf(clean, sizeof clean, "(hidden)");
+            else clean_label_text(t, lv_label_get_recolor(o), clean, sizeof clean);
             if(w->fn) {
                 lv_area_t a;
                 lv_obj_get_coords(o, &a);

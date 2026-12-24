@@ -18,6 +18,7 @@
 #include "ui/data.h"
 #include "ui/lq/lq.h"
 #include "services/wifi.h"
+#include "services/mt_channels.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -419,19 +420,63 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
     S.draft[0] = 0; S.cal_step = 0;
     at(LZ_V_TOUCHCAL, 0); pump(40); shot("v-touch-calibration");
 
+    /* private channels: the tab, adding one in each way, the page of one */
+    static const char *const LINK = "https://meshtastic.org/e/#CgUYASIBAQ";
+    uint32_t ids[7] = { 0 }, id;
+    S.mt_tab = 1; at(LZ_V_MESHTASTIC, 0); pump(40); shot("v-channels-none");
+    at(LZ_V_CHANNEL_ADD, 0); pump(40); shot("v-channel-add");
+    for(int way = 0; way < 3; way++) {
+        char nm[40];
+        S.view = LZ_V_MESHTASTIC; S.nav_depth = 0;
+        lz_go(LZ_V_CHANNEL_ADD);
+        S.focus = way; lz_ui_key(LZ_K_ENTER, 0); pump(40);
+        snprintf(nm, sizeof nm, "v-channel-add-%d-empty", way); shot(nm);
+        for(const char *k = way == 2 ? LINK : "Hike"; *k; k++) lz_ui_key(LZ_K_CHAR, *k);
+        if(way == 1) {
+            lz_ui_key(LZ_K_ENTER, 0);
+            for(const char *k = "not a key"; *k; k++) lz_ui_key(LZ_K_CHAR, *k);
+        }
+        pump(40); snprintf(nm, sizeof nm, "v-channel-add-%d", way); shot(nm);
+        if(!way) continue;
+        lz_ui_key(LZ_K_ENTER, 0); pump(40);
+        snprintf(nm, sizeof nm, "v-channel-add-%d-error", way); shot(nm);
+    }
+    lz_chan_new("Family", &ids[0]);
+    lz_chan_join("Club", "AQ==", &ids[1]);
+    for(int i = 2; i < 5; i++) { char nm[12]; snprintf(nm, sizeof nm, "Trail %d", i); lz_chan_new(nm, &ids[i]); }
+    at(LZ_V_MESHTASTIC, 1); pump(40); shot("v-channels");
+    for(int i = 5; i < 7; i++) { char nm[12]; snprintf(nm, sizeof nm, "Trail %d", i); lz_chan_new(nm, &ids[i]); }
+    at(LZ_V_MESHTASTIC, 7); pump(40); shot("v-channels-full");
+    for(int i = 0; i < 2; i++) {
+        static const char *const PAGE[] = { "page", "qr", "key", "leave" };
+        for(int p = 0; p < 4; p++) {
+            char nm[40]; snprintf(nm, sizeof nm, "v-channel-%s-%s", i ? "open" : "private", PAGE[p]);
+            S.view = LZ_V_MESHTASTIC; S.nav_depth = 0;
+            lz_open_channel(ids[i], !p && !i ? "The channel is ready. Share it so that others can join." : NULL);
+            if(p) { S.focus = p; lz_ui_key(LZ_K_ENTER, 0); }
+            pump(40); shot(nm);
+        }
+        lz_ui_key(LZ_K_BACK, 0);
+        S.focus = 0; lz_ui_key(LZ_K_ENTER, 0); pump(40); shot(i ? "v-channel-open-chat" : "v-channel-private-chat");
+    }
+    S.msg_tab = LZ_TAB_CHANNELS; at(LZ_V_MESSAGES, 0); pump(40); shot("v-messages-private");
+    for(int i = 0; i < 7; i++) if((id = ids[i]) != 0) lz_chan_leave(id);
+    S.convo = NULL; S.mt_tab = 0;
+
     /* files on the card that cannot be read; no card at all */
     static const unsigned HELD[] = { LZ_FILE_SETTINGS, LZ_FILE_IDENTITY, LZ_FILE_MC_KEY, LZ_FILE_MT_KEY,
-                                     LZ_FILE_THREADS, LZ_FILE_NODES, LZ_FILE_HOME };
-    for(int i = 0; i < 7; i++) lz_store_hold(HELD[i], true, "test");
+                                     LZ_FILE_THREADS, LZ_FILE_NODES, LZ_FILE_HOME, LZ_FILE_CHANNELS, LZ_FILE_CHATS };
+    enum { HELD_N = sizeof HELD / sizeof HELD[0] };
+    for(int i = 0; i < HELD_N; i++) lz_store_hold(HELD[i], true, "test");
     at(LZ_V_LOCK, 0); pump(40); shot("v-storage-lock");
     at(LZ_V_SETTINGS, 18); pump(40); shot("v-storage-settings");
-    for(int i = 0; i <= 7; i++) {
+    for(int i = 0; i <= HELD_N; i++) {
         char nm[32]; snprintf(nm, sizeof nm, "v-storage-%d", i);
         S.view = LZ_V_SETTINGS; lz_go(LZ_V_STORAGE);
         if(i) { S.focus = i; lz_ui_key(LZ_K_ENTER, 0); }
         pump(40); shot(nm);
     }
-    for(int i = 0; i < 7; i++) lz_store_hold(HELD[i], false, "test");
+    for(int i = 0; i < HELD_N; i++) lz_store_hold(HELD[i], false, "test");
 
     /* nothing saved, nothing heard */
     const lz_node_rt *ns; int nn = lz_svc_nodes(&ns);

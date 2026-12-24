@@ -432,6 +432,11 @@ static const struct { unsigned file; const char *title, *lost; } LOST[] = {
       "come back when they are heard. Contacts you add again." },
     { LZ_FILE_HOME, "Home screen",
       "You lose how you arranged Home. It starts with the normal layout." },
+    { LZ_FILE_CHANNELS, "Private channels",
+      "You lose the keys of your private channels. To come back you need the link or the key of each one again. "
+      "Until then nothing is sent or received in them." },
+    { LZ_FILE_CHATS, "Channel chats",
+      "You lose the list of chats in private channels. The messages stay on the card, and channels you are in keep a chat." },
 };
 #define LOST_N ((int)(sizeof LOST / sizeof LOST[0]))
 

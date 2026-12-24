@@ -29,6 +29,8 @@ typedef enum {
     LZ_V_SEARCH,
     LZ_V_STORAGE,          /* files on the card that cannot be read */
     LZ_V_STOREAPP,
+    LZ_V_CHANNEL,          /* one private channel */
+    LZ_V_CHANNEL_ADD,
     LZ_V_COUNT
 } lz_view_t;
 
@@ -110,6 +112,7 @@ void lz_glide_step(lv_indev_t *indev, bool pressed, uint32_t now_ms);   /* glide
 
 /* press.c: lights up what the finger is on. For the pointer driver's feedback_cb */
 #define LZ_FLAG_TAPPABLE LV_OBJ_FLAG_USER_1        /* set by lz_nav_track() and lz_on_click() */
+#define LZ_FLAG_SECRET LV_OBJ_FLAG_USER_2          /* a label with a key: the screen dump says so instead */
 void lz_press_feedback(lv_indev_drv_t *drv, uint8_t code);
 void lz_press_aim(const lv_indev_t *indev, const lv_indev_data_t *data);   /* at the end of its read_cb */
 lv_obj_t *lz_press_lit(void);                      /* for the tests */
@@ -216,6 +219,14 @@ bool lz_wifi_pw_refresh(void);           /* same for the Wi-Fi password field */
 void lz_quick_fill(int i);
 void lz_scr_meshtastic(lv_obj_t *root);
 void lz_scr_meshcore(lv_obj_t *root);
+void lz_scr_channel(lv_obj_t *root);      /* one private channel */
+void lz_scr_channel_add(lv_obj_t *root);
+void lz_open_channel(uint32_t id, const char *note);   /* note: shown on top, or NULL */
+bool lz_channel_live(void);
+bool lz_channel_back(void);               /* a step back within these two; false = leave the screen */
+bool lz_channel_typing(void);
+void lz_channel_key(lz_key_t k, char c);  /* while lz_channel_typing() */
+void lz_channels_tidy(void);              /* before each build: wipes what was typed on a screen that is gone */
 /* One shared copy of the app lists. On the stack they took 6 KB of the loop's 8,
  * and reading a manifest needs 2 more: opening the App Store crashed. */
 typedef struct {

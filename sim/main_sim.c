@@ -3703,7 +3703,7 @@ int main(int argc, char **argv)
     if(argc >= 2 && strcmp(argv[1], "--store") == 0)    return appstore_cli(argc - 2, argv + 2);
 
     bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0 ||
-                                strcmp(argv[1], "--apptest") == 0);
+                                strcmp(argv[1], "--apptest") == 0 || strcmp(argv[1], "--chanuitest") == 0);
     bool scrolltest = argc >= 2 && strcmp(argv[1], "--scrolltest") == 0;
     bool newstest = argc >= 2 && strcmp(argv[1], "--newstest") == 0;
     uitest = uitest || scrolltest || newstest;
@@ -3812,6 +3812,8 @@ int main(int argc, char **argv)
         extern int card_selftest(void);           /* last: it starts the services again and again */
         if(strcmp(argv[1], "--apptest") == 0)
             return app_rt_selftest(datadir, NULL, NULL) + (getenv("LZ_CARD_ONLY") ? card_selftest() : 0) ? 1 : 0;
+        extern int mt_channels_ui_test(void);
+        if(strcmp(argv[1], "--chanuitest") == 0) return mt_channels_ui_test() != 0;
         if(scrolltest) return scroll_selftest(fb, false);
         if(newstest) return news_selftest(fb, &flushed_px, false);
         bool all = strcmp(argv[1], "--selftest") == 0;
@@ -3822,6 +3824,7 @@ int main(int argc, char **argv)
         bad += focus_selftest(fb, &flushed_px);
         bad += news_selftest(fb, &flushed_px, true);
         bad += scroll_selftest(fb, true);
+        if(all) bad += mt_channels_ui_test();
         if(all) bad += app_rt_selftest(datadir, NULL, NULL);
         if(all) bad += card_selftest();
         return bad ? 1 : 0;

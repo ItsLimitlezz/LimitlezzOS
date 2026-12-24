@@ -2,6 +2,7 @@
 #include "../ui.h"
 #include "../lq/lq.h"
 #include "../vlist.h"
+#include "../../services/mt_channels.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -22,7 +23,22 @@ static void open_contact(int idx)
     }
 }
 
-static void open_longfast(int idx) { (void)idx; lz_open_convo(lz_svc_channel_thread()); }
+/* Channels: 0 = LongFast, then the private ones, then "Add channel" */
+static void channels_activate(int idx)
+{
+    const mt_channel_t *c = idx > 0 ? lz_chan_at(idx - 1) : NULL;
+    if(idx == 0) lz_open_convo(lz_svc_channel_thread());
+    else if(c) lz_open_channel(c->id, NULL);
+    else lz_go(LZ_V_CHANNEL_ADD);
+}
+
+static uint32_t channels_look(void)
+{
+    uint32_t h = lz_chan_known() ? 1 : 2;
+    for(int i = 0; lz_chan_at(i); i++) h = lz_hash(h, &lz_chan_at(i)->id, sizeof(uint32_t));
+    return h;
+}
+static uint32_t g_channels_look;
 
 /* Companion rows: idx 0 = USB serial companion, idx 1 = BLE companion. Heard
  * nodes follow at MT_HEADER_ROWS+. */
@@ -186,7 +202,7 @@ bool lz_networks_live(void)
     bool mt = S.view == LZ_V_MESHTASTIC;
     if(!mt && !LZ_MESHCORE_ENABLED) return true;
     if(lz_svc_node_count(mt ? LZ_NET_MT : LZ_NET_MC) != g_total) return false;
-    if(mt && S.mt_tab == 1) return true;
+    if(mt && S.mt_tab == 1) return channels_look() == g_channels_look;
     const lz_node_rt *nodes;
     int nn = lz_svc_nodes(&nodes), k = 0;
     for(int i = 0; i < nn; i++)
@@ -217,17 +233,29 @@ void lz_scr_meshtastic(lv_obj_t *root)
         mt_companion_header(content);
         lz_nav_set(1, vis_count + MT_HEADER_ROWS, mt_nodes_activate);
     } else {
-        /* LongFast (Primary) is the live broadcast channel — tap to open it
-         * and message everyone nearby. Emergency is shown but not yet wired. */
+        g_channels_look = channels_look();
         lv_obj_t *grp = lq_group(body);
-        lv_obj_t *row = lq_row(grp, "LongFast", "Primary - broadcast to everyone",
-                               S.focus == 0, false);
+        lv_obj_t *row = lq_row(grp, "LongFast", "Public - everyone nearby can read it", S.focus == 0, false);
         lq_row_lead_tile(row, LZ_I_TAG, LQ_TILE_TEAL);
         lq_row_pill(row, "PRIMARY", LQ_INK_MESH);
         lz_nav_track_lens(row, 0, LQ_R_ROW);
-        row = lq_row(grp, "Emergency", "Encrypted - 12 nodes", false, true);
-        lq_row_lead_tile(row, LZ_I_CAMPAIGN, LQ_TILE_SLATE);
-        lz_nav_set(1, 1, open_longfast);   /* only the primary channel is openable */
+        int n = 1;
+        const mt_channel_t *c;
+        for(; (c = lz_chan_at(n - 1)) != NULL; n++) {
+            bool open = lz_chan_is_open(c);
+            row = lq_row(grp, lz_chan_name(c), open ? "Not private - its key is public" : "Private", S.focus == n, false);
+            lq_row_lead_tile(row, open ? LZ_I_PUBLIC : LZ_I_KEY, open ? LQ_TILE_SLATE : LQ_TILE_CYAN);
+            lq_row_chevron(row);
+            lz_nav_track_lens(row, n, LQ_R_ROW);
+        }
+        if(lz_chan_known()) {
+            bool full = n > MT_CHANNELS - 1;
+            row = lq_row(grp, "Add channel", full ? "No room: 7 private channels at most" : "New, or join one", !full && S.focus == n, full);
+            lq_row_lead_tile(row, LZ_I_EDIT, LQ_TILE_BLUE);
+            lq_row_chevron(row);
+            if(!full) lz_nav_track_lens(row, n++, LQ_R_ROW);
+        } else lq_label(body, "Private channels need the SD card, and it cannot be read.", LQ_F_META, LQ_INK_MUTED);
+        lz_nav_set(1, n, channels_activate);
     }
 
     /* header last so it draws over the scrolling body */

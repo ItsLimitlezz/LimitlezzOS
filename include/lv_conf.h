@@ -55,7 +55,7 @@
 #define LV_USE_BMP 0
 #define LV_USE_SJPG 0
 #define LV_USE_GIF 0
-#define LV_USE_QRCODE 0
+#define LV_USE_QRCODE 1
 #define LV_USE_FREETYPE 0
 #define LV_USE_FFMPEG 0
 
@@ -64,7 +64,7 @@
 #define LV_USE_BAR 0
 #define LV_USE_BTN 0
 #define LV_USE_BTNMATRIX 0
-#define LV_USE_CANVAS 0
+#define LV_USE_CANVAS 1
 #define LV_USE_CHECKBOX 0
 #define LV_USE_DROPDOWN 0
 #define LV_USE_IMG 1        /* needed by snapshot */
