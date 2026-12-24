@@ -79,6 +79,7 @@ typedef struct {
 
     struct {
         int region, preset, airtime, tx;      /* cycle indices */
+        int mc_path;                          /* MeshCore path IDs of 1, 2 or 3 bytes: 0-2 */
         bool wifi, gps, dark, save;
         int bright;                           /* 5..100 */
         int look;                             /* lq_look_t: 0 Glass, 1 Solid, 2 Outdoor */
@@ -201,7 +202,7 @@ void lz_home_storage_ready(void);            /* read the saved layout (again) */
 void lz_scr_messages(lv_obj_t *root);
 bool lz_messages_key(char c);             /* single-key shortcuts on Messages */
 /* the rows of Settings: their focus indices, in the order on the screen */
-enum { LZ_SET_MT, LZ_SET_MC, LZ_SET_AIRTIME, LZ_SET_TX, LZ_SET_WIFI, LZ_SET_SOURCE, LZ_SET_GPS,
+enum { LZ_SET_MT, LZ_SET_MC, LZ_SET_AIRTIME, LZ_SET_TX, LZ_SET_MC_PATH, LZ_SET_WIFI, LZ_SET_SOURCE, LZ_SET_GPS,
        LZ_SET_BRIGHT, LZ_SET_LOOK, LZ_SET_KEYLIGHT, LZ_SET_SLEEP, LZ_SET_ZONE, LZ_SET_TIME, LZ_SET_CLOCK,
        LZ_SET_SAVE, LZ_SET_SYSTEM, LZ_SET_TOUCH, LZ_SET_DEV, LZ_SET_N };
 bool lz_settings_key(char c);             /* Settings: letter jumps */

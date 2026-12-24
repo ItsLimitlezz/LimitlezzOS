@@ -301,6 +301,12 @@ counted. If none of our last 8 packets came back while packets of others were re
 line goes into the error log. To try it on MeshCore, send an advert to all with `mc advert`:
 the next line of `rf` says how many repeaters passed it on.
 
+`mc path` shows how many bytes of its key each repeater adds to the path of what we send on
+MeshCore; `mc path 1`, `mc path 2` and `mc path 3` set it, like "MeshCore path size" in
+Settings. MeshCore's own name for it is `path.hash.mode`, which counts from 0. When nobody
+repeats us any more with 2 or 3 bytes, look at the repeaters nearby: MeshCore 1.13 and older
+drops such packets.
+
 `rf dump` reads two of the chip's settings. The answer "(change pending)" means: not
 now, ask again. It comes while a new setting waits, and during a gain control reset
 (`rf agc`).

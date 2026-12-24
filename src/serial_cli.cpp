@@ -28,6 +28,7 @@
  * so the console links even on builds without the scheduler. */
 extern "C" void lz_backend_set_networks(bool mt, bool mc) __attribute__((weak));
 extern "C" void lz_backend_set_airtime(int mode)          __attribute__((weak));
+extern "C" void lz_backend_set_mc_path(int mode)          __attribute__((weak));
 extern "C" int  lz_backend_tdm_info(char *buf, int n)     __attribute__((weak));
 extern "C" void lz_backend_rf_front(int ocp_ma, int boost) __attribute__((weak));
 extern "C" int  lz_backend_rf_dump(char *buf, int n) __attribute__((weak));
@@ -124,6 +125,7 @@ static void cmd_help(void)
         "  rf wake on|off       test: RadioLib selects the chip without the bus again; refused, 'rf' counts it\n"
         "  mc                   show our MeshCore identity (pubkey)\n"
         "  mc advert [local]    announce me on MeshCore: whole mesh, or neighbors only\n"
+        "  mc path [1|2|3]      show/set the bytes each repeater adds to the path of what we send\n"
         "  mc send <text>       send a message on the MeshCore Public channel\n"
         "  mc dm <name> <text>  send a MeshCore direct message (encrypted)\n"
         "  mc peers             list heard MeshCore peers (dm targets)\n"
@@ -319,6 +321,19 @@ static void cmd_mc(char *args)
             Serial.printf("[ok] MeshCore %s advert sent\n", flood ? "flood" : "zero-hop");
         else
             Serial.println("[err] advert not sent (radio off?)");
+        return;
+    }
+    if(args && (strcmp(args, "path") == 0 || strncmp(args, "path ", 5) == 0)) {
+        int n = args[4] ? atoi(args + 5) : S.settings.mc_path + 1;
+        if(n < 1 || n > 3) { Serial.println("usage: mc path [1|2|3]"); return; }
+        if(args[4]) {
+            S.settings.mc_path = n - 1;
+            if(lz_backend_set_mc_path) lz_backend_set_mc_path(n - 1);
+            lz_settings_save();
+            lz_rebuild();
+            Serial.println("[ok] MeshCore path size updated");
+        }
+        Serial.printf("MeshCore path size: %d byte%s\n", n, n == 1 ? "" : "s");
         return;
     }
     if(args && strcmp(args, "test") == 0) {
@@ -837,11 +852,12 @@ static void cmd_settings(char *args)
         Serial.println();
         return;
     }
-    Serial.printf("settings: schema=%d mt=%s mc=%s airtime=%s bright=%d timeout=%d kb=%d tz=%s clock=%s developer=%s\n",
+    Serial.printf("settings: schema=%d mt=%s mc=%s airtime=%s mcpath=%d bright=%d timeout=%d kb=%d tz=%s clock=%s developer=%s\n",
                   LZ_SETTINGS_SCHEMA_VERSION,
                   S.net_mt ? "on" : "off",
                   S.net_mc ? "on" : "off",
                   lz_airtime_mode_label(S.settings.airtime),
+                  S.settings.mc_path + 1,
                   S.settings.bright,
                   S.settings.timeout,
                   S.settings.kb_light,

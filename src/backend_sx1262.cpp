@@ -203,7 +203,7 @@ static struct {
     uint32_t row, others, ms;                 /* the last `row` did not come back, `others` did meanwhile; ms: the last one went out */
     bool     told;
 } g_own_n[2];
-static struct { uint32_t id; uint8_t relay[16], n; } g_adv_back;           /* who repeated our last advert to all */
+static struct { uint32_t id, relay[16]; uint8_t n; } g_adv_back;           /* who repeated our last advert to all */
 
 static void own_sent(int prof, uint32_t id)
 {
@@ -362,6 +362,7 @@ static bool g_cfg_net, g_cfg_tune, g_cfg_power, g_cfg_front;
 static int  g_ocp_ma = 140;
 static bool g_rx_boost = true;
 static int  g_tx_dbm = RF_TX_DBM;         /* also remembers a setting made before init */
+static int  g_mc_path;                    /* path IDs of our MeshCore floods, see mc_set_path_mode() */
 
 static void tx_failed(const txq_t *e);    /* fwd */
 static void tx_sent(const txq_t *e, uint32_t now);   /* fwd */
@@ -489,6 +490,7 @@ static txq_t *tx_frame(int prof, const uint8_t *frame, int len, uint32_t delay_m
     e->enq_ms = millis();
     e->not_before = e->due_ms = e->enq_ms + delay_ms;
     memcpy(e->frame, frame, len);
+    if(prof == PROF_MC) mc_set_path_mode(e->frame, g_mc_path);
     return e;
 }
 
@@ -1246,9 +1248,11 @@ static void handle_rx_mc(uint8_t *buf, int len, float snr)
     uint32_t h = mc_payload_hash(&p);
     if(own_back(PROF_MC, h)) {                   /* our own packet, repeated by a neighbour */
         if(lz_dbg_on(LZ_DBG_RADIO))
-            lz_dbg_log(LZ_DBG_RADIO, NULL, "echo of 0x%08x via relay 0x%02x", (unsigned)h, p.relay);
+            lz_dbg_log(LZ_DBG_RADIO, NULL, "echo of 0x%08x via relay 0x%02x", (unsigned)h, (unsigned)p.relay);
         auto &a = g_adv_back;
-        if(h == a.id && p.relay && a.n < sizeof a.relay && !memchr(a.relay, p.relay, a.n)) a.relay[a.n++] = p.relay;
+        int i = 0;
+        while(i < a.n && a.relay[i] != p.relay) i++;
+        if(h == a.id && p.relay && i == a.n && i < 16) a.relay[a.n++] = p.relay;
         lz_core_on_echo(h, p.relay);
         return;
     }
@@ -2257,6 +2261,8 @@ void lz_backend_set_tx_power(int dbm)
     if(g_ok) g_cfg_power = true;     /* applied by the loop, never mid-transmit; init uses it as is */
 }
 
+void lz_backend_set_mc_path(int mode) { g_mc_path = mode >= 0 && mode <= 2 ? mode : 0; }
+
 /* `rf ocp`, `rf boost`: until reboot, to compare with another node. -1 = keep */
 extern "C" void lz_backend_rf_front(int ocp_ma, int boost)
 {
@@ -2504,6 +2510,7 @@ extern "C" int lz_backend_mc_selftest(char *buf, int n)
     uint8_t frame[160];
     int fl = build_mc_advert(frame, sizeof frame, true);
     if(fl <= 0) return snprintf(buf, n, "build failed");
+    mc_set_path_mode(frame, g_mc_path);
     mc_adv_sign(frame, fl, false);
 
     mc_pkt_t p;

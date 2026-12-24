@@ -7,6 +7,7 @@
 
 static const char *TXPOW[]    = { "Low", "Medium", "High", "Max" };
 static const int   TXPOW_DBM[] = { 2, 8, 17, 22 };
+static const char *MC_PATH[]  = { "1 byte", "2 bytes", "3 bytes" };
 static const char *TIMEOUTS[] = { "15s", "30s", "1m", "5m", "Never" };
 static const char *KBLIGHT[]  = { "Auto", "On", "Off" };
 static lv_obj_t *g_bright_fill;
@@ -18,6 +19,7 @@ static lv_obj_t *g_bright_knob;
 static const struct { const char *label, *icon; lq_tile_color_t tile; } SROWS[LZ_SET_N] = {      /* 0, 1: the networks have their own */
     [LZ_SET_AIRTIME]  = { "Airtime split",      LZ_I_GRAPHIC_EQ, LQ_TILE_TEAL   },
     [LZ_SET_TX]       = { "TX power",           LZ_I_CELL_TOWER, LQ_TILE_ORANGE },
+    [LZ_SET_MC_PATH]  = { "MeshCore path size", LZ_I_ROUTER,     LQ_TILE_AMBER  },
     [LZ_SET_WIFI]     = { "Wi-Fi",              LZ_I_WIFI,       LQ_TILE_BLUE   },
     [LZ_SET_SOURCE]   = { "App source",         LZ_I_STOREFRONT, LQ_TILE_PURPLE },
     [LZ_SET_GPS]      = { "GPS",                LZ_I_LOCATION,   LQ_TILE_GREEN  },
@@ -93,8 +95,8 @@ static const char *airtime_short_label(int mode)
     }
 }
 
-/* focus skips the MeshCore network row while it's locked (Stage 1) */
-static bool settings_disabled(int idx) { return idx == LZ_SET_MC && !LZ_MESHCORE_ENABLED; }
+/* focus skips the MeshCore rows while it's locked (Stage 1) */
+static bool settings_disabled(int idx) { return (idx == LZ_SET_MC || idx == LZ_SET_MC_PATH) && !LZ_MESHCORE_ENABLED; }
 
 static void settings_activate(int f)
 {
@@ -105,6 +107,7 @@ static void settings_activate(int f)
         case LZ_SET_MC: S.net_mc = !S.net_mc; lz_apply_networks(); break;
         case LZ_SET_AIRTIME: cycle(&S.settings.airtime, LZ_AIRTIME_COUNT); lz_backend_set_airtime(S.settings.airtime); break;
         case LZ_SET_TX: cycle(&S.settings.tx, 4); lz_backend_set_tx_power(TXPOW_DBM[S.settings.tx]); break;
+        case LZ_SET_MC_PATH: cycle(&S.settings.mc_path, 3); lz_backend_set_mc_path(S.settings.mc_path); break;
         case LZ_SET_WIFI: lz_go(LZ_V_WIFI); return;          /* Wi-Fi setup */
         case LZ_SET_SOURCE: cycle(&S.settings.app_source, LZ_APP_SOURCE_COUNT); break;
         case LZ_SET_GPS: S.settings.gps = !S.settings.gps; break;
@@ -207,6 +210,7 @@ static lv_obj_t *settings_row(lv_obj_t *card, int f)
             break;
         }
         case LZ_SET_TX: value_chevron(row, TXPOW[S.settings.tx]); break;
+        case LZ_SET_MC_PATH: value_chevron(row, MC_PATH[S.settings.mc_path]); break;
         case LZ_SET_WIFI: value_chevron(row, lz_wifi_connected() ? lz_wifi_connected()
                                   : (lz_wifi_enabled() ? "On" : "Off")); break;
         case LZ_SET_SOURCE: value_chevron(row, lz_app_source_label(S.settings.app_source)); break;
@@ -347,7 +351,7 @@ void lz_scr_settings(lv_obj_t *root)
 
     /* --- grouped rows --- */
     static const struct { const char *title; int first, count; } GROUPS[6] = {
-        { "RADIO",   LZ_SET_AIRTIME, 2 }, { "CONNECTIVITY", LZ_SET_WIFI,   3 },
+        { "RADIO",   LZ_SET_AIRTIME, 3 }, { "CONNECTIVITY", LZ_SET_WIFI,   3 },
         { "DISPLAY", LZ_SET_BRIGHT,  4 }, { "TIME",         LZ_SET_ZONE,   3 },
         { "POWER",   LZ_SET_SAVE,    1 }, { "DEVICE",       LZ_SET_SYSTEM, 3 },
     };
@@ -356,8 +360,13 @@ void lz_scr_settings(lv_obj_t *root)
         lv_obj_t *card = lq_group(body);
         for(int k = 0; k < GROUPS[g].count; k++) {
             int f = GROUPS[g].first + k;
-            lz_lazy_row(body, card, LQ_ROW_H1, f, settings_row);
+            if(!settings_disabled(f)) lz_lazy_row(body, card, LQ_ROW_H1, f, settings_row);
         }
+        if(g || !LZ_MESHCORE_ENABLED) continue;
+        lv_obj_t *hint = lq_label(body, "Path size: use what your local mesh uses. 2 and 3 need repeaters with MeshCore 1.14 or newer.", LQ_F_META, LQ_INK_MUTED);
+        lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(hint, lv_pct(100));
+        lv_obj_set_style_pad_left(hint, 2, 0);      /* below the title of the section */
     }
     /* --- ABOUT (static) --- */
     lq_section(body, "ABOUT", NULL, LQ_INK_MUTED);

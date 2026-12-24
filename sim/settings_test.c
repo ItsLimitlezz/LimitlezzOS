@@ -15,6 +15,7 @@ static const struct row { const char *label; const void *value; size_t size; lz_
     { "MeshCore",           VALUE(net_mc) },
     { "Airtime split",      VALUE(settings.airtime), 0, "Airtime" },
     { "TX power",           VALUE(settings.tx), 0, "TX power" },
+    { "MeshCore path size", VALUE(settings.mc_path), 0, "MeshCore path size" },
     { "Wi-Fi",              NULL, 0, LZ_V_WIFI, 'w' },
     { "App source",         VALUE(settings.app_source) },
     { "GPS",                VALUE(settings.gps), 0, "GPS" },
@@ -72,6 +73,7 @@ static void acted(int i, const char *how)
 
 int settings_selftest(void)
 {
+    extern int sim_mc_path;
     __typeof__(S.settings) mine = S.settings;
     lz_settings_save();                            /* corrects what other tests have left */
     S.view = LZ_V_HOME; S.nav_depth = 0;
@@ -97,6 +99,19 @@ int settings_selftest(void)
         check(on_row(i), "the search does not find", r->label);
     }
     check(lz_nav_count() == ROWS, "more rows than are tested after", ROW[ROWS - 1].label);
+
+    if(LZ_MESHCORE_ENABLED) {                              /* the path size: what it says, tells the radio and keeps */
+        static const char *const SAYS[] = { "1 byte", "2 bytes", "3 bytes" };
+        S.settings.mc_path = 0;
+        S.view = LZ_V_HOME; lz_go_focus(LZ_V_SETTINGS, LZ_SET_MC_PATH);
+        for(int k = 1; k <= 5; k++) {
+            lz_ui_key(LZ_K_ENTER, 0);
+            check(S.settings.mc_path == k % 3 && sim_mc_path == k % 3 && says(lz_nav_focus_obj(), SAYS[k % 3]), "wrong: the path size is not", SAYS[k % 3]);
+        }
+        S.settings.mc_path = sim_mc_path = 0;
+        lz_ui_ready();                                     /* as after a restart */
+        check(S.settings.mc_path == 2 && sim_mc_path == 2, "forgotten:", "MeshCore path size");
+    }
     S.settings = mine;
     lz_settings_save();
     lz_ui_ready();

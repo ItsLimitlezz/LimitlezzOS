@@ -13,6 +13,11 @@ void keys_text(uint32_t from, const char *text);
 void board_keys(int ms);                        /* so long it takes */
 void keys_log(const char *fmt, ...);
 
+/* All kinds of MeshCore packets we send, with path IDs of 1, 2 and 3 bytes */
+void paths_plan(void);
+void paths_run(ns_t now);                       /* in every pass of the main loop */
+bool paths_finish(void);
+
 /* Our packets, repeated by neighbours or not, see echo.cpp */
 void echo_run(int networks, ns_t now);          /* in every pass of the main loop; 1 = Meshtastic, 2 = MeshCore, 3 = both */
 void echo_shown(const char *text, uint32_t id); /* the chat shows this message of ours, sent as packet `id` */

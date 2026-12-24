@@ -63,6 +63,9 @@ static const lz_search_setting_t LZ_SEARCH_SETTINGS[] = {
     { "Wi-Fi",         "Settings \xC2\xB7 Connectivity", LZ_V_WIFI,     -1 },
     { "Airtime",       "Settings \xC2\xB7 Radio",        LZ_V_SETTINGS, LZ_SET_AIRTIME },
     { "TX power",      "Settings \xC2\xB7 Radio",        LZ_V_SETTINGS, LZ_SET_TX },
+#if LZ_MESHCORE_ENABLED
+    { "MeshCore path size", "Settings \xC2\xB7 Radio",    LZ_V_SETTINGS, LZ_SET_MC_PATH },
+#endif
     { "GPS",           "Settings \xC2\xB7 Connectivity", LZ_V_SETTINGS, LZ_SET_GPS },
     { "Brightness",    "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_BRIGHT },
     { "Look",          "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_LOOK },

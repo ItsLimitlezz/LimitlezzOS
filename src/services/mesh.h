@@ -420,7 +420,7 @@ void lz_svc_set_identity(const char *long_name, const char *short_name);
 void lz_svc_set_node_num(uint32_t num);                   /* real node id (from MAC); call before init */
 
 /* ---- persisted user settings ---- */
-#define LZ_SETTINGS_SCHEMA_VERSION 5   /* v5 adds look; v4 app_source; loads v1-v4 */
+#define LZ_SETTINGS_SCHEMA_VERSION 5   /* v5 adds look, and mc_path at the end, which older firmware skips; v4 app_source; loads v1-v4 */
 
 typedef struct {
     bool net_mt, net_mc;
@@ -436,6 +436,7 @@ typedef struct {
     bool developer;
     int  app_source;
     int  look;                   /* 0 Glass, 1 Solid, 2 Outdoor (lq_look_t) */
+    int  mc_path;                /* MeshCore path IDs of 1, 2 or 3 bytes: 0-2, its path.hash.mode */
 } lz_user_settings_t;
 
 void lz_store_save_settings(const lz_user_settings_t *s);
@@ -521,6 +522,7 @@ void lz_backend_stats(lz_radio_stats_t *out);
 bool lz_backend_ok(void);            /* radio init succeeded (diagnostics) */
 int  lz_backend_begin_state(void);   /* RadioLib begin() return code */
 void lz_backend_set_tx_power(int dbm);  /* live TX power change */
+void lz_backend_set_mc_path(int mode);  /* MeshCore: repeaters add mode + 1 bytes of their key to our floods */
 void lz_backend_set_networks(bool mt, bool mc);  /* drive the TDM schedule */
 void lz_backend_set_airtime(int mode);  /* choose the both-networks split */
 void lz_backend_request_nodeinfo(uint32_t to);   /* ask a node for its NodeInfo (PKI key) */
@@ -566,7 +568,7 @@ void lz_core_on_ack(uint32_t from, uint32_t request_id);
 void lz_core_on_tx_failed(uint32_t pkt_id);   /* queued MT message could not be sent */
 void lz_core_on_tx_sent(uint32_t pkt_id);     /* it has left the antenna */
 void lz_core_on_nak(uint32_t from, uint32_t request_id, bool no_key);   /* received, but they cannot read it */
-void lz_core_on_echo(uint32_t pkt_id, uint8_t relay_node);   /* a neighbour rebroadcast our packet */
+void lz_core_on_echo(uint32_t pkt_id, uint32_t relay);   /* a neighbour rebroadcast our packet */
 /* MeshCore: learn a node from a (signed, unencrypted) ADVERT.
  * adv_type: 1=Chat 2=Repeater 3=Room 4=Sensor */
 void lz_core_on_mc_node(const uint8_t *pubkey, const char *name, int adv_type, float snr);
