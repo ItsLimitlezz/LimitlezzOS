@@ -48,6 +48,8 @@ def precision(dev, app):
     check(err == R.NONE and dev.shared(1) == 0, "a new channel that comes with a precision: nothing is shared")
     check("new channel" in (why or ""), f"the user is told, once: \"{why}\"")
     check(dev.notes == ["channels"], f"the note says channels, not sharing {dev.notes}")
+    err, why = app.ask(set_channel=chan(1, "Family", K1, position_precision=32))
+    check(err == R.NONE and dev.shared(1) == 0 and "once more" in (why or ""), f"the same at once, before the app has read again: not without a word: \"{why}\"")
     app.frames.clear()
     time.sleep(2.6)
     check(any(f.rebooted for f in app.frames), "the app is told to read the channels again")

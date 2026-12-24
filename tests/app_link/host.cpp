@@ -120,10 +120,11 @@ static bool ble(const char *what)
         return g_phone.conn != 0;
     }
     if(!strcmp(what, "leave")) { g_ble_srv.disconnect(g_phone.conn); return true; }
-    if(!strcmp(what, "read")) {
+    if(!strcmp(what, "read") || !strcmp(what, "read other")) {        /* another one next to it, not paired */
         NimBLECharacteristic &c = g_chr[0];
+        NimBLEConnInfo other = { (uint16_t)(conn + 100), false };
         if(!ble_let(c.props, NIMBLE_PROPERTY::READ_ENC, NIMBLE_PROPERTY::READ_AUTHEN)) return false;
-        c.calls->onRead(&c, g_phone);
+        c.calls->onRead(&c, what[4] ? other : g_phone);
         for(unsigned char b : c.value) printf("%02x", b);
         printf("\n");
         return true;

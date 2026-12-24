@@ -79,7 +79,9 @@ class Device:
 
 class Stock(Device):
     def start(self): self.run(STOCK, "-s", "-d", self.dir, "-p", str(self.port), "-h", str({"A": 501, "X": 502, "B": 503}[self.letter]))
+    starts = 0
     def line(self, l):
+        self.starts += " S:B:" in l
         i = l.find("AIR ")
         if i >= 0: self.frame(l[i + 4:].strip())
     def deliver(self):
@@ -97,8 +99,12 @@ class Stock(Device):
         n.localConfig.lora.region = config_pb2.Config.LoRaConfig.RegionCode.US
         n.localConfig.lora.use_preset = True
         old, self.app = self.app, None
-        n.writeConfig("lora"); time.sleep(4)
-        if self.p.poll() is not None: self.start()
+        before = self.starts
+        n.writeConfig("lora")                           # it starts again, some seconds later
+        for _ in range(100):
+            if self.starts > before: break
+            time.sleep(0.2)
+            if self.p.poll() is not None: self.start()
         try: old.close()
         except Exception: pass
         time.sleep(1); self.connect()
@@ -211,12 +217,18 @@ else:
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     eve, pid = 0xEE000001, 0x7001
     d = mesh_pb2.Data(portnum=portnums_pb2.PortNum.TEXT_MESSAGE_APP, payload=b"hi")
-    e = Cipher(algorithms.AES(FAMILY), modes.CTR(pid.to_bytes(8, "little") + eve.to_bytes(4, "little") + bytes(4))).encryptor()
     x = 0
     for c in b"Family" + FAMILY: x ^= c
-    X.do("hear " + (b"\xff\xff\xff\xff" + eve.to_bytes(4, "little") + pid.to_bytes(4, "little") + bytes([0x63, x, 0, 1]) + e.update(d.SerializeToString())).hex())
+    for pid in range(pid, pid + 6):                     # another one can be on the air just then: until X passes it on
+        e = Cipher(algorithms.AES(FAMILY), modes.CTR(pid.to_bytes(8, "little") + eve.to_bytes(4, "little") + bytes(4))).encryptor()
+        X.do("hear " + (b"\xff\xff\xff\xff" + eve.to_bytes(4, "little") + pid.to_bytes(4, "little") + bytes([0x63, x, 0, 1]) + e.update(d.SerializeToString())).hex())
+        end = time.time() + 5
+        while time.time() < end and not any(f[4:8] == eve.to_bytes(4, "little") for _, f in X.sent): time.sleep(0.1)
+        if time.time() < end: break
+    else: check(False, "X hears a device on the private channel")
     def out(): return [f for _, f in X.sent[n:] if f[0:4] == eve.to_bytes(4, "little") and f[4:8] == X.num.to_bytes(4, "little")]
     time.sleep(1); n = len(X.sent)
+    began = time.time() - 1                             # the next one in 30 s at the earliest
     X.app.sendData(mesh_pb2.RouteDiscovery(), destinationId=eve, portNum=portnums_pb2.PortNum.TRACEROUTE_APP, wantResponse=True, hopLimit=3)
     time.sleep(4)
     check(out() and all(f[13] == x for f in out()), "a device known only from the private channel: the app's question goes out there", out())
