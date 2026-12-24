@@ -1,0 +1,144 @@
+/* The device as the phone app sees it: the real mt_companion.cpp, mt_api.c and services, with
+ * the simulated radio, and a TCP port in place of the serial port. For app_link_test.py.
+ *   host <port> <data folder>
+ * Commands on stdin, one a line, each answered with "ok" or "err":
+ *   console <line>   "mt <line>" of the serial console
+ *   hear <hex>       a frame arrives over LoRa
+ *   text <n> <text>  the user types this in the chat of channel n
+ * Each frame that goes on the air is printed as "air <hex>". */
+#include <Arduino.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+extern "C" {
+#include "services/mesh.h"
+#include "services/mt_channels.h"
+#include "../../sim/sim_radio.h"
+void lz_mtc_poll(void);
+void lz_mtc_ble_poll(void);
+void lz_mtc_note_tx(uint32_t id, bool sent);
+void lz_mtc_on_packet(const mt_frame_t *f, const mt_data_t *d, float snr, int rssi, bool pki, int slot);
+int  lz_backend_tx_free(void) { return 12; }
+bool lz_mcc_usb_active(void) { return false; }
+void lz_mcc_usb_set_active(bool) {}
+bool btStarted(void) { return false; }
+uint32_t lz_tick_ms(void) { return millis(); }
+}
+#include "loop_watchdog.h"
+void           lz_wdt_feed(void) {}
+bool           lz_mtpki_ready(void) { return false; }
+const uint8_t *lz_mtpki_pubkey(void) { return nullptr; }
+
+SerialPort Serial;
+static int g_app = -1;
+static uint8_t g_in[4096];
+static int g_in_n, g_in_at;
+
+uint32_t millis(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
+}
+void delay(uint32_t ms) { usleep(ms * 1000); }
+void esp_fill_random(void *b, size_t n) { arc4random_buf(b, n); }
+
+int SerialPort::available(void)
+{
+    if(g_app < 0) return 0;
+    if(g_in_at < g_in_n) return g_in_n - g_in_at;
+    ssize_t n = recv(g_app, g_in, sizeof g_in, MSG_DONTWAIT);
+    if(n == 0) { close(g_app); g_app = -1; }
+    g_in_at = 0;
+    g_in_n = n > 0 ? (int)n : 0;
+    return g_in_n;
+}
+int SerialPort::read(void) { return g_in[g_in_at++]; }
+size_t SerialPort::write(const uint8_t *b, size_t n)
+{
+    for(size_t at = 0; g_app >= 0 && at < n; ) {
+        ssize_t k = send(g_app, b + at, n - at, 0);
+        if(k <= 0) { close(g_app); g_app = -1; break; }
+        at += (size_t)k;
+    }
+    return n;
+}
+
+static void say(const char *line) { printf("%s\n", line); }
+
+static bool command(char *line)
+{
+    if(!strncmp(line, "console ", 8)) { lz_chan_command(line + 8, say); return true; }
+    if(!strncmp(line, "text ", 5)) {
+        char *text;
+        const mt_channel_t *c = mt_channel_get((int)strtol(line + 5, &text, 10));
+        lz_thread_rt *t = c && c->id ? lz_svc_chan_thread(c->id) : lz_svc_channel_thread();
+        return t && lz_svc_send_text(t, text + 1);
+    }
+    if(!strncmp(line, "hear ", 5)) {
+        uint8_t b[256];
+        int n = 0;
+        for(char *p = line + 5; p[0] && p[1] && n < 255; p += 2) { char h[3] = { p[0], p[1], 0 }; b[n++] = (uint8_t)strtol(h, nullptr, 16); }
+        mt_frame_t f;
+        mt_data_t d;
+        if(!mt_header_read(b, n, &f)) return false;
+        int slot = mt_channel_open(&f, &d);                  /* as in backend_sx1262.cpp */
+        if(slot >= 0) lz_mtc_on_packet(&f, &d, 6.5f, -80, false, slot);
+        sim_radio_hear(b, n);
+        return slot >= 0;
+    }
+    return false;
+}
+
+int main(int argc, char **argv)
+{
+    if(argc < 3) return 2;
+    signal(SIGPIPE, SIG_IGN);
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+    int srv = socket(AF_INET, SOCK_STREAM, 0), on = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    struct sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)atoi(argv[1]));
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if(bind(srv, (struct sockaddr *)&a, sizeof a) || listen(srv, 1)) { perror("port"); return 1; }
+    fcntl(srv, F_SETFL, O_NONBLOCK);
+
+    lz_svc_init(argv[2], false);
+    lz_backend_set_networks(true, false);
+    sim_set_auto_traffic(false);
+    lz_mtc_set_active(true);
+    say("ready");
+    static char line[1200];
+    size_t len = 0;
+    for(;;) {
+        if(g_app < 0) {
+            g_app = accept(srv, nullptr, nullptr);
+            if(g_app >= 0) { fcntl(g_app, F_SETFL, 0); g_in_n = g_in_at = 0; }
+        }
+        struct pollfd p = { 0, POLLIN, 0 };
+        if(poll(&p, 1, 2) > 0) {
+            char c;
+            if(read(0, &c, 1) != 1) return 0;                /* the test is over */
+            if(c != '\n') { if(len < sizeof line - 1) line[len++] = c; continue; }
+            line[len] = 0; len = 0;
+            say(command(line) ? "ok" : "err");
+        }
+        lz_mtc_poll();
+        lz_mtc_ble_poll();
+        lz_svc_loop();
+        uint8_t air[256];
+        int n = sim_radio_last_air(air);
+        if(n > 0) {
+            printf("air ");
+            for(int i = 0; i < n; i++) printf("%02x", air[i]);
+            printf("\n");
+            mt_frame_t f;
+            if(mt_header_read(air, n, &f)) lz_mtc_note_tx(f.id, true);
+        }
+    }
+}
