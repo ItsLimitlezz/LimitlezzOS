@@ -73,6 +73,8 @@ void lz_pos_flush(void);                 /* before a restart */
 /* The last step before a packet of ours goes out. Changes the position in it to what this
  * channel may know. false = it must not be sent. */
 bool lz_pos_gate(lz_mt_packet_t *p);
+bool lz_pos_kept(const lz_mt_packet_t *p);               /* the gate refused it */
+bool lz_pos_inside(const lz_mt_packet_t *p);             /* after the gate: there is one in it, or can be */
 /* Another node asks where we are. 1 = answered, 0 = not again so soon, -1 = we do not say */
 int  lz_pos_asked(uint32_t from, uint32_t id, uint32_t chan, int hops);
 void lz_pos_chan_changed(void);          /* the table of channels changed: who is gone gets nothing if it comes back */

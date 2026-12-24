@@ -3,6 +3,7 @@
  * tests/app_link. */
 #include "../src/services/mesh.h"
 #include "../src/services/gps.h"
+#include "../src/services/mt_api.h"
 #include "../src/services/mt_channels.h"
 #include "../src/services/mt_position.h"
 #include "../src/services/nmea.h"
@@ -329,6 +330,55 @@ static void test_sources(void)
     CHECK(lz_pos_to(n, b, sizeof b) && !strcmp(b, "1.1 km, south") && !lz_pos_within(n, b, sizeof b)[0], "precision no longer told: none shown");
 }
 
+/* ---- the phone app ---- */
+
+static bool app_sees(const mt_api_self_t *self)          /* in all it reads when it connects */
+{
+    static uint8_t b[MT_API_FRAME_MAX];
+    mt_api_sync_t s;
+    mt_api_sync_start(&s, 1);
+    bool seen = false;
+    for(int n; (n = mt_api_sync_next(&s, 1, self, NULL, 0, b, sizeof b)) > 0;)
+        for(int i = 0; i + 4 <= n; i++) seen |= ((uint32_t)b[i] | (uint32_t)b[i + 1] << 8 | (uint32_t)b[i + 2] << 16 | (uint32_t)b[i + 3] << 24) == LAT;
+    return seen;
+}
+
+static void test_app(void)
+{
+    fresh();
+    uint32_t a = channel("Family"), b = channel("Hiking");
+    mt_api_self_t me = { .num = 0x1234, .long_name = "x", .short_name = "x", .batt = -1 };
+    lz_pos_from_gps(LAT, LON, true, 409, 9);
+    bool closed = app_sees(&me);
+    me.tell_position = true;
+    CHECK(!closed && app_sees(&me), "our own position is told to an app that may know it, and to no other");
+    static mt_api_local_t r;
+    mt_data_t ask = { .portnum = MT_PORT_POSITION, .want_response = true };
+    mt_position_t m;
+    mt_api_local_request(&me, &ask, &r);
+    bool told = r.has_reply && mt_position_decode(r.reply.payload, r.reply.plen, &m) && m.latitude_i == LAT;
+    me.tell_position = false;
+    mt_api_local_request(&me, &ask, &r);
+    CHECK(told && !r.has_reply && r.error == MT_ROUTE_NO_RESPONSE, "...also when it asks");
+
+    mt_api_channels_changed();
+    CHECK(mt_api_channel_position(1, 32) == LZ_POS_OK && lz_pos_share(a) == 32, "the app turns sharing on for a channel");
+    CHECK(mt_api_channel_position(0, 32) == LZ_POS_OK && lz_pos_share(0) == 16, "...on LongFast not exact, whatever it asks for");
+    CHECK(!mt_api_channels_changed(), "...it knows that already");
+    lz_pos_share_set(a, 0);
+    CHECK(mt_api_channels_changed(), "turned off on the device: the app reads the channels again");
+    CHECK(mt_api_channel_position(1, 32) == LZ_POS_OK && !lz_pos_share(a), "an app with an old copy writes it back: it stays off");
+    app_sees(&me);
+    CHECK(mt_api_channel_position(1, 13) == LZ_POS_OK && lz_pos_share(a) == 13 && !lz_pos_share(b), "...the user turns it on there: on");
+    lz_chan_leave(a);
+    CHECK(mt_api_channel_position(1, 32) == LZ_POS_NO_CHANNEL && !lz_pos_share(b) && !lz_pos_share(a), "a channel that is gone: nothing");
+
+    lz_pos_type("1, 2");
+    lz_pos_share_set(b, 32);
+    lz_mt_packet_t p = position(b, false);
+    CHECK(lz_backend_send(&p) && !leaks(&sim_sent_pos) && mt_position_decode(sim_sent_pos.payload, sim_sent_pos.plen, &m) && m.latitude_i == 10000000, "a place is typed in, and the phone sends where it is: the typed one goes out");
+}
+
 /* ---- the card ---- */
 
 static void test_card(void)
@@ -507,6 +557,7 @@ int mt_position_selftest(void)
     test_left();
     test_timer();
     test_sources();
+    test_app();
     test_card();
     test_nmea();
     test_gps();

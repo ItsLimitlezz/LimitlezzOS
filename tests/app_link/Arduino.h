@@ -32,7 +32,7 @@ typedef int portMUX_TYPE;
 inline void vTaskDelay(int) {}
 
 namespace NIMBLE_PROPERTY { enum { READ = 1, WRITE = 2, NOTIFY = 4 }; }
-struct NimBLEConnInfo { uint16_t getConnHandle() { return 0; } };
+struct NimBLEConnInfo { bool auth = false; uint16_t getConnHandle() { return 0; } bool isAuthenticated() { return auth; } };
 struct NimBLECharacteristic;
 struct NimBLEServer;
 struct NimBLEServerCallbacks {

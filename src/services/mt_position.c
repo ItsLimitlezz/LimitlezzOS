@@ -70,22 +70,33 @@ int32_t lz_pos_round(int32_t coord, int bits)
 
 float lz_pos_error_m(int bits) { return bits >= 32 ? 0.0f : ldexpf(1e-7f * 111195.0f, 31 - bits); }
 
-#define RAD (3.14159265f / 180.0f)
+#define PI_ 3.14159265f
+#define RAD (PI_ / 180.0f)
+/* The library's sinf() brings 3 KB for huge angles. Off by less than 4e-6. */
+static float sine(float x)
+{
+    while(x > PI_) x -= 2 * PI_;
+    while(x < -PI_) x += 2 * PI_;
+    if(x > PI_ / 2) x = PI_ - x; else if(x < -PI_ / 2) x = -PI_ - x;
+    float q = x * x;
+    return x * (1 - q / 6 * (1 - q / 20 * (1 - q / 42 * (1 - q / 72))));
+}
+static float cosine(float x) { return sine(x + PI_ / 2); }
 #define UNIT 1e-7f
 float lz_pos_metres(int32_t lat1, int32_t lon1, int32_t lat2, int32_t lon2)
 {
-    float s1 = sinf((float)((int64_t)lat2 - lat1) * UNIT * RAD / 2), s2 = sinf((float)((int64_t)lon2 - lon1) * UNIT * RAD / 2);
-    float a = s1 * s1 + cosf((float)lat1 * UNIT * RAD) * cosf((float)lat2 * UNIT * RAD) * s2 * s2;
-    return 2 * 6371000.0f * asinf(sqrtf(a < 1 ? a : 1));
+    float s1 = sine((float)((int64_t)lat2 - lat1) * UNIT * RAD / 2), s2 = sine((float)((int64_t)lon2 - lon1) * UNIT * RAD / 2);
+    float a = s1 * s1 + cosine((float)lat1 * UNIT * RAD) * cosine((float)lat2 * UNIT * RAD) * s2 * s2;
+    return 2 * 6371000.0f * atan2f(sqrtf(a), sqrtf(a < 1 ? 1 - a : 0));
 }
 
 static const char *direction(int32_t lat1, int32_t lon1, int32_t lat2, int32_t lon2)
 {
     static const char *const NAME[8] = { "north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west" };
     float a = (float)lat1 * UNIT * RAD, b = (float)lat2 * UNIT * RAD, d = (float)((int64_t)lon2 - lon1) * UNIT * RAD;
-    float s = sinf((b - a) / 2), h = sinf(d / 2);
+    float s = sine((b - a) / 2), h = sine(d / 2);
     /* cos a sin b - sin a cos b cos d, written so that small steps do not get lost */
-    float t = atan2f(sinf(d) * cosf(b), 2 * s * cosf((b - a) / 2) + 2 * sinf(a) * cosf(b) * h * h);
+    float t = atan2f(sine(d) * cosine(b), 2 * s * cosine((b - a) / 2) + 2 * sine(a) * cosine(b) * h * h);
     return NAME[((int)floorf(t / RAD / 45.0f + 0.5f) + 8) % 8];
 }
 
@@ -594,10 +605,21 @@ bool lz_pos_gate(lz_mt_packet_t *p)
         return p->want_response;
     }
     lz_pos_t at = { .lat_i = m.latitude_i, .lon_i = m.longitude_i, .has_alt = m.has_alt, .alt_m = m.altitude_m, .sats = m.sats };
+    if(g_pos[LZ_POS_TYPED].src) {        /* the user typed a place in: that is what the others get, not where the phone is */
+        at = g_pos[LZ_POS_TYPED];
+        m.location_source = 1;
+    }
     memset(p->payload, 0, sizeof p->payload);
     p->plen = (uint8_t)encode(p->payload, &at, m.time, m.location_source, bits);
     return true;
 }
+
+bool lz_pos_kept(const lz_mt_packet_t *p)
+{
+    return other_places(p->portnum) ? lz_pos_share(p->chan) < LZ_POS_EXACT : p->portnum == MT_PORT_POSITION && !p->plen && !p->want_response;
+}
+
+bool lz_pos_inside(const lz_mt_packet_t *p) { return other_places(p->portnum) || (p->portnum == MT_PORT_POSITION && p->plen); }
 
 static bool send(uint32_t chan, uint32_t to, uint32_t request_id, int hops, const lz_pos_t *at, int bits)
 {

@@ -21,6 +21,7 @@
 #include <Ed25519.h>            /* rweather/Crypto — the lib MeshCore verifies adverts with */
 #include "services/mesh.h"
 #include "services/mtproto.h"
+#include "services/mt_position.h"
 #include "services/mcproto.h"
 #include "services/mc_x25519.h"
 #include "mtpki.h"
@@ -325,7 +326,8 @@ enum { TXF_BG = 1,      /* background: refused when the queue is nearly full */
        TXF_RELAY = 2,   /* only sent while its own profile has the radio; expires */
        TXF_FORCE = 4,   /* allowed even when its network is switched off */
        TXF_ACK = 8,     /* somebody repeats a packet until this arrives: goes first */
-       TXF_NEXTHOP = 16 };   /* a relay we were asked for by name: never cancelled */
+       TXF_NEXTHOP = 16,     /* a relay we were asked for by name: never cancelled */
+       TXF_POS = 32 };       /* says where we are: can be taken back, see lz_backend_withdraw_position() */
 /* who to tell when a queued frame could not be sent */
 enum { TXK_NONE = 0, TXK_MT_MSG, TXK_MT_ACK, TXK_MT_NODEINFO, TXK_MC_PUBLIC, TXK_MC_DM, TXK_MC_LOGIN, TXK_MC_CLI, TXK_MC_ADVERT, TXK_MC_ACK };
 
@@ -344,6 +346,7 @@ typedef struct {
     uint32_t rx_hold_until;       /* cap on waiting for an inbound frame (0 = not waiting yet) */
     uint32_t dwell_from, dwell_ms;   /* both networks on: an answer comes this long after sending */
     uint32_t toa_us;              /* time on air */
+    uint32_t chan;                /* TXF_POS: mt_channel_t.id */
     uint32_t pkt_id;              /* TXK_MC_ADVERT: name it carries; TXK_MT_MSG, relay; TXK_MT_ACK: the packet it is for */
     uint8_t  pub[32];             /* TXK_MC_DM / LOGIN / CLI: the peer */
     char     name[24];
@@ -597,6 +600,26 @@ static void msg_cancel(uint32_t id, uint32_t from)
            mt_header_read(g_txq[i].frame, g_txq[i].len, &f) && f.to == from) tx_withdraw(i, millis());
 }
 
+/* how much of the last minute the Meshtastic channel was in use, by others and by us */
+static struct { uint32_t ms[6], tick; } g_busy;
+static void busy_add(uint32_t ms)
+{
+    uint32_t t = millis() / 10000u;
+    if(t - g_busy.tick >= 6) memset(g_busy.ms, 0, sizeof g_busy.ms);
+    else while(g_busy.tick != t) g_busy.ms[++g_busy.tick % 6] = 0;
+    g_busy.tick = t;
+    g_busy.ms[t % 6] += ms;
+}
+static uint32_t mt_airtime_ms(int len) { return (prof_airtime_us(&g_prof[PROF_MT], len) + 500) / 1000; }
+extern "C" int lz_backend_mt_busy_pct(void)
+{
+    busy_add(0);
+    uint32_t sum = 0;
+    for(uint32_t ms : g_busy.ms) sum += ms;
+    return (int)(sum / 600u);
+}
+extern "C" void lz_backend_mt_speed(int *sf, float *bw_khz) { *sf = g_prof[PROF_MT].sf; *bw_khz = g_prof[PROF_MT].bw; }
+
 /* Drop what is too old to be sent. Runs whatever state the radio is in. */
 static void tx_expire(uint32_t now)
 {
@@ -627,6 +650,7 @@ static void tx_done(int i, int st, uint32_t now)
         g_tx_n[e->prof]++;
         if(e->flags & TXF_RELAY) g_relays.sent++;
         g_airtime_ms += (prof_airtime_us(&g_prof[e->prof], e->len) + 500) / 1000;
+        if(e->prof == PROF_MT) busy_add(mt_airtime_ms(e->len));
         tx_sent(e, now);
     } else {
         if(!lost) lz_dbg_log(LZ_DBG_ERR, NULL, "radio tx failed (%d)", st);
@@ -956,6 +980,11 @@ static void acknowledge(const mt_frame_t *f, const mt_data_t *d, uint32_t chan)
     uint8_t hops = mt_reply_hop_limit(f, d->has_bitfield);
     bool is_reply = d->request_id || d->reply_id;
     if(d->want_response && d->portnum == MT_PORT_NODEINFO) return;    /* our NodeInfo is the answer */
+    if(d->want_response && !is_reply && d->portnum == MT_PORT_POSITION) {
+        int said = lz_pos_asked(f->from, f->id, chan, hops);
+        if(!said && f->want_ack) ack_packet(f, chan, hops);           /* it knows already */
+        if(said >= 0) return;                                         /* our position is the answer */
+    }
     if(d->want_response && !is_reply && d->portnum != MT_PORT_TEXT) { /* nothing here can answer it */
         send_routing(f->from, f->id, MT_ROUTE_NO_RESPONSE, hops, chan);
     } else if(f->want_ack && (d->portnum == MT_PORT_TEXT || !is_reply)) {
@@ -1006,6 +1035,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
 {
     g_stats.rx_count++;
     g_rx_mt++;
+    busy_add(mt_airtime_ms(len) * (in_slots() ? SLOT_TOTAL_MS / slot_ms_for(PROF_MT) : 1));    /* in slots we hear a part of them */
 
     mt_frame_t f;
     if(!mt_header_read(buf, len, &f)) return;
@@ -1089,10 +1119,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
             mt_position_t pos;
             if(mt_position_decode(d.payload, d.plen, &pos) && pos.has_lat && pos.has_lon) {
                 if(g_rxlog)
-                    Serial.printf("[rx]   position lat_i=%ld lon_i=%ld alt=%ld prec=%u\n",
-                                  (long)pos.latitude_i, (long)pos.longitude_i,
-                                  pos.has_alt ? (long)pos.altitude_m : 0L,
-                                  (unsigned)pos.precision_bits);
+                    Serial.printf("[rx]   position alt=%s prec=%u\n", pos.has_alt ? "Y" : "n", (unsigned)pos.precision_bits);
                 lz_core_on_position(f.from, pos.latitude_i, pos.longitude_i,
                                     pos.has_alt, pos.altitude_m, pos.time,
                                     pos.precision_bits, snr);
@@ -2380,6 +2407,7 @@ bool lz_backend_send(lz_mt_packet_t *p)
     if(!g_ok || !g_net_mt) return false;        /* Meshtastic TX needs the MT network on */
     int slot = mt_channel_slot(p->chan);
     if(slot < 0) return false;                  /* that private channel is gone: never on another one */
+    if(!lz_pos_gate(p)) return false;           /* whoever made it: our position only where it is shared */
     if(lz_dbg_on(LZ_DBG_RADIO))
         lz_dbg_log(LZ_DBG_RADIO, NULL, "tx mt to !%08x id 0x%08x port %d len %d hop %d%s",
                    (unsigned)p->to, (unsigned)p->id, (int)p->portnum, (int)p->plen,
@@ -2453,12 +2481,27 @@ bool lz_backend_send(lz_mt_packet_t *p)
         payload_len = pn;
     }
     /* true = queued; the queue retunes to MT if a TDM slot has us on MeshCore */
-    txq_t *e = tx_frame(PROF_MT, frame, MT_HEADER_LEN + payload_len);
+    txq_t *e = tx_frame(PROF_MT, frame, MT_HEADER_LEN + payload_len, 0, (p->bg ? TXF_BG : 0) | (lz_pos_inside(p) ? TXF_POS : 0));
     if(!e) return false;
     e->kind = TXK_MT_MSG;
+    e->chan = p->chan;
     e->pkt_id = p->id;
     if(p->want_ack && p->to != MT_BROADCAST) e->dwell_ms = ACK_DWELL_MT;
     return true;
+}
+
+int lz_backend_withdraw_position(uint32_t chan, int what)
+{
+    int n = 0;
+    if(g_txq) for(int i = 0; i < TXQ_N; i++) {
+        const txq_t *e = &g_txq[i];
+        if(!e->used || !(e->flags & TXF_POS)) continue;
+        if(what == LZ_WITHDRAW_CHANNEL ? e->chan != chan : what == LZ_WITHDRAW_REGULAR && !(e->flags & TXF_BG)) continue;
+        if(!tx_withdraw(i, millis())) continue;
+        tx_failed(e);                           /* the slot is free, its content still there */
+        n++;
+    }
+    return n;
 }
 
 void lz_backend_stats(lz_radio_stats_t *out)
