@@ -179,20 +179,66 @@ static bool seen_before(uint32_t from, uint32_t id)
 
 /* MeshCore dedup: a message reflooded by several repeaters arrives multiple
  * times. The path bytes change but the payload ([hash][mac][ciphertext]) is
- * identical, so hash that to drop duplicates. */
+ * identical, so its hash h tells duplicates. */
 #define MC_SEEN_N 64        /* busy tree/repeater meshes reflood a lot; keep a deep ring */
 static uint32_t g_mc_seen[MC_SEEN_N];
 static int      g_mc_seen_head;
-static bool mc_seen_before(const uint8_t *payload, int len)
+static bool mc_seen_before(uint32_t h)
 {
-    uint32_t h = 2166136261u;
-    for(int i = 0; i < len; i++) { h ^= payload[i]; h *= 16777619u; }
-    h ^= (uint32_t)len;
-    if(!h) h = 1;
     for(int i = 0; i < MC_SEEN_N; i++) if(g_mc_seen[i] == h) return true;
     g_mc_seen[g_mc_seen_head] = h;
     g_mc_seen_head = (g_mc_seen_head + 1) % MC_SEEN_N;
     return false;
+}
+
+/* Does anybody hear us? Neighbours repeat our packets, so they come back. Counted are those
+ * that everybody who hears them should repeat: no acks, and none for neighbours only. Their id
+ * is that of the packet, on MeshCore its hash. */
+#define OWN_N    16
+#define OWN_ROW  8          /* so many in a row that nobody repeated are worth a line in the error log */
+static struct { uint32_t id; uint8_t prof; bool back; } g_own[OWN_N];      /* the last ones */
+static int g_own_head;
+static struct {
+    uint32_t sent, back;                      /* `rf` */
+    uint32_t row, others, ms;                 /* the last `row` did not come back, `others` did meanwhile; ms: the last one went out */
+    bool     told;
+} g_own_n[2];
+static struct { uint32_t id, relay[16]; uint8_t n; } g_adv_back;           /* who repeated our last advert to all */
+
+static void own_sent(int prof, uint32_t id)
+{
+    for(int i = 0; i < OWN_N; i++) if(g_own[i].id == id && g_own[i].prof == prof) return;      /* once more the same */
+    g_own[g_own_head] = { id, (uint8_t)prof, false };
+    g_own_head = (g_own_head + 1) % OWN_N;
+    auto &o = g_own_n[prof];
+    o.sent++;
+    if(!o.row++) o.others = 0;
+    o.ms = millis();
+}
+
+/* somebody does: a packet of ours was repeated or answered */
+static void own_heard(int prof) { g_own_n[prof].row = 0; g_own_n[prof].told = false; }
+
+/* Is the packet that came in one of ours? */
+static bool own_back(int prof, uint32_t id)
+{
+    for(int i = 0; id && i < OWN_N; i++) {
+        if(g_own[i].id != id || g_own[i].prof != prof) continue;
+        if(!g_own[i].back) { g_own[i].back = true; g_own_n[prof].back++; }
+        own_heard(prof);
+        return true;
+    }
+    return false;
+}
+
+/* A neighbour has repeated a packet of somebody else. If that never happens to ours, say so once. */
+static void others_back(int prof)
+{
+    auto &o = g_own_n[prof];
+    if(++o.others < OWN_ROW || o.row < OWN_ROW || o.told || millis() - o.ms < 30000) return;       /* the last one may still come */
+    o.told = true;
+    lz_dbg_log(LZ_DBG_ERR, NULL, "radio: neighbours repeated none of our last %lu packets on %s, but %lu of others",
+               (unsigned long)o.row, prof == PROF_MT ? "Meshtastic" : "MeshCore", (unsigned long)o.others);
 }
 
 static bool send_nodeinfo(uint32_t to, bool want_response, uint32_t request_id = 0, uint32_t delay_ms = 0);
@@ -316,6 +362,7 @@ static bool g_cfg_net, g_cfg_tune, g_cfg_power, g_cfg_front;
 static int  g_ocp_ma = 140;
 static bool g_rx_boost = true;
 static int  g_tx_dbm = RF_TX_DBM;         /* also remembers a setting made before init */
+static int  g_mc_path;                    /* path IDs of our MeshCore floods, see mc_set_path_mode() */
 
 static void tx_failed(const txq_t *e);    /* fwd */
 static void tx_sent(const txq_t *e, uint32_t now);   /* fwd */
@@ -443,6 +490,7 @@ static txq_t *tx_frame(int prof, const uint8_t *frame, int len, uint32_t delay_m
     e->enq_ms = millis();
     e->not_before = e->due_ms = e->enq_ms + delay_ms;
     memcpy(e->frame, frame, len);
+    if(prof == PROF_MC) mc_set_path_mode(e->frame, g_mc_path);
     return e;
 }
 
@@ -708,18 +756,25 @@ static void tx_service(uint32_t now)
 
 /* ---- both networks on: the hopper sends, this side picks the frames ---- */
 
+/* the hopper is through with a frame */
+static void hand_back(void)
+{
+    for(hand_t &h : g_hand) {
+        if(hand_state(&h) != HAND_DONE) continue;
+        int i = h.idx, st = h.st;
+        uint32_t at = h.done_ms;
+        hand_set(&h, HAND_EMPTY);
+        tx_done(i, st, at);
+    }
+}
+
 /* offer each network its best frame. A frame already offered is taken back when
  * a better one turns up, unless it is on the air. */
 static void hand_out(uint32_t now)
 {
+    hand_back();
     for(int p = 0; p < 2; p++) {
         hand_t *h = &g_hand[p];
-        if(hand_state(h) == HAND_DONE) {
-            int i = h->idx, st = h->st;
-            uint32_t at = h->done_ms;
-            hand_set(h, HAND_EMPTY);
-            tx_done(i, st, at);
-        }
         int cur = hand_state(h) == HAND_READY ? h->idx : -1;
         if(cur < 0 && hand_state(h) != HAND_EMPTY) continue;           /* on the air */
         int best = -1;
@@ -781,6 +836,7 @@ static bool hop_service(uint32_t now)
     bool fell = g_hop_fell;
     hop_judge();
     if(fell && !g_hop_fell) lz_dbg_log(LZ_DBG_RADIO, NULL, "radio: trying to hop again");
+    hand_back();                              /* first: what came in may be its echo */
     if(rx_drain()) return true;
     hand_out(millis());
     return false;
@@ -961,10 +1017,12 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
     if(f.from == me) {                           /* our own packet, rebroadcast by a neighbour */
         if(lz_dbg_on(LZ_DBG_RADIO))
             lz_dbg_log(LZ_DBG_RADIO, NULL, "echo of 0x%08x via relay 0x%02x", (unsigned)f.id, f.relay_node);
+        own_back(PROF_MT, f.id);
         lz_mtc_note_echo(f.id);
         lz_core_on_echo(f.id, f.relay_node);
         return;
     }
+    if(mt_hops_away(&f, true) > 0) others_back(PROF_MT);
     if(seen_before(f.from, f.id)) {              /* dup: ignore + don't rebroadcast */
         if(lz_dbg_on(LZ_DBG_RADIO))
             lz_dbg_log(LZ_DBG_RADIO, NULL, "dup 0x%08x", (unsigned)f.id);
@@ -1008,6 +1066,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
             if(g_rxlog) Serial.printf("[rx]   decoded portnum=%d len=%d%s\n",
                                       d.portnum, d.plen, d.want_response ? " want_response" : "");
             decoded = true;
+            if(f.to == me && d.request_id) own_heard(PROF_MT);
             if(f.to == me) acknowledge(&f, &d);
             else if(d.request_id) relay_cancel(f.to, d.request_id, "it was answered");
             int hops_used = (int)f.hop_start - (int)f.hop_limit;
@@ -1186,6 +1245,18 @@ static void handle_rx_mc(uint8_t *buf, int len, float snr)
     if(lz_dbg_on(LZ_DBG_RADIO))
         lz_dbg_log(LZ_DBG_RADIO, NULL, "rx mc type %d len %d snr %.1f",
                    (int)p.payload_type, p.payload_len, snr);
+    uint32_t h = mc_payload_hash(&p);
+    if(own_back(PROF_MC, h)) {                   /* our own packet, repeated by a neighbour */
+        if(lz_dbg_on(LZ_DBG_RADIO))
+            lz_dbg_log(LZ_DBG_RADIO, NULL, "echo of 0x%08x via relay 0x%02x", (unsigned)h, (unsigned)p.relay);
+        auto &a = g_adv_back;
+        int i = 0;
+        while(i < a.n && a.relay[i] != p.relay) i++;
+        if(h == a.id && p.relay && i == a.n && i < 16) a.relay[a.n++] = p.relay;
+        lz_core_on_echo(h, p.relay);
+        return;
+    }
+    if(p.relay) others_back(PROF_MC);
     if(p.payload_type == MC_PAYLOAD_ADVERT) {
         mc_advert_t a;
         pk_job_t j;
@@ -1203,7 +1274,7 @@ static void handle_rx_mc(uint8_t *buf, int len, float snr)
         /* V0.6: try the default Public channel. MAC mismatch => some other channel. */
         mc_group_msg_t g;
         if(mc_group_decode(&p, MC_PUBLIC_SECRET, &g)) {
-            if(mc_seen_before(p.payload, p.payload_len)) {         /* dup reflood */
+            if(mc_seen_before(h)) {                                /* dup reflood */
                 if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "dup");
                 return;
             }
@@ -1211,13 +1282,13 @@ static void handle_rx_mc(uint8_t *buf, int len, float snr)
             bool mine = g.sender[0] && me[0] && strcmp(g.sender, me) == 0;
             Serial.printf("[mc] Public  %s: %s  (snr %.1f)%s\n",
                           g.sender[0] ? g.sender : "?", g.text, snr, mine ? " [self]" : "");
-            if(!mine) lz_core_on_mc_channel_text(g.sender, g.text, snr);  /* not our own echo */
+            if(!mine) lz_core_on_mc_channel_text(g.sender, g.text, snr);  /* not our own from before a restart */
         } else {
             Serial.printf("[mc] GRP_TXT chan=%02x (not Public / undecodable)\n",
                           mc_group_channel_hash(&p));
         }
     } else if(p.payload_type == MC_PAYLOAD_TXT_MSG) {
-        if(mc_seen_before(p.payload, p.payload_len)) {             /* dup reflood */
+        if(mc_seen_before(h)) {                                    /* dup reflood */
             if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "dup");
             return;
         }
@@ -1228,7 +1299,7 @@ static void handle_rx_mc(uint8_t *buf, int len, float snr)
         /* a flood DM is ACKed via a PATH packet carrying the ack as 'extra' */
         handle_mc_path(&p);
     } else if(p.payload_type == MC_PAYLOAD_RESPONSE) {
-        if(mc_seen_before(p.payload, p.payload_len)) {             /* dup reflood */
+        if(mc_seen_before(h)) {                                    /* dup reflood */
             if(lz_dbg_on(LZ_DBG_RADIO)) lz_dbg_log(LZ_DBG_RADIO, NULL, "dup");
             return;
         }
@@ -1459,7 +1530,10 @@ static void mc_adv_sent(const txq_t *e)
 {
     uint32_t ts;
     memcpy(&ts, e->frame + 2 + 32, 4);
-    if((e->frame[0] & 3) == MC_ROUTE_FLOOD) { g_mc_adv.flood_ts = ts; g_mc_adv.name = e->pkt_id; }
+    if((e->frame[0] & 3) == MC_ROUTE_FLOOD) {
+        g_mc_adv.flood_ts = ts; g_mc_adv.name = e->pkt_id;
+        memset(&g_adv_back, 0, sizeof g_adv_back);
+    }
     Preferences p;
     if(!p.begin("lzmcadv", false)) return;
     p.putBytes("last", &g_mc_adv, sizeof g_mc_adv);
@@ -1575,18 +1649,20 @@ static void mc_announce(uint32_t now)
  * peers/repeaters. Keep each frame's body ("name: text") under this. */
 #define MC_PUBLIC_BODY_MAX 140
 
-static bool mc_send_one(const lz_identity_t *id, const char *text, uint8_t burst)
+/* the hash of the queued packet, 0 = not queued */
+static uint32_t mc_send_one(const lz_identity_t *id, const char *text, uint8_t burst)
 {
     uint8_t frame[200];
+    mc_pkt_t p;
     int n = mc_group_encode(frame, sizeof frame, MC_PUBLIC_SECRET,
                             lz_svc_epoch(), id->long_name, text);
-    if(n <= 0) return false;
+    if(n <= 0 || !mc_parse(frame, n, &p)) return 0;
     txq_t *e = tx_frame(PROF_MC, frame, n);
-    if(!e) return false;
+    if(!e) return 0;
     e->burst = burst;
     e->kind = TXK_MC_PUBLIC;
     snprintf(e->text, sizeof e->text, "%s", text);
-    return true;
+    return mc_payload_hash(&p);
 }
 
 /* send a text on the MeshCore default Public channel (GRP_TXT). Long messages
@@ -1599,9 +1675,10 @@ extern "C" bool lz_backend_mc_send_public(const char *text)
     if(budget < 16) budget = 16;
     int tlen = (int)strlen(text);
 
-    bool ok;
+    bool ok = true;
+    uint32_t h = 0;
     if(tlen <= budget) {
-        ok = mc_send_one(id, text, 0);                           /* fits in one frame */
+        h = mc_send_one(id, text, 0);                            /* fits in one frame */
     } else {
         int slice = budget - 6;                               /* leave room for "(i/n) " */
         if(slice < 8) slice = 8;
@@ -1609,17 +1686,18 @@ extern "C" bool lz_backend_mc_send_public(const char *text)
         if(nparts > 4) nparts = 4;                            /* cap: each part is ~1.5s of airtime + gap */
         if(txq_free() < nparts) return false;                 /* all parts or none */
         if(++g_tx_burst == 0) g_tx_burst = 1;                 /* the queue spaces the parts so they don't self-collide */
-        ok = true;
         for(int i = 0; i < nparts; i++) {
             char part[180];
             int off = i * slice, n = tlen - off;
             if(n > slice) n = slice;
             if(n < 0) n = 0;
             snprintf(part, sizeof part, "(%d/%d) %.*s", i + 1, nparts, n, text + off);
-            ok = mc_send_one(id, part, g_tx_burst) && ok;
+            h = mc_send_one(id, part, g_tx_burst);
+            ok = ok && h;
         }
     }
-    if(ok) lz_core_on_mc_channel_self(text);                  /* show our send in the Public thread */
+    ok = ok && h;
+    if(ok) lz_core_on_mc_channel_self(text, h);               /* show our send in the Public thread; echoes of the last part count */
     return ok;
 }
 
@@ -1699,6 +1777,7 @@ static void mc_on_response(const uint8_t pub[32], const char *pname, const uint8
 {
     int s = mc_admin_find(pub);
     if(s < 0 || !g_mc_admin[s].pending) return;        /* unsolicited */
+    own_heard(PROF_MC);
     bool adm; uint8_t perms;
     g_mc_admin[s].pending = false;
     if(mc_login_reply_ok(data, len, &adm, &perms)) {
@@ -1742,7 +1821,7 @@ static void handle_mc_dm(const mc_pkt_t *p, float snr)
     if(dm.txt_type == MC_TXT_TYPE_CLI_COMMAND) return;   /* we never execute remote commands */
     if(dm.txt_type == MC_TXT_TYPE_CLI_DATA) {            /* reply to our CLI command: only from a server we logged in to */
         int s = mc_admin_find(ppub);
-        if(s >= 0 && g_mc_admin[s].ok) mc_cli_output(pname[0] ? pname : "?", dm.text);
+        if(s >= 0 && g_mc_admin[s].ok) { own_heard(PROF_MC); mc_cli_output(pname[0] ? pname : "?", dm.text); }
         return;                                          /* never chat, never ack */
     }
     Serial.printf("[mc] DM from %s: %s  (snr %.1f)\n", pname[0] ? pname : "?", dm.text, snr);
@@ -1763,6 +1842,7 @@ static void handle_mc_ack(const uint8_t *ack4)
         if(g_mc_dm_pend[i].used && memcmp(g_mc_dm_pend[i].ack4, ack4, 4) == 0) {
             Serial.printf("[mc] DM to %s DELIVERED\n", g_mc_dm_pend[i].peer);
             g_mc_dm_pend[i].used = false;
+            own_heard(PROF_MC);
             return;
         }
 }
@@ -1947,6 +2027,20 @@ extern "C" bool lz_backend_mc_dm(const char *name, const char *text)
     return e != NULL;
 }
 
+/* Look out for this frame if everybody who hears it should repeat it, and we listen there */
+static void own_watch(const txq_t *e)
+{
+    mt_frame_t f;
+    mc_pkt_t p;
+    if(e->flags & (TXF_RELAY | TXF_ACK) || e->kind == TXK_MC_ACK) return;
+    if(e->prof == PROF_MT && g_net_mt && mt_header_read(e->frame, e->len, &f) && f.hop_limit) own_sent(PROF_MT, f.id);
+    if(e->prof == PROF_MC && g_net_mc && mc_parse(e->frame, e->len, &p) && p.route_type == MC_ROUTE_FLOOD) {
+        uint32_t h = mc_payload_hash(&p);
+        own_sent(PROF_MC, h);
+        if(e->kind == TXK_MC_ADVERT) g_adv_back.id = h;
+    }
+}
+
 /* a frame has left the antenna */
 static void tx_sent(const txq_t *e, uint32_t now)
 {
@@ -1954,6 +2048,7 @@ static void tx_sent(const txq_t *e, uint32_t now)
     if(e->kind == TXK_MC_ADVERT) mc_adv_sent(e);
     if(e->kind == TXK_MT_ACK)
         for(int i = 0; i < 8; i++) if(g_acked[i].id == e->pkt_id) g_acked[i].ms = now;
+    own_watch(e);
 }
 
 /* A frame we had accepted could not be sent (radio error twice, or its network
@@ -1968,7 +2063,7 @@ static void tx_failed(const txq_t *e)
             lz_core_on_tx_failed(e->pkt_id);
             break;
         case TXK_MT_NODEINFO: g_nodeinfo_next = millis() + NODEINFO_GAP_MS; break;   /* not in 3 hours */
-        case TXK_MC_PUBLIC: lz_core_on_mc_channel_self(note); break;
+        case TXK_MC_PUBLIC: lz_core_on_mc_channel_self(note, 0); break;
         case TXK_MC_DM:     lz_core_on_mc_dm_self(e->pub, e->name, note); break;
         case TXK_MC_LOGIN: {
             int s = mc_admin_find(e->pub);
@@ -2175,6 +2270,8 @@ void lz_backend_set_tx_power(int dbm)
     g_tx_dbm = dbm;
     if(g_ok) g_cfg_power = true;     /* applied by the loop, never mid-transmit; init uses it as is */
 }
+
+void lz_backend_set_mc_path(int mode) { g_mc_path = mode >= 0 && mode <= 2 ? mode : 0; }
 
 /* `rf ocp`, `rf boost`: until reboot, to compare with another node. -1 = keep */
 extern "C" void lz_backend_rf_front(int ocp_ma, int boost)
@@ -2425,6 +2522,7 @@ extern "C" int lz_backend_mc_selftest(char *buf, int n)
     uint8_t frame[160];
     int fl = build_mc_advert(frame, sizeof frame, true);
     if(fl <= 0) return snprintf(buf, n, "build failed");
+    mc_set_path_mode(frame, g_mc_path);
     mc_adv_sign(frame, fl, false);
 
     mc_pkt_t p;
@@ -2519,6 +2617,8 @@ extern "C" void lz_backend_rf_reset(void)
     memset(g_tx_n, 0, sizeof g_tx_n);
     memset(g_crc_n, 0, sizeof g_crc_n);
     memset(&g_relays, 0, sizeof g_relays);
+    memset(g_own_n, 0, sizeof g_own_n);
+    for(auto &o : g_own) o.back = true;           /* not counted when they come back later */
     g_tx_expired = 0;
     g_hs_since = millis();
 }
@@ -2547,11 +2647,12 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
     uint32_t w[2];
     for(int i = 0; i < 2; i++)
         w[i] = slots || !g_hrf[i].sniff_us ? slot_ms_for(i) : g_hrf[i].sniff_us / 1000;
-    char adv[32] = "never";
+    char adv[32] = "never", heard[24] = "";
+    if(g_adv_back.id) snprintf(heard, sizeof heard, ", repeated by %u", g_adv_back.n);
     uint32_t t = lz_svc_epoch();
     if(g_mc_adv.flood_ts && t >= g_mc_adv.flood_ts)
         snprintf(adv, sizeof adv, "%lu min ago", (unsigned long)(t - g_mc_adv.flood_ts) / 60);
-    else if(g_mc_adv.flood_ts) snprintf(adv, sizeof adv, "before the restart");      /* clock not set yet */
+    else if(g_mc_adv.flood_ts) snprintf(adv, sizeof adv, "%s the restart", g_adv_back.id ? "since" : "before");      /* clock not set yet */
     char agc[64] = "";
     if(g_agc.failed) snprintf(agc, sizeof agc, " (FAILED, chip errors 0x%04x: off until the restart)", g_agc.err);
     else if(!g_agc_on) snprintf(agc, sizeof agc, " (off)");
@@ -2562,7 +2663,8 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         "Meshtastic: %.3f MHz BW%.0f SF%d   rx %lu  crc %lu  tx %lu\n"
         "MeshCore:   %.3f MHz BW%.1f SF%d   rx %lu  crc %lu  tx %lu\n"
         "relays: queued %lu sent %lu, not needed %lu, too late %lu, better copy %lu\n"
-        "last MeshCore advert to all: %s\n"
+        "our own packets repeated by others: Meshtastic %lu of %lu, MeshCore %lu of %lu\n"
+        "last MeshCore advert to all: %s%s\n"
         "radio chip: %s, reset %lu times, last setup took %lu ms\n"
         "select outside the lock: refused %lu times, %lu of them while the bus was busy%s\n"
         "before sending: channel loud %lu, LoRa heard %lu of %lu checks%s, no result %lu, sent anyway (MeshCore) %lu | too old to send %lu | noise floor %.0f / %.0f dBm\n"
@@ -2578,7 +2680,8 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         (unsigned long)g_rx_mc, (unsigned long)(s.crc[1] + g_crc_n[1]), (unsigned long)g_tx_n[1],
         (unsigned long)g_relays.queued, (unsigned long)g_relays.sent, (unsigned long)g_relays.cancelled,
         (unsigned long)g_relays.expired, (unsigned long)g_relays.better,
-        adv, g_chip_lost ? "NOT ANSWERING" : "ok", (unsigned long)g_fix.n, (unsigned long)g_fix.ms,
+        (unsigned long)g_own_n[0].back, (unsigned long)g_own_n[0].sent, (unsigned long)g_own_n[1].back, (unsigned long)g_own_n[1].sent,
+        adv, heard, g_chip_lost ? "NOT ANSWERING" : "ok", (unsigned long)g_fix.n, (unsigned long)g_fix.ms,
         (unsigned long)radio_hal.refused, (unsigned long)radio_hal.refused_busy, radio.wake ? " (wake on)" : "",
         (unsigned long)s.busy, (unsigned long)s.cad_busy, (unsigned long)s.cad_n, g_cad_on ? "" : " (off)", (unsigned long)s.cad_late, (unsigned long)s.forced, (unsigned long)g_tx_expired,
         (double)g_floor[0], (double)g_floor[1],

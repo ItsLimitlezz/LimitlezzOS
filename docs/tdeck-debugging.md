@@ -44,7 +44,8 @@ python3 scripts/tdeck_mirror.py --shot now.png   # one screenshot, prints the pa
   or a lost connection the page says "Restarting..." for the first 20 seconds.
 - Only one program can use the port, so close `tdeck_monitor.py` first, or lend it
   the port (see below).
-- While the mirror runs, the UI is a little slower. Turn it off to measure speed.
+- While a list moves, the page stands still. It catches up as soon as the list rests, so
+  watching does not slow the T-Deck down. Everything else is a little slower with the mirror.
 
 The protocol is described in `src/services/debug_mirror.h`.
 
@@ -70,6 +71,8 @@ T-Deck, is only read, and the T-Deck can be used meanwhile:
 
 ```
 python3 scripts/tdeck_backup.py                      # a new folder in ~/T-Deck-Backups
+python3 scripts/tdeck_backup.py --continue <backup>  # goes on with an unfinished one
+python3 scripts/tdeck_backup.py --continue <backup> --patient   # and waits up to a day when it is unplugged
 python3 scripts/tdeck_backup.py --compare <backup>   # is all of it still on the card?
 python3 scripts/tdeck_backup.py --compare <backup> --without maps    # not this large folder
 ```
@@ -79,6 +82,10 @@ python3 scripts/tdeck_backup.py --compare <backup> --without maps    # not this 
   mirror's recording or onto the page.
 - The folder ends with `-INCOMPLETE` until every file is there. Lost connections and
   read errors are tried again; `manifest.json` lists what is missing in the end.
+- While somebody uses the T-Deck (its screen is on and shows something new) nothing is read,
+  because that makes lists move badly. It goes on after 10 quiet seconds.
+- `--continue` keeps the files that still have the size and date of those on the card and
+  copies the rest, so the T-Deck can be unplugged or updated in between.
 - Files that change while it runs are copied once more at the end.
 - `--compare` reads the card again. Settings, keys, apps and everything outside
   `/limitlezz` must be the same, chats may only have grown, and no chat or contact may be
@@ -208,17 +215,25 @@ before the light went on.
 
 ### Torn Pictures
 
-The display does not tell when it refreshes. So the picture of a moving list is sent at
-the pace the display should have: 49 us per line, 60 refreshes a second. The clock in the
-display is not exact and differs from one T-Deck to the next. 1 % off makes a third more
-torn refreshes, 3 % off twice as many.
+The display does not tell by itself when it refreshes. So the picture of a moving list is
+sent at the pace the display should have: 49 us per line, 60 refreshes a second. The clock
+in the display is not exact and differs from one T-Deck to the next. The first one that was
+measured needs 49.8 us. 1 % off makes a third more torn refreshes, 3 % off twice as many.
+
+There are two ways to do better. `disp lock on` asks the display. If its answers follow the
+refresh, frames keep away from it and nothing is torn. The T-Deck that was measured answers
+with the number of the line it is at, which is all that is needed. If the answers do not
+follow the refresh, `disp strobe` sets at least the pace, by eye.
 
 | Command                | What it does                                                |
 |------------------------|-------------------------------------------------------------|
+| `disp read`            | Asks the display about 20 different questions for 10 s. It prints the answers, which bits of them change and how often, and whether one follows the refresh. Then the screen must flicker in orange and blue for 3 s and show its page again: some displays are said to stop refreshing after such questions. If yours does, restart the device and leave the lock off. |
+| `disp read 45 [half=1000] [wait=20] [te=0] ...` | One question of your own: the command in hex, half a clock in ns, a pause before the answer in us, 35h set to 0 or 1 meanwhile. Also `lead` (selected so many us before), `skip` (asked so many times just before), `draw=1` (after a pixel), `line` (44h) and `bits`. |
+| `disp lock on`         | Looks for a bit that follows the refresh and stays in step with it, with about five short questions a second. Kept over a restart. `disp` shows how it goes, `disp lock off` ends it. If there is no such bit, all stays as it was. |
+| `disp lock place`      | Needed once if `disp` says "frames NOT placed": then the display tells how often it refreshes, but not where it is. A white block stands on a black strip. Roll the ball sideways until the block is between the marks above and below it, and click. |
 | `disp strobe [s]`      | Sets the pace by eye, on the T-Deck itself. A strip across the screen is part white, part black. If the edges move, roll the ball sideways against the movement, fast for big steps and slowly for small ones, until they stand still. A click keeps the pace; without a click the old one stays. |
 | `disp line <ns>`       | Sets the pace as a number, in ns per line. Kept over a restart. `disp line 49000` goes back to the default. |
-| `disp tear paced [s]`  | Orange and blue pictures in turn. A refresh that shows both is a torn one. |
-| `disp read`            | Asks the display for the line it is at, 80 times, to measure the pace. Many displays do not answer: the raw values are all `ffffffff` then. |
+| `disp tear paced [s]`  | Orange and blue pictures in turn. A refresh that shows both is a torn one. With the lock on there must be none. |
 
 The device does nothing else during these tests, and any key on the console ends them.
 
@@ -265,7 +280,8 @@ runs with one network on. With both, the radio has a task of its own, and the co
 that task sends would reach the card while the test has it selected.
 
 `tests/bus/run.sh` runs the display code, the radio class, the card driver, RadioLib and
-the SD library on a simulated bus with real select lines; see `usage()` in `bus_test.cpp`.
+the SD library on a simulated bus with real select lines, and with a display that refreshes
+by a clock of its own and answers questions; see `usage()` in `bus_test.cpp`.
 
 `tests/radio_bus/run.sh` runs the radio driver with the real RadioLib on a simulated
 board, where the screen scrolls, the card is written to and the radio hangs. It needs a
@@ -281,6 +297,18 @@ If the radio hangs all the same, the driver notices it within 20 ms of its next 
 resets the chip and sets it up again. That takes about 0.15 s, and the screen stands
 still for less than 50 ms. `rf` counts it ("radio chip: ok, reset 1 times"), and
 `rf crash` resets the chip behind the driver's back to try it out.
+
+Does anybody hear us? Neighbours repeat our packets, and `rf` counts how many came back:
+"our own packets repeated by others: Meshtastic 12 of 14, MeshCore 5 of 6". Acks are not
+counted. If none of our last 8 packets came back while packets of others were repeated, one
+line goes into the error log. To try it on MeshCore, send an advert to all with `mc advert`:
+the next line of `rf` says how many repeaters passed it on.
+
+`mc path` shows how many bytes of its key each repeater adds to the path of what we send on
+MeshCore; `mc path 1`, `mc path 2` and `mc path 3` set it, like "MeshCore path size" in
+Settings. MeshCore's own name for it is `path.hash.mode`, which counts from 0. When nobody
+repeats us any more with 2 or 3 bytes, look at the repeaters nearby: MeshCore 1.13 and older
+drops such packets.
 
 `rf dump` reads two of the chip's settings. The answer "(change pending)" means: not
 now, ask again. It comes while a new setting waits, and during a gain control reset
@@ -362,7 +390,7 @@ tool or from the mirror: screens visited, slowest screens and every error.
 | `perf`             | Performance counters.                                   |
 | `scroll`           | The compositor for lists and Home's pages, the last flick and its longest gap; `scroll old\|new` switches it. |
 | `scrolltest`       | Scrolls the open list and measures it; `scrolltest [old\|new\|jump] [seconds] [pixels per frame]`. |
-| `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp strobe [s]`, `disp line <ns>`, `disp tear paced\|fast [s]`, `disp read`, `disp guard [s]`. |
+| `disp`             | How the picture is sent, longest bus hold, late blocks; `disp send paced\|fast\|old`, `disp lock on\|off\|place`, `disp strobe [s]`, `disp line <ns>`, `disp tear paced\|fast [s]`, `disp read`, `disp guard [s]`. |
 | `stats`            | Radio and mesh statistics.                              |
 | `rxlog on`         | Log incoming radio packets.                             |
 

@@ -43,6 +43,19 @@ static int grp_frame(uint8_t *f, const uint8_t secret16[16], const uint8_t *pt, 
     return n;
 }
 
+/* the copy of a frame that came through these repeaters, `pl` is its path_len */
+static bool came(const uint8_t *f, int n, int route, uint8_t pl, const uint8_t *path, mc_pkt_t *p)
+{
+    static uint8_t c[256];
+    int k = 0, len = (pl & 63) * ((pl >> 6) + 1);
+    c[k++] = (uint8_t)((f[0] & ~MC_ROUTE_MASK) | route);
+    if(route == MC_ROUTE_TRANSPORT_FLOOD || route == MC_ROUTE_TRANSPORT_DIRECT) { memset(c + k, 0x77, 4); k += 4; }
+    c[k++] = pl;
+    memcpy(c + k, path, len);
+    memcpy(c + k + len, f + 2, n - 2);
+    return mc_parse(c, k + len + n - 2, p) && p->payload_len == n - 2;
+}
+
 int main(void)
 {
     uint8_t sh[32]; for(int i = 0; i < 32; i++) sh[i] = (uint8_t)(i * 7 + 3);
@@ -57,6 +70,43 @@ int main(void)
     { uint8_t f[] = { 0x15, 0x00 }; mc_pkt_t p; CHECK(!mc_parse(f, 2, &p), "parse rejects empty payload"); }
     { uint8_t f[] = { 0x15, 0x00, 0x11 }; mc_pkt_t p; CHECK(mc_parse(f, 3, &p) && p.payload_len == 1, "parse 1-byte payload"); }
     { uint8_t f[] = { 0x15, 0xC1, 0, 0, 0, 0, 9 }; mc_pkt_t p; CHECK(!mc_parse(f, 7, &p), "parse rejects reserved hash size"); }
+
+    /* ---- copies of one packet: the last repeater, and the same hash whatever the way ---- */
+    {
+        const uint8_t way[] = { 0x31, 0x32, 0x41, 0x42, 0x43, 0x44, 0x51, 0x52, 0x53 };
+        uint8_t ours[200], other[200];
+        mc_pkt_t p;
+        int n = mc_group_encode(ours, sizeof ours, MC_PUBLIC_SECRET, 1766534400u, "Me", "net check");
+        CHECK(mc_group_encode(other, sizeof other, MC_PUBLIC_SECRET, 1766534401u, "Me", "net check") == n, "the same text a second later");
+        CHECK(mc_parse(ours, n, &p) && p.relay == 0, "as it was sent: no repeater");
+        uint32_t h = mc_payload_hash(&p);
+        CHECK(h && mc_parse(other, n, &p) && mc_payload_hash(&p) != h, "the hash tells packets apart");
+        CHECK(came(ours, n, MC_ROUTE_FLOOD, 1, way, &p) && p.relay == 0x31 && mc_payload_hash(&p) == h, "one repeater");
+        CHECK(came(ours, n, MC_ROUTE_FLOOD, 3, way, &p) && p.relay == 0x41 && mc_payload_hash(&p) == h, "three repeaters: the last one");
+        CHECK(came(ours, n, MC_ROUTE_FLOOD, 0x40 | 2, way, &p) && p.relay == 0x4142 && mc_payload_hash(&p) == h, "two bytes each: both of the last one");
+        CHECK(came(ours, n, MC_ROUTE_FLOOD, 0x80 | 3, way, &p) && p.relay == 0x515253 && mc_payload_hash(&p) == h, "three bytes each: 0x83, nine bytes of path");
+        CHECK(came(ours, n, MC_ROUTE_DIRECT, 0x80 | 3, way, &p) && p.relay == 0, "the same, direct");
+        CHECK(came(ours, n, MC_ROUTE_TRANSPORT_FLOOD, 2, way, &p) && p.relay == 0x32 && mc_payload_hash(&p) == h, "with transport codes");
+        CHECK(came(ours, n, MC_ROUTE_DIRECT, 2, way, &p) && p.relay == 0, "direct: the path is the way to go");
+        CHECK(came(ours, n, MC_ROUTE_TRANSPORT_DIRECT, 2, way, &p) && p.relay == 0, "direct, with transport codes");
+    }
+
+    /* ---- the path byte of what we send: how long the IDs are, and no hops yet ---- */
+    for(int mode = 0; mode < 3; mode++) {
+        const uint8_t want = (const uint8_t[]){ 0x00, 0x40, 0x80 }[mode];
+        uint8_t f[200], was[200], near[3] = { MC_PAYLOAD_ADVERT << MC_TYPE_SHIFT | MC_ROUTE_DIRECT, 0, 1 }, passed[4] = { 0x15, 0x01, 0x31, 1 };
+        mc_pkt_t p;
+        mc_group_msg_t m;
+        int n = mc_group_encode(f, sizeof f, MC_PUBLIC_SECRET, 1766534400u, "Me", "net check");
+        memcpy(was, f, n);
+        mc_set_path_mode(f, mode);
+        CHECK(was[0] == 0x15 && was[1] == 0 && f[1] == want && f[0] == was[0] && !memcmp(f + 2, was + 2, n - 2), "path mode: a flood");
+        CHECK(mc_parse(f, n, &p) && p.relay == 0 && p.payload == f + 2 && mc_group_decode(&p, MC_PUBLIC_SECRET, &m) && !strcmp(m.text, "net check"), "path mode: it can be read");
+        mc_set_path_mode(near, mode);
+        CHECK(near[1] == 0, "path mode: a direct one without a path stays");
+        mc_set_path_mode(passed, mode);
+        CHECK(passed[1] == 1, "path mode: one that has a path already stays");
+    }
 
     /* ---- UTF-8 helpers ---- */
     CHECK(mc_utf8_prefix_len("hello", 32) == 5, "utf8 prefix ascii");

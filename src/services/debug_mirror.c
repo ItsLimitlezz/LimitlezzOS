@@ -135,6 +135,7 @@ static bool send_tile(int t)
 
 void lz_mirror_init(const lz_mirror_io_t *io) { g_io = *io; }
 bool lz_mirror_on(void) { return g_on; }
+bool lz_mirror_shows(const uint16_t *px) { return g_on && !memcmp(g_fb, px, LZ_MIRROR_W * LZ_MIRROR_H * 2); }
 
 static void hello(void)
 {
@@ -252,7 +253,7 @@ void lz_mirror_poll(uint32_t budget_ms)
     if(t0 - g_seen_ms > LZ_MIRROR_TIMEOUT_MS) { putf("bye timeout"); stop(); return; }
     /* walking every label costs milliseconds too: less often while the picture
      * is still moving, and within the budget like everything else */
-    if(!g_no_ui && t0 - g_ui_ms >= (g_ndirty ? 250u : 100u)) { g_ui_ms = t0; send_ui(); }
+    if(!g_no_ui && budget_ms && t0 - g_ui_ms >= (g_ndirty ? 250u : 100u)) { g_ui_ms = t0; send_ui(); }
     if(!g_no_ui && t0 - g_perf_ms >= 1000) {
         int fps, heap, batt;
         g_perf_ms = t0;
@@ -347,6 +348,12 @@ int lz_mirror_selftest(char *err, int cap)
     lz_mirror_flush(15, 15, 16, 16, px);               /* same pixels: nothing new */
     lz_mirror_poll(1000);
     ST(st_tiles == 4, "only changed tiles are sent");
+    px[0] = 9; st_tiles = 0;
+    lz_mirror_flush(15, 15, 16, 16, px);
+    lz_mirror_poll(0);                                 /* a list moves */
+    ST(st_tiles == 0, "without time no tile is sent");
+    lz_mirror_poll(1000);
+    ST(st_tiles == 1, "a tile that had to wait is sent later");
 
     int x = 0, y = 0; bool down = false;
     lz_mirror_line("@down 10 20"); lz_mirror_line("@up");

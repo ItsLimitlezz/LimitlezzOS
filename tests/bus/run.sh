@@ -10,10 +10,11 @@ shift $((OPTIND - 1))
 out=${out:-${TMPDIR:-/tmp}/lz-bus-${rev:-tree}}
 ard=${ARDUINO:-$HOME/.platformio/packages/framework-arduinoespressif32}
 rl=${RADIOLIB:-.pio/libdeps/tdeck-meshcore/RadioLib/src}
-mkdir -p "$out/src" "$out/stub/freertos" "$out/stub/soc" "$out/cut"
-for f in main_tdeck.cpp disp_send.h backend_sx1262.cpp lz_radio_hal.h lz_radio.h sd_bus.cpp sd_bus.h sd_write.h sd_speed.h ui/scroller.c ui/scroller.h; do
-    if [ -n "$rev" ]; then git show "$rev:src/$f" > "$out/src/$(basename $f)" 2>/dev/null || rm -f "$out/src/$(basename $f)"
-    else cp "src/$f" "$out/src/"; fi
+mkdir -p "$out/src/services" "$out/stub/freertos" "$out/stub/soc" "$out/cut"
+for f in main_tdeck.cpp disp_send.h disp_lock.h services/disp_phase.h backend_sx1262.cpp lz_radio_hal.h lz_radio.h sd_bus.cpp sd_bus.h sd_write.h sd_speed.h ui/scroller.c ui/scroller.h; do
+    to=$out/src/${f#ui/}
+    if [ -n "$rev" ]; then git show "$rev:src/$f" > "$to" 2>/dev/null || rm -f "$to"
+    else cp "src/$f" "$to"; fi
 done
 # DRIVER=<rev>: the radio code of that revision
 for f in backend_sx1262.cpp lz_radio_hal.h lz_radio.h; do [ -z "$DRIVER" ] || git show "$DRIVER:src/$f" > "$out/src/$f" 2>/dev/null || rm -f "$out/src/$f"; done

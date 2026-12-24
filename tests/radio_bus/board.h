@@ -50,8 +50,11 @@ struct board_radio_t {
     uint32_t naps;                              /* times it was sent to sleep */
     uint32_t hangs;                             /* times it hung, by itself or after a command it does not know */
     uint32_t restarts;                          /* times it lost its settings by itself */
-    struct { uint32_t fsk, band, old; } wild;   /* transmits that must not happen: in FSK mode, as after a
-                                                   reset; outside 902-928 MHz; of what was sent before */
+    struct { uint32_t fsk, band, old, other; } wild;     /* transmits that must not happen: in FSK mode, as after a
+                                                   reset; outside 902-928 MHz; of what was sent before; of anything
+                                                   else than the frame that was written to its buffer last */
+    uint32_t cut;                               /* commands that came without all of their parameters */
+    uint8_t  cut_op;                            /* the last one of them */
 };
 extern board_radio_t board_radio;
 void board_radio_hang(void);                    /* as seen on the device: BUSY and DIO1 stay high until a reset */

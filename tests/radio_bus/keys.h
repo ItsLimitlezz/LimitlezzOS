@@ -15,3 +15,14 @@ void keys_log(const char *fmt, ...);
 void held_plan(void);                           /* our name and keys are on a card that fails, until later */
 void held_run(ns_t now);
 bool held_judge(void);
+
+/* All kinds of MeshCore packets we send, with path IDs of 1, 2 and 3 bytes */
+void paths_plan(void);
+void paths_run(ns_t now);                       /* in every pass of the main loop */
+bool paths_finish(void);
+
+/* Our packets, repeated by neighbours or not, see echo.cpp */
+void echo_run(int networks, ns_t now);          /* in every pass of the main loop; 1 = Meshtastic, 2 = MeshCore, 3 = both */
+void echo_shown(const char *text, uint32_t id); /* the chat shows this message of ours, sent as packet `id` */
+void echo_alarm(const char *line);              /* a line in the error log */
+bool echo_finish(void);

@@ -151,8 +151,9 @@ visible instead of silently losing the message.
 
 Under your last sent message you see "sent", and once nearby nodes rebroadcast
 it, "heard by N nodes". The count is the number of different nodes that
-relayed it. The count is kept until the device restarts. This is Meshtastic
-only.
+relayed it. On MeshCore only repeaters do that, and of a long message the last
+part counts. The count is kept until the device restarts. MeshCore direct
+messages do not have it.
 
 ## Sending A Direct Message
 
@@ -200,6 +201,7 @@ Settings includes common device preferences:
 - time zone
 - 12-hour or 24-hour clock
 - TX power
+- MeshCore path size
 - network toggles
 - power saving
 
@@ -221,6 +223,13 @@ Look: Glass is the default and is translucent. Solid has no transparency, is
 easier to read, and is lighter on the processor. Outdoor uses white with black
 text and high contrast for sunlight. Change it in Settings > Display > Look or
 from Control Center.
+
+MeshCore path size, shown when MeshCore is available: every repeater that passes on a
+message adds the first bytes of its key to the message's path, and the sender decides
+whether that is 1, 2 or 3 bytes. Use what your local mesh uses. With 1 byte, the
+default, two repeaters can look the same. 2 and 3 need repeaters with MeshCore 1.14 or
+newer, as older ones do not pass such messages on. You can read what others send with
+any size.
 
 Settings shortcuts: in Settings, `w` is Wi-Fi, `b` Brightness, `l` Look, `k`
 Keyboard light, `z` Time zone, `t` Set time, `p` Power saving, and `s` System

@@ -81,11 +81,13 @@ static void put_all_back(void)
     for(int i = 0; i < N_FILES; i++) put(NAME[i], g_was[i].b, g_was[i].n);
 }
 
+extern int sim_mc_path;                /* what the radio was told */
+
 /* start with what is on the card, as the device does */
 static void boot(void)
 {
     lz_svc_init(DIR, false);
-    S.settings.tx = 3; S.settings.bright = 74; S.settings.look = 0;      /* a restart forgets them */
+    S.settings.tx = 3; S.settings.bright = 74; S.settings.look = 0; S.settings.mc_path = sim_mc_path = 0;      /* a restart forgets them */
     lz_ui_ready();
     S.view = LZ_V_HOME;
     lz_rebuild();                          /* reads home.cfg */
@@ -113,7 +115,7 @@ static void fill(void)
     lz_svc_flush();
     lz_user_settings_t s;
     memset(&s, 0, sizeof s);
-    s.net_mt = true; s.bright = 40; s.tx = 1; s.timeout = 3; s.look = 1; s.app_source = LZ_APP_SOURCE_OFFICIAL;
+    s.net_mt = true; s.bright = 40; s.tx = 1; s.timeout = 3; s.look = 1; s.app_source = LZ_APP_SOURCE_OFFICIAL; s.mc_path = 2;
     lz_store_save_settings(&s);
     for(int i = 0; i < 32; i++) { g_key[i] = (uint8_t)(i + 1); g_other[i] = (uint8_t)(99 - i); }
     lz_store_save_mc_key(g_key);
@@ -186,7 +188,7 @@ static void check_merged(const char *what)
     snprintf(t, sizeof t, "%s: old chats, the new chat and the newest line are there, once each", what);
     check(old == 2 && fresh == 1 && again == 1, t);
     snprintf(t, sizeof t, "%s: the saved settings, with the one the user changed", what);
-    check(lz_store_load_settings(&s) && s.bright == 40 && s.look == 1 && s.timeout == 3 && s.tx == 2, t);
+    check(lz_store_load_settings(&s) && s.bright == 40 && s.look == 1 && s.timeout == 3 && s.mc_path == 2 && s.tx == 2, t);
     snprintf(t, sizeof t, "%s: name and keys are the old ones", what);
     check(lz_store_load_identity(ln, sizeof ln, sn, sizeof sn) && !strcmp(ln, "Old Owner") &&
           lz_store_load_mc_key(k) && !memcmp(k, g_key, 32) && lz_store_load_mt_key(k2) && !memcmp(k2, g_key, 32), t);
@@ -228,8 +230,54 @@ static void test_fault(long at, const char *what)
     lz_svc_flush();
     snprintf(t, sizeof t, "%s: after that all is well", what);
     check(!lz_store_held() && !lz_svc_storage_note() && S.settings.bright == 40 && S.settings.tx == 2 &&
-          !strcmp(lz_svc_identity()->long_name, "Old Owner"), t);
+          S.settings.mc_path == 2 && sim_mc_path == 2 && !strcmp(lz_svc_identity()->long_name, "Old Owner"), t);
     check_merged(what);
+}
+
+/* ---- a setting is changed while the saved ones cannot be read ---- */
+
+/* in the order of settings.cfg: a new one there makes this test fail until it is here, too */
+#define SETTINGS(X) X(net_mt) X(net_mc) X(settings.airtime) X(settings.tx) X(settings.gps) X(settings.bright) X(settings.timeout) \
+                    X(settings.kb_light) X(settings.tz_idx) X(settings.clock24) X(settings.save) X(settings.developer) \
+                    X(settings.app_source) X(settings.look) X(settings.mc_path)
+enum { N_SETTINGS = 15 };
+static void set(int which, int v)
+{
+    int i = 0;
+    #define X(f) if(i++ == which) S.f = v;
+    SETTINGS(X)
+    #undef X
+}
+static int line_of(char *out, const int *v)                /* the file with these */
+{
+    int at = sprintf(out, "5");
+    for(int i = 0; i < N_SETTINGS; i++) at += sprintf(out + at, " %d", v[i]);
+    return at + sprintf(out + at, "\n");
+}
+
+static void test_settings(void)
+{
+    static const int START[N_SETTINGS] = { 1, 0, 0, 3, 0, 74, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const int SAVED[N_SETTINGS] = { 0, LZ_MESHCORE_ENABLED, 1, 1, 1, 40, 3, 2, 5, 1, 1, 1, 1, 2, 2 };
+    char all[80], line[80], t[100];
+    const blob_t want = { all, line_of(all, SAVED) };
+    for(int k = 0; k <= N_SETTINGS; k++) {                 /* the last time nothing is changed */
+        int card[N_SETTINGS + 1];
+        memcpy(card, SAVED, sizeof SAVED);
+        card[k] = START[k % N_SETTINGS];
+        put_all_back();
+        put("settings.cfg", line, line_of(line, card));
+        for(int i = 0; i < N_SETTINGS; i++) set(i, START[i]);
+        cf_set("settings.cfg", -1, 0);
+        boot();
+        if(k < N_SETTINGS) { set(k, SAVED[k]); lz_settings_save(); }
+        bool away = lz_store_held() == LZ_FILE_SETTINGS && !sim_mc_path;
+        cf_clear();
+        lz_svc_storage_retry();
+        if(k < N_SETTINGS) snprintf(t, sizeof t, "setting %d changed while the others cannot be read: it stays, and they are as saved", k + 1);
+        else snprintf(t, sizeof t, "settings that can be read again: all as saved, and the radio knows the 3 bytes");
+        check(away && !lz_store_held() && is("settings.cfg", &want) && S.settings.mc_path == 2 && sim_mc_path == 2, t);
+    }
 }
 
 /* ---- the clock is corrected after a late merge ---- */
@@ -526,7 +574,7 @@ static void test_give_up(void)
 
     /* the user's way: Settings, last row; never set aside by just pressing on */
     lz_core_on_nodeinfo(0xA001, "!0000a001", "Newcomer", "NEW", 0, "TBEAM", -5.0f);
-    S.view = LZ_V_SETTINGS; S.nav_depth = 0; S.focus = 18; lz_rebuild();
+    S.view = LZ_V_SETTINGS; S.nav_depth = 0; S.focus = LZ_SET_CARD; lz_rebuild();
     lz_ui_key(LZ_K_ENTER, 0);
     check(S.view == LZ_V_STORAGE && S.focus == 0, "set aside: found at the end of Settings");
     for(int i = 0; i < 4; i++) lz_ui_key(LZ_K_ENTER, 0);
@@ -602,7 +650,7 @@ static void test_no_card(void)
     int before = cf_restarts;
     lz_svc_storage_retry();
     check(lz_store_held() == kept && cf_restarts == before, "no card: it needs a restart, so nothing else is tried");
-    S.view = LZ_V_SETTINGS; S.nav_depth = 0; S.focus = 18; lz_rebuild();
+    S.view = LZ_V_SETTINGS; S.nav_depth = 0; S.focus = LZ_SET_CARD; lz_rebuild();
     lz_ui_key(LZ_K_ENTER, 0);
     keys(LZ_K_DOWN, LZ_K_ENTER);
     keys(LZ_K_DOWN, LZ_K_ENTER);
@@ -653,7 +701,7 @@ static void sick(void)
 
 static void try_again(void)
 {
-    S.view = LZ_V_SETTINGS; S.nav_depth = 0; S.focus = 18; lz_rebuild();
+    S.view = LZ_V_SETTINGS; S.nav_depth = 0; S.focus = LZ_SET_CARD; lz_rebuild();
     lz_ui_key(LZ_K_ENTER, 0);
     lz_ui_key(LZ_K_ENTER, 0);
 }
@@ -1070,6 +1118,7 @@ int card_selftest(void)
     check(!lz_svc_storage_note() && people_now() >= 15, "damaged files: the next start is a normal one");
     for(int i = 0; i < 3; i++) free(bad[LONG[i]].b);
 
+    test_settings();
     test_late_clock(false);
     test_late_clock(true);
     test_old_files();

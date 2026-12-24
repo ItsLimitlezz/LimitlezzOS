@@ -320,6 +320,13 @@ int home_touch_test(void (*finger)(int, int, bool))
     check(lz_rebuild_count() == rb, "none of that rebuilt the screen");
 
     home();
+    lz_go(LZ_V_SETTINGS); run(60);
+    swipe(160, 190, 160, 110);
+    const __typeof__(S.settings) was = S.settings;
+    tap(20, 43);
+    check(S.view == LZ_V_HOME && !memcmp(&was, &S.settings, sizeof was), "a finger just below the back arrow goes back and changes no setting");
+
+    home();
     tap(120, 115);
     check(S.view == LZ_V_APPSTORE, "tap opens the app");
     home();

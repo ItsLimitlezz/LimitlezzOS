@@ -21,7 +21,6 @@ struct Preferences {
     size_t putUChar(const char *, uint8_t v) { g_flash_mhz = v; return 1; }
 };
 static uint32_t esp_random(void) { return (uint32_t)rand(); }
-static void heap_caps_free(void *p) { free(p); }
 
 #include "sd_bus.cpp"
 
