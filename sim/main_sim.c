@@ -717,7 +717,7 @@ static int shots(const char *dir)
     lz_ui_key(LZ_K_BACK, 0); pump(30);
 
     /* toggle MeshCore off in Settings -> airtime rebalances to 100% */
-    S.view = LZ_V_SETTINGS; S.focus = 1; lz_rebuild();
+    S.view = LZ_V_SETTINGS; S.focus = LZ_SET_MC; lz_rebuild();
     lz_ui_key(LZ_K_ENTER, 0);
     pump(60);
     snprintf(path, sizeof path, "%s/14-settings-mc-off.bmp", dir);
@@ -797,7 +797,7 @@ static int shots(const char *dir)
     /* regression: focus moving below the fold must autoscroll (settings
      * rows are nested in group cards -> needs recursive scroll-to-view) */
     S.view = LZ_V_SETTINGS; S.focus = 0; lz_rebuild();
-    for(int i = 0; i < 9 && S.focus != 7; i++) lz_ui_key(LZ_K_DOWN, 0);   /* down to Brightness */
+    for(int i = 0; i < 9 && S.focus != LZ_SET_BRIGHT; i++) lz_ui_key(LZ_K_DOWN, 0);
     pump(60);
     snprintf(path, sizeof path, "%s/25-settings-autoscroll.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
@@ -852,7 +852,7 @@ static int shots(const char *dir)
     write_bmp(path); printf("wrote %s\n", path);
 
     /* settings scrolled to the TIME group */
-    S.view = LZ_V_SETTINGS; S.focus = 11; lz_rebuild(); pump(40);
+    S.view = LZ_V_SETTINGS; S.focus = LZ_SET_ZONE; lz_rebuild(); pump(40);
     snprintf(path, sizeof path, "%s/34-settings-time.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
@@ -888,7 +888,7 @@ static int shots(const char *dir)
     S.hints = false; lz_rebuild(); pump(10);
 
     /* Settings in hint mode ('?'): keycap badges on shortcut rows */
-    S.hints = true; S.view = LZ_V_SETTINGS; S.focus = 4; lz_rebuild(); pump(40);
+    S.hints = true; S.view = LZ_V_SETTINGS; S.focus = LZ_SET_WIFI; lz_rebuild(); pump(40);
     snprintf(path, sizeof path, "%s/43-settings-hints.bmp", dir); write_bmp(path);
     printf("wrote %s\n", path);
     /* Meshtastic + Contacts in hint mode ('?'): tab keycaps / row number badges */
@@ -1001,7 +1001,7 @@ static int shots(const char *dir)
         pump(1500);
         SHOT_CHECK(lz_svc_time_source() == LZ_TIME_MESH && !on_screen(lz_ui_root(), "--:--"), "lock: a time from the mesh shows by itself");
         S.view = LZ_V_SETTIME; lz_settime_enter(); lz_rebuild(); HOME_SHOT("o-set-time-mesh");
-        S.view = LZ_V_SETTINGS; S.focus = 12; lz_rebuild(); pump(400); HOME_SHOT("p-settings-mesh");
+        S.view = LZ_V_SETTINGS; S.focus = LZ_SET_TIME; lz_rebuild(); pump(400); HOME_SHOT("p-settings-mesh");
         lz_svc_forget_time();
         S.view = LZ_V_LOCK; lz_rebuild(); pump(100);
         lz_svc_set_time(now);
@@ -3417,6 +3417,7 @@ int main(int argc, char **argv)
         extern int scroll_selftest(const lv_color_t *fb, bool prepared);
         extern int home_touch_test(void (*finger)(int x, int y, bool down));
         extern int news_selftest(const lv_color_t *fb, const unsigned long *flushed, bool prepared);
+        extern int settings_selftest(void);
         if(scrolltest) return scroll_selftest(fb, false);
         if(newstest) return news_selftest(fb, &flushed_px, false);
         int bad = strcmp(argv[1], "--selftest") == 0 ? lz_pix_selftest(4000, pix_line) + perf_selftest() : 0;
@@ -3426,7 +3427,7 @@ int main(int argc, char **argv)
         bad += focus_selftest(fb, &flushed_px);
         bad += news_selftest(fb, &flushed_px, true);
         bad += scroll_selftest(fb, true);
-        return bad + heard_selftest();
+        return bad + heard_selftest() + settings_selftest();
     }
     if(gallery) {
         extern int lq_gallery_shots(const char *dir, void (*wb)(const char *));

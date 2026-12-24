@@ -12,36 +12,27 @@ static const char *KBLIGHT[]  = { "Auto", "On", "Off" };
 static lv_obj_t *g_bright_fill;
 static lv_obj_t *g_bright_knob;
 
-enum { ROW_VALUE, ROW_TOGGLE, ROW_SLIDER, ROW_NAV };
-
-typedef struct {
-    const char *label, *icon;
-    int kind;
-} srow_t;
-
-/* focus indices 2..17 map onto this table (this is a dark-only OS — the Look
- * row cycles Glass/Solid/Outdoor; Wi-Fi opens its own setup screen) */
-/* Meshtastic is fixed to US / LongFast (no Region or Modem-preset options) and
+/* This is a dark-only OS: the Look row cycles Glass/Solid/Outdoor. Wi-Fi opens its own setup screen.
+ * Meshtastic is fixed to US / LongFast (no Region or Modem-preset options) and
  * MeshCore to its single public profile, so neither is configurable here. */
-static const srow_t SROWS[] = {   /* unsized: never drops a row when one is added */
-    { "Airtime split",    LZ_I_GRAPHIC_EQ, ROW_VALUE  },  /* f=2  */
-    { "TX power",         LZ_I_CELL_TOWER, ROW_VALUE  },  /* f=3  */
-    { "Wi-Fi",            LZ_I_WIFI,       ROW_NAV    },  /* f=4  */
-    { "App source",       LZ_I_STOREFRONT, ROW_VALUE  },  /* f=5  */
-    { "GPS",              LZ_I_LOCATION,   ROW_TOGGLE },  /* f=6  */
-    { "Brightness",       LZ_I_BRIGHTNESS, ROW_SLIDER },  /* f=7  */
-    { "Look",             LZ_I_DARK_MODE,  ROW_VALUE  },  /* f=8  */
-    { "Keyboard light",   LZ_I_BRIGHTNESS, ROW_VALUE  },  /* f=9  */
-    { "Sleep after",      LZ_I_SCHEDULE,   ROW_VALUE  },  /* f=10 */
-    { "Time zone",        LZ_I_PUBLIC,     ROW_VALUE  },  /* f=11 */
-    { "Set time",         LZ_I_SCHEDULE,   ROW_NAV    },  /* f=12 */
-    { "Clock format",     LZ_I_SCHEDULE,   ROW_VALUE  },  /* f=13 */
-    { "Power saving",     LZ_I_BOLT,       ROW_TOGGLE },  /* f=14 */
-    { "System & battery", LZ_I_MONITORING, ROW_NAV    },  /* f=15 */
-    { "Calibrate touch",  LZ_I_LOCATION,   ROW_NAV    },  /* f=16 */
-    { "Developer Mode",   LZ_I_TERMINAL,   ROW_TOGGLE },  /* f=17 */
+static const struct { const char *label, *icon; lq_tile_color_t tile; } SROWS[LZ_SET_N] = {      /* 0, 1: the networks have their own */
+    [LZ_SET_AIRTIME]  = { "Airtime split",      LZ_I_GRAPHIC_EQ, LQ_TILE_TEAL   },
+    [LZ_SET_TX]       = { "TX power",           LZ_I_CELL_TOWER, LQ_TILE_ORANGE },
+    [LZ_SET_WIFI]     = { "Wi-Fi",              LZ_I_WIFI,       LQ_TILE_BLUE   },
+    [LZ_SET_SOURCE]   = { "App source",         LZ_I_STOREFRONT, LQ_TILE_PURPLE },
+    [LZ_SET_GPS]      = { "GPS",                LZ_I_LOCATION,   LQ_TILE_GREEN  },
+    [LZ_SET_BRIGHT]   = { "Brightness",         LZ_I_BRIGHTNESS, LQ_TILE_AMBER  },
+    [LZ_SET_LOOK]     = { "Look",               LZ_I_DARK_MODE,  LQ_TILE_BLUE   },
+    [LZ_SET_KEYLIGHT] = { "Keyboard light",     LZ_I_BRIGHTNESS, LQ_TILE_SLATE  },
+    [LZ_SET_SLEEP]    = { "Sleep after",        LZ_I_SCHEDULE,   LQ_TILE_VIOLET },
+    [LZ_SET_ZONE]     = { "Time zone",          LZ_I_PUBLIC,     LQ_TILE_CYAN   },
+    [LZ_SET_TIME]     = { "Set time",           LZ_I_SCHEDULE,   LQ_TILE_BLUE   },
+    [LZ_SET_CLOCK]    = { "Clock format",       LZ_I_SCHEDULE,   LQ_TILE_SLATE  },
+    [LZ_SET_SAVE]     = { "Power saving",       LZ_I_BOLT,       LQ_TILE_GREEN  },
+    [LZ_SET_SYSTEM]   = { "System & battery",   LZ_I_MONITORING, LQ_TILE_SLATE  },
+    [LZ_SET_TOUCH]    = { "Calibrate touch",    LZ_I_LOCATION,   LQ_TILE_PINK   },
+    [LZ_SET_DEV]      = { "Developer Mode",     LZ_I_TERMINAL,   LQ_TILE_RED    },
 };
-#define SETTINGS_FOCUS_COUNT 18   /* 2 network rows + 16 SROWS */
 
 /* Named regions people recognize. Each carries a STANDARD-time offset plus a
  * daylight rule, so the clock follows DST automatically — pick "Eastern" once
@@ -103,31 +94,31 @@ static const char *airtime_short_label(int mode)
 }
 
 /* focus skips the MeshCore network row while it's locked (Stage 1) */
-static bool settings_disabled(int idx) { return idx == 1 && !LZ_MESHCORE_ENABLED; }
+static bool settings_disabled(int idx) { return idx == LZ_SET_MC && !LZ_MESHCORE_ENABLED; }
 
 static void settings_activate(int f)
 {
     bool persist = true;
+    if(settings_disabled(f)) return;               /* MeshCore locked: "Coming soon" */
     switch(f) {
-        case 0: S.net_mt = !S.net_mt; lz_apply_networks(); break;
-        case 1: if(!LZ_MESHCORE_ENABLED) return;   /* MeshCore locked: "Coming soon" */
-                S.net_mc = !S.net_mc; lz_apply_networks(); break;
-        case 2: cycle(&S.settings.airtime, LZ_AIRTIME_COUNT); lz_backend_set_airtime(S.settings.airtime); break;
-        case 3: cycle(&S.settings.tx, 4); lz_backend_set_tx_power(TXPOW_DBM[S.settings.tx]); break;
-        case 4: lz_go(LZ_V_WIFI); return;          /* Wi-Fi setup */
-        case 5: cycle(&S.settings.app_source, LZ_APP_SOURCE_COUNT); break;
-        case 6: S.settings.gps = !S.settings.gps; break;
-        case 7: return;                            /* slider: left/right adjusts */
-        case 8: cycle(&S.settings.look, 3); lq_set_look((lq_look_t)S.settings.look); break;
-        case 9: cycle(&S.settings.kb_light, 3); break;
-        case 10: cycle(&S.settings.timeout, 5); break;
-        case 11: lz_go_focus(LZ_V_TZPICK, S.settings.tz_idx); return;
-        case 12: lz_settime_enter(); lz_go(LZ_V_SETTIME); return;
-        case 13: S.settings.clock24 = !S.settings.clock24; lz_svc_set_clock24(S.settings.clock24); break;
-        case 14: S.settings.save = !S.settings.save; break;
-        case 15: lz_go(LZ_V_SYSTEM); return;
-        case 16: S.cal_step = 0; lz_go(LZ_V_TOUCHCAL); return;
-        case 17: S.settings.developer = !S.settings.developer; break;
+        case LZ_SET_MT: S.net_mt = !S.net_mt; lz_apply_networks(); break;
+        case LZ_SET_MC: S.net_mc = !S.net_mc; lz_apply_networks(); break;
+        case LZ_SET_AIRTIME: cycle(&S.settings.airtime, LZ_AIRTIME_COUNT); lz_backend_set_airtime(S.settings.airtime); break;
+        case LZ_SET_TX: cycle(&S.settings.tx, 4); lz_backend_set_tx_power(TXPOW_DBM[S.settings.tx]); break;
+        case LZ_SET_WIFI: lz_go(LZ_V_WIFI); return;          /* Wi-Fi setup */
+        case LZ_SET_SOURCE: cycle(&S.settings.app_source, LZ_APP_SOURCE_COUNT); break;
+        case LZ_SET_GPS: S.settings.gps = !S.settings.gps; break;
+        case LZ_SET_BRIGHT: return;                          /* slider: left/right adjusts */
+        case LZ_SET_LOOK: cycle(&S.settings.look, 3); lq_set_look((lq_look_t)S.settings.look); break;
+        case LZ_SET_KEYLIGHT: cycle(&S.settings.kb_light, 3); break;
+        case LZ_SET_SLEEP: cycle(&S.settings.timeout, 5); break;
+        case LZ_SET_ZONE: lz_go_focus(LZ_V_TZPICK, S.settings.tz_idx); return;
+        case LZ_SET_TIME: lz_settime_enter(); lz_go(LZ_V_SETTIME); return;
+        case LZ_SET_CLOCK: S.settings.clock24 = !S.settings.clock24; lz_svc_set_clock24(S.settings.clock24); break;
+        case LZ_SET_SAVE: S.settings.save = !S.settings.save; break;
+        case LZ_SET_SYSTEM: lz_go(LZ_V_SYSTEM); return;
+        case LZ_SET_TOUCH: S.cal_step = 0; lz_go(LZ_V_TOUCHCAL); return;
+        case LZ_SET_DEV: S.settings.developer = !S.settings.developer; break;
         default: persist = false; break;
     }
     if(persist) lz_settings_save();
@@ -135,7 +126,8 @@ static void settings_activate(int f)
 }
 
 /* letter shortcuts (hint mode): focus index of each shortcut target */
-static const struct { char key; int f; } SKEYS[] = { {'w',4},{'b',7},{'l',8},{'k',9},{'z',11},{'t',12},{'p',14},{'s',15} };
+static const struct { char key; int f; } SKEYS[] = { {'w',LZ_SET_WIFI},{'b',LZ_SET_BRIGHT},{'l',LZ_SET_LOOK},{'k',LZ_SET_KEYLIGHT},
+                                                   {'z',LZ_SET_ZONE},{'t',LZ_SET_TIME},{'p',LZ_SET_SAVE},{'s',LZ_SET_SYSTEM} };
 
 bool lz_settings_key(char c)
 {
@@ -144,23 +136,11 @@ bool lz_settings_key(char c)
         if(settings_disabled(SKEYS[i].f)) return true;
         S.focus = SKEYS[i].f;
         settings_activate(SKEYS[i].f);   /* jump there and act (cycle value / toggle / open) */
-        if(SKEYS[i].f == 7) lz_rebuild(); /* slider row: activate does nothing, just show focus */
+        if(SKEYS[i].f == LZ_SET_BRIGHT) lz_rebuild(); /* slider row: activate does nothing, just show focus */
         return true;
     }
     return false;
 }
-
-/* tile color for each focus index (2..17); index = focus index f */
-static const lq_tile_color_t SROW_TILE[18] = {
-    LQ_TILE_TEAL, LQ_TILE_AMBER,                 /* 0,1 networks (unused here) */
-    LQ_TILE_TEAL, LQ_TILE_ORANGE,                /* 2 airtime, 3 tx power */
-    LQ_TILE_BLUE, LQ_TILE_PURPLE, LQ_TILE_GREEN, /* 4 wifi, 5 app source, 6 gps */
-    LQ_TILE_AMBER, LQ_TILE_BLUE,                 /* 7 brightness, 8 look */
-    LQ_TILE_SLATE, LQ_TILE_VIOLET,               /* 9 kb light, 10 timeout */
-    LQ_TILE_CYAN, LQ_TILE_BLUE, LQ_TILE_SLATE,   /* 11 tz, 12 set time, 13 clock */
-    LQ_TILE_GREEN,                               /* 14 power save */
-    LQ_TILE_SLATE, LQ_TILE_PINK, LQ_TILE_RED,    /* 15 system, 16 calibrate, 17 developer */
-};
 
 static void value_chevron(lv_obj_t *row, const char *value) { lq_row_value(row, value); lq_row_chevron(row); }
 
@@ -213,13 +193,12 @@ bool lz_settings_brightness_refresh(void)
 static lv_obj_t *settings_row(lv_obj_t *card, int f)
 {
     char bval[32];
-    const srow_t *r = &SROWS[f - 2];
-    lv_obj_t *row = lq_row(card, r->label, NULL, S.focus == f, false);
-    lq_row_lead_tile(row, r->icon, SROW_TILE[f]);
+    lv_obj_t *row = lq_row(card, SROWS[f].label, NULL, S.focus == f, false);
+    lq_row_lead_tile(row, SROWS[f].icon, SROWS[f].tile);
     if(S.hints) for(size_t q = 0; q < sizeof SKEYS / sizeof SKEYS[0]; q++)
         if(SKEYS[q].f == f) { char key[2] = { (char)(SKEYS[q].key - 32), 0 }; lq_hint_badge(row, key, LV_ALIGN_LEFT_MID); }
     switch(f) {
-        case 2: {
+        case LZ_SET_AIRTIME: {
             int pref_mt, pref_mc;
             lz_airtime_split_pct(S.settings.airtime, &pref_mt, &pref_mc);
             snprintf(bval, sizeof bval, "%s %d/%d",
@@ -227,12 +206,12 @@ static lv_obj_t *settings_row(lv_obj_t *card, int f)
             value_chevron(row, bval);
             break;
         }
-        case 3: value_chevron(row, TXPOW[S.settings.tx]); break;
-        case 4: value_chevron(row, lz_wifi_connected() ? lz_wifi_connected()
+        case LZ_SET_TX: value_chevron(row, TXPOW[S.settings.tx]); break;
+        case LZ_SET_WIFI: value_chevron(row, lz_wifi_connected() ? lz_wifi_connected()
                                   : (lz_wifi_enabled() ? "On" : "Off")); break;
-        case 5: value_chevron(row, lz_app_source_label(S.settings.app_source)); break;
-        case 6: lq_row_toggle(row, S.settings.gps, false); break;
-        case 7: {
+        case LZ_SET_SOURCE: value_chevron(row, lz_app_source_label(S.settings.app_source)); break;
+        case LZ_SET_GPS: lq_row_toggle(row, S.settings.gps, false); break;
+        case LZ_SET_BRIGHT: {
             /* brightness slider (left/right adjusts while focused) */
             lv_obj_t *track = lz_box(row);
             lv_obj_set_size(track, 96, 4);
@@ -249,30 +228,30 @@ static lv_obj_t *settings_row(lv_obj_t *card, int f)
             lz_settings_brightness_refresh();
             break;
         }
-        case 8: {
+        case LZ_SET_LOOK: {
             static const char *LOOKS[3] = { "Glass", "Solid", "Outdoor" };
             int l = S.settings.look;
             if(l < 0 || l > 2) l = 0;
             value_chevron(row, LOOKS[l]);
             break;
         }
-        case 9: value_chevron(row, KBLIGHT[S.settings.kb_light]); break;
-        case 10: value_chevron(row, TIMEOUTS[S.settings.timeout]); break;
-        case 11: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
+        case LZ_SET_KEYLIGHT: value_chevron(row, KBLIGHT[S.settings.kb_light]); break;
+        case LZ_SET_SLEEP: value_chevron(row, TIMEOUTS[S.settings.timeout]); break;
+        case LZ_SET_ZONE: { char zb[24]; snprintf(zb, sizeof zb, "%s (%s)",
                        TZ[S.settings.tz_idx].name, lz_svc_tz_abbrev());
                    value_chevron(row, zb); break; }
-        case 12: case 15: {
-            int what = f == 12 ? LIVE_CLOCK : LIVE_BATTERY;
+        case LZ_SET_TIME: case LZ_SET_SYSTEM: {
+            int what = f == LZ_SET_TIME ? LIVE_CLOCK : LIVE_BATTERY;
             live_text(what, bval, sizeof bval);
             lq_row_value(row, bval);
             g_live[what] = lv_obj_get_child(row, -1);
             lq_row_chevron(row);
             break;
         }
-        case 13: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
-        case 14: lq_row_toggle(row, S.settings.save, false); break;
-        case 16: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
-        case 17: lq_row_toggle(row, S.settings.developer, false); break;
+        case LZ_SET_CLOCK: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
+        case LZ_SET_SAVE: lq_row_toggle(row, S.settings.save, false); break;
+        case LZ_SET_TOUCH: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
+        case LZ_SET_DEV: lq_row_toggle(row, S.settings.developer, false); break;
     }
     lz_nav_track_lens(row, f, LQ_R_ROW);
     return row;
@@ -368,9 +347,9 @@ void lz_scr_settings(lv_obj_t *root)
 
     /* --- grouped rows --- */
     static const struct { const char *title; int first, count; } GROUPS[6] = {
-        { "RADIO",        2, 2 }, { "CONNECTIVITY", 4, 3 },
-        { "DISPLAY",      7, 4 }, { "TIME",        11, 3 },
-        { "POWER",       14, 1 }, { "DEVICE",      15, 3 },
+        { "RADIO",   LZ_SET_AIRTIME, 2 }, { "CONNECTIVITY", LZ_SET_WIFI,   3 },
+        { "DISPLAY", LZ_SET_BRIGHT,  4 }, { "TIME",         LZ_SET_ZONE,   3 },
+        { "POWER",   LZ_SET_SAVE,    1 }, { "DEVICE",       LZ_SET_SYSTEM, 3 },
     };
     for(int g = 0; g < 6; g++) {
         lq_section(body, GROUPS[g].title, NULL, LQ_INK_MUTED);
@@ -394,7 +373,7 @@ void lz_scr_settings(lv_obj_t *root)
     lv_obj_t *hdr = lq_header(root, "Settings", NULL, true);
     lq_circle_btn(lq_header_right(hdr), LQ_G_SEARCH, false);
 
-    lz_nav_set(1, SETTINGS_FOCUS_COUNT, settings_activate);
+    lz_nav_set(1, LZ_SET_N, settings_activate);
     lz_nav_set_skip(settings_disabled);
 }
 
