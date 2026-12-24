@@ -58,6 +58,9 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Private Meshtastic channels** — up to seven, each with a chat of its own. Checked against
   the official Python package (frames, share links, the app link) and the official firmware
   2.7.26 on a computer (both read each other); not yet on the air.
+- **Meshtastic trace route** — the way to another device and back, from its contact page; the
+  T-Deck answers the traces of others and adds itself to those it relays. Compared with the
+  official firmware 2.7.26 on a computer; not yet on the air.
 - **Meshtastic direct messages (PKI)** — encrypted DMs both ways with real nodes
   (X25519 + AES-256-CCM), keys exchanged via NodeInfo and **persisted across
   reboots**; we send a ROUTING ack so the sender sees "delivered". Hardware-verified.
