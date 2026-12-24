@@ -100,7 +100,7 @@ static void set_id(mt_channel_t *c)
 
 void lz_chan_stand_in(const mt_channel_t *c, uint8_t out[32]) { hash_of(c, "lz mt channel, for the app", out); }
 
-static bool is_public(const mt_channel_t *c)
+bool lz_chan_is_public(const mt_channel_t *c)
 {
     mt_channel_t p = { 0, MT_CHAN_DEFAULT_NAME, { 1 }, 1 };
     set_id(&p);
@@ -115,7 +115,7 @@ static bool name_ok(const char *s, int len)
     return true;
 }
 
-static bool make(mt_channel_t *c, const char *name, int name_len, const uint8_t *psk, int psk_len)
+bool lz_chan_make(mt_channel_t *c, const char *name, int name_len, const uint8_t *psk, int psk_len)
 {
     memset(c, 0, sizeof *c);
     if(!name_ok(name, name_len) || psk_len < 0 || psk_len > (int)sizeof c->psk) return false;
@@ -167,7 +167,7 @@ static bool table_parse(const char *line, void *out)
         mt_channel_t c;
         if(!b2 || b2 >= end || n >= MT_CHANNELS - 1) return false;
         int kn = b64_read(p, (int)(b1 - p), psk, sizeof psk), nn = b64_read(b1 + 1, (int)(b2 - b1 - 1), name, sizeof name);
-        bool ok = nn >= 0 && make(&c, (const char *)name, nn, psk, kn);
+        bool ok = nn >= 0 && lz_chan_make(&c, (const char *)name, nn, psk, kn);
         if(ok && t) t->c[t->n++] = c;
         wipe(psk, sizeof psk);
         wipe(&c, sizeof c);
@@ -198,11 +198,11 @@ static void table_use(const table_t *t)
     }
 }
 
-/* Saved first, used afterwards: a channel that is not on the card would be gone, with its
- * key, after the next restart. */
-static lz_chan_result_t table_save(const table_t *t)
+static lz_chan_result_t no_card(void) { return lz_store_held() & LZ_FILE_CHANNELS ? LZ_CHAN_HELD : LZ_CHAN_CARD; }
+
+static lz_chan_result_t table_write(const table_t *t)
 {
-    if(!g_known) return lz_store_held() & LZ_FILE_CHANNELS ? LZ_CHAN_HELD : LZ_CHAN_CARD;
+    if(!g_known) return no_card();
     char *line = (char *)malloc(LINE_MAX_CH);
     if(!line) return LZ_CHAN_CARD;
     int n = snprintf(line, LINE_MAX_CH, "1|");
@@ -216,7 +216,15 @@ static lz_chan_result_t table_save(const table_t *t)
     bool ok = lz_store_save_channels(line, table_parse);
     wipe(line, LINE_MAX_CH);
     free(line);
-    if(!ok) return lz_store_held() & LZ_FILE_CHANNELS ? LZ_CHAN_HELD : LZ_CHAN_CARD;
+    return ok ? LZ_CHAN_OK : no_card();
+}
+
+/* Saved first, used afterwards: a channel that is not on the card would be gone, with its
+ * key, after the next restart. */
+static lz_chan_result_t table_save(const table_t *t)
+{
+    lz_chan_result_t r = table_write(t);
+    if(r != LZ_CHAN_OK) return r;
     table_use(t);
     lz_svc_chan_changed();
     return LZ_CHAN_OK;
@@ -258,7 +266,7 @@ const mt_channel_t *lz_chan_by_id(uint32_t id)
 static lz_chan_result_t add_one(const mt_channel_t *c, uint32_t *id)
 {
     if(id) *id = c->id;
-    if(is_public(c)) { if(id) *id = 0; return LZ_CHAN_PUBLIC; }
+    if(lz_chan_is_public(c)) { if(id) *id = 0; return LZ_CHAN_PUBLIC; }
     if(lz_chan_by_id(c->id)) return LZ_CHAN_THERE;
     table_t t;
     table_now(&t);
@@ -294,7 +302,7 @@ lz_chan_result_t lz_chan_new(const char *name, uint32_t *id)
     lz_sha256_update(&h, raw, sizeof raw);
     lz_sha256_final(&h, key);
     mt_channel_t c;
-    make(&c, name, n, key, sizeof key);
+    lz_chan_make(&c, name, n, key, sizeof key);
     lz_chan_result_t r = add_one(&c, id);
     wipe(raw, sizeof raw); wipe(key, sizeof key); wipe(&c, sizeof c); wipe(&h, sizeof h);
     return r;
@@ -310,7 +318,7 @@ lz_chan_result_t lz_chan_join(const char *name, const char *key, uint32_t *id)
     int pn = b64_read(key, kn, psk, sizeof psk);
     if(pn != 1 && pn != 16 && pn != 32) return LZ_CHAN_BAD_KEY;     /* anything else is a typing error */
     mt_channel_t c;
-    make(&c, name, n, psk, pn);
+    lz_chan_make(&c, name, n, psk, pn);
     lz_chan_result_t r = add_one(&c, id);
     wipe(psk, sizeof psk); wipe(&c, sizeof c);
     return r;
@@ -362,7 +370,7 @@ static bool read_settings(const uint8_t *b, int n, mt_channel_t *c)
         if(f.field == 2 && f.wire == 2) { psk = f.p; kn = (int)f.v; }
         else if(f.field == 3 && f.wire == 2) { name = f.p; nn = (int)f.v; }
     }
-    return k == 0 && make(c, name ? (const char *)name : "", nn, psk, kn);
+    return k == 0 && lz_chan_make(c, name ? (const char *)name : "", nn, psk, kn);
 }
 
 /* Is the mesh of this link on our frequency? `primary`: the channel its frequency comes from
@@ -443,7 +451,7 @@ lz_chan_result_t lz_chan_add_link(const char *link, lz_chan_added_t *out)
             else { memcpy(c.psk, w->first.psk, sizeof c.psk); c.psk_len = w->first.psk_len; }
             set_id(&c);
         }
-        if(is_public(&c)) continue;
+        if(lz_chan_is_public(&c)) continue;
         only_public = false;
         bool there = false;
         for(int i = 0; i < w->t.n; i++) there |= w->t.c[i].id == c.id;
@@ -507,7 +515,7 @@ bool lz_chan_key_text(uint32_t id, char *buf, int n)
 lz_chan_result_t lz_chan_leave(uint32_t id)
 {
     if(!id) return LZ_CHAN_NONE;
-    if(!g_known) return lz_store_held() & LZ_FILE_CHANNELS ? LZ_CHAN_HELD : LZ_CHAN_CARD;
+    if(!g_known) return no_card();
     const mt_channel_t *c = lz_chan_by_id(id);
     int r = lz_svc_chan_left(id, true);           /* 0 = there is no such chat */
     if(r < 0) return LZ_CHAN_CARD;
@@ -520,6 +528,52 @@ lz_chan_result_t lz_chan_leave(uint32_t id)
     if(res != LZ_CHAN_OK) lz_svc_chan_left(id, false);
     wipe(&t, sizeof t); wipe(&now, sizeof now);
     return res;
+}
+
+/* ---------- the whole table, from the phone app ---------- */
+
+static bool has_id(const mt_channel_t *t, int n, uint32_t id)
+{
+    for(int i = 0; i < n; i++) if(t[i].id == id) return true;
+    return false;
+}
+
+lz_chan_result_t lz_chan_put(const mt_channel_t want[MT_CHANNELS])
+{
+    uint32_t was[MT_CHANNELS] = { 0 }, left[MT_CHANNELS];
+    bool same = true;
+    int gone = 0;
+    for(int i = 1; i < MT_CHANNELS; i++) {
+        was[i] = mt_channel_get(i) ? mt_channel_get(i)->id : 0;
+        same &= was[i] == want[i].id;
+        if(want[i].id && (lz_chan_is_public(&want[i]) || has_id(want + 1, i - 1, want[i].id))) return LZ_CHAN_THERE;
+    }
+    if(same) return LZ_CHAN_OK;
+    if(!g_known) return no_card();
+    table_t *t = (table_t *)calloc(1, sizeof *t);
+    if(!t) return LZ_CHAN_CARD;
+    lz_chan_result_t r = LZ_CHAN_OK;
+    for(int i = 1; i < MT_CHANNELS; i++) {
+        if(want[i].id) t->c[t->n++] = want[i];
+        if(!was[i] || has_id(want + 1, MT_CHANNELS - 1, was[i])) continue;
+        const lz_thread_rt *chat = lz_svc_chan_thread(was[i]);
+        bool edited = want[i].id && chat && chat->last_ts;       /* one that is new here is in its place */
+        for(int k = 1; k < MT_CHANNELS; k++) edited &= was[k] != want[i].id;
+        if(edited || r != LZ_CHAN_OK) continue;
+        if(lz_svc_chan_left(was[i], true) < 0) r = LZ_CHAN_CARD;
+        else left[gone++] = was[i];
+    }
+    if(r == LZ_CHAN_OK) r = table_write(t);
+    wipe(t, sizeof *t);
+    free(t);
+    if(r != LZ_CHAN_OK) {
+        while(gone) lz_svc_chan_left(left[--gone], false);
+        return r;
+    }
+    for(int i = 1; i < MT_CHANNELS; i++) if(want[i].id != was[i]) mt_channel_set(i, NULL);
+    for(int i = 1; i < MT_CHANNELS; i++) if(want[i].id && want[i].id != was[i]) mt_channel_set(i, &want[i]);
+    lz_svc_chan_changed();
+    return LZ_CHAN_OK;
 }
 
 const char *lz_chan_result_text(lz_chan_result_t r)

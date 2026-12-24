@@ -420,6 +420,44 @@ static void test_card(void)
         }
         steps += k;
     }
+    /* the phone app changes the whole table: one edited, one removed, one new */
+    bool whole = true, live = true, kept = true;
+    int put_steps = 0, news = 0, olds = 0;
+    for(int what = 0; what < 2; what++) {
+        for(k = 1; k < 200; k++) {
+            mt_channel_t want[MT_CHANNELS], was[MT_CHANNELS];
+            fresh();
+            memset(want, 0, sizeof want);
+            memset(was, 0, sizeof was);
+            lz_chan_new("First", &a);
+            lz_chan_new("Second", &b);
+            lz_svc_open_thread(lz_svc_chan_thread(a));
+            lz_svc_send_text(lz_svc_chan_thread(a), "kept");
+            lz_svc_flush();
+            for(int i = 1; i <= 2; i++) was[i] = *mt_channel_get(i);
+            lz_chan_make(&want[1], "Edited", 6, was[1].psk, 32);
+            lz_chan_make(&want[3], "Third", 5, was[2].psk, 32);
+            cf_plan(what ? CF_WRITE : CF_PULL, k);
+            lz_chan_result_t r = lz_chan_put(want);
+            bool hit = cf_plan_hit();
+            const mt_channel_t *is = r == LZ_CHAN_OK ? want : was;
+            for(int i = 1; i < 4; i++) live = live && (mt_channel_get(i) ? !memcmp(mt_channel_get(i), &is[i], sizeof is[i]) : !is[i].id);
+            for(int i = 1; i < 4; i++) if(is[i].id) live = live && lz_svc_chan_thread(is[i].id);
+            if(what) cf_clear(); else cf_insert();
+            lz_svc_init(DIR_, false);
+            bool all_new = lz_chan_count() == 2 && lz_chan_by_id(want[1].id) && lz_chan_by_id(want[3].id);
+            bool all_old = lz_chan_count() == 2 && lz_chan_by_id(a) && lz_chan_by_id(b);
+            whole = whole && (r == LZ_CHAN_OK ? all_new : all_new || all_old);
+            news += all_new; olds += all_old;
+            kept = kept && lz_svc_chan_thread(a) && !strcmp(lz_svc_chan_thread(a)->last_text, "kept");
+            old = old && !old_channels();
+            if(!hit) { live = live && r == LZ_CHAN_OK && !lz_svc_chan_thread(b); break; }
+        }
+        put_steps += k;
+    }
+    CHECK(put_steps > 20 && news > 2 && olds > 2 && whole, "card fails at any step of a change from the phone app: all of it is there afterwards, or none");
+    CHECK(live, "...and until the restart, too");
+    CHECK(kept, "...and the chat of the one that was edited is still there to read");
     cf_clear();
     printf("      %d steps tried\n", steps);
     CHECK(steps > 40 && join, "card fails at any step of joining: the other channel keeps its key");

@@ -54,7 +54,14 @@ int  lz_chan_secret_at(const char *line);
 bool lz_chan_link(uint32_t id, char *buf, int n);
 bool lz_chan_key_text(uint32_t id, char *buf, int n);
 
-/* the 8 slots the phone app sees: a stand-in for the key of a private channel, see mt_api.c */
+/* The table as the phone app wants it, slot by slot. lz_chan_make() fills in one channel, with
+ * its id (false: this cannot be a channel). lz_chan_put() saves and uses all of them, or
+ * changes nothing. A channel that is gone is left as with lz_chan_leave(); one with another
+ * name or key in its place is another channel: the old chat stays to be read, without a key. */
+bool lz_chan_make(mt_channel_t *c, const char *name, int name_len, const uint8_t *psk, int psk_len);
+bool lz_chan_is_public(const mt_channel_t *c);           /* it is LongFast itself */
+lz_chan_result_t lz_chan_put(const mt_channel_t want[MT_CHANNELS]);      /* id 0 = empty; slot 0 is not looked at */
+
 void lz_chan_stand_in(const mt_channel_t *c, uint8_t out[32]);
 
 #ifdef __cplusplus
