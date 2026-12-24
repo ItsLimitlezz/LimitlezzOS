@@ -324,7 +324,7 @@ static struct {
     bool     dio1;
     uint8_t  type, fallback, tx_base, rx_base, len, rx_len;
     float    mhz, khz;
-    int      sf, preamble;
+    int      sf, preamble, cr, ldro;
     ns_t     tcxo;                              /* its start-up time */
     ns_t     until;                             /* the transmit or channel check ends */
     ns_t     since;                             /* listening on this channel since */
@@ -344,14 +344,15 @@ static bool slow_next;
 static void (*dio1_isr)(void);
 void attachInterrupt(uint8_t, void (*fn)(void), int) { dio1_isr = fn; }
 
+static int sync_word(void) { return (R.regs[0x0740] & 0xF0) | R.regs[0x0741] >> 4; }
 static double sym_ns(int sf, float khz) { return (double)(1u << sf) / khz * 1e6; }
 ns_t radio_airtime(const radio_packet_t &p)
 {
     double ts = sym_ns(p.sf, p.khz);
-    int de = ts >= 16e6 ? 2 : 0, per = 4 * (p.sf - de);
+    int de = (p.ldro < 0 ? ts >= 16e6 : p.ldro) ? 2 : 0, per = 4 * (p.sf - de);
     int bits = 8 * (int)p.data.size() + 16 - 4 * p.sf + 28;
     if(bits < 0) bits = 0;
-    return (ns_t)((p.preamble + 12.25 + (bits + per - 1) / per * 5) * ts);
+    return (ns_t)((p.preamble + 12.25 + (bits + per - 1) / per * p.cr) * ts);
 }
 
 static void dio_update(ns_t t)
@@ -398,6 +399,7 @@ static void radio_run(ns_t t)
         double ts = sym_ns(p.sf, p.khz);
         ns_t from = std::max(p.start, R.since);
         if(fabsf(p.mhz - R.mhz) > 0.01f || p.sf != R.sf || p.khz != R.khz) continue;
+        if((p.sync >= 0 && p.sync != sync_word()) || (p.ldro >= 0 && p.ldro != R.ldro)) continue;
         if(from + p.need * ts > p.start + p.preamble * ts || t < from + p.need * ts) continue;      /* it needs its symbols */
         R.hears = (int)i;
         R.step = 0;
@@ -447,8 +449,9 @@ static void defaults(ns_t t)
     dio_update(t);
     memset(R.regs, 0, sizeof R.regs);
     memcpy(R.regs + 0x0320, "SX1261 V2D 2D02", 16);
+    R.regs[0x0740] = 0x14; R.regs[0x0741] = 0x24;
     R.regs[0x08E7] = 0x38; R.regs[0x08AC] = 0x94; R.regs[0x0889] = 4;
-    R.type = 0; R.fallback = 0x20; R.tcxo = 0; R.mhz = R.khz = 0; R.sf = R.len = 0;
+    R.type = 0; R.fallback = 0x20; R.tcxo = 0; R.mhz = R.khz = 0; R.sf = R.len = R.ldro = 0; R.cr = 5;
     R.fresh = R.slow = R.missed = false;
 }
 static void radio_reset(bool low, ns_t t)
@@ -543,7 +546,7 @@ static void radio_deselect(ns_t t)              /* the command is complete */
         case 0x80: busy = US(30) + (c[1] & 1 ? start : 0); go(c[1] & 1 ? R_XOSC : R_RC, t); break;
         case 0x82: busy = US(80) + start; go(R_RX, t); R.since = t + busy; break;
         case 0x83: {
-            radio_packet_t p = { t, R.mhz, R.sf, R.khz, R.preamble, "" };
+            radio_packet_t p = { t, R.mhz, R.sf, R.khz, R.preamble, "", 6, R.cr, sync_word(), R.ldro, !(R.regs[0x0889] & 4) };
             for(int k = 0; k < R.len; k++) p.data += (char)R.ram[(uint8_t)(R.tx_base + k)];
             busy = US(100) + start;
             bool lora = R.type == 1 && R.sf;
@@ -569,6 +572,7 @@ static void radio_deselect(ns_t t)              /* the command is complete */
             static const float KHZ[] = { 7.8f, 15.6f, 31.25f, 62.5f, 125, 250, 500, 0, 10.4f, 20.8f, 41.7f };
             if(R.type != 1) break;              /* other settings in FSK mode */
             R.sf = c[1] < 13 ? c[1] : 12; R.khz = c[2] < 11 && KHZ[c[2]] ? KHZ[c[2]] : 125;
+            R.cr = 4 + c[3]; R.ldro = c[4] & 1;
             break; }
         case 0x8C: R.preamble = c[1] << 8 | c[2]; R.len = c[R.type == 1 ? 4 : 7]; break;
         case 0x8F:

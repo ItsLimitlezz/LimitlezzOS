@@ -135,6 +135,26 @@ In the fourth row the main loop often waits for the bus until a frame is through
 | UI plus SD saves with whole requests | 96 / 80 % | 94 / 88 % | 2.5 / 400 ms |
 | Bus held 100 to 300 ms all the time | 60 / 59 % | 68 / 60 % | 155 / 300 ms |
 
+### The other Meshtastic presets
+
+The windows live from the time a preamble takes, and that depends on the preset: 524 ms with LongSlow, 131 with LongFast, 4 with ShortTurbo. For each preset the firmware's own estimator (`hop_plan()`, before anything was measured) gives the share of random packets that is heard with both networks on. The firmware takes the better way by itself, when hopping starts. Split 60/40, MeshCore on 62.5 kHz, SF7:
+
+| Preset | kHz / SF / CR | automatic frequency | preamble | windows MT / MC | hopping MT / MC | slots MT / MC | used | heard in the simulation MT / MC |
+|---|---|---|---|---|---|---|---|---|
+| LongSlow | 125 / 12 / 4:8 | 905.3125 MHz | 524 ms | 181 / 88 ms | 97 / 46 % | 99 / 47 % | hopping | 100 / 45 % |
+| LongModerate | 125 / 11 / 4:8 | 902.6875 | 262 | 91 / 88 | 97 / 68 | 83 / 47 | hopping | 100 / 72 |
+| LongFast | 250 / 11 / 4:5 | 906.875 | 131 | 46 / 49 | 96 / 87 | 71 / 47 | hopping | 100 / 92 |
+| LongTurbo | 500 / 11 / 4:8 | 908.750 | 66 | 28 / 21 | 99 / 89 | 65 / 47 | hopping | 98 / 94 |
+| MediumSlow | 250 / 10 / 4:5 | 914.875 | 66 | 28 / 21 | 99 / 89 | 65 / 47 | hopping | 100 / 100 |
+| MediumFast | 250 / 9 / 4:5 | 913.125 | 33 | 14 / 12 | 95 / 93 | 62 / 47 | hopping | 96 / 100 |
+| ShortSlow | 250 / 8 / 4:5 | 920.625 | 16 | 14 / 12 | 71 / 94 | 61 / 47 | hopping | 95 / 100 |
+| ShortFast | 250 / 7 / 4:5 | 918.875 | 8 | 41 / 14 | 76 / 83 | 60 / 47 | hopping | 79 / 100 |
+| ShortTurbo | 500 / 7 / 4:5 | 926.750 | 4 | 43 / 14 | 73 / 82 | 60 / 47 | hopping | 76 / 100 |
+
+The last column is from about 60 packets for each network, so it can be off by 10 points. LongSlow is the only one where the split matters: 50/50 uses slots with 96 / 57 %, 40/60 slots with 86 / 67 %. No preset leaves a network deaf. If a fifth or more of one network is missed, the page in Settings says so in one sentence, with the numbers of this table (`mt_preset_heard()`; `tests/radio_bus` compares it with the estimator).
+
+The waits follow the preset too. Their unit is 2.5 symbols and 7.6 ms, as in the official firmware: 28 ms with LongFast, 89 with LongSlow, 8 with ShortTurbo. After a change of preset or slot, everything that waits for Meshtastic is given up and reported as not sent, because it was made for the other mesh. A frame that is on the air ends as it began.
+
 ## 1. Summary
 
 **Direct answer.** One SX1262 can receive only one configuration at a time, so the two networks cannot be received at the same instant. What can be done is to switch between them faster than a packet's preamble lasts, and to stay on a network the moment a preamble is heard. Then a packet from either network is caught almost whenever the radio is not already busy with another packet. That is the practical meaning of "simultaneous" here.

@@ -134,9 +134,10 @@ void lz_scr_trace(lv_obj_t *root)
     const char *t = line;
     if(!fine) t = lz_trace_start_text(P.failed);
     else switch(P.state) {
-        case LZ_TRACE_ASKING:   snprintf(line, sizeof line, "Asking %s. This can take up to a minute.", name); break;
+        case LZ_TRACE_ASKING:   snprintf(line, sizeof line, "Asking %s. This can take %s.", name, lz_trace_takes_long() ? "a few minutes" : "up to a minute"); break;
         case LZ_TRACE_SILENT:   t = "No answer. The path may be broken, or the device is off."; break;
         case LZ_TRACE_NOT_SENT: t = "The radio could not send the question."; break;
+        case LZ_TRACE_MOVED:    t = "Ended, because the preset or the frequency was changed."; break;
         case LZ_TRACE_REFUSED:  snprintf(line, sizeof line, "%s got the question, but sent no path.", name); break;
         case LZ_TRACE_NEVER:    snprintf(line, sizeof line, "Shows which devices pass your messages on to %s, and back.", name); break;
         default:                t = NULL; break;

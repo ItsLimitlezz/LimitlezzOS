@@ -11,6 +11,7 @@
  * store append, unread bump, thread reorder, dedup, self-echo, delivery status)
  * exactly as it will on hardware.
  */
+#include "../src/services/mt_preset.h"
 #include "../src/services/mesh.h"
 #include "sim_radio.h"
 #include <stdio.h>
@@ -37,6 +38,7 @@ void lz_backend_stats(lz_radio_stats_t *out) { sim_radio_stats(out); }
 void lz_backend_set_tx_power(int dbm) { (void)dbm; }   /* no real radio in the sim */
 int sim_mc_path = -1;                                  /* what Settings told the radio */
 void lz_backend_set_mc_path(int mode) { sim_mc_path = mode; }
+void lz_backend_set_mt_radio(void) { mt_air_name_use(mt_radio().p); }      /* the device's does it between two frames */
 
 void lz_backend_set_networks(bool mt, bool mc) { sim_radio_set_networks(mt, mc); }
 

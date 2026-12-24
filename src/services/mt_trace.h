@@ -21,7 +21,8 @@ extern "C" {
 typedef enum {
     LZ_TRACE_NEVER,                      /* not asked since the start */
     LZ_TRACE_ASKING, LZ_TRACE_DONE, LZ_TRACE_SILENT,
-    LZ_TRACE_NOT_SENT, LZ_TRACE_REFUSED  /* it answered, but not with a path */
+    LZ_TRACE_NOT_SENT, LZ_TRACE_REFUSED, /* it answered, but not with a path */
+    LZ_TRACE_MOVED                       /* ended: the preset or the frequency was changed */
 } lz_trace_state_t;
 
 typedef enum {
@@ -32,6 +33,7 @@ typedef enum {
 /* ---- for the screens and the console ---- */
 lz_trace_start_t lz_trace_start(const lz_node_rt *n);
 const char *lz_trace_start_text(lz_trace_start_t r);      /* "" for OK */
+bool lz_trace_takes_long(void);          /* more than a minute, with a slow preset */
 int  lz_trace_wait_s(void);              /* seconds until the next one may start, 0 = now */
 lz_trace_state_t lz_trace_get(uint32_t num, mt_route_t *r, uint32_t *when);    /* r, when (epoch): only if DONE; may be NULL */
 void lz_trace_name(uint32_t num, char *buf, int n);       /* the name, else the id, else "Unknown device" */

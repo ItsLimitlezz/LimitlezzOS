@@ -3,6 +3,7 @@
 #include "../src/ui/ui.h"
 #include "../src/services/mt_channels.h"
 #include "../src/services/mt_trace.h"
+#include "../src/services/mt_preset.h"
 #include "sim_fs.h"
 #include "sim_radio.h"
 #include <stdio.h>
@@ -148,6 +149,35 @@ int mt_trace_selftest(void)
     sim_backend_sends(&id);
     hear(ANN, me, 0, MT_PORT_ROUTING, id, bad, 2);
     CHECK(state(ANN) == LZ_TRACE_REFUSED, "a refusal is one");
+
+    /* presets: 1 = LongSlow */
+    CHECK(!lz_trace_takes_long() && lz_mt_radio_set(1, 0) && lz_trace_takes_long(), "a slow preset takes longer");
+    pass(31000);
+    sim_backend_mute(true);
+    lz_trace_start(lz_svc_node_by_num(ANN));
+    printf("      LongSlow: %u s to the first repeat, %u s for the answer\n", (unsigned)mt_answer_ms(6000, 1) / 1000, (unsigned)mt_answer_ms(30000, 4) / 1000);
+    pass(12000);
+    CHECK(sim_backend_sends(NULL) == 1, "...the question is not repeated while the answer may still be on its way");
+    pass(60000);
+    CHECK(sim_backend_sends(NULL) == 3, "...but later");
+    pass(25000);
+    CHECK(state(ANN) == LZ_TRACE_ASKING, "...and it is not given up too early");
+    pass(60000);
+    CHECK(state(ANN) == LZ_TRACE_SILENT, "...but in the end");
+    sim_backend_mute(true);
+    lz_trace_start(lz_svc_node_by_num(ANN));
+    pass(3000);
+    lz_mt_radio_set(0, 0);
+    pass(60000);
+    CHECK(state(ANN) == LZ_TRACE_MOVED && sim_backend_sends(NULL) == 1, "another preset ends it, and it is not sent there");
+    sim_backend_mute(true);
+    lz_trace_start(lz_svc_node_by_num(ANN));
+    sim_backend_sends(&id);
+    hear(ANN, me, 0, MT_PORT_TRACEROUTE, id, p, n);
+    CHECK(lz_trace_next_hop(ANN) == 2 && lz_mt_radio_set(0, 5), "(a next hop)");
+    pass(1000);
+    CHECK(!lz_trace_next_hop(ANN), "...is forgotten there");
+    lz_mt_radio_set(0, 0);
     sim_backend_mute(false);
     pass(31000);
     lz_backend_set_networks(false, true);
@@ -194,12 +224,15 @@ int mt_trace_ui_test(void)
 {
     s_fails = 0;
     lz_note_activity();
+    S.contact_sel = NULL;
+    sim_reset_dir(DIR_); sim_mkdirs(DIR_);
+    lz_svc_init(DIR_, false);
     S.net_mt = true;
     lz_apply_networks();
     sim_set_auto_traffic(false);
     pass(31000);
     static const uint8_t KEY[32] = { 0x5c, 1 };
-    nodeinfo(0x7c3a91d0, "Ava Reyes", 0);             /* an earlier test may have cleared the list */
+    nodeinfo(0x7c3a91d0, "Ava Reyes", 0);
     lz_core_on_mc_node(KEY, "Core", 1, 0);
     lz_node_rt *ava = lz_svc_node_by_name("Ava Reyes"), *mc = NULL;
     const lz_node_rt *all;

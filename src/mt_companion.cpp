@@ -29,6 +29,7 @@
 #include "services/mtproto.h"
 #include "services/mt_api.h"
 #include "services/mt_trace.h"
+#include "services/mt_preset.h"
 #include "mtpki.h"
 #include "services/debug_trace.h"
 #include "services/wifi.h"   /* BLE<->WiFi are mutually exclusive (shared internal RAM) */
@@ -435,7 +436,7 @@ static void ble_config_poll(void)
 #define MTC_PEND_N        16
 #define MTC_MAX_SENDS     3
 #define MTC_QUEUED_MAX_MS 200000u     /* still not sent: give up (the backend looks for a missing key for 3 min) */
-static const uint32_t ACK_WAIT_MS[MTC_MAX_SENDS] = { 6000, 8000, 10000 };   /* after each send */
+static const uint32_t ACK_WAIT_MS[MTC_MAX_SENDS] = { 6000, 8000, 10000 };   /* after each send, with LongFast */
 
 typedef struct {
     bool     used;
@@ -522,13 +523,18 @@ extern "C" void lz_mtc_note_tx(uint32_t id, bool sent)
 static void pend_poll(void)
 {
     uint32_t now = millis();
+    static mt_radio_t radio;                             /* another preset or frequency: a trace that waits is over */
+    mt_radio_t r = mt_radio();
+    bool moved = radio.p && (r.p != radio.p || r.slot != radio.slot);
+    radio = r;
     for(int i = 0; g_pend && i < MTC_PEND_N; i++) {
         mtc_pend_t *e = &g_pend[i];
         if(!e->used) continue;
+        if(moved && e->pkt.portnum == MT_PORT_TRACEROUTE) { pend_fail(e, MT_ROUTE_NO_INTERFACE); continue; }
         uint32_t age = now - e->since;
         if(e->queued) {
             if(age > MTC_QUEUED_MAX_MS) pend_fail(e, not_sent_reason(&e->pkt));
-        } else if(age > ACK_WAIT_MS[e->sends - 1]) {
+        } else if(age > mt_answer_ms(ACK_WAIT_MS[e->sends - 1], 1)) {
             if(e->sends >= MTC_MAX_SENDS) { pend_fail(e, MT_ROUTE_MAX_RETRANSMIT); continue; }
             if(e->sends == MTC_MAX_SENDS - 1 && e->pkt.next_hop) { e->pkt.next_hop = 0; lz_trace_forget_hop(e->pkt.to); }
             lz_mt_packet_t again = e->pkt;

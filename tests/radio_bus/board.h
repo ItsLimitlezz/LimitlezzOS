@@ -41,7 +41,10 @@ extern ns_t board_kept;                         /* longest time the loop task ha
 
 /* ---- the SX1262 ---- */
 struct radio_packet_t { ns_t start; float mhz; int sf; float khz; int preamble; std::string data;
-                        float need = 6; };      /* symbols of its preamble until the radio reports it, and no fewer may be left */
+                        float need = 6;         /* symbols of its preamble until the radio reports it, and no fewer may be left */
+                        int cr = 5;             /* 4/5 */
+                        int sync = -1, ldro = -1;   /* sync word, low data rate optimization; -1 = whatever the radio has set */
+                        bool tx500 = false; };  /* sent with the setting for 500 kHz (datasheet 15.1) */
 struct board_radio_t {
     std::vector<radio_packet_t> air;            /* what others send, in order */
     std::vector<radio_packet_t> sent;           /* what we sent */

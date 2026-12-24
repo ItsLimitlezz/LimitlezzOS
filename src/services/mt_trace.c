@@ -1,5 +1,6 @@
 #include "mt_trace.h"
 #include "mt_channels.h"
+#include "mt_preset.h"
 #include "cold_mem.h"
 #include <math.h>
 #include <stdio.h>
@@ -13,8 +14,8 @@ extern uint32_t lz_tick_ms(void);
 #define HOPS_N     32
 #define SENDS      3                     /* as in stock */
 #define TRIES      9                     /* the queue may be full */
-#define ANSWER_MS  30000u                /* how long an answer may take after the last request */
-static const uint16_t AGAIN_MS[SENDS] = { 6000, 8000, 10000 };       /* as for packets of the phone app */
+#define ANSWER_MS  mt_answer_ms(30000, 4)   /* how long an answer may take after the last request: three relays each way */
+static const uint16_t AGAIN_MS[SENDS] = { 6000, 8000, 10000 };       /* as for packets of the phone app, with LongFast */
 
 typedef struct {
     uint32_t num, id, chan;
@@ -36,6 +37,7 @@ static struct {
     out_t   out[OUT_N];
     struct { uint32_t num; uint8_t hop; } hops[HOPS_N];
     int     hop_at;
+    mt_radio_t radio;                    /* the preset and frequency all of this belongs to */
     mt_route_t r;                        /* the packet at hand */
     uint8_t buf[256];
 } *T;
@@ -45,9 +47,13 @@ static void (*g_print)(const char *line);
 
 static bool ready(void)
 {
-    if(!T) T = lz_cold_calloc(1, sizeof *T);
+    if(!T && (T = lz_cold_calloc(1, sizeof *T))) T->radio = mt_radio();
     return T != NULL;
 }
+
+static uint32_t again_ms(int sends) { return mt_answer_ms(AGAIN_MS[sends - 1], 1); }
+
+bool lz_trace_takes_long(void) { return again_ms(1) + again_ms(2) + ANSWER_MS > 60000u; }
 
 /* ---- next hops: only what traces have shown, only for traces ---- */
 
@@ -136,8 +142,20 @@ static void trace_end(trace_t *t, lz_trace_state_t s)
     if(t->id == g_told) report(t);
 }
 
+/* another preset or frequency: other people, and whoever we asked does not hear us any more */
+static void radio_changed(void)
+{
+    mt_radio_t r = mt_radio();
+    if(r.p == T->radio.p && r.slot == T->radio.slot) return;
+    T->radio = r;
+    memset(T->hops, 0, sizeof T->hops);
+    for(int i = 0; i < OUT_N; i++) T->out[i].used = false;
+    for(int i = 0; i < KEEP_N; i++) if(T->keep[i].num && T->keep[i].state == LZ_TRACE_ASKING) trace_end(&T->keep[i], LZ_TRACE_MOVED);
+}
+
 void lz_trace_on_tx(uint32_t id, bool sent)
 {
+    if(T) radio_changed();
     out_t *o = out_find(id);
     if(!o || !o->queued) return;
     o->queued = false;
@@ -160,11 +178,12 @@ void lz_trace_on_echo(uint32_t id)
 void lz_trace_loop(void)
 {
     if(!T) return;
+    radio_changed();
     uint32_t now = lz_tick_ms();
     for(int i = 0; i < OUT_N; i++) {
         out_t *o = &T->out[i];
         if(!o->used || o->queued) continue;
-        if(now - o->since < (o->sends ? AGAIN_MS[o->sends - 1] : 1000u)) continue;
+        if(now - o->since < (o->sends ? again_ms(o->sends) : 1000u)) continue;
         if(o->tries < TRIES) out_try(o);
         else o->used = false;
     }
@@ -195,6 +214,7 @@ lz_trace_start_t lz_trace_start(const lz_node_rt *n)
 {
     uint32_t chan;
     if(!n || n->net != LZ_NET_MT || n->num == lz_svc_identity()->num || !ready()) return LZ_TRACE_NO_NODE;
+    radio_changed();
     if(lz_trace_wait_s()) return LZ_TRACE_WAIT;
     if(!lz_trace_channel(n, &chan)) return LZ_TRACE_NO_CHANNEL;
     out_t *o = out_new();
@@ -359,6 +379,7 @@ static void report(const trace_t *t)
         g_print("the way back:");
         report_way(&t->r.back, t->num, me);
     } else g_print(t->state == LZ_TRACE_SILENT   ? "[err] no answer: the path may be broken, or the device is off" :
+                   t->state == LZ_TRACE_MOVED    ? "[err] ended: another preset or frequency is in use now" :
                    t->state == LZ_TRACE_NOT_SENT ? "[err] the radio could not send it" : "[err] the device refused the trace");
 }
 
@@ -380,7 +401,7 @@ void lz_trace_command(char *args, void (*print)(const char *line))
         char name[32];
         lz_trace_name(n->num, name, sizeof name);
         for(char *k = name; *k; k++) if((unsigned char)*k < 32 || *k == 127) *k = '?';
-        snprintf(line, sizeof line, "asking %s, this can take a minute", name);
+        snprintf(line, sizeof line, "asking %s, this can take %s", name, lz_trace_takes_long() ? "a few minutes" : "a minute");
         for(int i = 0; i < KEEP_N; i++) if(T->keep[i].num == n->num) g_told = T->keep[i].id;
         g_print = print;
     }

@@ -6,6 +6,7 @@
 #include "mesh.h"
 #include "mt_channels.h"
 #include "mt_trace.h"
+#include "mt_preset.h"
 #include "appstore.h"
 #include "debug_trace.h"
 #include "cold_mem.h"
@@ -121,12 +122,13 @@ static char          g_tz_dst_ab[6] = "UTC";     /* abbrev in daylight time */
 /* Our Meshtastic DMs on their way. Without an answer a DM is repeated with the SAME
  * packet id: the receiver drops the copies instead of showing them again, and an
  * answer to any of them counts. The waits start when the frame has left the antenna.
- * A stock node repeats a lost answer after about 7 s, so the first one is longer. */
+ * A stock node repeats a lost answer after about 7 s, so the first one is longer.
+ * That is with LongFast; other presets are slower or faster. */
 #define LZ_DELIVERY_PEND      16
-#define LZ_DELIVERY_FIRST_MS  8200u
-#define LZ_DELIVERY_NEXT_MS   10000u
-#define LZ_DELIVERY_ECHO_MS   20000u    /* a neighbour relays it: the way is longer */
-#define LZ_DELIVERY_NAK_MS    5000u     /* our key goes out first */
+#define LZ_DELIVERY_FIRST_MS  mt_answer_ms(8200, 1)
+#define LZ_DELIVERY_NEXT_MS   mt_answer_ms(10000, 1)
+#define LZ_DELIVERY_ECHO_MS   mt_answer_ms(20000, 2)    /* a neighbour relays it: the way is longer */
+#define LZ_DELIVERY_NAK_MS    mt_answer_ms(5000, 1)     /* our key goes out first */
 #define LZ_DELIVERY_QUEUED_MS 240000u   /* the backend never reported it sent (it asks for keys for 3 min) */
 #define LZ_DELIVERY_RESUME_S  600       /* after a restart: older ones are not sent again */
 #define LZ_DELIVERY_LATE_MS   600000u   /* failed, but a late answer still counts */
@@ -1273,19 +1275,19 @@ lz_thread_rt *lz_svc_thread_for_node(lz_node_rt *n)
     return t;
 }
 
-/* The LongFast primary broadcast channel — where you reach everyone nearby.
+/* The public broadcast channel, called like the preset in use (LongFast) — where you reach everyone nearby.
  * It's a real channel (created on every device, not demo data): sending here
  * broadcasts (to = LZ_BROADCAST) and inbound broadcasts land here. */
 lz_thread_rt *lz_svc_channel_thread(void)
 {
-    /* keyed by addr (not node_num): both LongFast and MeshCore Public use
+    /* keyed by addr (not node_num), which stays "longfast" with every preset: both it and MeshCore Public use
      * node_num==LZ_BROADCAST, so find_thread(LZ_BROADCAST) would conflate them. */
     lz_thread_rt *t = find_thread_by_addr("longfast");
     if(t) {                              /* re-assert channel props (survives reload) */
         t->is_channel = true;
         t->messageable = true;
         t->net = LZ_NET_MT;
-        if(!t->name[0]) snprintf(t->name, sizeof t->name, "LongFast");
+        snprintf(t->name, sizeof t->name, "%s", mt_radio_name());
         return t;
     }
     if(g_thread_count >= LZ_MAX_THREADS) return NULL;
@@ -1294,7 +1296,7 @@ lz_thread_rt *lz_svc_channel_thread(void)
     t->node_num = LZ_BROADCAST;
     t->net = LZ_NET_MT;
     snprintf(t->addr, sizeof t->addr, "longfast");
-    snprintf(t->name, sizeof t->name, "LongFast");
+    snprintf(t->name, sizeof t->name, "%s", mt_radio_name());
     snprintf(t->path, sizeof t->path, "Primary");
     t->messageable = true;
     t->is_channel = true;

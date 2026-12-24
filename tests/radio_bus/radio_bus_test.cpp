@@ -71,6 +71,7 @@ static void traffic_real(ns_t end)
 }
 static void heard(int net, const char *text)
 {
+    presets_text(text);
     const char *p = strstr(text, "number ");
     if(p) packets[net][atoi(p + 7)].heard = true;
 }
@@ -121,7 +122,7 @@ int  inside_measured(int net);
 void inside_catch(float mt, float mc, inside_windows_t *w);
 /* what it says about our own frame */
 static struct { ns_t at; unsigned failed, counted, fell; bool measured; } own;
-void lz_core_on_tx_failed(uint32_t id) { own.failed++; keys_log("not sent %x", id); }
+void lz_core_on_tx_failed(uint32_t id) { own.failed++; presets_failed(id); keys_log("not sent %x", id); }
 void core_shows(const char *text, uint32_t id) { own.failed += !strncmp(text, "[not sent]", 10); echo_shown(text, id); }
 void lz_dbg_log(uint32_t cat, const char *, const char *fmt, ...)
 {
@@ -143,7 +144,8 @@ bool trace_judge(void);
 /* ---- scenarios ---- */
 enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
        ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096, SLOW = 8192,
-       KEYS = 16384, DEC23 = 32768, ECHO = 65536, PATHS = 131072, HELD = 262144, CHANNELS = 524288, TRACE = 1048576 };
+       KEYS = 16384, DEC23 = 32768, ECHO = 65536, PATHS = 131072, HELD = 262144, CHANNELS = 524288,
+       PRESETS = 1048576, TRACE = 2097152 };
 static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
@@ -256,6 +258,8 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "private channels",                   MESHTASTIC | ALL | CHANNELS, 40 },
     { "private channels, both networks",    BOTH | HOP | TASK | CHANNELS, 90 },
     { "traces of others",                   MESHTASTIC | ALL | TRACE, 170 },
+    { "all presets, one after the other",   MESHTASTIC | PRESETS,  600 },
+    { "all presets, both networks",         BOTH | TASK | PRESETS, 1200 },
     { "an hour like 23 December",           BOTH | LOOP | DEC23, 3600 },      /* packets as measured, and the firmware had learned what it had then */
     { "keys and signatures, MeshCore",      MESHCORE | TASK | KEYS,   400 },     /* once without and once with the key task */
     { "keys and signatures, Meshtastic",    MESHTASTIC | TASK | KEYS, 400 },
@@ -362,6 +366,7 @@ static mt_channel_t chan_of(int i)
 static void chan_set(int slot, int i) { mt_channel_t c = chan_of(i); mt_channel_set(slot, i ? &c : NULL); }
 static void chan_heard(uint32_t chan, const char *text)
 {
+    if(!(what & CHANNELS)) return;
     if(!strcmp(text, MTC[1].text)) chans.heard[0]++, chans.wrong |= chan != 101;
     else if(!strcmp(text, MTC[7].text)) chans.heard[1]++, chans.wrong |= chan != 107;
     else if(!strcmp(text, MTC[0].text)) chans.heard[2]++, chans.wrong |= chan != 0;
@@ -526,6 +531,7 @@ static void loop_task(void *)
         if(what & HELD) held_run(t0);
         if(what & CHANNELS) chan_run(t0);
         if(what & TRACE) trace_run(t0);
+        if(what & PRESETS) presets_run(t0);
         if(what & PATHS) paths_run(t0);
         if(what & ECHO) echo_run((what & BOTH) / MESHTASTIC, t0);
         bool full = keys_full();
@@ -626,6 +632,7 @@ static void finish(void)
     if(what & HELD) ok &= held_judge();
     if(what & CHANNELS) ok &= chan_judge();
     if(what & TRACE) ok &= trace_judge();
+    if(what & PRESETS) ok &= presets_finish(end_at);
     if(what & ECHO) ok &= echo_finish();
     if(what & PATHS) ok &= paths_finish();
     write_sent();
@@ -712,6 +719,13 @@ static void learning_task(void *)
     _exit(!ok);
 }
 
+static void presets_task(void *)
+{
+    bool ok = presets_plan();
+    fflush(stdout);
+    _exit(!ok);
+}
+
 /* wait for the scenario's process: did it go wrong? */
 static bool went_wrong(pid_t p, const char *name)
 {
@@ -730,6 +744,13 @@ int main(int argc, char **argv)
         pid_t p = fork();
         if(!p) board_run(learning_task);
         bad += went_wrong(p, "learning");
+    }
+    if(argc < 2 || (argc == 2 && strstr("presets", argv[1]))) {
+        ran++;
+        fflush(stdout);
+        pid_t p = fork();
+        if(!p) board_run(presets_task);
+        bad += went_wrong(p, "presets");
     }
     keys_start();
     for(int i = 0, again = 0; i < (int)(sizeof SCENE / sizeof *SCENE); i += !again) {
@@ -750,6 +771,7 @@ int main(int argc, char **argv)
             else if(what & HELD) held_plan();
             else if(what & CHANNELS) chan_plan();
             else if(what & TRACE) { }
+            else if(what & PRESETS) presets_scene((what & BOTH) / MESHTASTIC, end_at);
             else if(argc > 2 || as_measured) traffic_real(end_at - MS(5000));
             else if(what & PATHS) paths_plan();
             else if(!(what & ECHO)) traffic_dense(what & MESHTASTIC, what & MESHCORE, end_at - MS(3000));

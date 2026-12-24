@@ -8,7 +8,7 @@ from meshtastic.protobuf import apponly_pb2, channel_pb2, mesh_pb2, portnums_pb2
 from meshtastic.tcp_interface import TCPInterface
 from pubsub import pub
 
-PORT, fails = 44031, 0
+PORT, fails = int(os.environ.get("PORT", 44031)), 0
 K16, K32 = os.urandom(16), os.urandom(32)
 CHANNELS = [("Family", K32), ("Trail", K16), ("Club", b"\x01")]
 
@@ -124,6 +124,17 @@ with tempfile.TemporaryDirectory() as data:
         check([n for _, _, n, _ in table(app)][1:] == ["New", "Trail", "Club"], "connected again: the app has the new list")
         app.sendText("on trail", channelIndex=2)
         check(dev.sent("on trail") == ["Trail"], "and sends on it")
+        c = app.localNode.localConfig.lora
+        check(c.use_preset and c.modem_preset == 0 and c.channel_num == 0 and c.region == 1, "the app sees the preset LongFast")
+    finally:
+        app.close()
+    dev.do("console preset LongTurbo")
+    dev.do("console slot 51")
+    app = TCPInterface("127.0.0.1", portNumber=PORT)
+    try:
+        c = app.localNode.localConfig.lora
+        check(c.use_preset and c.modem_preset == LORA.ModemPreset.LONG_TURBO and c.channel_num == 51, "and another one with its frequency slot")
+        time.sleep(0.5)                          # it still greets the device in the background
     finally:
         app.close()
     dev.p.kill()
