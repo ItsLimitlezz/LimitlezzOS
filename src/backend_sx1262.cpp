@@ -21,6 +21,7 @@
 #include <Ed25519.h>            /* rweather/Crypto — the lib MeshCore verifies adverts with */
 #include "services/mesh.h"
 #include "services/mtproto.h"
+#include "services/mt_trace.h"
 #include "services/mcproto.h"
 #include "services/mc_x25519.h"
 #include "mtpki.h"
@@ -906,7 +907,7 @@ static void rebroadcast(uint8_t *frame, int len, mt_frame_t *f, float snr, bool 
 /* Another copy of a packet we know. A neighbour has relayed it: ours is not needed,
  * unless the sender named us. The sender repeating it says nothing about relays.
  * A copy with more hops left than ours replaces it (it reaches farther). */
-static void relay_dup(uint8_t *buf, int len, mt_frame_t *f, float snr)
+static void relay_dup(uint8_t *buf, int len, mt_frame_t *f, float snr, mt_data_t *d)     /* d: room to work in */
 {
     int i = relay_find(f->from, f->id);
     if(i < 0 || mt_hops_away(f, true) == 0) return;
@@ -914,6 +915,8 @@ static void relay_dup(uint8_t *buf, int len, mt_frame_t *f, float snr)
     if((int)f->hop_limit - 1 > (g_txq[i].frame[12] & 0x07)) {
         if(!tx_withdraw(i, millis())) return;
         g_relays.better++;
+        int slot = mt_channel_open(f, d);
+        if(slot >= 0 && lz_trace_on_packet(f, d, slot, snr)) len = lz_trace_rewrite(buf, len, MT_LORA_MAX, f, d, slot);
         rebroadcast(buf, len, f, snr, named);
     } else relay_cancel(f->from, f->id, "a neighbour relayed it");
 }
@@ -949,13 +952,24 @@ static void ack_again(const mt_frame_t *f)
     }
 }
 
+/* Answer a request to trace us. A repeat of it only gets an ack for the last hop. */
+static bool answer_trace(const mt_frame_t *f, const mt_data_t *d, uint32_t chan)
+{
+    if(!lz_trace_answer(f, d, chan)) return false;
+    if(f->to == MT_BROADCAST) return true;
+    g_acked[g_acked_head] = { f->from, f->id, millis(), chan, 0 };
+    g_acked_head = (g_acked_head + 1) % 8;
+    return true;
+}
+
 /* answer a decoded packet addressed to us the way firmware 2.7.26 does: on the channel it
  * came in on (`chan`, 0 for LongFast and for a DM with the keys) */
-static void acknowledge(const mt_frame_t *f, const mt_data_t *d, uint32_t chan)
+static void acknowledge(const mt_frame_t *f, const mt_data_t *d, uint32_t chan, bool pki)
 {
     uint8_t hops = mt_reply_hop_limit(f, d->has_bitfield);
     bool is_reply = d->request_id || d->reply_id;
     if(d->want_response && d->portnum == MT_PORT_NODEINFO) return;    /* our NodeInfo is the answer */
+    if(!pki && answer_trace(f, d, chan)) return;
     if(d->want_response && !is_reply && d->portnum != MT_PORT_TEXT) { /* nothing here can answer it */
         send_routing(f->from, f->id, MT_ROUTE_NO_RESPONSE, hops, chan);
     } else if(f->want_ack && (d->portnum == MT_PORT_TEXT || !is_reply)) {
@@ -1014,6 +1028,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
                    (unsigned)f.from, (unsigned)f.to, (unsigned)f.id,
                    (int)f.hop_start, (int)f.hop_limit, snr, (int)f.plen);
 
+    mt_data_t d;
     uint32_t me = lz_svc_identity()->num;
     if(f.from == me) {                           /* our own packet, rebroadcast by a neighbour */
         if(lz_dbg_on(LZ_DBG_RADIO))
@@ -1028,7 +1043,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
         if(lz_dbg_on(LZ_DBG_RADIO))
             lz_dbg_log(LZ_DBG_RADIO, NULL, "dup 0x%08x", (unsigned)f.id);
         if(f.to == me && f.want_ack) ack_again(&f);
-        relay_dup(buf, len, &f, snr);
+        relay_dup(buf, len, &f, snr, &d);
         return;
     }
 
@@ -1041,9 +1056,8 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
 
     /* recover the plaintext Data: a PKI DM addressed to us (channel byte 0, decrypt with the
      * sender's key), else every channel with that hash, a private one can have 0 as well */
-    mt_data_t d;
     int slot = 0;
-    bool pki = false, no_key = false, decoded = false;
+    bool pki = false, no_key = false, decoded = false, traced = false;
     if(f.channel_hash == 0 && f.to == me && f.plen > 12) {
         uint8_t dec[251], sender_pub[32];
         int dl = -1;
@@ -1067,8 +1081,9 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
         uint32_t chan = mt_channel_get(slot)->id;
         if(g_rxlog) Serial.printf("[rx]   decoded portnum=%d len=%d%s\n",
                                   d.portnum, d.plen, d.want_response ? " want_response" : "");
+        if(!pki) traced = lz_trace_on_packet(&f, &d, slot, snr);     /* first of all: the others are to see it with our line */
         if(f.to == me && d.request_id) own_heard(PROF_MT);
-        if(f.to == me) acknowledge(&f, &d, chan);
+        if(f.to == me) acknowledge(&f, &d, chan, pki);
         else if(d.request_id) relay_cancel(f.to, d.request_id, "it was answered");
         int hops_used = (int)f.hop_start - (int)f.hop_limit;
         if(hops_used < 0) hops_used = 0;
@@ -1121,6 +1136,9 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
                                   (mt.has_temperature || mt.has_humidity || mt.has_pressure) ? "Y" : "n");
                 lz_core_on_telemetry(f.from, &tel, snr);
             }
+        } else if(d.portnum == MT_PORT_TRACEROUTE) {
+            if(f.to == me && d.request_id) msg_cancel(d.request_id, f.from);
+            if(f.to == MT_BROADCAST && !pki) answer_trace(&f, &d, chan);
         } else if(d.portnum == MT_PORT_ROUTING && d.request_id) {
             int err = mt_routing_error(d.payload, d.plen);
             if(lz_dbg_on(LZ_DBG_RADIO))
@@ -1136,6 +1154,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
                 else lz_core_on_nak(f.from, d.request_id, err == MT_ROUTE_PKI_UNKNOWN_PUBKEY);
             }
         }
+        if(!pki) lz_core_on_node_channel(f.from, chan, d.portnum == MT_PORT_NODEINFO);
     }
 
     if(f.to == me && f.want_ack && !decoded)        /* tell the sender why it cannot reach us */
@@ -1149,6 +1168,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
     if(mt_should_relay(&f, me)) {
         if(lz_dbg_on(LZ_DBG_RADIO))
             lz_dbg_log(LZ_DBG_RADIO, NULL, "relay 0x%08x hop %d", (unsigned)f.id, (int)f.hop_limit - 1);
+        if(traced) len = lz_trace_rewrite(buf, len, MT_LORA_MAX, &f, &d, slot);
         rebroadcast(buf, len, &f, snr, f.hop_start && f.next_hop == mt_relay_id(me));
     }
 }
@@ -2407,6 +2427,7 @@ bool lz_backend_send(lz_mt_packet_t *p)
     f.to = p->to; f.from = p->from; f.id = p->id;
     f.hop_limit = p->hop_limit; f.hop_start = p->hop_start ? p->hop_start : p->hop_limit;
     f.want_ack = p->want_ack;
+    f.next_hop = p->next_hop;
     f.relay_node = mt_relay_id(p->from);
 
     uint8_t frame[MT_LORA_MAX];

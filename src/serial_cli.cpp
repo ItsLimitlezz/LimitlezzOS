@@ -164,6 +164,7 @@ COMMAND cmd_help(void)
         "  mt channel           list the Meshtastic channels\n"
         "  mt channel add <link>   join the channels of a share link (the link is not shown)\n"
         "  mt channel remove <n>   leave channel n, its key is deleted\n"
+        "  mt trace <name|!id>  show the path to a Meshtastic device (SENDS ON THE AIR, up to 3 times)\n"
         "  stats                radio TX/RX + airtime utilization\n"
         "  ota [status|test]    cached OTA firmware manifest diagnostics\n"
         "  security [status|test|set <pin>|check <pin>|clear <pin>]\n"

@@ -10,7 +10,7 @@ const char *lz_view_name(lz_view_t v)
         "Meshtastic", "MeshCore", "AppStore",
         "LocalApp", "LocalAppRun", "Contacts", "Contact", "Settings",
         "System", "Terminal", "Files", "WiFi", "SetTime", "TZPick",
-        "TouchCal", "Control", "Search", "Storage", "StoreApp", "Channel", "ChannelAdd",
+        "TouchCal", "Control", "Search", "Storage", "StoreApp", "Channel", "ChannelAdd", "Trace",
     };
     _Static_assert(sizeof N / sizeof N[0] == LZ_V_COUNT, "name every view");
     return (unsigned)v < LZ_V_COUNT ? N[v] : "?";
@@ -155,6 +155,7 @@ static bool labels_are_safe(void)
         case LZ_V_LOCALAPP: case LZ_V_CONTACTS: case LZ_V_CONTACT: case LZ_V_SETTINGS:
         case LZ_V_SYSTEM: case LZ_V_SETTIME: case LZ_V_TZPICK: case LZ_V_TOUCHCAL:
         case LZ_V_CONTROL: case LZ_V_STORAGE: case LZ_V_STOREAPP:
+        case LZ_V_TRACE:
             return true;
         case LZ_V_WIFI:
             return !S.wifi_pw_mode;

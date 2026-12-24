@@ -340,6 +340,7 @@ static bool live(void)
         case LZ_V_CONTACT:    return lz_contact_live();
         case LZ_V_SETTINGS:   return lz_settings_live();
         case LZ_V_CHANNEL:    return lz_channel_live();
+        case LZ_V_TRACE:      return lz_trace_live();
         /* these show nothing of it */
         case LZ_V_APPSTORE: case LZ_V_STOREAPP: case LZ_V_LOCALAPP: case LZ_V_LOCALAPP_RUN:
         case LZ_V_FILES: case LZ_V_STORAGE: case LZ_V_WIFI: case LZ_V_TERMINAL:
@@ -359,7 +360,7 @@ void lz_ui_refresh(void)
 static void live_cb(lv_timer_t *t)
 {
     (void)t;
-    if(!unseen() && !lz_sc_busy() && (S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS)) live();
+    if(!unseen() && !lz_sc_busy() && (S.view == LZ_V_LOCK || S.view == LZ_V_SETTINGS || S.view == LZ_V_CONTACT || S.view == LZ_V_TRACE)) live();
 }
 
 static void onboard_if_needed(void)
@@ -773,6 +774,7 @@ static void build_screen(void)
         case LZ_V_STORAGE:    lz_scr_storage(g_root); break;
         case LZ_V_CHANNEL:    lz_scr_channel(g_root); break;
         case LZ_V_CHANNEL_ADD: lz_scr_channel_add(g_root); break;
+        case LZ_V_TRACE:      lz_scr_trace(g_root); break;
         default: break;
     }
     lq_build_lay(g_root);

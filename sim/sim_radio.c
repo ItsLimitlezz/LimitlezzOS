@@ -7,6 +7,7 @@
 #include "sim_fs.h"
 #include "../src/services/mtproto.h"
 #include "../src/services/mcproto.h"
+#include "../src/services/mt_trace.h"
 #include "../src/services/debug_trace.h"
 #include <dirent.h>
 #include <errno.h>
@@ -210,6 +211,8 @@ static void mt_rx_frame(const uint8_t *buf, int len, float snr)
     mt_data_t d;
     int slot = mt_channel_open(&f, &d);
     if(slot < 0) return;                           /* none of our channels */
+    lz_trace_on_packet(&f, &d, slot, snr);
+    if(f.to == SIM_SELF_NUM || f.to == MT_BROADCAST) lz_trace_answer(&f, &d, mt_channel_get(slot)->id);
     int hops_used = (int)f.hop_start - (int)f.hop_limit;
     if(hops_used < 0) hops_used = 0;
 
@@ -265,6 +268,7 @@ static void mt_rx_frame(const uint8_t *buf, int len, float snr)
     } else if(d.portnum == MT_PORT_ROUTING && d.request_id) {
         lz_core_on_ack(f.from, d.request_id);
     }
+    lz_core_on_node_channel(f.from, mt_channel_get(slot)->id, d.portnum == MT_PORT_NODEINFO);
 }
 
 /* forward decl: announce a peer's NodeInfo so it's known by name (as on the air,
@@ -461,6 +465,7 @@ static struct {
     uint32_t  from;       /* peer num */
     lz_net_t  net;
     char      text[80];
+    uint32_t  trace, chan;    /* the trace it answers, and its channel */
 } g_reply[REPLY_N];
 
 static const char *canned_reply(uint32_t from)
@@ -480,9 +485,32 @@ static void arm_reply(uint32_t from, lz_net_t net, const char *text, uint32_t de
         g_reply[i].at_ms = lz_tick_ms() + delay_ms;
         g_reply[i].from = from;
         g_reply[i].net = net;
+        g_reply[i].trace = 0;
         snprintf(g_reply[i].text, sizeof g_reply[i].text, "%s", text);
         return;
     }
+}
+
+/* the peer answers a trace: there over two others, one of which does not say who it is, and back over one */
+static void mt_emit_trace(uint32_t from, uint32_t request_id, uint32_t chan)
+{
+    int slot = mt_channel_slot(chan);
+    mt_route_t r = { { { 0, MT_ROUTE_UNKNOWN }, { 26, MT_SNR_UNKNOWN, -43 }, 2, 3 }, { { 0 }, { -67 }, 1, 1 } };
+    for(int i = 0; i < g_peer_n; i++)
+        if(g_peers[i].net == LZ_NET_MT && g_peers[i].num != from) r.there.node[0] = r.back.node[0] = g_peers[i].num;
+    mt_data_t d;
+    memset(&d, 0, sizeof d);
+    d.portnum = MT_PORT_TRACEROUTE; d.request_id = request_id; d.has_bitfield = true;
+    d.plen = (uint8_t)mt_route_encode(d.payload, sizeof d.payload, &r);
+    uint8_t frame[MT_LORA_MAX];
+    int n = mt_data_encode(frame + MT_HEADER_LEN, sizeof frame - MT_HEADER_LEN, &d);
+    mt_frame_t f;
+    memset(&f, 0, sizeof f);
+    f.to = SIM_SELF_NUM; f.from = from; f.id = next_air_id(); f.hop_limit = 2; f.hop_start = 3;
+    f.channel_hash = (uint8_t)mt_channel_hash_at(slot);
+    if(n < 0 || !tuned(LZ_NET_MT) || !mt_crypt_at(slot, frame + MT_HEADER_LEN, n, from, f.id)) return;
+    mt_header_write(frame, &f);
+    mt_rx_frame(frame, MT_HEADER_LEN + n, 6.0f);
 }
 
 static void pump_replies(void)
@@ -492,7 +520,8 @@ static void pump_replies(void)
         if(!g_reply[i].used || now < g_reply[i].at_ms) continue;
         g_reply[i].used = false;
         sim_peer_t *p = peer_by_num(g_reply[i].from);
-        if(g_reply[i].net == LZ_NET_MC)
+        if(g_reply[i].trace) mt_emit_trace(g_reply[i].from, g_reply[i].trace, g_reply[i].chan);
+        else if(g_reply[i].net == LZ_NET_MC)
             mc_emit_dm_to_us(p, g_reply[i].text, -6.0f);
         else
             mt_emit_text(g_reply[i].from, SIM_SELF_NUM, g_reply[i].text, 2, -6.5f);
@@ -518,12 +547,14 @@ bool sim_radio_send(lz_mt_packet_t *p)
     mt_data_t d;
     memset(&d, 0, sizeof d);
     d.portnum = p->portnum; d.plen = p->plen; d.has_bitfield = true;
+    d.want_response = p->want_response; d.request_id = p->request_id;
     memcpy(d.payload, p->payload, p->plen);
     mt_frame_t f;
     memset(&f, 0, sizeof f);
     f.to = p->to; f.from = p->from; f.id = p->id;
     f.hop_limit = p->hop_limit; f.hop_start = p->hop_start; f.want_ack = p->want_ack;
     f.relay_node = mt_relay_id(p->from);
+    f.next_hop = p->next_hop;
     f.channel_hash = (uint8_t)mt_channel_hash_at(slot);
     int pn = mt_data_encode(g_air + MT_HEADER_LEN, (int)sizeof g_air - MT_HEADER_LEN, &d);
     if(pn < 0 || !mt_crypt_at(slot, g_air + MT_HEADER_LEN, pn, p->from, p->id)) return false;
@@ -534,6 +565,15 @@ bool sim_radio_send(lz_mt_packet_t *p)
         lz_dbg_log(LZ_DBG_RADIO, NULL, "sim tx to !%08x id 0x%08x port %d",
                    (unsigned)p->to, (unsigned)p->id, (int)p->portnum);
 
+    if(p->portnum == MT_PORT_TRACEROUTE && p->want_response && peer_by_num(p->to) && peer_by_num(p->to)->chatty) {
+        for(int i = 0; i < REPLY_N; i++) if(!g_reply[i].used) {
+            g_reply[i].used = true;
+            g_reply[i].at_ms = lz_tick_ms() + 2500;
+            g_reply[i].from = p->to; g_reply[i].net = LZ_NET_MT;
+            g_reply[i].trace = p->id; g_reply[i].chan = p->chan;
+            break;
+        }
+    }
     /* DM (not broadcast) to a real peer: ack it, and let a chatty peer reply */
     if(p->to != LZ_BROADCAST && p->portnum == 1 /* TEXT */) {
         sim_peer_t *peer = peer_by_num(p->to);
@@ -806,15 +846,6 @@ int sim_scenario_run(void)
 
     lz_core_on_nodeinfo(0x10203040, "!10203040", "Ridge Relay", "RLY",
                         2, "T-Beam", -4.5f);   /* role 2 = Router (infra, observe-only) */
-    lz_node_rt *relay = lz_svc_node_by_name("Ridge Relay");
-    char trace[128];
-    int trace_n = lz_svc_node_trace(relay, trace, sizeof trace);
-    ST_CHECK(trace_n > 0 && strstr(trace, "MT Router") != NULL,
-             "TRACE: includes network role");
-    ST_CHECK(strstr(trace, "observe-only") != NULL,
-             "TRACE: infrastructure node marked observe-only");
-    ST_CHECK(strstr(trace, "SNR -4.5") != NULL && strstr(trace, "heard now") != NULL,
-             "TRACE: radio evidence included");
 
     /* 7. MeshCore ADVERT -> a MeshCore Chat node named "Limitlezz" */
     sim_inject_mc_advert();   /* rotates; force Limitlezz explicitly too */

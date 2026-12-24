@@ -513,30 +513,8 @@ void lz_scr_local_app_run(lv_obj_t *root)
 
 static lz_node_rt *contact_list[LZ_MAX_NODES];
 static int contact_n;
-static char contact_trace_id[16];
-static char contact_trace_note[112];
 
 #define CONTACT_STRIDE 32   /* LQ_ROW_H2: rows sit flush inside one glass group */
-
-static void contact_trace_clear(void)
-{
-    contact_trace_id[0] = 0;
-    contact_trace_note[0] = 0;
-}
-
-static void contact_trace_set(lz_node_rt *n)
-{
-    if(!n) { contact_trace_clear(); return; }
-    snprintf(contact_trace_id, sizeof contact_trace_id, "%s", n->id);
-    lz_svc_node_trace(n, contact_trace_note, sizeof contact_trace_note);
-}
-
-static const char *contact_trace_for(const lz_node_rt *n)
-{
-    if(!n || !contact_trace_note[0] || strcmp(contact_trace_id, n->id) != 0)
-        return NULL;
-    return contact_trace_note;
-}
 
 static bool contact_locked(int idx)   /* MeshCore contacts inert until Stage 2 */
 {
@@ -661,39 +639,26 @@ void lz_scr_contacts(lv_obj_t *root)
 
 /* ===== Contact detail ===== */
 
+static bool contact_can_trace(const lz_node_rt *n) { return n->net == LZ_NET_MT; }
+
+/* Message and Add, or only Add; then Trace route */
 static void contact_activate(int idx)
 {
     lz_node_rt *n = S.contact_sel;
     if(!n) return;
-    bool messageable = lz_node_messageable(n);
-    if(idx == 0) {
-        if(messageable) {
-            lz_thread_rt *t = lz_svc_thread_for_node(n);
-            lz_open_convo(t);
-        } else if(!n->contact) {
-            contact_trace_clear();
-            lz_svc_add_contact(n);
-            lz_rebuild();
-        }
-        return;
-    }
-    /* Add-contact / Trace button */
-    if(idx == 1) {
-        if(messageable && !n->contact) {
-            contact_trace_clear();
-            lz_svc_add_contact(n);
-            lz_rebuild();
-        } else if(messageable) {
-            lz_rebuild();
-        } else {
-            contact_trace_set(n);
-            lz_rebuild();
-        }
-    }
+    int add = lz_node_messageable(n) ? 1 : 0;
+    if(idx < add) lz_open_convo(lz_svc_thread_for_node(n));
+    else if(idx == add) { if(!n->contact) { lz_svc_add_contact(n); lz_rebuild(); } }
+    else if(contact_can_trace(n)) lz_open_trace(n);
 }
 
 static uint32_t contact_shown;
-bool lz_contact_live(void) { return S.contact_sel && lz_node_look(S.contact_sel) == contact_shown; }
+bool lz_contact_live(void)
+{
+    if(!S.contact_sel || lz_node_look(S.contact_sel) != contact_shown) return false;
+    if(contact_can_trace(S.contact_sel)) lz_trace_row_live();
+    return true;
+}
 
 void lz_scr_contact(lv_obj_t *root)
 {
@@ -733,44 +698,28 @@ void lz_scr_contact(lv_obj_t *root)
     lv_obj_set_style_text_align(tag, LV_TEXT_ALIGN_CENTER, 0);
     lq_label_dots(tag);
 
-    /* Messageable people get a Message button + Add/Saved;
-     * infrastructure (Router/Repeater/Sensor/Room) gets Add/Saved + Trace,
-     * never a Message button. */
-    lv_obj_t *b0, *b1;
-    if(messageable) {
-        b0 = lq_button(left, "Message", true, LZ_I_CHAT, NULL);
-        b1 = lq_button(left, n->contact ? "Saved" : "Add", false,
-                       n->contact ? LQ_G_CHECK : LZ_I_PERSON, NULL);
-    } else {
-        b0 = lq_button(left, n->contact ? "Contact saved" : "Add contact", true,
-                       n->contact ? LQ_G_CHECK : LZ_I_PERSON, NULL);
-        b1 = lq_button(left, "Trace route", false, LZ_I_ROUTE, NULL);
+    /* Messageable people get a Message button; infrastructure (Router/Repeater/
+     * Sensor/Room) never does. */
+    int count = 0;
+    lv_obj_t *btn[2];
+    if(messageable) btn[count++] = lq_button(left, "Message", true, LZ_I_CHAT, NULL);
+    btn[count] = lq_button(left, messageable ? (n->contact ? "Saved" : "Add") : n->contact ? "Contact saved" : "Add contact",
+                           !messageable, n->contact ? LQ_G_CHECK : LZ_I_PERSON, NULL);
+    count++;
+    for(int i = 0; i < count; i++) {
+        lv_obj_set_width(btn[i], lv_pct(100));
+        lz_nav_track_lens(btn[i], i, 13);
+        if(S.focus == i) lq_lens_target(btn[i], 13);
     }
-    lv_obj_set_width(b0, lv_pct(100));
-    lv_obj_set_width(b1, lv_pct(100));
-    lz_nav_track_lens(b0, 0, 13);
-    lz_nav_track_lens(b1, 1, 13);
-    if(S.focus == 0) lq_lens_target(b0, 13);
-    if(S.focus == 1) lq_lens_target(b1, 13);
 
-    /* ---- RIGHT: trace note card + spec table ---- */
+    /* ---- RIGHT: the way to it, and the spec table ---- */
     lv_obj_t *right = lq_obj(body);
     lv_obj_set_flex_grow(right, 1);
     lv_obj_set_height(right, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(right, 5, 0);
 
-    const char *trace_note = contact_trace_for(n);
-    if(trace_note) {
-        lv_obj_t *card = lq_glass(right, LQ_GLASS_DARK, LQ_R_CARD);
-        lv_obj_set_width(card, lv_pct(100));
-        lv_obj_set_height(card, LV_SIZE_CONTENT);
-        lv_obj_set_style_pad_hor(card, 9, 0);
-        lv_obj_set_style_pad_ver(card, 6, 0);
-        lv_obj_t *tl = lq_label(card, trace_note, LQ_F_META, LQ_INK_PRIMARY);
-        lv_obj_set_width(tl, lv_pct(100));
-        lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
-    }
+    if(contact_can_trace(n)) lz_trace_row(right, n, count++);
 
     /* spec table */
     char batt[8];
@@ -799,7 +748,7 @@ void lz_scr_contact(lv_obj_t *root)
     /* header last so it draws on top of the body */
     lq_header(root, n->name, "Contact", true);
 
-    lz_nav_set(2, 2, contact_activate);
+    lz_nav_set(1, count, contact_activate);
 }
 
 /* ===== Terminal ===== */

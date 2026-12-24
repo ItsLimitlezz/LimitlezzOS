@@ -3863,7 +3863,7 @@ static void node_write_line(FILE *f, const lz_node_rt *nd)
     char pk[66];                         /* X25519 pubkey hex, or "-" */
     if(nd->has_key) { for(int j = 0; j < 32; j++) sprintf(pk + j * 2, "%02x", nd->pubkey[j]); }
     else { pk[0] = '-'; pk[1] = 0; }
-    fprintf(f, "%s|%u|%s|%d|%s|%s|%d|%d|%u|%.1f|%s|%s|%s|%s|%u|%ld|%ld|%ld|%u|%u|%u|%u|%d|%u|%u|%u\n",
+    fprintf(f, "%s|%u|%s|%d|%s|%s|%d|%d|%u|%.1f|%s|%s|%s|%s|%u|%ld|%ld|%ld|%u|%u|%u|%u|%d|%u|%u|%u|%u|%d\n",
             LZ_NODE_DB_SCHEMA, (unsigned)nd->num, nd->id, (int)nd->net,
             nd->role, nd->hw, nd->batt,
             nd->contact ? 1 : 0, (unsigned)nd->last_heard,
@@ -3874,7 +3874,8 @@ static void node_write_line(FILE *f, const lz_node_rt *nd)
             (unsigned)nd->pos_time, (unsigned)nd->precision_bits,
             (unsigned)nd->telem_flags, (unsigned)nd->voltage_mv,
             (int)nd->temp_c10, (unsigned)nd->humidity10,
-            (unsigned)nd->pressure10, (unsigned)nd->uptime_s);
+            (unsigned)nd->pressure10, (unsigned)nd->uptime_s,
+            (unsigned)nd->chan, nd->pub ? 1 : 0);
 }
 
 /* Write nodes.db in slices so a full table (~60 KB) never blocks the loop in one
@@ -3924,7 +3925,7 @@ static bool node_parse_line(char *line, lz_node_rt *nd)
          *lon = field(&cur), *alt = field(&cur), *post = field(&cur),
          *prec = field(&cur), *telf = field(&cur), *vmv = field(&cur),
          *tc10 = field(&cur), *hum10 = field(&cur), *press10 = field(&cur),
-         *uptime = cur;   /* trailing optional fields may be absent */
+         *uptime = field(&cur), *chan = field(&cur), *pub = cur;   /* trailing optional fields may be absent */
     if(!num || !id || !net || !role || !hw || !batt || !contact || !heard ||
        !snr || !dist || !sc || !name)
         return false;
@@ -3962,6 +3963,9 @@ static bool node_parse_line(char *line, lz_node_rt *nd)
     if(hum10) nd->humidity10 = (uint16_t)strtoul(hum10, NULL, 10);
     if(press10) nd->pressure10 = (uint16_t)strtoul(press10, NULL, 10);
     if(uptime) nd->uptime_s = (uint32_t)strtoul(uptime, NULL, 10);
+    /* written by a firmware that did not note where it knows a node from: from LongFast */
+    if(chan && pub) { nd->chan = (uint32_t)strtoul(chan, NULL, 10); nd->pub = atoi(pub) != 0; }
+    else nd->pub = nd->net == LZ_NET_MT;
     return true;
 }
 
@@ -4008,7 +4012,7 @@ bool lz_store_nodes_selftest(char *err, int err_cap)
                         n.snr < -8.4f && n.snr > -8.6f &&
                         strcmp(n.shortcode, "BASE") == 0 &&
                         strcmp(n.name, "Base-01") == 0 &&
-                        !n.has_key && n.pos_flags == 0 && n.telem_flags == 0,
+                        !n.has_key && n.pos_flags == 0 && n.telem_flags == 0 && !n.chan && n.pub,
                         err, err_cap, "legacy node row failed"))
         return false;
 
@@ -4022,8 +4026,13 @@ bool lz_store_nodes_selftest(char *err, int err_cap)
                         n.pos_time == 1700000001u && n.precision_bits == 28 &&
                         n.telem_flags == 31 && n.voltage_mv == 3940 &&
                         n.temp_c10 == 215 && n.humidity10 == 612 &&
-                        n.pressure10 == 10132 && n.uptime_s == 4567u,
+                        n.pressure10 == 10132 && n.uptime_s == 4567u && !n.chan,
                         err, err_cap, "v2 node row failed"))
+        return false;
+
+    char chan[] = "v2|7|!00000007|0|Client||-1|0|1700000100|-4.0|-|0001|Bob|-|0|0|0|0|0|0|0|0|0|0|0|4567|4000000001|0";
+    if(!node_test_check(node_parse_line(chan, &n) && n.uptime_s == 4567u && n.chan == 4000000001u && !n.pub,
+                        err, err_cap, "node row with a channel failed"))
         return false;
 
     char header[] = "# lz_nodes 2";

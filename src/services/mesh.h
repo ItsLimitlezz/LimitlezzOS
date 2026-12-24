@@ -170,6 +170,8 @@ typedef struct {
     uint16_t humidity10;
     uint16_t pressure10;
     uint32_t uptime_s;
+    uint32_t chan;               /* private channel its last NodeInfo came on, or the only one we know it from; 0 = none */
+    bool     pub;                /* also heard on LongFast */
 } lz_node_rt;
 
 #define LZ_BROADCAST 0xFFFFFFFFu     /* Meshtastic broadcast addr (primary channel) */
@@ -367,7 +369,6 @@ lz_node_rt *lz_svc_node_by_num(uint32_t num);          /* node for a DM thread *
 void lz_svc_add_contact(lz_node_rt *n);
 bool lz_node_messageable(const lz_node_rt *n);          /* people, not infrastructure */
 int  lz_svc_node_count(lz_net_t net);
-int  lz_svc_node_trace(const lz_node_rt *n, char *buf, int nbuf); /* contact detail trace */
 const char *lz_svc_mt_role_label(int role);
 const char *lz_svc_mt_hw_label(int hw);
 
@@ -565,6 +566,7 @@ typedef struct {
     uint32_t request_id, reply_id, emoji;
     uint32_t chan;                       /* private channel (mt_channel_t.id), 0 = LongFast. If it is
                                           * gone when this is sent, it is not sent */
+    uint8_t  next_hop;                   /* traces only: the neighbour who is to pass it on, 0 = everybody */
     uint8_t  payload[237];
     uint8_t  plen;
 } lz_mt_packet_t;
@@ -611,6 +613,7 @@ int  lz_mcc_usb_selftest(char *buf, int n);
 /* called by backends on radio events */
 void lz_core_on_text(uint32_t from, uint32_t to, const char *text, int hops_used, float snr);
 void lz_core_on_channel_text(uint32_t chan, uint32_t from, uint32_t to, const char *text, int hops_used, float snr);
+void lz_core_on_node_channel(uint32_t from, uint32_t chan, bool nodeinfo);   /* a packet of a known node was opened with the key of this channel */
 void lz_core_on_nodeinfo(uint32_t from, const char *id, const char *long_name,
                          const char *short_name, int role, const char *hw, float snr);
 void lz_core_on_heard(uint32_t from, float snr);        /* any packet from a node */

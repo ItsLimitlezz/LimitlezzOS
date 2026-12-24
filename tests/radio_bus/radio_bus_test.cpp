@@ -136,10 +136,14 @@ void lz_dbg_log(uint32_t cat, const char *, const char *fmt, ...)
 }
 }
 
+extern "C" uint32_t lz_tick_ms(void) { return millis(); }
+void trace_run(ns_t now);                       /* trace.cpp */
+bool trace_judge(void);
+
 /* ---- scenarios ---- */
 enum { TASK = 1, LOOP = 2, CARD = 4, ALL = TASK | CARD, MESHTASTIC = 8, MESHCORE = 16, BOTH = MESHTASTIC | MESHCORE,
        ABSENT = 32, WAKE = 64, NAP = 128, HOP = 256, RESTART = 512, NOCAD = 1024, BAND = 2048, NONSENSE = 4096, SLOW = 8192,
-       KEYS = 16384, DEC23 = 32768, ECHO = 65536, PATHS = 131072, HELD = 262144, CHANNELS = 524288 };
+       KEYS = 16384, DEC23 = 32768, ECHO = 65536, PATHS = 131072, HELD = 262144, CHANNELS = 524288, TRACE = 1048576 };
 static int  scene_no, what;                     /* what: the flags of this one */
 
 /* ---- the others on the bus: a list scrolls at 45.6 frames per second, as measured ---- */
@@ -251,6 +255,7 @@ static const struct { const char *name; int what, seconds; uint8_t hang[2]; } SC
     { "our name and keys on a bad card",    BOTH | TASK | HELD,   50 },      /* the keys are back after 20 s, the name after 32 */
     { "private channels",                   MESHTASTIC | ALL | CHANNELS, 40 },
     { "private channels, both networks",    BOTH | HOP | TASK | CHANNELS, 90 },
+    { "traces of others",                   MESHTASTIC | ALL | TRACE, 170 },
     { "an hour like 23 December",           BOTH | LOOP | DEC23, 3600 },      /* packets as measured, and the firmware had learned what it had then */
     { "keys and signatures, MeshCore",      MESHCORE | TASK | KEYS,   400 },     /* once without and once with the key task */
     { "keys and signatures, Meshtastic",    MESHTASTIC | TASK | KEYS, 400 },
@@ -520,6 +525,7 @@ static void loop_task(void *)
         if(what & KEYS) keys_run(t0);
         if(what & HELD) held_run(t0);
         if(what & CHANNELS) chan_run(t0);
+        if(what & TRACE) trace_run(t0);
         if(what & PATHS) paths_run(t0);
         if(what & ECHO) echo_run((what & BOTH) / MESHTASTIC, t0);
         bool full = keys_full();
@@ -619,6 +625,7 @@ static void finish(void)
     if(what & KEYS) keys_finish(worst_call);
     if(what & HELD) ok &= held_judge();
     if(what & CHANNELS) ok &= chan_judge();
+    if(what & TRACE) ok &= trace_judge();
     if(what & ECHO) ok &= echo_finish();
     if(what & PATHS) ok &= paths_finish();
     write_sent();
@@ -742,6 +749,7 @@ int main(int argc, char **argv)
             if(what & KEYS) keys_plan((what & BOTH) / MESHTASTIC, end_at - MS(8000));
             else if(what & HELD) held_plan();
             else if(what & CHANNELS) chan_plan();
+            else if(what & TRACE) { }
             else if(argc > 2 || as_measured) traffic_real(end_at - MS(5000));
             else if(what & PATHS) paths_plan();
             else if(!(what & ECHO)) traffic_dense(what & MESHTASTIC, what & MESHCORE, end_at - MS(3000));
