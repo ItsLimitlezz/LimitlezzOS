@@ -87,8 +87,9 @@ const char *mt_preset_warn(const mt_preset_t *p, int airtime, char *buf, int n)
     mt_preset_heard(p, airtime, &heard[0], &heard[1]);
     int worst = heard[1] < heard[0], missed = 100 - heard[worst];
     if(missed < 20) return NULL;
-    snprintf(buf, (size_t)n, "With both networks on, about %s %s messages is missed.",
-             missed >= 45 ? "half of the" : missed >= 38 ? "2 in 5" : missed >= 29 ? "1 in 3" : missed >= 22 ? "1 in 4" : "1 in 5", worst ? "MeshCore" : "Meshtastic");
+    snprintf(buf, (size_t)n, "With both networks on, about %s %s messages %s missed.",
+             missed >= 45 ? "half of the" : missed >= 38 ? "2 in 5" : missed >= 29 ? "1 in 3" : missed >= 22 ? "1 in 4" : "1 in 5",
+             worst ? "MeshCore" : "Meshtastic", missed >= 38 ? "are" : "is");
     return buf;
 }
 

@@ -235,7 +235,7 @@ int mt_preset_ui_test(void)
             int h[2];
             lz_ask_mt_preset(mt_preset_at(i)->num, 0);
             mt_preset_heard(mt_preset_at(i), S.settings.airtime, &h[0], &h[1]);
-            if(mt_preset_at(i)->num != MEDIUMFAST) all &= shown("is missed") == (h[0] < 81 || h[1] < 81);
+            if(mt_preset_at(i)->num != MEDIUMFAST) all &= shown(" missed.") == (h[0] < 81 || h[1] < 81);
             lz_back();
         }
         CHECK(all, "with every preset that loses a fifth or more");
