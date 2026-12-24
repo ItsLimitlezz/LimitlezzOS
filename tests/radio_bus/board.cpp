@@ -332,6 +332,9 @@ static struct {
     int      step;                              /* what comes next: preamble, header, end */
     size_t   gone;                              /* packets before this one are over */
     bool     fresh;                             /* its buffer was written since the last transmit */
+    uint8_t  wrote;                             /* where that went */
+    size_t   wrote_n;
+    uint8_t  cmd[16];                           /* what the commands so far have left where it keeps them */
     bool     nonsense;                          /* it takes no command, and says so */
     bool     slow, missed;                      /* busy until a command has come, which is lost */
 } R;
@@ -505,6 +508,22 @@ static uint8_t radio_clock(uint8_t mosi, ns_t t)
     }
     return k < 2 ? status : k < 6 ? a[k - 2] : 0;
 }
+/* how many bytes must follow (datasheet, chapter 13), with the status and at least one byte
+ * of data where there are any; -1 = it knows no such command */
+static int radio_params(uint8_t op)
+{
+    switch(op) {
+        case 0xC1: case 0xC5: return 0;
+        case 0x80: case 0x84: case 0x89: case 0x8A: case 0x93: case 0x96: case 0x9D: case 0x9F: case 0xA0: case 0xC0: return 1;
+        case 0x02: case 0x07: case 0x0E: case 0x11: case 0x15: case 0x8E: case 0x8F: case 0x98: return 2;
+        case 0x0D: case 0x12: case 0x13: case 0x17: case 0x1E: case 0x82: case 0x83: return 3;
+        case 0x14: case 0x1D: case 0x86: case 0x8B: case 0x95: case 0x97: return 4;
+        case 0x00: case 0x8C: case 0x94: return 6;
+        case 0x10: case 0x88: return 7;
+        case 0x08: return 8;
+        default: return -1;
+    }
+}
 static void radio_deselect(ns_t t)              /* the command is complete */
 {
     std::vector<uint8_t> c;
@@ -512,8 +531,13 @@ static void radio_deselect(ns_t t)              /* the command is complete */
     if(R.missed) R.slow = R.missed = false;
     if(c.empty()) return;
     size_t n = c.size();
-    c.resize(std::max<size_t>(n, 16));
     if(hang_op && c[0] == hang_op) { hang_op = 0; hang(t); return; }
+    int need = radio_params(c[0]);
+    if(need < 0) { hang(t); return; }
+    /* What it does if some are missing is not documented. On the device, a buffer base without its
+     * addresses sent every frame from the wrong place. So here it takes what came there before. */
+    if(n < 1u + need) { board_radio.cut++; board_radio.cut_op = c[0]; }
+    for(size_t k = 0; k < sizeof R.cmd; k++) if(k < n) R.cmd[k] = c[k]; else c.push_back(R.cmd[k]);
     ns_t busy = US(1), start = R.mode == R_RC ? R.tcxo : 0;
     switch(c[0]) {
         case 0x80: busy = US(30) + (c[1] & 1 ? start : 0); go(c[1] & 1 ? R_XOSC : R_RC, t); break;
@@ -526,6 +550,7 @@ static void radio_deselect(ns_t t)              /* the command is complete */
             board_radio.wild.fsk += !lora;
             board_radio.wild.band += lora && (R.mhz - R.khz / 2000 < 902 || R.mhz + R.khz / 2000 > 928);
             board_radio.wild.old += !R.fresh;
+            board_radio.wild.other += R.fresh && (R.tx_base != R.wrote || R.len != R.wrote_n);
             R.fresh = false;
             go(R_TX, t);
             R.until = t + busy + (lora ? radio_airtime(p) : MS((R.len + 10) * 8 / 4.8));
@@ -557,11 +582,11 @@ static void radio_deselect(ns_t t)              /* the command is complete */
             if(n > 3 + 16) { hang(t); return; } /* a long write runs through registers nobody knows */
             for(size_t k = 3; k < n; k++) R.regs[(uint16_t)((c[1] << 8 | c[2]) + k - 3)] = c[k];
             break;
-        case 0x0E: for(size_t k = 2; k < n; k++) R.ram[(uint8_t)(c[1] + k - 2)] = c[k]; R.fresh = true; break;
-        case 0x00: case 0x07: case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x17: case 0x1D: case 0x1E:
-        case 0x88: case 0x8E: case 0x94: case 0x95: case 0x96: case 0x9D: case 0x9F: case 0xA0: case 0xC0: case 0xC1:
+        case 0x0E:
+            for(size_t k = 2; k < n; k++) R.ram[(uint8_t)(c[1] + k - 2)] = c[k];
+            R.fresh = true; R.wrote = c[1]; R.wrote_n = n - 2;
             break;
-        default: hang(t); return;
+        default: break;                         /* it changes nothing in here */
     }
     R.busy_to = t + busy;
 }
