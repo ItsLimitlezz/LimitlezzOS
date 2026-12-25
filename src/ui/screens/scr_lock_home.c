@@ -67,7 +67,7 @@ void lz_scr_lock(lv_obj_t *root)
     /* Full-screen "tap to unlock" layer as the BOTTOM child (a fresh object
      * each rebuild). Everything below is drawn on top of it, so the
      * notification card captures its own taps while a tap anywhere else
-     * falls through to unlock. */
+     * falls through to unlock: what only lies there must not be clickable. */
     lv_obj_t *unlock_layer = lz_box(root);
     lv_obj_set_size(unlock_layer, LZ_W, LZ_H);
     lv_obj_set_pos(unlock_layer, 0, 0);
@@ -94,6 +94,7 @@ void lz_scr_lock(lv_obj_t *root)
         /* stacked cards peeking out underneath when more are waiting */
         for(int i = (more > 1 ? 2 : more); i >= 1; i--) {
             lv_obj_t *peek = lq_glass(root, LQ_GLASS_DARK, LQ_R_CARD);
+            lv_obj_clear_flag(peek, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_set_size(peek, 234 - 12 * i, 36);
             lv_obj_align(peek, LV_ALIGN_TOP_MID, 0, 127 + 6 * i);
         }
@@ -137,12 +138,14 @@ void lz_scr_lock(lv_obj_t *root)
 
     /* unlock hint capsule: trackball dot + text */
     lv_obj_t *pill = lq_glass(root, LQ_GLASS_DARKER, LQ_R_CAPSULE);
+    lv_obj_clear_flag(pill, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(pill, LV_SIZE_CONTENT, 19);
     lv_obj_set_style_pad_hor(pill, 9, 0);
     lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(pill, 6, 0);
     lv_obj_t *ball = lq_keycap(pill, "");
+    lv_obj_clear_flag(ball, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t *dot = lz_box(ball);
     lv_obj_set_size(dot, 4, 4);
     lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);

@@ -992,7 +992,7 @@ static void touch_cb(lv_event_t *e)
     } else if(code == LV_EVENT_LONG_PRESSED && T.down && !H.edit) {
         H.grab = T.at;
         lv_async_call(edit_async, NULL);
-    } else if(code == LV_EVENT_SHORT_CLICKED) {
+    } else if(code == LV_EVENT_SHORT_CLICKED && !lz_press_slid()) {     /* a fast slide can end without a PRESSING on its way */
         if(T.at >= 0) lv_async_call(tap_async, (void *)(intptr_t)T.at);
         else if(target == H.dots) {              /* beside the current dot: one page that way */
             lv_area_t a;

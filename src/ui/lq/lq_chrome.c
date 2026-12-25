@@ -394,8 +394,9 @@ static void status_right(lv_obj_t *root)
 
     if (lq_look() == LQ_LOOK_OUTDOOR) {
         /* Outdoor: no glass pill — a plain transparent row of black-on-white
-         * elements (high contrast in sunlight) plus a full-width divider. */
-        lv_obj_t *row = right = lq_obj(root);
+         * elements (high contrast in sunlight) plus a full-width divider.
+         * Touches go through: on the lock screen they unlock. */
+        lv_obj_t *row = right = lz_box(root);
         lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
@@ -404,7 +405,7 @@ static void status_right(lv_obj_t *root)
         lv_obj_align(row, LV_ALIGN_TOP_RIGHT, -8, 6);   /* level with the time */
 
         /* "OUTDOOR" capsule: black fill, white label */
-        lv_obj_t *cap = lq_obj(row);
+        lv_obj_t *cap = lz_box(row);
         lv_obj_set_size(cap, LV_SIZE_CONTENT, 13);
         lv_obj_set_style_radius(cap, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(cap, LQ_C_OUT_TEXT, 0);
@@ -416,7 +417,7 @@ static void status_right(lv_obj_t *root)
         lv_obj_center(capl);
 
         /* Meshtastic dot */
-        lv_obj_t *dot = lq_obj(row);
+        lv_obj_t *dot = lz_box(row);
         lv_obj_set_size(dot, 6, 6);
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(dot, LQ_C_OUT_TEXT, 0);
@@ -455,7 +456,7 @@ void lq_status_row(lv_obj_t *root)
     status_right(root);
     if (lq_look() == LQ_LOOK_OUTDOOR) {
         /* 1 px full-width divider under the status row */
-        lv_obj_t *div = lq_obj(root);
+        lv_obj_t *div = lz_box(root);
         lv_obj_set_size(div, 320, 1);
         lv_obj_set_pos(div, 0, 24);
         lv_obj_set_style_bg_color(div, LQ_C_OUT_TEXT, 0);

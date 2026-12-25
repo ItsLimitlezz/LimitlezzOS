@@ -253,6 +253,20 @@ static void slide_tests(void)
     check(S.view == LZ_V_HOME, "also a slow one");
     show(LZ_V_LOCK); touch(card, 0, -60, false);
     check(S.view == LZ_V_HOME, "and one that starts on the message");
+    static const lv_point_t ON[] = { { 160, 222 }, { 97, 222 }, { 160, 172 } };       /* the hint, its ball, the cards behind the message */
+    for(int look = 0; look < 3; look++) {
+        S.settings.look = look; lq_set_look((lq_look_t)look); show(LZ_V_LOCK);
+        int dead = 0, open = 0;
+        for(int i = 0; i < LZ_W * LZ_H; i++) dead += !at(i % LZ_W, i / LZ_W);
+        for(int i = 0; i < 6; i++) {
+            show(LZ_V_LOCK); touch(ON[i / 2], 0, i % 2 ? -60 : 0, false);
+            open += S.view == LZ_V_HOME;
+        }
+        if(dead || open < 6) printf("info: look %d: %d px do nothing, %d of 6 touches unlock\n", look, dead, open);
+        check(lz_svc_unread_count() > 2 && open == 6, "a tap and a swipe on the hint and on the cards behind the message, too");
+        check(!dead, "there is no spot that does nothing");
+    }
+    S.settings.look = 0; lq_set_look(LQ_LOOK_GLASS);
     t = lz_svc_top_unread(); const int news = t->unread;
     show(LZ_V_LOCK); TAP(card);
     check(S.view == LZ_V_CONVO && S.convo == t, "a tap on the message opens its chat");
@@ -267,6 +281,12 @@ static void slide_tests(void)
     show(LZ_V_CONTROL); touch(says("GPS"), 60, 0, false);
     check(S.settings.gps == gps, "a slide from a switch there switches nothing");
     S.settings.bright = bright; S.settings.gps = gps; lz_apply_brightness(); lz_settings_save();
+
+    const lv_point_t widget = { 40, 60 };
+    show(LZ_V_HOME); finger(true, widget.x, widget.y); finger(false, widget.x, widget.y + 60); settle();
+    check(S.view == LZ_V_HOME, "on Home a finger so fast that only its two ends are seen opens nothing");
+    show(LZ_V_HOME); TAP(widget);
+    check(S.view == LZ_V_MESHTASTIC, "a tap does");
     show(LZ_V_HOME);
 }
 
