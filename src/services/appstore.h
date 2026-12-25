@@ -71,6 +71,10 @@ typedef enum {
  * at once, also when it is still being loaded: it is neither shown nor installed from. */
 void lz_as_select(int source);
 
+/* The official store has no address yet, so there is nothing to get. An address of
+ * the owner's own (Community) works all the same. */
+bool lz_as_coming_soon(int source);
+
 /* The App Store screen was opened: loads the saved list, and a fresh one when
  * Wi-Fi is on and the last one is over an hour old. */
 void lz_as_enter(int source);

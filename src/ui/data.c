@@ -58,7 +58,7 @@ const lz_node_t LZ_NODES[9] = {
 
 
 const char *LZ_TERM_LINES[12] = {
-    "LimitlezzOS Beta 0.6  -  serial console",
+    LZ_OS_VERSION "  -  serial console",
     "limitlezz:~$ mesh --info",
     "owner : Jess (JESS)",
     "nets  : meshtastic[on] meshcore[on]",

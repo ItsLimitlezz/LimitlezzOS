@@ -199,6 +199,25 @@ static void add_row(lv_obj_t *body, lv_obj_t *group, int kind, int n)
     lz_lazy_row(body, group, two_lines ? 32 : 27, i, list_row);
 }
 
+/* one line above the apps on the card, large when there are none */
+static void coming_soon(lv_obj_t *body, bool alone)
+{
+    static const char TITLE[] = "Coming soon", TEXT[] = "Get new apps over Wi-Fi, right on this device.";
+    if(!alone) {
+        lq_row_lead_tile(lq_row(lq_group(body), TITLE, TEXT, false, false), LZ_I_STOREFRONT, LQ_TILE_PURPLE);
+        return;
+    }
+    lv_obj_t *box = lz_box(body);
+    lv_obj_set_size(box, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_ver(box, 36, 0);
+    lv_obj_set_style_pad_row(box, 8, 0);
+    lq_tile(box, LQ_TILE_GRID, LZ_I_STOREFRONT, LQ_TILE_PURPLE, NULL, false, 0, false);
+    lq_label(box, TITLE, LQ_F_HEAD, LQ_INK_PRIMARY);
+    lq_label(box, TEXT, LQ_F_META, LQ_INK_MUTED);
+}
+
 void lz_scr_appstore(lv_obj_t *root)
 {
     static unsigned visit;
@@ -208,22 +227,25 @@ void lz_scr_appstore(lv_obj_t *root)
         lz_as_enter(S.settings.app_source);
     }
     g_row_n = 0;
-    const lz_as_catalog_t *c = local_only() ? NULL : lz_as_catalog();
-    bool loading = lz_as_phase() == LZ_AS_LIST;
-    lz_as_err_t err = local_only() || loading ? LZ_AS_OK : lz_as_list_error();
+    bool soon = lz_as_coming_soon(S.settings.app_source), local = soon || local_only();
+    const lz_as_catalog_t *c = local ? NULL : lz_as_catalog();
+    bool loading = !soon && lz_as_phase() == LZ_AS_LIST;
+    lz_as_err_t err = local || loading ? LZ_AS_OK : lz_as_list_error();
 
     lv_obj_t *body = lq_body(root, false);
-    lq_header(root, "App Store", loading ? "Checking for new apps..." : lz_app_source_label(c ? c->from.source : S.settings.app_source), true);
+    lq_header(root, "App Store", soon ? NULL : loading ? "Checking for new apps..." : lz_app_source_label(c ? c->from.source : S.settings.app_source), true);
 
+    int kept = lz_svc_kept_data(lz_app_lists()->kept, LZ_MAX_LOCAL_APPS);
+    if(soon) coming_soon(body, !g_installed_n && !kept);
     if(err && err != LZ_AS_E_CANCELLED && err != LZ_AS_E_NO_WIFI) {
         para(body, lz_as_error_title(err), LQ_F_HEAD, LQ_INK_DANGER);
         para(body, lz_as_error_text(err), LQ_F_META, LQ_INK_MUTED);
         if(err == LZ_AS_E_NO_SOURCE) add_row(body, lq_group(body), R_SETTINGS, 0);
         else if(online() && err != LZ_AS_E_NO_KEY) add_row(body, lq_group(body), R_RETRY, 0);
     }
-    if(!local_only() && !online() && err != LZ_AS_E_NO_SOURCE && err != LZ_AS_E_NO_KEY)
+    if(!local && !online() && err != LZ_AS_E_NO_SOURCE && err != LZ_AS_E_NO_KEY)
         add_row(body, lq_group(body), R_WIFI, 0);
-    if(local_only()) para(body, "Only apps on the SD card are shown. To get more, pick another App source in Settings.", LQ_F_META, LQ_INK_MUTED);
+    if(!soon && local) para(body, "Only apps on the SD card are shown. To get more, pick another App source in Settings.", LQ_F_META, LQ_INK_MUTED);
 
     if(c) {
         lq_section(body, "APPS", NULL, LQ_INK_MUTED);
@@ -239,7 +261,6 @@ void lz_scr_appstore(lv_obj_t *root)
         add_row(body, g, R_LOCAL, i);
     }
 
-    int kept = lz_svc_kept_data(lz_app_lists()->kept, LZ_MAX_LOCAL_APPS);
     if(kept) lq_section(body, "DATA OF REMOVED APPS", NULL, LQ_INK_MUTED);
     g = kept ? lq_group(body) : NULL;
     for(int i = 0; i < kept; i++) add_row(body, g, R_KEPT, i);

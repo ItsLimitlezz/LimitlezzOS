@@ -116,11 +116,12 @@ unsigned lz_nav_visit(void);            /* changes on every lz_go/lz_back: key f
                                          * loads once per visit, not on every rebuild */
 void lz_glide_step(lv_indev_t *indev, bool pressed, uint32_t now_ms);   /* glide.c */
 
-/* press.c: lights up what the finger is on. For the pointer driver's feedback_cb */
+/* press.c: lights up what the finger is on, and knows a slide. For the pointer driver's feedback_cb */
 #define LZ_FLAG_TAPPABLE LV_OBJ_FLAG_USER_1        /* set by lz_nav_track() and lz_on_click() */
 #define LZ_FLAG_SECRET LV_OBJ_FLAG_USER_2          /* a label with a key: the screen dump says so instead */
 void lz_press_feedback(lv_indev_drv_t *drv, uint8_t code);
 void lz_press_aim(const lv_indev_t *indev, const lv_indev_data_t *data);   /* at the end of its read_cb */
+bool lz_press_slid(void);                          /* for handlers of taps and long presses: this touch is a slide */
 lv_obj_t *lz_press_lit(void);                      /* for the tests */
 int  lz_nav_radius(const lv_obj_t *obj);           /* corners of its focus lens, -1 = its own */
 void lz_rebuild(void);
@@ -149,6 +150,7 @@ void lz_nav_follow(void *const *was, int was_n, void *const *now, int n, int str
 bool lz_nav_returning(void);                  /* true while lz_back() builds the screen */
 void lz_nav_untrack(lv_obj_t *obj);           /* a tracked object is about to be deleted (vlist) */
 void lz_on_click(lv_obj_t *obj, void (*fn)(void));  /* tap handler for chrome elements */
+void lz_on_swipe(lv_obj_t *obj, void (*fn)(void));  /* for a slide that starts there, which lz_on_click() ignores */
 void lz_on_press(lv_obj_t *obj, void (*fn)(void));   /* at touch-down: only where no swipe or long press can start */
 
 /* Rows built only once they come near the viewport (lazy.c). cb creates the row

@@ -15,6 +15,8 @@ extern "C" {
 
 typedef enum { LZ_NET_MT, LZ_NET_MC } lz_net_t;
 
+#define LZ_OS_VERSION "LimitlezzOS Beta 0.7"      /* Settings > About, Terminal; the README and the release say it too */
+
 typedef struct {
     const char *id, *name, *icon, *sub;
     int hue;                 /* -1 = neutral graphite */

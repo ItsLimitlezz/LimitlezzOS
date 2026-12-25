@@ -11,6 +11,7 @@
 #include "../home_layout.h"
 #include "../widgets.h"
 #include "../scroller.h"
+#include "../../services/appstore.h"
 #include "../../services/debug_trace.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -121,6 +122,7 @@ static face_t face(const hl_item_t *it)
     if(it->kind == HL_APP) {
         const lz_app_t *a = builtin(it->id);
         f = (face_t){ a->name, a->icon, lq_tile_for_hue(a->hue), 0, !enabled(it), false };
+        if(strcmp(it->id, "appstore") == 0) f.soon = lz_as_coming_soon(S.settings.app_source);     /* it opens: the apps on the card are in there */
         if(strcmp(a->id, "messages") == 0) f.badge = lz_svc_unread_total();
     } else if(it->kind == HL_LOCAL) {
         const lz_local_app_t *a = local_app(it->id);
@@ -138,7 +140,9 @@ static uint32_t version(const hl_item_t *it)
 {
     const lz_widget_t *w = it->kind == HL_WIDGET ? lz_widget_find(it->id) : NULL;
     if(w) return w->version ? w->version() : 0;
-    return it->kind == HL_APP ? (uint32_t)face(it).badge : 0;
+    if(it->kind != HL_APP) return 0;
+    face_t f = face(it);
+    return (uint32_t)f.badge * 2 + f.soon;
 }
 
 static int  at_of(int focus)  { return focus < HL_CELLS ? hl_at(S.home_page, focus) : focus < F_ADD ? focus - F_DOCK : -1; }
@@ -992,7 +996,7 @@ static void touch_cb(lv_event_t *e)
     } else if(code == LV_EVENT_LONG_PRESSED && T.down && !H.edit) {
         H.grab = T.at;
         lv_async_call(edit_async, NULL);
-    } else if(code == LV_EVENT_SHORT_CLICKED) {
+    } else if(code == LV_EVENT_SHORT_CLICKED && !lz_press_slid()) {     /* a fast slide can end without a PRESSING on its way */
         if(T.at >= 0) lv_async_call(tap_async, (void *)(intptr_t)T.at);
         else if(target == H.dots) {              /* beside the current dot: one page that way */
             lv_area_t a;

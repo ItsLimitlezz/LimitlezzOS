@@ -29,6 +29,8 @@ static void control_activate(int f)
     lz_rebuild();
 }
 
+static void bright_drag(void) { S.focus = 6; control_activate(6); }
+
 /* focus skips the MeshCore tile while it's locked (Stage 1) */
 static bool control_skip(int f) { return f == 1 && !LZ_MESHCORE_ENABLED; }
 
@@ -157,6 +159,7 @@ void lz_scr_control(lv_obj_t *root)
     lv_obj_set_pos(bpr, 8, 27);
     if(S.focus == 6) lq_lens_target(bc, LQ_R_CARD);
     lz_nav_track_lens(bc, 6, LQ_R_CARD);
+    lz_on_swipe(bc, bright_drag);            /* it looks like a slider: a drag is one step, like a tap */
 
     /* look card */
     lv_obj_t *lc = lq_glass(card, LQ_GLASS_DARK, LQ_R_CARD);

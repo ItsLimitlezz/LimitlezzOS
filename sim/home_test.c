@@ -10,7 +10,6 @@
 #include "ui/lq/lq.h"
 #include "services/mesh.h"
 #include "sim_fs.h"
-#include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -259,10 +258,13 @@ int home_layout_selftest(void)
 
 /* ===== finger ===== */
 
+extern uint64_t sim_clock_us;             /* main_sim.c: only moves in run(), so a slow computer sees the same touches */
+void sim_clock_set(bool own);
+
 static void (*g_finger)(int x, int y, bool down);
 static void run(int ms)
 {
-    for(uint32_t t0 = SDL_GetTicks(); SDL_GetTicks() - t0 < (uint32_t)ms; SDL_Delay(2)) { lv_timer_handler(); lz_sc_run(); }
+    for(const uint64_t end = sim_clock_us + (uint64_t)ms * 1000; sim_clock_us < end; sim_clock_us += 2000) { lv_timer_handler(); lz_sc_run(); }
 }
 static void swipe(int x1, int y1, int x2, int y2)
 {
@@ -293,6 +295,7 @@ int home_touch_test(void (*finger)(int, int, bool))
     g_finger = finger;
     S.settings.look = 0; lq_set_look(LQ_LOOK_GLASS); S.settings.developer = false;
     lz_note_activity();
+    sim_clock_set(true);
 
     home();
     unsigned rb = lz_rebuild_count();
@@ -388,5 +391,6 @@ int home_touch_test(void (*finger)(int, int, bool))
     lz_ui_key(LZ_K_BACK, 0); run(100);
     check(saved_has("1 1 b appstore\n"), "and dropped there");
     home();
+    sim_clock_set(false);
     return g_fails;
 }

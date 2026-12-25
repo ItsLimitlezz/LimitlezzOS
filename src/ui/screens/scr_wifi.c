@@ -19,9 +19,10 @@ static void wifi_cancel_tap(void) { S.wifi_pw_mode = false; S.draft[0] = 0; lz_r
 static void wifi_forget_async(void *p) { (void)p; lz_wifi_forget(); lz_rebuild(); }
 static void wifi_forget_cb(lv_event_t *e)
 {
+    if(lz_press_slid()) return;
     lv_obj_t *row = lv_event_get_target(e);
-    /* lq_row layout: child 0 = the text column, its child 0 = the SSID label */
-    lv_obj_t *col = lv_obj_get_child(row, 0);
+    /* lq_row layout: child 0 = the icon, child 1 = the text column, its child 0 = the SSID label */
+    lv_obj_t *col = lv_obj_get_child(row, 1);
     lv_obj_t *lbl = col ? lv_obj_get_child(col, 0) : NULL;
     if(lbl && lz_wifi_is_saved(lv_label_get_text(lbl)))
         lv_async_call(wifi_forget_async, NULL);

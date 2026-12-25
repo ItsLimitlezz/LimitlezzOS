@@ -5,23 +5,18 @@ A mesh-native handheld OS for the **LilyGO T-Deck** (ESP32-S3, SX1262 LoRa,
 **MeshCore** into a single network-tagged inbox, driven entirely by the
 trackball.
 
-It is a working **Beta 0.6**: real LVGL 8.3 firmware (display via LovyanGFX),
+It is a working **Beta 0.7**: real LVGL 8.3 firmware (display via LovyanGFX),
 a desktop SDL2 simulator sharing the exact same UI code, and a live dual-stack
-**Meshtastic + MeshCore** radio stack on the one SX1262 (time-shared by a
-split-airtime scheduler), plus a USB/BLE companion bridge — flashed and tested
-on real T-Deck hardware. The UI follows the design handoff (`docs/design/`)
-exactly as the master spec prescribes: flat solid fills, 1px hairlines, a 2px
-near-white focus ring, baked font tables, no images, no gradients, no alpha
-layering — now moving toward an iPhone-style dark look (status bar, battery
-glyph, grouped settings cards).
+**Meshtastic + MeshCore** radio stack on the one SX1262 (it hops between the two
+networks fast enough to use both at once), plus a USB/BLE companion bridge —
+flashed and tested on real T-Deck hardware. The interface has three looks: Glass,
+Solid, and Outdoor for sunlight.
 
-> **Public Beta release (Beta 0.6).** It runs on real hardware and the core
-> **Meshtastic** experience is genuinely usable — encrypted DMs both ways,
-> channel messaging, a USB companion bridge, lock-screen notifications — but
-> some features are still unfinished (see below). The near-term goal is to make
-> this a great Meshtastic OS, on par with the official device UI (MUI), before
-> fully building out **MeshCore**. Status reflects hands-on hardware testing as
-> of **2026-06-13**.
+> **Public Beta release (Beta 0.7).** It runs on real hardware, and both networks
+> are usable at the same time: encrypted DMs, channels, a phone app bridge,
+> lock-screen notifications. Some features are still unfinished (see below), and
+> the App Store is coming soon. Status reflects hands-on hardware testing on a
+> T-Deck Plus as of **2026-12-25**.
 
 ## Features at a glance
 
@@ -57,14 +52,16 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Meshtastic channel messaging (LongFast)** — send **and** receive on the public channel.
 - **Private Meshtastic channels** — up to seven, each with a chat of its own. Checked against
   the official Python package (frames, share links, the app link) and the official firmware
-  2.7.26 on a computer (both read each other); not yet on the air.
+  2.7.26 on a computer (both read each other). A channel added in the iPhone app arrives on the
+  T-Deck; messages between two devices on the air are not tried yet.
 - **Meshtastic trace route** — the way to another device and back, from its contact page; the
   T-Deck answers the traces of others and adds itself to those it relays. Compared with the
-  official firmware 2.7.26 on a computer; not yet on the air.
+  official firmware 2.7.26 on a computer, and works on the air.
 - **Position sharing** — from a GPS (built in on the T-Deck Plus, or plugged in), the phone app
   or typed in. Off in every channel until you turn it on there, and as precise as you choose;
   contacts show how far away they are. Checked against the official firmware 2.7.26 on a
-  computer; not yet with a real GPS or on the air.
+  computer. The GPS of a T-Deck Plus and the distances work; how another device sees our
+  position is not tried yet.
 - **Meshtastic direct messages (PKI)** — encrypted DMs both ways with real nodes
   (X25519 + AES-256-CCM), keys exchanged via NodeInfo and **persisted across
   reboots**; we send a ROUTING ack so the sender sees "delivered". Hardware-verified.
@@ -103,40 +100,29 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
   appears after enabling Developer Mode in Settings.
 - **Serial console** — USB-CDC command shell for control + diagnostics (`help`, `time`, `tz`, `net`, `rf`, `mc`, `companion`, `touch`, ...).
 
-### MeshCore (Beta 0.6)
+### MeshCore
 
 - **MeshCore Public chat** — send/receive on the default Public channel,
   hardware-verified against a live mesh, in the same unified inbox as Meshtastic.
 - **MeshCore encrypted DMs** — per-pair X25519 ECDH + AES, ACK/delivery state,
   hardware-verified against a real MeshCore peer.
-- **Split airtime** — the one SX1262 is time-shared between Meshtastic and MeshCore
-  by a scheduler that never cuts an in-flight RX/TX. Hardware-verified: both networks
-  on > SPLIT mode, dwell per preset, ~6 switches/s, both receiving. Presets ship in
-  Settings + the `airtime` serial command (MT 60/40, Balanced 50/50, MC 40/60).
+- **Both networks on one radio** — the SX1262 hops between Meshtastic and MeshCore about
+  ten times a second and stays while a packet arrives or goes out. Hardware-verified: both
+  receive, and other nodes repeat what it sends on both. How it works and what it misses:
+  [`docs/dual-mesh-radio-design.md`](docs/dual-mesh-radio-design.md).
 
 ### In testing
 
-- **Meshtastic BLE companion** — the firmware exposes the official Meshtastic
-  BLE GATT service (`ToRadio`, `FromRadio`, `FromNum`) through NimBLE, advertises,
-  and the official app discovers + connects. **Open bug:** the session drops on
-  connect (reboot-on-connect) — PR #4's want_config pacing + FromNum coalescing is
-  merged and the device advertises without crashing; phone-connect retest pending.
-  (Wi-Fi and BLE are mutually exclusive on this RAM-tight ESP32-S3; enabling one
-  frees the other.)
-  and the official Android app discovers + connects. Serial `companion` status
-  now reports connect/disconnect counts, last GAP disconnect reason, negotiated
-  MTU, and characteristic IO counters for phone-app drop captures; the companion
-  handshake follows the client API of Meshtastic 2.7.26 (latest stable) and
-  reports `2.7.26.limitlezz`. A phone pairs with a 6-digit PIN from the T-Deck's
-  screen, and the app can change names, private channels, how precisely each channel sees
-  the position, a fixed position, the GPS switch, preset and frequency slot, transmit power,
-  clock and favorites; everything else, OTA included, is refused with a reason (tested with
-  the official Python package, not yet with a phone).
-  2026-06-17 COM8 photo
-  evidence shows Android connected to `limitlessdeck`, populated nodes, and
-  LongFast send/receive through the app. Remaining checks: reconnect,
-  disconnect, and coexistence soak. (Wi-Fi and BLE are mutually exclusive on
-  this RAM-tight ESP32-S3; enabling one frees the other.)
+- **Meshtastic BLE companion** — the firmware offers the official Meshtastic BLE service
+  (`ToRadio`, `FromRadio`, `FromNum`) through NimBLE, follows the client API of Meshtastic
+  2.7.26 (latest stable) and reports `2.7.26.limitlezz`. A phone pairs with a 6-digit PIN
+  from the T-Deck's screen, and the app can change names, private channels, how precisely
+  each channel sees the position, a fixed position, the GPS switch, preset and frequency
+  slot, transmit power, clock and favorites; everything else, OTA included, is refused with
+  a reason. Tested with the official Python package; pairing and adding a channel also with
+  the iPhone app. Remaining checks: reconnecting after a restart, forgetting a phone, and
+  the Android app with the PIN. (Wi-Fi and BLE are mutually exclusive on this RAM-tight
+  ESP32-S3; enabling one frees the other.)
 
 ## Roadmap
 
@@ -158,7 +144,14 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **0.5** — **BLE companion** for Meshtastic: firmware GATT transport in
   place, official Android app connection and LongFast send/receive validated on
   COM8; reconnect/disconnect soak remains to repeat.
-- **0.6 — this release** — **MeshCore is live**: public-channel chat **and**
+- **0.7 — this release** — a new, much **faster interface**: lists and Home pages
+  scroll at the panel's 60 frames per second without tearing, the lock screen is there
+  first at start-up, and Home has pages, an edit mode and widgets. **Meshtastic and
+  MeshCore at the same time** by fast hopping. For Meshtastic: private channels, nine
+  radio presets (US band), trace route, position sharing, and phones that pair with a PIN
+  and can change settings. Apps can be **Lua scripts** with fixed limits, run from the SD
+  card; the **App Store is coming soon**. Settings, keys and messages survive a power cut.
+- **0.6** — **MeshCore is live**: public-channel chat **and**
   encrypted DMs (X25519 + AES), in the same unified inbox as Meshtastic and
   time-shared on the one SX1262 by a **split-airtime scheduler** that never cuts
   an in-flight RX/TX. **BLE companion** merged and running on hardware
@@ -453,9 +446,10 @@ for local apps and read-only inspection when present.
 - **Files** - read-only browser for mounted storage roots. When SD/local store
   and appfs are both available, it opens on a Storage root picker before
   browsing inside the selected root.
-- **App Store** - shows a signed list of apps from a static web server,
-  downloads, checks, installs and updates them in the background, and keeps app
-  data across updates (simulator-tested; no public server configured yet). Also
+- **App Store** - coming soon: there is no public store yet, and its page says so.
+  The code is finished and tested in the simulator: a signed list of apps from a static
+  web server, downloads, checks, installs and updates in the background, and app data
+  that stays across updates. The page already
   scans local app manifests, validates SDK/permission metadata,
   shows rejected-package diagnostics in Developer Mode, prepares scoped app
   `data/` directories for storage-enabled local apps, reports quota usage,
