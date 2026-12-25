@@ -236,8 +236,9 @@ def backup(card: Card, to: Path, begun: Path = None) -> int:
                     target = local(folder, path)
                     data, was = card.file(path)
                 except Unreadable as e:
-                    failed[path] = str(e)
+                    failed[path] = ("only an older copy, " if path in saved else "") + str(e)
                     continue
+                failed.pop(path, None)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
                 os.utime(target, (max(0, was[1]),) * 2)
@@ -246,7 +247,7 @@ def backup(card: Card, to: Path, begun: Path = None) -> int:
                 break
     except (Trouble, OSError, KeyboardInterrupt) as e:
         stopped = str(e) or "stopped by you"
-    missing = {p: failed.get(p, "not reached") for p in sorted(now) if p not in saved}
+    missing = {p: failed.get(p, "not reached") for p in sorted(now) if p not in saved or p in failed}
     complete = not stopped and not missing and not (to / name).exists()
     (folder / "manifest.json").write_text(json.dumps(
         {"complete": complete, "stopped": stopped, "missing": missing, "files": [saved[p] for p in sorted(saved)]},

@@ -226,6 +226,24 @@ class TestBackup(base.Case):
         self.assertEqual(self.run_it("--compare", self.folder), 1)
         self.assertIn("INCOMPLETE", self.said)
 
+    def test_changed_and_unreadable(self):
+        """Copied, then changed, and now it cannot be read: the copy is not what is on the card."""
+        self.start()
+        ask, changed = tb.Card._ask, []
+
+        def broken(card, what):
+            if what == "get 0 16 limitlezz/threads.idx" and not changed:     # the log is copied already
+                changed.append(what)
+                self.put(LOG, message(0, SECRET), "ab")
+            return [("e", b"cannot be read")] if changed and what.endswith(" " + LOG) else ask(card, what)
+        with mock.patch.object(tb.Card, "_ask", broken):
+            self.assertEqual(self.backup(), 1, self.said)
+        self.assertTrue(self.folder.name.endswith("-INCOMPLETE"))
+        self.assertIs(self.manifest["complete"], False)
+        self.assertEqual(self.manifest["missing"], {LOG: "only an older copy, cannot be read"})
+        self.same(LOG)
+        self.assertEqual((self.folder / "sd" / LOG).read_bytes(), CARD[LOG])
+
     def test_folder_with_an_error(self):
         self.start()
         ask = tb.Card._ask
