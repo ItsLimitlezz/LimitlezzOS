@@ -32,17 +32,19 @@ The firmware is complete when:
 
 These maintainer-provided beta labels are the canonical near-term sequence. The broader phases below preserve that order, then add post-V0.96 completion work for OTA, the full App Store, security, feedback, emergency, and release hardening.
 
-**Current release: Beta 0.6.** MeshCore public chat (V0.6) + split airtime (V0.6) + encrypted DMs (V0.7) are implemented and hardware-verified against a live mesh — with both networks enabled the SX1262 enters SPLIT mode, dwells per the selected preset (60/40, 50/50, 40/60), switches ~6×/s, and receives on both profiles. **One open item:** V0.5 BLE companion advertises/serves GATT and the official app connects, but the session drops (connect-then-disconnect / reboot-on-connect); PR #4's want_config pacing + FromNum coalescing is merged and the device advertises without crashing — the phone-connect retest is pending. Also delivered this cycle: BLE config-sync hardening, Wi-Fi credentials in NVS, a CI size-budget gate, a local app-manifest scanner (SDK 0.1), a desktop SDL2 simulator with a 50+ assertion self-test harness, and Wi-Fi/BLE mutual exclusion (shared internal DMA RAM on the ESP32-S3).
+**Current release: Beta 0.7 (2026-12-25).** Faster interface at the panel's 60 frames per second, both networks at the same time by fast hopping, Meshtastic private channels, presets, trace route, position and pairing with a PIN, Lua apps from the SD card. The App Store is coming soon.
+
+**Beta 0.6:** MeshCore public chat (V0.6) + split airtime (V0.6) + encrypted DMs (V0.7) are implemented and hardware-verified against a live mesh — with both networks enabled the SX1262 enters SPLIT mode, dwells per the selected preset (60/40, 50/50, 40/60), switches ~6×/s, and receives on both profiles. **One open item:** V0.5 BLE companion advertises/serves GATT and the official app connects, but the session drops (connect-then-disconnect / reboot-on-connect); PR #4's want_config pacing + FromNum coalescing is merged and the device advertises without crashing — the phone-connect retest is pending. Also delivered this cycle: BLE config-sync hardening, Wi-Fi credentials in NVS, a CI size-budget gate, a local app-manifest scanner (SDK 0.1), a desktop SDL2 simulator with a 50+ assertion self-test harness, and Wi-Fi/BLE mutual exclusion (shared internal DMA RAM on the ESP32-S3).
 
 **MeshCore v1.19 sync (2026-12):** the clean-room MeshCore codec and radio backend were re-synced with upstream companion/repeater v1.19.0: UTF-8 text validation, group text type check, CLI_COMMAND (type 3), encrypted PATH decode for flood-DM delivery ACKs, 6-byte ACKs, Ed25519 advert signature verification, and the null-key sink guard. Codec tests in `tests/mcproto_test.c`; hardware retest pending.
 
-**Current release: Beta 0.6.** MeshCore public chat (V0.6) and encrypted DMs (V0.7) are implemented and hardware-verified against a live mesh. **Two open items:** (1) split airtime (the Meshtastic/MeshCore TDM scheduler) has a 2026-06-18 COM8 serial dwell/switch smoke pass on the opt-in MeshCore image, but still needs packet-loss, latency, and real dual-network traffic soak; (2) V0.5 BLE companion advertises/serves GATT and the official app connects, but the session drops immediately (connect-then-disconnect). Also delivered this cycle (outside the milestone list): a desktop SDL2 simulator with a 50+ assertion codec/scenario self-test harness, and Wi-Fi/BLE mutual exclusion (they share scarce internal DMA RAM on the ESP32-S3, so only one is resident at a time).
+**Beta 0.6:** MeshCore public chat (V0.6) and encrypted DMs (V0.7) are implemented and hardware-verified against a live mesh. **Two open items:** (1) split airtime (the Meshtastic/MeshCore TDM scheduler) has a 2026-06-18 COM8 serial dwell/switch smoke pass on the opt-in MeshCore image, but still needs packet-loss, latency, and real dual-network traffic soak; (2) V0.5 BLE companion advertises/serves GATT and the official app connects, but the session drops immediately (connect-then-disconnect). Also delivered this cycle (outside the milestone list): a desktop SDL2 simulator with a 50+ assertion codec/scenario self-test harness, and Wi-Fi/BLE mutual exclusion (they share scarce internal DMA RAM on the ESP32-S3, so only one is resident at a time).
 
 | Version | Milestone | Status |
 | --- | --- | --- |
 | V0.5 | BLE companion for Meshtastic | 🚧 Firmware done — advertises + GATT (ToRadio/FromRadio/FromNum) works on hardware; **connect-then-disconnect** with the official app is open |
 | V0.6 | MeshCore public chat and split airtime config | ✅ Public chat + split airtime hardware-verified (both nets → SPLIT mode, dwell per preset, ~6 switches/s, both receiving); presets config UI shipped (MT 60/40, Balanced 50/50, MC 40/60) |
-**Current release: Beta 0.6.** MeshCore public chat (V0.6) and encrypted DMs (V0.7) are implemented and hardware-verified against a live mesh. **Open item:** split airtime (the Meshtastic↔MeshCore TDM scheduler) may not be working reliably and needs re-verification. V0.5 BLE companion now advertises/serves GATT, reports current Meshtastic compatibility metadata, connects to the official Android app, populates nodes, and passes LongFast send/receive photo validation on COM8; reconnect/disconnect/coexistence soak remains to repeat. Also delivered this cycle (outside the milestone list): a desktop SDL2 simulator with a 50+ assertion codec/scenario self-test harness, and Wi-Fi/BLE mutual exclusion (they share scarce internal DMA RAM on the ESP32-S3, so only one is resident at a time).
+**Beta 0.6:** MeshCore public chat (V0.6) and encrypted DMs (V0.7) are implemented and hardware-verified against a live mesh. **Open item:** split airtime (the Meshtastic↔MeshCore TDM scheduler) may not be working reliably and needs re-verification. V0.5 BLE companion now advertises/serves GATT, reports current Meshtastic compatibility metadata, connects to the official Android app, populates nodes, and passes LongFast send/receive photo validation on COM8; reconnect/disconnect/coexistence soak remains to repeat. Also delivered this cycle (outside the milestone list): a desktop SDL2 simulator with a 50+ assertion codec/scenario self-test harness, and Wi-Fi/BLE mutual exclusion (they share scarce internal DMA RAM on the ESP32-S3, so only one is resident at a time).
 
 | Version | Milestone | Status |
 | --- | --- | --- |
@@ -51,8 +53,8 @@ These maintainer-provided beta labels are the canonical near-term sequence. The 
 | V0.6 | MeshCore public chat and split airtime config | In progress - public chat send/receive hardware-verified; split-airtime serial dwell/switch smoke passed on COM8; packet-loss, latency, and real dual-network traffic soak still open |
 | V0.7 | MeshCore DMs and private chats | ✅ Encrypted DMs (X25519 ECDH + AES) send/receive hardware-verified against a real MeshCore peer |
 | V0.8 | MeshCore USB companion and MeshCore BLE companion | In progress - USB MC0 mode now covers identity/status/node/thread snapshots, send boundaries, revision counters, event controls, and COM8 smoke hooks; BLE and external-app compatibility are still planned |
-| V0.9 | Code review, optimization, and emoji polish | ⬜ Not started |
-| V0.95 | Basic app SDK and infrastructure; Home UI supports adding apps and multiple home screens | 🚧 Local manifest scanner, Home paging, and detail shell started; runtime/catalog still TODO |
+| V0.9 | Code review, optimization, and emoji polish | In progress - scrolling at 60 frames per second without tearing, fast start-up; emoji still open |
+| V0.95 | Basic app SDK and infrastructure; Home UI supports adding apps and multiple home screens | 🚧 Lua runtime, Home pages, edit mode and widgets done; App Store coming soon |
 | V0.96 | Upgraded Wi-Fi password storage | ✅ Implemented on T-Deck hardware: credentials use ESP32 NVS, legacy `wifi.cfg` migrates/removes, and diagnostics do not print passwords |
 
 ## Phase 0 - Stabilize The Baseline
@@ -371,8 +373,9 @@ Exit criteria:
 Goal: let users install and update apps from a repository.
 
 Status: implemented and tested in the simulator against a local server
-(`tests/test_appstore.py`); not yet tested on hardware, and no public server or
-key is configured. See `docs/tdeck-network-app-catalog.md`.
+(`tests/test_appstore.py`); not yet tested on hardware. There is no public store yet:
+the address in `src/services/appstore_key.h` is empty, and the App Store says "Coming
+soon". See `docs/tdeck-network-app-catalog.md`.
 
 Deliverables:
 
@@ -386,7 +389,7 @@ Deliverables:
 - App sources: Official, Community (own address and key on the card), Local
   only. Done.
 - Publisher tools for a static site. Done: `scripts/appstore.py`.
-- Choose a host, make the production key, publish the first apps. Open.
+- Production key: done, its public half is in the firmware. Put the store online, publish the first apps. Open.
 - Icons and screenshots on the device. Open.
 
 Exit criteria:

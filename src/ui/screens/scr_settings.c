@@ -397,7 +397,7 @@ void lz_scr_settings(lv_obj_t *root)
     lq_section(body, "ABOUT", NULL, LQ_INK_MUTED);
     lv_obj_t *about = lq_group(body);
     const char *ks[2] = { "Device", "Firmware" };
-    const char *vs[2] = { "LilyGo T-Deck", "LimitlezzOS Beta 0.6" };
+    const char *vs[2] = { "LilyGo T-Deck", LZ_OS_VERSION };
     for(int i = 0; i < 2; i++) {
         lv_obj_t *r = lq_row(about, ks[i], NULL, false, false);
         lq_row_value(r, vs[i]);
