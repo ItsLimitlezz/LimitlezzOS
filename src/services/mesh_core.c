@@ -1141,9 +1141,10 @@ void lz_svc_sysinfo(lz_sysinfo_t *out)
 
 void lz_svc_set_identity(const char *long_name, const char *short_name)
 {
-    if(long_name && long_name[0])
+    /* our own names again, only to save them: a copy onto itself can come out empty */
+    if(long_name && long_name[0] && long_name != g_id.long_name)
         snprintf(g_id.long_name, sizeof g_id.long_name, "%s", long_name);
-    if(short_name && short_name[0])
+    if(short_name && short_name[0] && short_name != g_id.short_name)
         snprintf(g_id.short_name, sizeof g_id.short_name, "%s", short_name);
     g_have_identity = g_id_new = true;
     lz_store_save_identity(g_id.long_name, g_id.short_name);
