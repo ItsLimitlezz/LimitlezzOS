@@ -44,7 +44,7 @@ void lz_quick_fill(int i)
     snprintf(S.draft, LZ_DRAFT_MAX, "%s", QUICK[i]);
     if(!lz_convo_draft_refresh()) lz_rebuild();
 }
-static void quick_cb(lv_event_t *e) { lz_quick_fill((int)(intptr_t)lv_event_get_user_data(e)); }
+static void quick_cb(lv_event_t *e) { if(!lz_press_slid()) lz_quick_fill((int)(intptr_t)lv_event_get_user_data(e)); }
 
 bool lz_convo_draft_refresh(void)
 {
@@ -131,6 +131,7 @@ static void open_profile_async(void *p)
  * bubble text is "SHORT: message"; we recover the sender by short code. */
 static void channel_longpress_cb(lv_event_t *e)
 {
+    if(lz_press_slid()) return;
     lv_obj_t *bub = lv_event_get_target(e);
     lv_obj_t *lbl = lv_obj_get_child(bub, 0);
     if(!lbl) return;
@@ -144,6 +145,7 @@ static void channel_longpress_cb(lv_event_t *e)
 /* tap the name in a DM's header -> open that contact's profile */
 static void convo_header_cb(lv_event_t *e)
 {
+    if(lz_press_slid()) return;
     lz_node_rt *n = (lz_node_rt *)lv_event_get_user_data(e);
     if(n) lv_async_call(open_profile_async, n);
 }
@@ -151,6 +153,7 @@ static void convo_header_cb(lv_event_t *e)
 static void resend_async(void *p) { if(lz_svc_resend((int)(intptr_t)p)) lz_rebuild(); }
 static void resend_cb(lv_event_t *e)
 {
+    if(lz_press_slid()) return;
     lv_async_call(resend_async, lv_event_get_user_data(e));
 }
 
@@ -158,6 +161,7 @@ static void resend_cb(lv_event_t *e)
 static void mute_async(void *p) { lz_svc_toggle_mute((lz_thread_rt *)p); lz_rebuild(); }
 static void mute_longpress_cb(lv_event_t *e)
 {
+    if(lz_press_slid()) return;
     /* swallow the rest of this press so lifting the finger doesn't ALSO fire a
      * click and open the chat — you mute on hold, then tap again to enter */
     lv_indev_t *ind = lv_indev_get_act();

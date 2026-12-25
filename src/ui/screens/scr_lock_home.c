@@ -7,7 +7,7 @@
 
 /* ===== Lock ===== */
 
-static void lock_tap(void) { lz_ui_key(LZ_K_ENTER, 0); }  /* tap anywhere unlocks */
+static void lock_tap(void) { lz_ui_key(LZ_K_ENTER, 0); }  /* a tap or swipe anywhere unlocks */
 
 /* lock-screen notification: tapping it opens the conversation directly (which
  * clears its unread, so the notification goes away after you view it) */
@@ -72,6 +72,7 @@ void lz_scr_lock(lv_obj_t *root)
     lv_obj_set_size(unlock_layer, LZ_W, LZ_H);
     lv_obj_set_pos(unlock_layer, 0, 0);
     lz_on_click(unlock_layer, lock_tap);
+    lz_on_swipe(unlock_layer, lock_tap);
 
     lq_status_row(root);
 
@@ -125,6 +126,7 @@ void lz_scr_lock(lv_obj_t *root)
         lv_label_set_long_mode(snip, LV_LABEL_LONG_DOT);
         lv_obj_set_height(snip, lv_font_get_line_height(LQ_F_BODY));   /* one line */
         lz_on_click(card, notif_tap);
+        lz_on_swipe(card, lock_tap);
 
         if(more > 0) {
             char mb[20]; snprintf(mb, sizeof mb, "+%d more", more);

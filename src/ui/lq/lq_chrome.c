@@ -318,6 +318,7 @@ static lv_obj_t *status_pill(lv_obj_t *parent, const status_t *s)
     lz_battery_glyph(pill);
 
     lz_on_click(pill, lq_pill_open_cc);
+    lz_on_swipe(pill, lq_pill_open_cc);      /* pulled down */
     return pill;
 }
 

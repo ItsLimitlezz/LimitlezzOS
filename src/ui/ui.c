@@ -519,6 +519,7 @@ static void tap_item_async(void *p)
 
 static void tap_item_cb(lv_event_t *e)
 {
+    if(lz_press_slid()) return;
     lv_async_call(tap_item_async, lv_event_get_user_data(e));
 }
 
@@ -526,6 +527,7 @@ static void tap_fn_async(void *p) { ((void (*)(void))p)(); }
 
 static void tap_fn_cb(lv_event_t *e)
 {
+    if(lz_press_slid()) return;
     lv_async_call(tap_fn_async, lv_event_get_user_data(e));
 }
 
@@ -533,6 +535,17 @@ void lz_on_click(lv_obj_t *obj, void (*fn)(void))
 {
     lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
     lv_obj_add_event_cb(obj, tap_fn_cb, LV_EVENT_CLICKED, (void *)fn);
+}
+
+static void swipe_fn_cb(lv_event_t *e)
+{
+    if(lz_press_slid()) lv_async_call(tap_fn_async, lv_event_get_user_data(e));
+}
+
+void lz_on_swipe(lv_obj_t *obj, void (*fn)(void))
+{
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
+    lv_obj_add_event_cb(obj, swipe_fn_cb, LV_EVENT_CLICKED, (void *)fn);
 }
 
 /* The rest of the touch is ignored: the finger still lies there when the next

@@ -2,6 +2,9 @@
  * touch will do. In a list that can scroll it first has to rest for a moment, or
  * every swipe would flash the row it starts on.
  *
+ * It also tells a slide from a tap. LVGL only does where there is something to
+ * scroll: in a list that fits on the screen, sliding over a row opened it.
+ *
  * It hangs on the input driver's feedback hook, so rows need no callback of
  * their own. The light is drawn as part of the touched object, by a callback
  * that is only there meanwhile: showing it redraws that object and no more. */
@@ -10,14 +13,20 @@
 
 #define REST_MS      40
 #define REST_PX      3
+#define SLIDE_PX     15                  /* on the T-Deck a tap moves 0 to 2 px, hardly any touch 3 to 14 */
 #define MAX_AREA     (LZ_W * LZ_H / 2)   /* a tap anywhere on the lock screen need not light all of it */
 
 static lv_obj_t  *g_obj;                 /* touched; NULL = nothing (more) to light */
 static bool       g_lit;
 static uint32_t   g_since;
-static lv_point_t g_from;
+static lv_point_t g_from;                /* where the finger came down */
+static bool       g_slid;                /* it was further away than SLIDE_PX since */
 
 lv_obj_t *lz_press_lit(void) { return g_lit ? g_obj : NULL; }
+
+/* Only while a touch is handled: a key, or code that sends an event, has nothing
+ * to do with what the last finger did. */
+bool lz_press_slid(void) { return g_slid && lv_indev_get_act() != NULL; }
 
 static void draw_cb(lv_event_t *e)
 {
@@ -70,6 +79,8 @@ void lz_press_aim(const lv_indev_t *indev, const lv_indev_data_t *data)
 {
     if(!indev || data->state != LV_INDEV_STATE_PRESSED || indev->proc.state == LV_INDEV_STATE_PRESSED) return;
     lv_point_t p = data->point;
+    g_from = p;              /* here, as LVGL sends PRESSED again when a row is rebuilt under the finger */
+    g_slid = false;
     lv_obj_t *layers[] = { lv_layer_sys(), lv_layer_top(), lv_scr_act() }, *hit;
     for(int i = 0; i < 3; i++) {
         while((hit = lv_indev_search_obj(layers[i], &p)) != NULL) {
@@ -86,6 +97,13 @@ void lz_press_aim(const lv_indev_t *indev, const lv_indev_data_t *data)
 void lz_press_feedback(lv_indev_drv_t *drv, uint8_t code)
 {
     (void)drv;
+    int far = 0;
+    if(code == LV_EVENT_PRESSING || code == LV_EVENT_RELEASED) {     /* a fast finger lifts without a PRESSING on its way */
+        lv_point_t p;
+        lv_indev_get_point(lv_indev_get_act(), &p);
+        far = LV_MAX(LV_ABS(p.x - g_from.x), LV_ABS(p.y - g_from.y));
+        if(far > SLIDE_PX) g_slid = true;
+    }
     if(code == LV_EVENT_PRESSED) {
         lv_obj_t *obj = lv_indev_get_obj_act();
         drop();
@@ -93,16 +111,12 @@ void lz_press_feedback(lv_indev_drv_t *drv, uint8_t code)
         if((int)lv_obj_get_width(obj) * lv_obj_get_height(obj) > MAX_AREA) return;
         g_obj = obj;
         g_since = lv_tick_get();
-        lv_indev_get_point(lv_indev_get_act(), &g_from);
         lv_obj_add_event_cb(obj, gone_cb, LV_EVENT_DELETE, NULL);
         if(!in_a_list(obj)) light();
     } else if(!g_obj) {
         return;
     } else if(code == LV_EVENT_PRESSING) {
-        lv_point_t p;
-        lv_indev_get_point(lv_indev_get_act(), &p);
-        int far = LV_MAX(LV_ABS(p.x - g_from.x), LV_ABS(p.y - g_from.y));
-        if(!g_lit && far > REST_PX) drop();
+        if(g_slid || (!g_lit && far > REST_PX)) drop();
         else if(!g_lit && lv_tick_elaps(g_since) >= REST_MS) light();
     } else if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST || code == LV_EVENT_SCROLL_BEGIN) {
         drop();              /* before a list moves: its rows may be moved as pictures */
