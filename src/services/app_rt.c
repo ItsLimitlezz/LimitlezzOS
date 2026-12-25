@@ -736,13 +736,16 @@ static void do_get(void)
 
 static bool deleted(const char *path) { return remove(path) == 0 || lz_store_look(path, NULL) == LZ_AT_NOTHING; }
 
-/* Save under a new name, then swap: a crash leaves the old or the new value. A value that
- * cannot be read is not replaced, only deleted if the script says so. */
+/* Save under a new name, then swap: a crash leaves the old or the new value. It is written
+ * as .tmp, which nobody reads, and becomes .new when it is complete: do_get() takes a .new
+ * for the value. A value that cannot be read is not replaced, only deleted if the script
+ * says so. */
 static void do_set(void)
 {
-    char kv[200], nw[200];
+    char kv[200], nw[200], tmp[200];
     join(kv, sizeof kv, R->data, R->name, ".kv");
     join(nw, sizeof nw, R->data, R->name, ".new");
+    join(tmp, sizeof tmp, R->data, R->name, ".tmp");
     switch(R->step) {
     case 0: {
         if(R->wrote && lz_tick_ms() - R->last_write_ms < LZ_RT_WRITE_GAP_MS && R->state != LZ_RT_STOPPING) return;
@@ -760,6 +763,7 @@ static void do_set(void)
         R->old_size = size;
         if(R->len == 0) {
             if(!deleted(nw) || !deleted(kv)) { refuse("it could not be deleted"); return; }      /* in this order: the other one would come back */
+            remove(tmp);
             if(old) { R->data_used -= LV_MIN(R->data_used, R->old_size); R->data_keys--; }
             R->wrote = true;
             R->last_write_ms = lz_tick_ms();
@@ -781,24 +785,32 @@ static void do_set(void)
         if(r) { R->pos = 0; R->step = 2; }
         return; }
     case 2:
-        if(!file_open(nw, "wb")) { refuse("the SD card cannot be written"); return; }
+        if(!file_open(tmp, "wb")) { refuse("the SD card cannot be written"); return; }
         R->step = 3;
         return;
     case 3: {
         size_t n = R->len - R->pos;
         if(n > FILE_STEP) n = FILE_STEP;
-        if(fwrite(R->io + R->pos, 1, n, R->f) != n) { refuse("the SD card is full or failed"); remove(nw); return; }
+        if(fwrite(R->io + R->pos, 1, n, R->f) != n) { refuse("the SD card is full or failed"); remove(tmp); return; }
         R->pos += n;
         if(R->pos == R->len) R->step = 4;
         return; }
     case 4:
-        if(!file_close()) { refuse("the SD card is full or failed"); remove(nw); return; }
+        if(!file_close()) { refuse("the SD card is full or failed"); remove(tmp); return; }
         R->step = 5;
         return;
+    case 5: {
+        bool first = R->old_size == SIZE_MAX;
+        if(!first) remove(nw);                /* the card does not rename onto a file */
+        if(rename(tmp, first ? kv : nw) != 0) { refuse("the SD card cannot be written"); return; }
+        R->step = 6;
+        return; }
     default:
-        remove(kv);
-        if(rename(nw, kv) != 0) { refuse("the SD card cannot be written"); return; }
         if(R->old_size == SIZE_MAX) { R->data_keys++; R->old_size = 0; }
+        else {
+            remove(kv);
+            if(rename(nw, kv) != 0) { refuse("the SD card cannot be written"); return; }
+        }
         R->data_used = R->data_used - LV_MIN(R->data_used, R->old_size) + R->len;
         R->wrote = true;
         R->last_write_ms = lz_tick_ms();

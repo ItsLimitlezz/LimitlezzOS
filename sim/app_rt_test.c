@@ -457,6 +457,7 @@ static const struct {
     const char *what, *kv, *nw;            /* what is on the card before: best.kv, best.new */
     const char *src;
     const char *was, *now;                 /* the value before, and after a run without an error */
+    const char *half;                      /* a save that was cut off: best.tmp */
 } CASES[] = {
     { "a value is read", "n100", NULL, "assert(storage.get('best', 'none') == 100, 'LOST') app.exit()", "n100", "n100" },
     { "a value is read after an interrupted save", NULL, "n100", "assert(storage.get('best', 'none') == 100, 'LOST') app.exit()", "n100", "n100" },
@@ -466,6 +467,10 @@ static const struct {
     { "a score is saved over a leftover", "n100", "n1", "storage.set('best', 200) app.exit()", "n100", "n200" },
     { "the first score is saved", NULL, NULL, "storage.set('best', 200) app.exit()", "", "n200" },
     { "a long value is saved", g_xs, NULL, "storage.set('best', ('y'):rep(3799)) app.exit()", g_xs, g_ys },
+    { "the first long value is saved", NULL, NULL, "storage.set('best', ('y'):rep(3799)) app.exit()", "", g_ys },
+    { "half of a first save is no value", NULL, NULL, "assert(storage.get('best', 'none') == 'none', 'HALF') app.exit()", "", "", "n1" },
+    { "half of a save changes nothing", "n100", NULL, "assert(storage.get('best', 'none') == 100, 'LOST') app.exit()", "n100", "n100", "n1" },
+    { "a score is saved over half of a save", NULL, NULL, "storage.set('best', 200) app.exit()", "", "n200", "n1" },
     { "a value is deleted", "n100", "n1", "storage.set('best', nil) app.exit()", "n100", "" },
     { "a file of the app is read", "n100", NULL, "assert(#app.read('big.txt') == 9000, 'LOST') app.exit()", "n100", "n100" },
 };
@@ -475,6 +480,8 @@ static void card_case(int c)
 {
     remove(BEST ".kv");
     remove(BEST ".new");
+    remove(BEST ".tmp");
+    if(CASES[c].half) put_file(BEST ".tmp", CASES[c].half, strlen(CASES[c].half));
     if(CASES[c].kv) put_file(BEST ".kv", CASES[c].kv, strlen(CASES[c].kv));
     if(CASES[c].nw) put_file(BEST ".new", CASES[c].nw, strlen(CASES[c].nw));
 }
@@ -505,6 +512,7 @@ static const char *card_wrong(int c, bool ended, bool fault)
     const char *e = lz_rt_error(), *v = saved();
     if(!ended) return "it never ended";
     if(strstr(e, "LOST")) return "a value counted as missing";
+    if(strstr(e, "HALF")) return "half of a value counted";
     if(e[0] && !strstr(e, "SD card") && !strstr(e, "cannot be read") && !strstr(e, "not be deleted")) return "the message does not name the card";
     if(e[0] && !fault) return "it stopped";
     if(!e[0] && strcmp(v, CASES[c].now) != 0) return "told that it is saved, but it is not";
