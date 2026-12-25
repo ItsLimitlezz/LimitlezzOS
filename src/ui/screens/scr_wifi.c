@@ -55,15 +55,11 @@ static void wifi_activate(int idx)
 static void signal_bars(lv_obj_t *parent, int rssi)
 {
     int strength = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
-    lv_obj_t *box = lv_obj_create(parent);
-    lv_obj_remove_style_all(box);
-    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *box = lq_obj(parent);
     lv_obj_set_size(box, 4 * 3 + 3 * 2, 11);
     static const int hs[4] = { 4, 6, 8, 11 };
     for(int i = 0; i < 4; i++) {
-        lv_obj_t *b = lv_obj_create(box);
-        lv_obj_remove_style_all(b);
-        lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *b = lq_obj(box);
         lv_obj_set_size(b, 3, hs[i]);
         lv_obj_set_style_radius(b, 1, 0);
         lv_obj_set_style_bg_color(b, i < strength ? lq_ink(LQ_INK_PRIMARY) : lq_ink(LQ_INK_MUTED), 0);
@@ -72,8 +68,27 @@ static void signal_bars(lv_obj_t *parent, int rssi)
     }
 }
 
+static lv_obj_t *g_pw_label;   /* masked password, NULL while it shows the placeholder */
+
+#define PW_SHOWN 32
+static void pw_mask(char *out, size_t cap)
+{
+    size_t n = strlen(S.draft), i = 0;
+    for(; n > 0 && i + 3 < cap; n--, i += 3) memcpy(out + i, "\xE2\x80\xA2", 3);   /* bullets */
+    out[i] = 0;
+}
+
+bool lz_wifi_pw_refresh(void)
+{
+    if(S.view != LZ_V_WIFI || !S.wifi_pw_mode || !g_pw_label || !S.draft[0]) return false;
+    char mask[PW_SHOWN * 3 + 1]; pw_mask(mask, sizeof mask);
+    lv_label_set_text(g_pw_label, mask);
+    return true;
+}
+
 void lz_scr_wifi(lv_obj_t *root)
 {
+    g_pw_label = NULL;
     bool on = lz_wifi_enabled();
     bool pw = S.wifi_pw_mode;          /* while the dialog is open no row shows focus */
     int st = lz_wifi_status();
@@ -95,12 +110,12 @@ void lz_scr_wifi(lv_obj_t *root)
     lv_obj_t *row = lq_row(tg, "Wi-Fi", NULL, !pw && S.focus == 0, false);
     lq_row_lead_tile(row, LZ_I_WIFI, LQ_TILE_BLUE);
     lq_row_toggle(row, on, false);
-    lz_nav_track(row, 0);
+    lz_nav_track_lens(row, 0, LQ_R_ROW);
 
     row = lq_row(tg, "Auto-connect", NULL, !pw && S.focus == 1, false);
     lq_row_lead_tile(row, LZ_I_BOLT, LQ_TILE_AMBER);
     lq_row_toggle(row, lz_wifi_autoconnect(), false);
-    lz_nav_track(row, 1);
+    lz_nav_track_lens(row, 1, LQ_R_ROW);
 
     if(!on) {
         const char *sv = lz_wifi_saved_ssid();
@@ -132,7 +147,7 @@ void lz_scr_wifi(lv_obj_t *root)
         signal_bars(row, nets[i].rssi);
         /* long-press a remembered network to forget it (then re-tap to set a new password) */
         if(saved) { lv_obj_add_event_cb(row, wifi_forget_cb, LV_EVENT_LONG_PRESSED, NULL); any_saved = true; }
-        lz_nav_track(row, i + 2);
+        lz_nav_track_lens(row, i + 2, LQ_R_ROW);
     }
     if(any_saved) lq_label(body, "Hold a saved network to forget it.", LQ_F_META, LQ_INK_MUTED);
 
@@ -155,16 +170,13 @@ void lz_scr_wifi(lv_obj_t *root)
         lv_obj_set_flex_align(field, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_left(field, 12, 0);
         lv_obj_set_style_pad_column(field, 2, 0);
-        char mask[40]; size_t pl = strlen(S.draft); if(pl > 32) pl = 32;
-        for(size_t i = 0; i < pl; i++) mask[i] = '*';
-        mask[pl] = 0;
+        char mask[PW_SHOWN * 3 + 1]; pw_mask(mask, sizeof mask);
         bool empty = !S.draft[0];
-        lq_label(field, empty ? "Password" : mask, LQ_F_BODY,
-                 empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
+        lv_obj_t *txt = lq_label(field, empty ? "Password" : mask, LQ_F_BODY,
+                                 empty ? LQ_INK_MUTED : LQ_INK_PRIMARY);
         if(!empty) {
-            lv_obj_t *caret = lv_obj_create(field);
-            lv_obj_remove_style_all(caret);
-            lv_obj_clear_flag(caret, LV_OBJ_FLAG_SCROLLABLE);
+            g_pw_label = txt;
+            lv_obj_t *caret = lq_obj(field);
             lv_obj_set_size(caret, 2, 16);
             lv_obj_set_style_bg_color(caret, lq_ink(LQ_INK_MESH), 0);
             lv_obj_set_style_bg_opa(caret, LV_OPA_COVER, 0);
@@ -173,9 +185,7 @@ void lz_scr_wifi(lv_obj_t *root)
         lq_label(card, "Type the password, then press Enter", LQ_F_META, LQ_INK_MUTED);
 
         /* Cancel / Join buttons (tappable) */
-        lv_obj_t *btns = lv_obj_create(card);
-        lv_obj_remove_style_all(btns);
-        lv_obj_clear_flag(btns, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *btns = lq_obj(card);
         lv_obj_set_width(btns, lv_pct(100));
         lv_obj_set_height(btns, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);

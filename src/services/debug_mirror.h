@@ -22,6 +22,7 @@
  * Host -> device lines start with '@' (not echoed, don't keep the screen awake):
  *   @on (also the keep-alive)  @off  @full  @key <name>  @char <code>
  *   @down <x> <y>  @move <x> <y>  @up
+ *   @sd ...: see card_copy.h
  *
  * Runs on the UI task only. Costs nothing but one branch per flush when off.
  */
@@ -57,7 +58,8 @@ bool lz_mirror_line(const char *line);                /* one '@' line; false = n
 
 /* display flush hook; px is RGB565, native byte order */
 void lz_mirror_flush(int x1, int y1, int x2, int y2, const uint16_t *px);
-void lz_mirror_poll(uint32_t budget_ms);              /* main loop: send what's pending */
+void lz_mirror_poll(uint32_t budget_ms);              /* main loop: send what's pending; 0 = only the sign of life */
+bool lz_mirror_shows(const uint16_t *px);             /* tests: is this whole screen the picture it has? */
 
 /* pointer from the host. Call from the touch driver's read callback; returns
  * true while the host owns the pointer (then x, y and down are set). */

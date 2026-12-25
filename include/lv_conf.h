@@ -13,6 +13,29 @@
 
 #define LV_MEM_CUSTOM 0
 #define LV_MEM_SIZE (96U * 1024U)
+#ifdef LZ_TARGET_TDECK
+/* The widget pool lives in PSRAM: small structs that the data cache serves well.
+ * That frees 96 KB of internal RAM, part of which holds the render bands
+ * (main_tdeck.cpp), where every pixel is written several times per frame. */
+#define LV_MEM_POOL_INCLUDE "esp_heap_caps.h"
+#define LV_MEM_POOL_ALLOC(size) heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+/* LV_ATTRIBUTE_FAST_MEM stays empty: what runs from internal RAM is chosen by
+ * function in scripts/hot_functions.txt. LVGL's own choice was 14 KB, two thirds
+ * of it for code a scrolling list never calls. */
+#endif
+/* libc memcpy copies words even when source and destination are misaligned to
+ * each other; LVGL's own falls back to single bytes */
+#define LV_MEMCPY_MEMSET_STD 1
+/* anti-aliased corner tables, one per radius on screen (default 4 is fewer than
+ * a screen uses, so they were rebuilt on every draw) */
+#define LV_CIRCLE_CACHE_SIZE 16
+/* keep the last blurred shadow corner (focus lens glow: 11 + radius), 1 KB */
+#define LV_SHADOW_CACHE_SIZE 32
+
+/* LVGL checks every allocation; its default answer to a full pool is to hang
+ * for ever. Log it and restart instead (services/debug_trace.c). */
+#define LV_ASSERT_HANDLER_INCLUDE "lz_tick.h"
+#define LV_ASSERT_HANDLER lz_ui_out_of_memory();
 
 #define LV_DISP_DEF_REFR_PERIOD 16      /* up to ~60 refreshes/s (Liquid UI target) */
 #define LV_INDEV_DEF_READ_PERIOD 30
@@ -32,7 +55,7 @@
 #define LV_USE_BMP 0
 #define LV_USE_SJPG 0
 #define LV_USE_GIF 0
-#define LV_USE_QRCODE 0
+#define LV_USE_QRCODE 1
 #define LV_USE_FREETYPE 0
 #define LV_USE_FFMPEG 0
 
@@ -41,7 +64,7 @@
 #define LV_USE_BAR 0
 #define LV_USE_BTN 0
 #define LV_USE_BTNMATRIX 0
-#define LV_USE_CANVAS 0
+#define LV_USE_CANVAS 1
 #define LV_USE_CHECKBOX 0
 #define LV_USE_DROPDOWN 0
 #define LV_USE_IMG 1        /* needed by snapshot */

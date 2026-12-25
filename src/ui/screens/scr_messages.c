@@ -1,5 +1,6 @@
 /* Messages (unified inbox: Direct/Channels tabs, network filter chips)
  * + Conversation (network-bound thread with tagged compose bar) */
+#include "../../services/mt_channels.h"
 #include "../ui.h"
 #include "../lq/lq.h"
 #include <stdio.h>
@@ -29,10 +30,9 @@ static void draft_label_text(const lz_thread_rt *t, char *out, size_t cap, bool 
     lv_txt_get_size(&sz, S.draft, LQ_F_BODY, 0, 0, LV_COORD_MAX, 0);
     if(sz.x <= maxw) return;
 
-    int start = 0;
-    while(S.draft[start]) {
-        lv_txt_get_size(&sz, S.draft + start, LQ_F_BODY, 0, 0, LV_COORD_MAX, 0);
-        if(sz.x <= maxw - 12) break;          /* leave room for the ellipsis */
+    int start = 0, w = sz.x;                  /* keys only type ASCII: one byte, one glyph */
+    while(S.draft[start] && w > maxw - 12) {  /* leave room for the ellipsis */
+        w -= lv_font_get_glyph_width(LQ_F_BODY, (uint8_t)S.draft[start], (uint8_t)S.draft[start + 1]);
         start++;
     }
     snprintf(out, cap, "...%s", S.draft + start);
@@ -76,16 +76,20 @@ void lz_open_convo(lz_thread_rt *t)
     lz_go(LZ_V_CONVO);
 }
 
+static lz_thread_rt *g_opened;   /* chat opened from the list: focused again when coming back */
+
 static void messages_activate(int idx)
 {
-    if(idx >= 0 && idx < vis_thread_count) lz_open_convo(vis_threads[idx]);
+    if(idx < 0 || idx >= vis_thread_count) return;
+    g_opened = vis_threads[idx];
+    lz_open_convo(g_opened);
 }
 
-static void tap_tab_dms(void)      { if(S.msg_tab != LZ_TAB_DMS)      { S.msg_tab = LZ_TAB_DMS;      S.focus = 0; lz_rebuild(); } }
-static void tap_tab_channels(void) { if(S.msg_tab != LZ_TAB_CHANNELS) { S.msg_tab = LZ_TAB_CHANNELS; S.focus = 0; lz_rebuild(); } }
-static void tap_filter_all(void)   { S.msg_filter = LZ_FILT_ALL; S.focus = 0; lz_rebuild(); }
-static void tap_filter_mt(void)    { S.msg_filter = LZ_FILT_MT;  S.focus = 0; lz_rebuild(); }
-static void tap_filter_mc(void)    { S.msg_filter = LZ_FILT_MC;  S.focus = 0; lz_rebuild(); }
+static void tap_tab_dms(void)      { if(S.msg_tab != LZ_TAB_DMS)      { S.msg_tab = LZ_TAB_DMS;      lz_nav_tab_changed(); } }
+static void tap_tab_channels(void) { if(S.msg_tab != LZ_TAB_CHANNELS) { S.msg_tab = LZ_TAB_CHANNELS; lz_nav_tab_changed(); } }
+static void tap_filter_all(void)   { S.msg_filter = LZ_FILT_ALL; S.focus = 0; lz_nav_forget_place(); lz_rebuild(); }
+static void tap_filter_mt(void)    { S.msg_filter = LZ_FILT_MT;  S.focus = 0; lz_nav_forget_place(); lz_rebuild(); }
+static void tap_filter_mc(void)    { S.msg_filter = LZ_FILT_MC;  S.focus = 0; lz_nav_forget_place(); lz_rebuild(); }
 static void tap_compose(void)      { lz_go(LZ_V_CONTACTS); }
 static void tap_send(void)         { lz_ui_key(LZ_K_ENTER, 0); }
 
@@ -121,7 +125,7 @@ bool lz_messages_key(char c)
 static void open_profile_async(void *p)
 {
     lz_node_rt *n = (lz_node_rt *)p;
-    if(n) { S.contact_sel = n; lz_go(LZ_V_CONTACT); lz_rebuild(); }
+    if(n) { S.contact_sel = n; lz_go(LZ_V_CONTACT); }
 }
 /* long-press an incoming channel message -> open the sender's profile. The
  * bubble text is "SHORT: message"; we recover the sender by short code. */
@@ -166,11 +170,11 @@ static void mute_longpress_cb(lv_event_t *e)
 static void mute_moon(lv_obj_t *parent)
 {
     lv_obj_t *wrap = lz_box(parent);
-    lv_obj_set_size(wrap, 10, 10);
+    lv_obj_set_size(wrap, 9, 9);
     lv_obj_t *full = lz_dot(wrap, 9, lq_ink(LQ_INK_MUTED));
     lv_obj_center(full);
     lv_obj_t *cut = lz_dot(wrap, 7, LQ_C_GLASS_DARK);
-    lv_obj_align(cut, LV_ALIGN_TOP_RIGHT, 1, -1);
+    lv_obj_align(cut, LV_ALIGN_TOP_RIGHT, 1, -2);
 }
 
 static void net_note(lv_obj_t *body)
@@ -195,10 +199,76 @@ static void net_note(lv_obj_t *body)
     lv_obj_set_width(nl, lv_pct(100));
 }
 
+static lv_obj_t *g_rows;                    /* their card */
+static uint32_t  g_look[LZ_MAX_THREADS];    /* thread_look() when a row was built */
+
+static uint32_t thread_look(const lz_thread_rt *t)
+{
+    char ago[8] = { 0 };
+    lz_fmt_ago(t->last_ts, ago, sizeof ago);
+    return lz_hash(lz_hash(0, t, sizeof *t), ago, strlen(ago));
+}
+
+static lv_obj_t *thread_row(lv_obj_t *grp, int i)
+{
+    lz_thread_rt *t = vis_threads[i];
+    g_look[i] = thread_look(t);
+    char ago[8]; lz_fmt_ago(t->last_ts, ago, sizeof ago);
+    lv_obj_t *row;
+    if(!t->is_channel) {
+        row = lq_row(grp, t->name, t->last_text, i == S.focus, !net_on(t->net));
+        char tag[2] = { t->name[0] ? t->name[0] : '?', 0 };
+        lq_row_lead_avatar(row, tag, t->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
+    } else {
+        row = lq_row(grp, t->name, t->last_text[0] ? t->last_text : "Tap to open the channel",
+                     i == S.focus, !net_on(t->net));
+        lq_row_lead_tile(row, LZ_I_TAG, t->net == LZ_NET_MC ? LQ_TILE_AMBER : LQ_TILE_TEAL);
+    }
+    if(t->muted) mute_moon(row);   /* silenced: a crescent instead of the unread badge */
+    lq_row_time_badge(row, t->last_ts ? ago : "", t->muted ? 0 : t->unread);
+    lv_obj_add_event_cb(row, mute_longpress_cb, LV_EVENT_LONG_PRESSED, t); /* hold = silence */
+    lz_nav_track_lens(row, i, LQ_R_ROW);
+    return row;
+}
+
+/* the chats of this tab, newest first (DMs and channels live on separate tabs) */
+static int visible_threads(lz_thread_rt **out)
+{
+    int n = 0, all = lz_svc_thread_count_all();
+    for(int i = 0; i < all; i++) {
+        lz_thread_rt *th = lz_svc_thread_at(i);
+        if(th->is_channel == (S.msg_tab != LZ_TAB_DMS) && filter_match(th->net)) out[n++] = th;
+    }
+    return n;
+}
+
+bool lz_messages_live(void)
+{
+    lz_thread_rt *now[LZ_MAX_THREADS];
+    int n = visible_threads(now);
+    if(n != vis_thread_count) return false;
+    bool order = false, any = false, news[LZ_MAX_THREADS];
+    for(int i = 0; i < n; i++) {
+        order |= now[i] != vis_threads[i];
+        any |= news[i] = now[i] != vis_threads[i] || thread_look(now[i]) != g_look[i];
+    }
+    if(!any) return true;
+    /* scrolled, and the order changes: the rows on the screen stay in their place, see lz_nav_follow() */
+    if(S.hints || (order && lv_obj_get_scroll_y(lz_nav_scroll()) >= (LQ_ROW_H2 + LQ_ROW_GAP) / 2)) return false;
+    memcpy(vis_threads, now, (size_t)n * sizeof *now);
+    for(int i = 0; i < n; i++) if(news[i]) lz_lazy_again(g_rows, i, i, thread_row);
+    if(lz_lazy_fill()) lq_lens_flush();
+    return true;
+}
+
 void lz_scr_messages(lv_obj_t *root)
 {
     lv_obj_t *body = lq_body(root, false);
-    lv_obj_set_style_pad_top(body, LQ_CONTENT_Y + 26, 0);   /* room for the tab/chip strip */
+    /* the list starts below the tab/chip strip, or its rows show through it */
+    lv_obj_set_pos(body, 0, LQ_CONTENT_Y + 21);
+    lv_obj_set_height(body, LZ_H - (LQ_CONTENT_Y + 21));
+    lv_obj_set_style_pad_top(body, 5, 0);
+    if(S.hints) lv_obj_set_style_pad_bottom(body, 36, 0);   /* and for the hint bar */
 
     /* tab + chip strip, fixed under the header */
     lv_obj_t *strip = lz_box(root);
@@ -223,34 +293,22 @@ void lz_scr_messages(lv_obj_t *root)
     else lv_obj_set_style_opa(mc_chip, LV_OPA_70, 0);   /* locked, but still legible */
 
     bool dms = (S.msg_tab == LZ_TAB_DMS);
-    int tn = lz_svc_thread_count_all();
-    vis_thread_count = 0;
-    for(int i = 0; i < tn; i++) {
-        lz_thread_rt *th = lz_svc_thread_at(i);   /* newest-first */
-        if(th->is_channel != !dms) continue;      /* DMs and channels live on separate tabs */
-        if(filter_match(th->net)) vis_threads[vis_thread_count++] = th;
-    }
+    int was_n = vis_thread_count;
+    lz_thread_rt *was[LZ_MAX_THREADS];
+    memcpy(was, vis_threads, sizeof was);
+    vis_thread_count = visible_threads(vis_threads);
+    lz_nav_follow((void *const *)was, was_n, (void *const *)vis_threads, vis_thread_count, LQ_ROW_H2 + LQ_ROW_GAP);
 
-    lv_obj_t *grp = vis_thread_count > 0 ? lq_group(body) : NULL;
+    /* a reply moves the chat to the top: follow it instead of its old place */
+    if(lz_nav_returning())
+        for(int i = 0; i < vis_thread_count; i++) if(vis_threads[i] == g_opened) S.focus = i;
+    g_opened = NULL;
+
+    lv_obj_t *grp = g_rows = vis_thread_count > 0 ? lq_group(body) : NULL;
     lv_obj_t *rows[LZ_MAX_THREADS] = { NULL };
     for(int i = 0; i < vis_thread_count; i++) {
-        lz_thread_rt *t = vis_threads[i];
-        char ago[8]; lz_fmt_ago(t->last_ts, ago, sizeof ago);
-        lv_obj_t *row;
-        if(dms) {
-            row = lq_row(grp, t->name, t->last_text, i == S.focus, !net_on(t->net));
-            char tag[2] = { t->name[0] ? t->name[0] : '?', 0 };
-            lq_row_lead_avatar(row, tag, t->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
-        } else {
-            row = lq_row(grp, t->name, t->last_text[0] ? t->last_text : "Tap to open the channel",
-                         i == S.focus, !net_on(t->net));
-            lq_row_lead_tile(row, LZ_I_TAG, t->net == LZ_NET_MC ? LQ_TILE_AMBER : LQ_TILE_TEAL);
-        }
-        if(t->muted) mute_moon(row);   /* silenced: a crescent instead of the unread badge */
-        lq_row_time_badge(row, t->last_ts ? ago : "", t->muted ? 0 : t->unread);
-        lv_obj_add_event_cb(row, mute_longpress_cb, LV_EVENT_LONG_PRESSED, t); /* hold = silence */
-        lz_nav_track(row, i);
-        rows[i] = row;
+        if(S.hints) rows[i] = thread_row(grp, i);      /* the badges need the real rows */
+        else lz_lazy_row(body, grp, LQ_ROW_H2, i, thread_row);
     }
     if(dms) net_note(body);
     lz_nav_set(1, vis_thread_count, messages_activate);
@@ -281,6 +339,33 @@ void lz_scr_messages(lv_obj_t *root)
 
 /* ===== Conversation ===== */
 
+/* DM header is tappable -> the contact's profile (Message / Add contact).
+ * Channels have no single peer, so only wire it for direct threads. */
+static lz_node_rt *convo_peer(const lz_thread_rt *t)
+{
+    return (!t->is_channel && t->node_num != LZ_BROADCAST) ? lz_svc_node_by_num(t->node_num) : NULL;
+}
+
+static void convo_channel_tap(void) { if(S.convo && S.convo->chan) lz_open_channel(S.convo->chan, NULL); }
+
+static uint32_t convo_look(const lz_thread_rt *t, const lz_node_rt *peer)
+{
+    const lz_msg_rt *m;
+    int n = lz_svc_tail(&m), heard = lz_svc_heard_count(t);
+    uint32_t h = lz_hash(lz_hash(0, t, sizeof *t), m, (size_t)n * sizeof *m);
+    h = lz_hash(lz_hash(h, &heard, sizeof heard), &peer, sizeof peer);
+    if(t->chan) { bool key = lz_chan_by_id(t->chan) != NULL; h = lz_hash(h, &key, sizeof key); }
+    return peer ? lz_hash(h, peer->shortcode, sizeof peer->shortcode) : h;
+}
+static uint32_t g_convo_look;
+
+/* what is new in this chat takes a rebuild; everything else shows nowhere in it */
+bool lz_convo_live(void)
+{
+    lz_thread_rt *t = S.convo ? S.convo : lz_svc_thread_at(0);
+    return t && convo_look(t, convo_peer(t)) == g_convo_look;
+}
+
 void lz_scr_convo(lv_obj_t *root)
 {
     g_draft_label = NULL;
@@ -289,18 +374,18 @@ void lz_scr_convo(lv_obj_t *root)
     lz_thread_rt *t = S.convo;
     if(!t) t = lz_svc_thread_at(0);
     if(!t) return;
-
-    /* DM header is tappable -> the contact's profile (Message / Add contact).
-     * Channels have no single peer, so only wire it for direct threads. */
-    lz_node_rt *peer = (!t->is_channel && t->node_num != LZ_BROADCAST)
-                       ? lz_svc_node_by_num(t->node_num) : NULL;
+    lz_node_rt *peer = convo_peer(t);
+    g_convo_look = convo_look(t, peer);
 
     /* thread */
     lv_obj_t *body = lq_body(root, true);
     if(t->messageable) lv_obj_set_style_pad_bottom(body, lv_obj_get_style_pad_bottom(body, 0) + 22, 0);
 
     char cap[64];
-    snprintf(cap, sizeof cap, "Encrypted \xC2\xB7 %s \xC2\xB7 %s", lz_net_name(t->net), t->addr);
+    const mt_channel_t *chan = t->chan ? lz_chan_by_id(t->chan) : NULL;
+    if(!t->chan) snprintf(cap, sizeof cap, "Encrypted \xC2\xB7 %s \xC2\xB7 %s", lz_net_name(t->net), t->addr);
+    else snprintf(cap, sizeof cap, "%s", !chan ? "No key for this channel: nothing is sent" :
+                  lz_chan_is_open(chan) ? "Not private: its key is public" : "Only people with the key can read this");
     lv_obj_t *caption = lq_label(body, cap, LQ_F_META, LQ_INK_MUTED);
     lv_obj_set_width(caption, lv_pct(100));
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
@@ -331,13 +416,9 @@ void lz_scr_convo(lv_obj_t *root)
                 break;
             case LZ_MSG_DELIVERED: st = "delivered"; break;
             case LZ_MSG_FAILED:
-                st = msgs[i].retries >= LZ_MSG_RETRY_MAX
-                   ? "failed - retry limit"
-                   : msgs[i].fail_reason == LZ_FAIL_RADIO_SEND
-                   ? "failed - radio send"
-                   : msgs[i].fail_reason == LZ_FAIL_ACK_TIMEOUT
-                   ? "failed - ack timeout"
-                   : "failed - hold to resend";
+                st = msgs[i].fail_reason == LZ_FAIL_RADIO_SEND ? "not sent - hold to resend"
+                   : msgs[i].fail_reason == LZ_FAIL_REFUSED ? "they can't decrypt it - hold to resend"
+                   : "no answer - hold to resend";
                 break;
             default: break;
         }
@@ -374,20 +455,23 @@ void lz_scr_convo(lv_obj_t *root)
             lv_obj_add_event_cb(bub, channel_longpress_cb, LV_EVENT_LONG_PRESSED, NULL);
         }
         /* long-press a failed (red) sent bubble to resend it */
-        if(self && msgs[i].status == LZ_MSG_FAILED &&
-           msgs[i].retries < LZ_MSG_RETRY_MAX) {
+        if(self && msgs[i].status == LZ_MSG_FAILED) {
             lv_obj_add_flag(bub, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(bub, resend_cb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
         }
     }
 
     /* glass header over the body: title + net · path */
-    char sub[40]; snprintf(sub, sizeof sub, "%s \xC2\xB7 %s", lz_net_name(t->net), t->path);
+    char sub[40]; snprintf(sub, sizeof sub, "%s \xC2\xB7 %s", lz_net_name(t->net), !t->chan ? t->path :
+                           !chan ? "No key" : lz_chan_is_open(chan) ? "Public key" : "Private");
     lv_obj_t *hdr = lq_header(root, t->name, sub, true);
     if(peer) {
         lq_avatar(lq_header_lead(hdr), peer->shortcode, t->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT, 22);
         lv_obj_t *info = lq_circle_btn(lq_header_right(hdr), "\xEE\xA2\x8E", false);   /* info glyph U+E88E */
+        lv_obj_add_flag(info, LZ_FLAG_TAPPABLE);
         lv_obj_add_event_cb(info, convo_header_cb, LV_EVENT_CLICKED, peer);
+    } else if(t->chan) {
+        lz_on_click(lq_circle_btn(lq_header_right(hdr), "\xEE\xA2\x8E", false), convo_channel_tap);
     }
 
     /* read-only thread (MeshCore in Stage 1, infrastructure): no composer */
@@ -405,9 +489,7 @@ void lz_scr_convo(lv_obj_t *root)
     }
 
     /* quick replies: three chips above the composer, keys 1/2/3 */
-    lv_obj_t *qr = lv_obj_create(root);
-    lv_obj_remove_style_all(qr);
-    lv_obj_clear_flag(qr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *qr = lq_obj(root);
     lv_obj_set_size(qr, 308, LQ_CHIP_H);
     lv_obj_set_pos(qr, 6, 240 - 7 - 33 - 5 - LQ_CHIP_H);
     lv_obj_set_flex_flow(qr, LV_FLEX_FLOW_ROW);
@@ -416,7 +498,7 @@ void lz_scr_convo(lv_obj_t *root)
     static const char *const KEYS[3] = { "1", "2", "3" };
     for(int i = 0; i < 3; i++) {
         lv_obj_t *ch = lq_chip(qr, QUICK[i], false, LQ_NET_NONE, KEYS[i]);
-        lv_obj_add_flag(ch, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(ch, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
         lv_obj_add_event_cb(ch, quick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
 

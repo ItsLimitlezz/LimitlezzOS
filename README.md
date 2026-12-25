@@ -29,7 +29,7 @@ glyph, grouped settings cards).
 |------|---------|
 | **Display** | 320x240 ST7789 TFT, double PSRAM framebuffers, tear-free full-frame push, 5-100% LEDC PWM backlight |
 | **Input** | Trackball focus engine (row-major grid), GT911 capacitive touch (3-tap calibration), ESP32-C3 QWERTY keyboard |
-| **Meshtastic** | LongFast channel send/receive, PKI DMs (X25519 + AES-256-CCM), node discovery (250 max), message history, delivery status (sending/delivered/failed + long-press resend) |
+| **Meshtastic** | Public channel send/receive on LongFast or one of eight other radio presets (US band; new, tested against firmware 2.7.26 on a computer), up to 7 private channels (new, by key or by link; QR code to share), PKI DMs (X25519 + AES-256-CCM), node discovery (250 max), message history, delivery status (sending/delivered/failed + long-press resend) |
 | **MeshCore** | Public-channel chat, encrypted DMs, self-advert Ed25519 signing, time-division multiplexed on the same SX1262 radio, wire-compatible with MeshCore v1.19.0 (Ed25519-verified adverts, encrypted PATH delivery ACKs, UTF-8 validated text) |
 | **Companion bridges** | Meshtastic over USB serial (official app), BLE GATT service (advertising + ToRadio/FromRadio), MeshCore MC0 over USB (v0) |
 | **Time** | NTP sync over Wi-Fi, named timezone picker (EST, PST...), automatic US/EU DST, 12-hour (AM/PM) or 24-hour format, manual clock editor |
@@ -42,7 +42,7 @@ glyph, grouped settings cards).
 
 ### MeshCore compatibility
 
-Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). LimitlezzOS carries its own clean-room codec (`src/services/mcproto.c`), re-verified against upstream: UTF-8 text/padding validation (DMs and channels), UTF-8-safe advert names, group text type check, `TXT_TYPE_CLI_COMMAND` (3) ignored as non-chat, encrypted `PATH` returns decoded so flood DMs show delivered, 6-byte ACKs, Ed25519 advert signature verification, and the null-key (all-zero pubkey) sink guard. Codec tests: `tests/mcproto_test.c` (runs in CI). The v1.19 changes still need a hardware retest against a live mesh.
+Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). LimitlezzOS carries its own clean-room codec (`src/services/mcproto.c`), re-verified against upstream: UTF-8 text/padding validation (DMs and channels), UTF-8-safe advert names, group text type check, `TXT_TYPE_CLI_COMMAND` (3) ignored as non-chat, encrypted `PATH` returns decoded so flood DMs show delivered, 6-byte ACKs, Ed25519 advert signature verification, the null-key (all-zero pubkey) sink guard, and path IDs of 1, 2 or 3 bytes (`path.hash.mode`: Settings > MeshCore path size, or `mc path`). Codec tests: `tests/mcproto_test.c` (runs in CI). The v1.19 changes still need a hardware retest against a live mesh.
 
 **Remote admin (repeaters / room servers):** log in and send CLI commands from the serial console or the on-device Terminal: `mc login <peer> <password>`, `mc cmd <peer> <command>`, `mc sessions`. Replies appear live in the Terminal; the password is never echoed. Logins are kept in RAM only, and the T-Deck never executes CLI commands sent to it. Needs a hardware test against a real repeater. Hardware checklist: [`docs/tdeck-meshcore-hardware-test.md`](docs/tdeck-meshcore-hardware-test.md).
 
@@ -55,6 +55,16 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Touchscreen** — tap items/tabs/buttons/toggles; **3-tap on-screen calibration** (Settings > Calibrate touch) that any T-Deck can run, persisted across reboot.
 - **Clock** — status-bar time, NTP sync over Wi-Fi, named timezone picker, automatic DST (US/EU), **12-hour (AM/PM) or 24-hour** format.
 - **Meshtastic channel messaging (LongFast)** — send **and** receive on the public channel.
+- **Private Meshtastic channels** — up to seven, each with a chat of its own. Checked against
+  the official Python package (frames, share links, the app link) and the official firmware
+  2.7.26 on a computer (both read each other); not yet on the air.
+- **Meshtastic trace route** — the way to another device and back, from its contact page; the
+  T-Deck answers the traces of others and adds itself to those it relays. Compared with the
+  official firmware 2.7.26 on a computer; not yet on the air.
+- **Position sharing** — from a GPS (built in on the T-Deck Plus, or plugged in), the phone app
+  or typed in. Off in every channel until you turn it on there, and as precise as you choose;
+  contacts show how far away they are. Checked against the official firmware 2.7.26 on a
+  computer; not yet with a real GPS or on the air.
 - **Meshtastic direct messages (PKI)** — encrypted DMs both ways with real nodes
   (X25519 + AES-256-CCM), keys exchanged via NodeInfo and **persisted across
   reboots**; we send a ROUTING ack so the sender sees "delivered". Hardware-verified.
@@ -65,7 +75,8 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Wi-Fi** — scan, connect, saved password, auto-connect toggle, forget; T-Deck
   hardware stores saved credentials in ESP32 NVS instead of plaintext SD files.
 - **User settings** — network toggles, brightness, sleep timeout, keyboard
-  light, TX power, time zone, clock format, GPS toggle, and power saving persist.
+  light, TX power, MeshCore path size, Meshtastic preset, time zone, clock format, GPS toggle, and power
+  saving persist.
 - **Battery & charging** — live percentage + charge state; System page telemetry.
 - **Keyboard backlight** — Auto / On / Off (I2C).
 - **Sleep & power saving** — idle dim/sleep, CPU down-clock.
@@ -115,8 +126,13 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
   and the official Android app discovers + connects. Serial `companion` status
   now reports connect/disconnect counts, last GAP disconnect reason, negotiated
   MTU, and characteristic IO counters for phone-app drop captures; the companion
-  handshake reports Meshtastic-compatible firmware metadata (`2.7.15.567b8ea`)
-  so current Android builds do not reject it as too old. 2026-06-17 COM8 photo
+  handshake follows the client API of Meshtastic 2.7.26 (latest stable) and
+  reports `2.7.26.limitlezz`. A phone pairs with a 6-digit PIN from the T-Deck's
+  screen, and the app can change names, private channels, how precisely each channel sees
+  the position, a fixed position, the GPS switch, preset and frequency slot, transmit power,
+  clock and favorites; everything else, OTA included, is refused with a reason (tested with
+  the official Python package, not yet with a phone).
+  2026-06-17 COM8 photo
   evidence shows Android connected to `limitlessdeck`, populated nodes, and
   LongFast send/receive through the app. Remaining checks: reconnect,
   disconnect, and coexistence soak. (Wi-Fi and BLE are mutually exclusive on
@@ -180,10 +196,7 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
   accepted apps in a safe SDK 0.1 foreground shell with bounded actions,
   permission-gated `{time}` / `{battery}` tokens, scoped storage, notification
   effects, rejected-package diagnostics, and a 704-byte resident runtime budget.
-  The network catalog path now validates the documented `index.json` schema and
-  can refresh a bounded metadata cache with `app catalog fetch`; script
-  execution, richer API injection, package downloads, installs, and updates are
-  still TODO.
+  Script execution and richer API injection are still TODO.
 - **App flash (`appfs`)** - T-Deck builds mount the FAT `appfs` partition at
   accepted apps in a safe SDK 0.1 foreground shell that reads bounded display
   metadata plus up to two bounded foreground actions from the entry file and
@@ -199,9 +212,7 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
   package diagnostics visible in Developer Mode. Apps that request `storage`
   get a scoped package `data/` directory prepared with a 64 KB launch-time quota
   guard, and the App Store detail screen can clear only that app's scoped data.
-  The future network catalog now has a bounded `index.json` schema validator and
-  serial `app catalog status|test` diagnostics. Script execution, richer API
-  injection, downloads, and updates are still TODO.
+  Script execution and richer API injection are still TODO.
 - **App flash (appfs)** - T-Deck builds mount the FAT `appfs` partition at
   `/appfs` without formatting, expose it beside SD/local storage in Files, and
   scan `/appfs/apps` even when the SD card is absent.
@@ -232,15 +243,17 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - [`docs/tdeck-release-checklist.md`](docs/tdeck-release-checklist.md) - slow-host Actions artifact and COM8 release evidence checklist.
 - [`docs/tdeck-troubleshooting.md`](docs/tdeck-troubleshooting.md) - build, flash, boot, radio, storage, Wi-Fi, and companion troubleshooting.
 - [`docs/tdeck-user-guide.md`](docs/tdeck-user-guide.md) - practical on-device user guide.
-- [`docs/tdeck-app-developer-guide.md`](docs/tdeck-app-developer-guide.md) - SDK 0.1 local app developer guide.
+- [`docs/tdeck-app-developer-guide.md`](docs/tdeck-app-developer-guide.md) - local app developer guide (Lua apps, API 0.2, and SDK 0.1).
+- [`docs/tdeck-app-runtime.md`](docs/tdeck-app-runtime.md) - how Lua apps run, limits, cost, and why Lua.
+- [`docs/tdeck-apps-device-test.md`](docs/tdeck-apps-device-test.md) - step-by-step device test of the App Store and Lua apps.
 - [`docs/tdeck-hardware-test-matrix.md`](docs/tdeck-hardware-test-matrix.md) - release-candidate hardware validation matrix.
 - [`docs/tdeck-upgrade-path.md`](docs/tdeck-upgrade-path.md) - current USB artifact upgrade and rollback path.
 - [`docs/tdeck-release-artifacts.md`](docs/tdeck-release-artifacts.md) - release binary attachment runbook.
 - [`docs/tdeck-release-bug-gate.md`](docs/tdeck-release-bug-gate.md) - release P0/P1 bug gate.
-- [`docs/tdeck-app-catalog-schema.md`](docs/tdeck-app-catalog-schema.md) - first Network App Store catalog schema.
+- [`docs/tdeck-app-catalog-schema.md`](docs/tdeck-app-catalog-schema.md) - App Store file formats.
 - [`docs/tdeck-ota-manifest.md`](docs/tdeck-ota-manifest.md) - cached OTA firmware manifest schema and serial diagnostics.
 - [`docs/tdeck-device-security.md`](docs/tdeck-device-security.md) - device PIN verifier contract and remaining encrypted-store work.
-- [`docs/tdeck-network-app-catalog.md`](docs/tdeck-network-app-catalog.md) - network App Store catalog schema.
+- [`docs/tdeck-network-app-catalog.md`](docs/tdeck-network-app-catalog.md) - how the App Store works and how to publish apps.
 
 ![screens](docs/screens.png)
 
@@ -261,9 +274,10 @@ that contract:
 - **`backend_sim.c`** (desktop): a fake radio that delivers sends and produces
   canned replies, so the whole receive pipeline is exercisable without hardware.
 
-All RF/protocol constants are sourced to the Meshtastic firmware (master) and
-cited in `mtproto.c`. `program --selftest` round-trips the codec
-(header + AES-CTR + protobuf) and asserts the LongFast channel hash.
+RF/protocol constants and behaviour follow Meshtastic firmware 2.7.26 (protobufs
+v2.7.25). `program --selftest` round-trips the codec (header + AES-CTR + protobuf),
+asserts the LongFast channel hash, and compares the client API messages with
+vectors from the official protobufs (`sim/gen_mt_vectors.py`).
 
 ### Layout
 
@@ -280,6 +294,7 @@ src/ui/data.{h,c}      mock data model (sample threads, nodes, channels for sim)
 src/services/mesh.{h,c}  mesh service: node table, thread index, send/receive API
 src/services/store.c   persistent store (messages, threads, nodes, settings, apps, catalog)
 src/services/mtproto.c Meshtastic wire codec: header, AES-CTR, channel hash, protobuf
+src/services/mt_api.c  Meshtastic client API messages (config sync, admin, packets)
 src/services/aes_min.h portable AES-128/256-CTR for the simulator
 src/services/mesh_seed.c demo mesh (matches the design's sample data)
 src/services/wifi.{h,c} Wi-Fi scan/connect/status service
@@ -296,7 +311,7 @@ src/main_tdeck.cpp     hardware bring-up: ST7789, GT911 touch, keyboard, trackba
 src/serial_cli.cpp     USB-CDC command shell
 src/mtpki.{h,c}        Meshtastic PKI crypto (X25519 + SHA256 + AES-256-CCM)
 src/ota_boot.c         OTA boot-decision state machine
-src/mt_companion.cpp   Meshtastic companion bridge (USB)
+src/mt_companion.cpp   Meshtastic companion bridge (USB + BLE)
 src/mc_companion.cpp   MeshCore companion bridge (USB, MC0 line protocol)
 examples/local-apps/   SDK 0.1 local app samples (Calculator, Field Notes, LoRa Chess, ...)
 lzdata_appinstall/     install-pipeline test packages
@@ -438,24 +453,22 @@ for local apps and read-only inspection when present.
 - **Files** - read-only browser for mounted storage roots. When SD/local store
   and appfs are both available, it opens on a Storage root picker before
   browsing inside the selected root.
-- **App Store** - scans local app manifests, validates SDK/permission metadata,
+- **App Store** - shows a signed list of apps from a static web server,
+  downloads, checks, installs and updates them in the background, and keeps app
+  data across updates (simulator-tested; no public server configured yet). Also
+  scans local app manifests, validates SDK/permission metadata,
   shows rejected-package diagnostics in Developer Mode, prepares scoped app
   `data/` directories for storage-enabled local apps, reports quota usage,
   clears scoped app data on request, opens a manifest detail shell, and launches
   local apps into the SDK 0.1 foreground shell with bounded app-provided actions
   and scoped storage counters plus read-only `{time}` / `{battery}` tokens;
   Close/Esc terminates the foreground session instead of leaving it resident;
-  unsupported action effects launch-block instead of being ignored; the static
-  catalog remains a prototype (GET > "..." > OPEN).
+  unsupported action effects launch-block instead of being ignored.
 - **Local app sample pack** - `examples/local-apps/` contains copyable SDK 0.1
   packages for Calculator, Field Notes, Offline Maps, Weather Mesh, Mesh BBS,
   Signal Scope, LoRa Chess, and APRS Bridge; CI validates that each package
   stays inside the firmware's bounded manifest, permission, token, action, and
   scoped-storage rules.
-- **Network app catalog** - CI validates the documented HTTPS `index.json`
-  schema, and serial `app catalog fetch|status|clear|test` can refresh and
-  inspect a bounded metadata cache. Package download/install/update remains
-  future work, so the static catalog UI is still prototype-only.
 - **Contacts / detail** — unified directory with network dots; detail page
 - **Contacts / detail** - unified directory with network dots; detail page
   with Message (jumps into the bound conversation) and spec table.
@@ -519,7 +532,7 @@ split bar reflects the live schedule.
 
 Still ahead: ACK/routing interop tests, map/weather consumers for decoded
 position/telemetry, MeshCore encrypted-payload (DM/channel) decode, the Lua app
-sandbox, App Store networking, OTA, and the Feedback Manager (LED/buzzer/backlight).
+sandbox, OTA, and the Feedback Manager (LED/buzzer/backlight).
 
 ## Flashing & first hardware test
 

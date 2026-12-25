@@ -24,11 +24,29 @@ bool mc_parse(const uint8_t *buf, int len, mc_pkt_t *o)
     if(i >= len) return false;
     uint8_t path_len = buf[i++];
     if(!mc_path_len_valid(path_len)) return false;
-    i += (path_len & 63) * ((path_len >> 6) + 1);
+    int size = (path_len >> 6) + 1, path = (path_len & 63) * size;
+    i += path;
     if(i >= len) return false;                                /* path overruns, or empty payload */
+    /* every repeater adds itself at the end; in a direct packet the path is the way still to go */
+    bool flood = o->route_type == MC_ROUTE_FLOOD || o->route_type == MC_ROUTE_TRANSPORT_FLOOD;
+    o->relay = 0;
+    if(flood && path) for(int k = i - size; k < i; k++) o->relay = o->relay << 8 | buf[k];
     o->payload = buf + i;
     o->payload_len = len - i;
     return true;
+}
+
+void mc_set_path_mode(uint8_t *frame, int mode)
+{
+    if((frame[0] & MC_ROUTE_MASK) == MC_ROUTE_FLOOD && !frame[1]) frame[1] = (uint8_t)(mode << 6);
+}
+
+uint32_t mc_payload_hash(const mc_pkt_t *p)
+{
+    uint32_t h = 2166136261u;                                 /* FNV-1a */
+    for(int i = 0; i < p->payload_len; i++) { h ^= p->payload[i]; h *= 16777619u; }
+    h ^= (uint32_t)p->payload_len;
+    return h ? h : 1;
 }
 
 bool mc_advert_decode(const mc_pkt_t *p, mc_advert_t *o)

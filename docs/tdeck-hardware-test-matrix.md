@@ -58,6 +58,7 @@ Cover these dimensions before declaring a firmware release complete:
 | H03 | T-Deck, SD present, saved Wi-Fi network | Connect to a known network, reboot, and confirm saved credential behavior. | `wifi`, UI settings state, reboot confirmation. | Network state persists correctly and failure state is readable if AP is unavailable. |
 | H04 | T-Deck plus one Meshtastic peer | Receive and send LongFast text on the shared channel. | Peer firmware/version, packet receive evidence, sent message evidence. | Both directions succeed without duplicate spam. |
 | H05 | T-Deck plus multiple Meshtastic peers | Receive repeated traffic from two peers and inspect nodes/threads. | `nodes`, thread list, RX/dedup notes. | Nodes update and duplicate packets do not create duplicate user messages. |
+| H05a | T-Deck, both networks enabled, one peer on each | Follow "The first ten minutes" in `docs/dual-mesh-radio-design.md`, section 9, in its order: warm sleep, preamble need and spread, false preambles, status bits, channel check. | `rf` output after each of the five steps. | Steps 2 to 5 as described there; otherwise `rf slots` for all further tests. |
 | H06 | T-Deck plus one MeshCore peer | Enable MeshCore path and validate public/default room receive plus one send path where available. | MeshCore peer identity, `mc peers` or equivalent serial evidence, thread evidence. | MeshCore messages route through the service boundary and appear in the unified UI. |
 | H07 | Both networks enabled | Exercise split-airtime mode with Meshtastic and MeshCore traffic present. | `net`, `rf`, `stats`, switch count, message evidence from both networks. | Both networks make progress; any split-airtime regression is recorded as a blocking bug. |
 | H08 | Battery powered sleep/wake | Let the device sleep, receive or queue traffic, wake it, then inspect notifications and unread state. | Before/after `sys`, lock-screen photo, unread thread evidence. | Wake returns to a usable UI and unread state is correct. |
@@ -65,6 +66,7 @@ Cover these dimensions before declaring a firmware release complete:
 | H10 | OTA upgrade and rollback | Install a signed OTA candidate to the inactive slot, reboot, then force or simulate rollback. | OTA manifest, partition before/after, boot reason, rollback result. | Upgrade is atomic and rollback returns to the previous working firmware. |
 | H11 | T-Deck Plus parity | Repeat H01, H03, H04, and H08 on T-Deck Plus. | Same evidence as repeated rows, plus device revision/photo. | T-Deck Plus matches T-Deck behavior or differences are documented. |
 | H12 | Companion path | Run USB companion smoke and, when BLE is enabled for the build, official-app connect/reconnect/send/receive/disconnect. | `companion test`, BLE service UUID, app pairing notes. | USB companion passes; BLE behavior is either passing or listed as a known release blocker. |
+| H13 | App Store, SD present, Wi-Fi | With a laptop running `appstore.py serve --lan` and `appstore.txt` on the card: install, update an app that has data, cancel, stop the server halfway and try again, pull the power while downloading and during "Installing". Use the screen and receive a LoRa message meanwhile. | Log lines `appstore:` including stack left and heap low, app list before/after, data file after the update. | Every failure leaves the old version and its data; screen stays smooth; no reset; internal heap low above 20 KB. |
 
 ## Feature-Branch Subsets
 
@@ -74,7 +76,7 @@ Use a targeted subset for PR validation, then record skipped rows in the PR body
 | --- | --- |
 | Docs only | H01 serial smoke using the exact Actions artifact. |
 | UI-only simulator changes | H01 plus the native simulator checks and screenshot artifact. |
-| Storage, Files, App Store, or app runtime | H01, H02, H09. |
+| Storage, Files, App Store, or app runtime | H01, H02, H09, H13. |
 | Wi-Fi or credential storage | H01, H03. |
 | Meshtastic receive/send/routing | H01, H04, H05. |
 | MeshCore or split-airtime | H01, H06, H07. |

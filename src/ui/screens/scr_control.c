@@ -82,9 +82,7 @@ void lz_scr_control(lv_obj_t *root)
 
         lv_obj_t *tile;
         if(on && !locked) {
-            tile = lv_obj_create(card);
-            lv_obj_remove_style_all(tile);
-            lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+            tile = lq_obj(card);
             lv_obj_set_style_bg_color(tile, LQ_C_MESH, 0);
             lv_obj_set_style_bg_grad_color(tile, LQ_C_ACTION_A, 0);
             lv_obj_set_style_bg_grad_dir(tile, LV_GRAD_DIR_VER, 0);
@@ -107,11 +105,11 @@ void lz_scr_control(lv_obj_t *root)
         lv_obj_t *st = lq_label(tile, state, LQ_F_META, on ? LQ_INK_PRIMARY : LQ_INK_MUTED);
         lv_obj_set_pos(st, 8, 39);
         if(i == 2) {   /* SSIDs can be long: ellipsize instead of overflowing */
-            lv_label_set_long_mode(st, LV_LABEL_LONG_DOT);
+            lq_label_dots(st);
             lv_obj_set_width(st, 64);
         }
         if(S.focus == i) lq_lens_target(tile, LQ_R_CARD);
-        lz_nav_track(tile, i);
+        lz_nav_track_lens(tile, i, LQ_R_CARD);
     }
 
     /* --- right column: airtime / brightness / look (x = 172, width 128) --- */
@@ -134,7 +132,7 @@ void lz_scr_control(lv_obj_t *root)
     lv_obj_t *rxl = lq_label(air, "RX", LQ_F_META, LQ_INK_PRIMARY);
     lv_obj_set_pos(rxl, 8, 20);
     lv_obj_t *rxp = lq_progress(air, 60, rx_pct);
-    lv_obj_set_pos(rxp, 30, 26);
+    lv_obj_set_pos(rxp, 30, 25);
     snprintf(uv, sizeof uv, "%.1f%%", (double)rs.util_pct * rx_pct / 100.0);
     lv_obj_t *rxv = lq_label(air, uv, LQ_F_META, LQ_INK_MUTED);
     lv_obj_align(rxv, LV_ALIGN_TOP_RIGHT, -8, 20);
@@ -142,7 +140,7 @@ void lz_scr_control(lv_obj_t *root)
     lv_obj_t *txl = lq_label(air, "TX", LQ_F_META, LQ_INK_PRIMARY);
     lv_obj_set_pos(txl, 8, 34);
     lv_obj_t *txp = lq_progress(air, 60, tx_pct);
-    lv_obj_set_pos(txp, 30, 40);
+    lv_obj_set_pos(txp, 30, 39);
     snprintf(uv, sizeof uv, "%.1f%%", (double)rs.util_pct * tx_pct / 100.0);
     lv_obj_t *txv = lq_label(air, uv, LQ_F_META, LQ_INK_MUTED);
     lv_obj_align(txv, LV_ALIGN_TOP_RIGHT, -8, 34);
@@ -158,7 +156,7 @@ void lz_scr_control(lv_obj_t *root)
     lv_obj_t *bpr = lq_progress(bc, 112, S.settings.bright);
     lv_obj_set_pos(bpr, 8, 27);
     if(S.focus == 6) lq_lens_target(bc, LQ_R_CARD);
-    lz_nav_track(bc, 6);
+    lz_nav_track_lens(bc, 6, LQ_R_CARD);
 
     /* look card */
     lv_obj_t *lc = lq_glass(card, LQ_GLASS_DARK, LQ_R_CARD);
@@ -177,7 +175,7 @@ void lz_scr_control(lv_obj_t *root)
         lv_obj_set_flex_grow(s, 1);
     }
     if(S.focus == 7) lq_lens_target(lc, LQ_R_CARD);
-    lz_nav_track(lc, 7);
+    lz_nav_track_lens(lc, 7, LQ_R_CARD);
 
     /* hint bar on top of everything, created last */
     static const lq_hint_t H[2] = { { "Space", "Toggle" }, { "Esc", "Close" } };

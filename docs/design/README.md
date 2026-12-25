@@ -219,7 +219,7 @@ Contacts 318, App Store 280, Files 242; Terminal & Settings use neutral graphite
 - **Settings toggles:** flip instantly; network toggles drive both the airtime bar and
   the Messages dimming. Value rows cycle through options on activate. Brightness slider
   changes with left/right while focused.
-- **App Store install:** GET → "…" (≈1.1s) → OPEN.
+- **App Store install:** Get → progress and Cancel → Open. See `docs/tdeck-network-app-catalog.md`.
 - **Transitions:** subtle. Focus ring 120–150ms ease; toggles/airtime-bar 200–300ms;
   carousel/launcher motion uses `cubic-bezier(.2,.85,.25,1)` (only relevant if a
   carousel is ever reintroduced — currently grid-only).

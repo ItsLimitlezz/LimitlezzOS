@@ -1,12 +1,17 @@
-/* App Store (install flow), Contacts directory, Contact detail,
+/* Installed apps (details, run), Contacts directory, Contact detail,
  * Terminal, Files */
 #include "../ui.h"
 #include "../vlist.h"
 #include "../lq/lq.h"
+#include "../../services/mt_preset.h"
 #include "../../services/app_permissions.h"
+#include "../../services/appstore.h"
 #include "../../services/debug_trace.h"
+#include "../../services/cold_mem.h"
+#include "../../services/mt_position.h"
 #include <dirent.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -45,13 +50,16 @@ static void fmt_telemetry(const lz_node_rt *n, char *out, size_t cap)
     }
 }
 
-/* ===== App Store ===== */
+/* ===== installed apps (the App Store itself: scr_store.c) ===== */
 
-#define STORE_LOCAL_MAX LZ_MAX_LOCAL_APPS   /* match Home; was 4 — hid local apps 5..12 */
-#define STORE_ISSUE_MAX LZ_MAX_LOCAL_APP_ISSUES
+lz_app_lists_t *lz_app_lists(void)
+{
+    static lz_app_lists_t *l;
+    if(!l) l = calloc(1, sizeof *l);     /* over 4 KB: lands in PSRAM on the T-Deck */
+    LV_ASSERT_MALLOC(l);
+    return l;
+}
 
-static int store_local_n;
-static int store_issue_n;
 static char local_app_note_id[24];
 static char local_app_note[64];
 
@@ -74,295 +82,6 @@ static const char *local_app_note_for(const lz_local_app_t *app)
     return local_app_note[0] ? local_app_note : NULL;
 }
 
-static int app_version_part(const char **p)
-{
-    int v = 0;
-    while(**p >= '0' && **p <= '9') {
-        if(v < 1000) v = v * 10 + (**p - '0');
-        (*p)++;
-    }
-    if(**p == '.') (*p)++;
-    return v;
-}
-
-static int app_version_cmp(const char *a, const char *b)
-{
-    if(!a) a = "";
-    if(!b) b = "";
-    const char *pa = a, *pb = b;
-    for(int i = 0; i < 3; i++) {
-        int av = app_version_part(&pa);
-        int bv = app_version_part(&pb);
-        if(av != bv) return av > bv ? 1 : -1;
-    }
-    return 0;
-}
-
-static bool catalog_matches_local(const lz_store_app_t *cat, const lz_local_app_t *app)
-{
-    if(!cat || !app || !cat->id || !app->id[0]) return false;
-    char local_id[24];
-    size_t n = 0;
-    while(app->id[n] && app->id[n] != '.' && n + 1 < sizeof local_id) {
-        local_id[n] = app->id[n];
-        n++;
-    }
-    local_id[n] = 0;
-    return local_id[0] && strcmp(cat->id, local_id) == 0;
-}
-
-static const lz_store_app_t *local_app_update_for(const lz_local_app_t *app)
-{
-    for(int i = 0; i < 8; i++) {
-        if(catalog_matches_local(&LZ_STORE[i], app) &&
-           app_version_cmp(LZ_STORE[i].version, app->version) > 0)
-            return &LZ_STORE[i];
-    }
-    return NULL;
-}
-
-static void store_timer_cb(lv_timer_t *tm)
-{
-    int idx = (int)(intptr_t)tm->user_data;
-    LZ_STORE[idx].state = LZ_ST_OPEN;
-    if(S.view == LZ_V_APPSTORE) lz_rebuild();
-}
-
-static void store_activate(int idx)
-{
-    if(idx < 0) return;
-    bool show_catalog = S.settings.app_source != LZ_APP_SOURCE_LOCAL_ONLY;
-    if(idx < store_local_n) {
-        lz_local_app_t local[STORE_LOCAL_MAX];
-        int n = lz_svc_scan_apps(local, STORE_LOCAL_MAX);
-        if(idx < n) {
-            S.local_app_sel = local[idx];
-            local_app_note_clear();
-            lz_go(LZ_V_LOCALAPP);
-        }
-        return;
-    }
-    idx -= store_local_n;
-    if(!show_catalog) return;
-    if(idx >= 8) return;
-    if(LZ_STORE[idx].state == LZ_ST_OPEN || LZ_STORE[idx].state == LZ_ST_INSTALLING) return;
-    LZ_STORE[idx].state = LZ_ST_INSTALLING;
-    lv_timer_t *tm = lv_timer_create(store_timer_cb, 1100, (void *)(intptr_t)idx);
-    lv_timer_set_repeat_count(tm, 1);
-    lz_rebuild();
-}
-
-void lz_scr_appstore(lv_obj_t *root)
-{
-    lz_local_app_t local[STORE_LOCAL_MAX];
-    store_local_n = lz_svc_scan_apps(local, STORE_LOCAL_MAX);
-    lz_local_app_issue_t issues[STORE_ISSUE_MAX];
-    store_issue_n = S.settings.developer ? lz_svc_scan_app_issues(issues, STORE_ISSUE_MAX) : 0;
-
-    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-    lv_obj_t *bar = lz_navbar(root, "App Store", NULL);
-    lv_obj_t *srch = lz_icon(bar, LZ_I_SEARCH, &lz_icons_14, LZ_TEXT_DIMLBL);
-    lv_obj_align(srch, LV_ALIGN_RIGHT_MID, -9, 0);
-
-    lv_obj_t *body = lz_vflex(root);
-    lv_obj_set_style_pad_top(body, 8, 0);
-    lv_obj_set_style_pad_hor(body, 8, 0);
-    lv_obj_set_style_pad_bottom(body, 10, 0);
-    lv_obj_set_style_pad_row(body, 3, 0);
-    lz_nav_set_scroll(body);
-
-    bool show_catalog = S.settings.app_source != LZ_APP_SOURCE_LOCAL_ONLY;
-    char source_line[48];
-    snprintf(source_line, sizeof source_line, "Source: %s", lz_app_source_label(S.settings.app_source));
-    lv_obj_t *src = lz_text(body, source_line, LZ_F_SMALL, LZ_TEXT_META);
-    lv_obj_set_style_pad_left(src, 4, 0);
-    lv_obj_set_style_pad_bottom(src, 3, 0);
-
-    if(show_catalog) {
-        /* featured card (flattened to solid fill per rendering constraints) */
-        lv_obj_t *feat = lz_box(body);
-        lv_obj_set_width(feat, lv_pct(100));
-        lv_obj_set_height(feat, LV_SIZE_CONTENT);
-        lv_obj_set_style_radius(feat, 13, 0);
-        lv_obj_set_style_bg_color(feat, LZ_FEATURED, 0);
-        lv_obj_set_style_bg_opa(feat, LV_OPA_COVER, 0);
-        lv_obj_set_style_pad_all(feat, 11, 0);
-        lv_obj_set_flex_flow(feat, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(feat, 7, 0);
-        lz_text(feat, "FEATURED", LZ_F_SMALL, lv_color_hex(0xC9CBE8));
-        lv_obj_t *frow = lz_box(feat);
-        lv_obj_set_width(frow, lv_pct(100));
-        lv_obj_set_height(frow, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(frow, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(frow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(frow, 10, 0);
-        lv_obj_t *ftile = lz_box(frow);
-        lv_obj_set_size(ftile, 42, 42);
-        lv_obj_set_style_radius(ftile, 11, 0);
-        lv_obj_set_style_bg_color(ftile, lz_tile_color(150), 0);
-        lv_obj_set_style_bg_opa(ftile, LV_OPA_COVER, 0);
-        lv_obj_t *fic = lz_icon(ftile, LZ_I_MAP, &lz_icons_24, lv_color_white());
-        lv_obj_center(fic);
-        lv_obj_t *fcol = lz_box(frow);
-        lv_obj_set_flex_grow(fcol, 1);
-        lv_obj_set_height(fcol, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(fcol, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(fcol, 1, 0);
-        lz_text(fcol, "Node Mapper", LZ_F_HEAD, lv_color_white());
-        lv_obj_t *fd = lz_text(fcol, "Live mesh topology & GPS positions on an offline map",
-                               LZ_F_SMALL, lv_color_hex(0xCFD0E4));
-        lv_label_set_long_mode(fd, LV_LABEL_LONG_WRAP);
-        lv_obj_set_width(fd, lv_pct(100));
-    }
-
-    if(store_local_n > 0) {
-        lv_obj_t *lh = lz_text(body, "Installed locally", LZ_F_BODY, lv_color_hex(0xCFD4DA));
-        lv_obj_set_style_pad_top(lh, 3, 0);
-        lv_obj_set_style_pad_bottom(lh, 3, 0);
-
-        for(int i = 0; i < store_local_n; i++) {
-            lz_local_app_t *a = &local[i];
-            const lz_store_app_t *update = local_app_update_for(a);
-            lv_obj_t *row = lz_row(body, i == S.focus);
-            lv_obj_set_style_radius(row, 11, 0);
-
-            lv_obj_t *tile = lz_box(row);
-            lv_obj_set_size(tile, 36, 36);
-            lv_obj_set_style_radius(tile, 10, 0);
-            lv_obj_set_style_bg_color(tile, lz_tile_color(a->hue), 0);
-            lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-            lv_obj_t *ic = lz_icon(tile, lz_app_icon_glyph(a->icon), &lz_icons_18, lv_color_white());
-            lv_obj_center(ic);
-
-            lv_obj_t *cl = lz_box(row);
-            lv_obj_set_flex_grow(cl, 1);
-            lv_obj_set_height(cl, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_style_pad_row(cl, 1, 0);
-            lv_obj_t *nm = lz_text(cl, a->name, LZ_F_BODY, LZ_TEXT);
-            lv_obj_set_width(nm, 156);
-            lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
-            lv_obj_t *meta = lz_box(cl);
-            lv_obj_set_size(meta, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(meta, LV_FLEX_FLOW_ROW);
-            lv_obj_set_flex_align(meta, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-            lv_obj_set_style_pad_column(meta, 4, 0);
-            lz_icon(meta, LZ_I_FOLDER, &lz_icons_14, LZ_TEXT_3);
-            char cs[56];
-            if(update) snprintf(cs, sizeof cs, "v%s -> %s - %s", a->version, update->version, a->author);
-            else snprintf(cs, sizeof cs, "v%s - %s", a->version, a->author);
-            lz_text(meta, cs, LZ_F_SMALL, LZ_TEXT_3);
-
-            lv_obj_t *btn = lz_box(row);
-            lv_obj_set_size(btn, LV_SIZE_CONTENT, 21);
-            lv_obj_set_style_min_width(btn, update ? 66 : 52, 0);
-            lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(btn, update ? LZ_STORE_BTN : lv_color_hex(0x222A33), 0);
-            lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-            if(!update) {
-                lv_obj_set_style_border_width(btn, 1, 0);
-                lv_obj_set_style_border_color(btn, lv_color_hex(0x3A414B), 0);
-            }
-            lv_obj_set_style_pad_hor(btn, 11, 0);
-            lv_obj_t *bl = lz_text(btn, update ? "UPDATE" : "INFO", LZ_F_SMALL,
-                                   update ? LZ_ON_MINT : lv_color_hex(0xCFD4DA));
-            lv_obj_center(bl);
-            lz_nav_track(row, i);
-        }
-    }
-
-    if(store_issue_n > 0) {
-        lv_obj_t *ih = lz_text(body, "Rejected local apps", LZ_F_BODY, lv_color_hex(0xE9B05F));
-        lv_obj_set_style_pad_top(ih, 3, 0);
-        lv_obj_set_style_pad_bottom(ih, 3, 0);
-
-        for(int i = 0; i < store_issue_n; i++) {
-            lz_local_app_issue_t *it = &issues[i];
-            lv_obj_t *row = lz_row(body, false);
-            lv_obj_set_style_radius(row, 11, 0);
-            lv_obj_set_style_border_color(row, lv_color_hex(0x4B3320), 0);
-
-            lv_obj_t *tile = lz_box(row);
-            lv_obj_set_size(tile, 36, 36);
-            lv_obj_set_style_radius(tile, 10, 0);
-            lv_obj_set_style_bg_color(tile, lv_color_hex(0x4B3320), 0);
-            lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-            lv_obj_t *bang = lz_text(tile, "!", LZ_F_BODY, lv_color_hex(0xE9B05F));
-            lv_obj_center(bang);
-
-            lv_obj_t *cl = lz_box(row);
-            lv_obj_set_flex_grow(cl, 1);
-            lv_obj_set_height(cl, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_style_pad_row(cl, 1, 0);
-            lv_obj_t *pkg = lz_text(cl, it->package, LZ_F_BODY, LZ_TEXT);
-            lv_obj_set_width(pkg, 190);
-            lv_label_set_long_mode(pkg, LV_LABEL_LONG_DOT);
-            lv_obj_t *why = lz_text(cl, it->reason, LZ_F_SMALL, lv_color_hex(0xC98E54));
-            lv_obj_set_width(why, 190);
-            lv_label_set_long_mode(why, LV_LABEL_LONG_DOT);
-        }
-    }
-
-    if(show_catalog) {
-        lv_obj_t *hd = lz_text(body, store_local_n > 0 ? "Catalog examples" : "Apps & utilities",
-                               LZ_F_BODY, lv_color_hex(0xCFD4DA));
-        lv_obj_set_style_pad_bottom(hd, 3, 0);
-
-        for(int i = 0; i < 8; i++) {
-            int nav_idx = store_local_n + i;
-            lz_store_app_t *a = &LZ_STORE[i];
-            lv_obj_t *row = lz_row(body, nav_idx == S.focus);
-            lv_obj_set_style_radius(row, 11, 0);
-
-            lv_obj_t *tile = lz_box(row);
-            lv_obj_set_size(tile, 36, 36);
-            lv_obj_set_style_radius(tile, 10, 0);
-            lv_obj_set_style_bg_color(tile, lz_tile_color(a->hue), 0);
-            lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-            lv_obj_t *ic = lz_icon(tile, a->icon, &lz_icons_18, lv_color_white());
-            lv_obj_center(ic);
-
-            lv_obj_t *cl = lz_box(row);
-            lv_obj_set_flex_grow(cl, 1);
-            lv_obj_set_height(cl, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(cl, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_style_pad_row(cl, 1, 0);
-            lz_text(cl, a->name, LZ_F_BODY, LZ_TEXT);
-            lv_obj_t *meta = lz_box(cl);
-            lv_obj_set_size(meta, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(meta, LV_FLEX_FLOW_ROW);
-            lv_obj_set_flex_align(meta, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-            lv_obj_set_style_pad_column(meta, 4, 0);
-            lz_icon(meta, LZ_I_STAR, &lz_icons_14, LZ_SNR_MID);
-            lz_text(meta, a->rating, LZ_F_SMALL, LZ_TEXT_VALUE);
-            char cs[44]; snprintf(cs, sizeof cs, "- v%s - %s - %s", a->version, a->cat, a->size);
-            lz_text(meta, cs, LZ_F_SMALL, LZ_TEXT_3);
-
-            const char *lbl = a->state == LZ_ST_INSTALLING ? "..."
-                            : a->state == LZ_ST_OPEN       ? "OPEN"
-                            : a->state == LZ_ST_UPDATE     ? "UPDATE" : "GET";
-            bool open = a->state == LZ_ST_OPEN;
-            lv_obj_t *btn = lz_box(row);
-            lv_obj_set_size(btn, LV_SIZE_CONTENT, 21);
-            lv_obj_set_style_min_width(btn, 52, 0);
-            lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(btn, open ? lv_color_hex(0x222A33) : LZ_STORE_BTN, 0);
-            lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-            if(open) {
-                lv_obj_set_style_border_width(btn, 1, 0);
-                lv_obj_set_style_border_color(btn, lv_color_hex(0x3A414B), 0);
-            }
-            lv_obj_set_style_pad_hor(btn, 11, 0);
-            lv_obj_t *bl = lz_text(btn, lbl, LZ_F_SMALL,
-                                   open ? lv_color_hex(0xCFD4DA) : LZ_ON_MINT);
-            lv_obj_center(bl);
-            lz_nav_track(row, nav_idx);
-        }
-    }
-    lz_nav_set(1, store_local_n + (show_catalog ? 8 : 0), store_activate);
-}
-
 static void app_data_quota_label(uint32_t used, uint32_t quota, char *out, size_t cap)
 {
     if(!out || cap == 0) return;
@@ -376,12 +95,26 @@ static void app_data_quota_label(uint32_t used, uint32_t quota, char *out, size_
         snprintf(out, cap, "data/ ready");
 }
 
+void lz_open_app_details(const lz_local_app_t *app)
+{
+    S.local_app_sel = *app;
+    local_app_note_clear();
+    lz_go(LZ_V_LOCALAPP);
+}
+
 void lz_start_local_app(void)
 {
-    bool ok = lz_svc_start_local_app(&S.local_app_sel, &S.local_app_run);
+    bool ok = lz_as_app_opened();
+    if(ok) ok = lz_svc_start_local_app(&S.local_app_sel, &S.local_app_run);
+    else {
+        memset(&S.local_app_run, 0, sizeof S.local_app_run);
+        snprintf(S.local_app_run.title, sizeof S.local_app_run.title, "%s", S.local_app_sel.name);
+        snprintf(S.local_app_run.error, sizeof S.local_app_run.error, "Wait until the install is done");
+    }
     lz_dbg_log(ok ? LZ_DBG_UI : LZ_DBG_ERR, NULL,
                ok ? "app start %s" : "app failed %.40s",
                ok ? S.local_app_sel.id : S.local_app_run.error);
+    if(S.local_app_run.scripted) lz_app_run_begin();
     lz_go(LZ_V_LOCALAPP_RUN);
 }
 
@@ -390,6 +123,7 @@ void lz_stop_local_app(void)
     if(S.local_app_run.title[0])
         lz_dbg_log(LZ_DBG_UI, NULL, "app stop %s", S.local_app_run.title);
     lz_svc_stop_local_app(&S.local_app_run);
+    if(!lz_app_run_closing()) lz_as_app_closed();
 }
 
 void lz_open_local_app(const lz_local_app_t *app)
@@ -400,6 +134,8 @@ void lz_open_local_app(const lz_local_app_t *app)
     local_app_note_clear();
     lz_start_local_app();
 }
+
+static bool g_usage_stale;   /* the open app's data changed: measure it again */
 
 static void local_app_detail_activate(int idx)
 {
@@ -412,6 +148,7 @@ static void local_app_detail_activate(int idx)
         lz_start_local_app();
     } else if(idx == clear_idx) {
         char err[48];
+        g_usage_stale = true;
         if(lz_svc_clear_app_data(a, err, sizeof err))
             local_app_note_set(a, "Local app data cleared");
         else {
@@ -422,6 +159,7 @@ static void local_app_detail_activate(int idx)
         lz_rebuild();
     } else if(idx == keep_idx || idx == delete_idx) {
         bool keep_data = idx == keep_idx;
+        g_usage_stale = true;
         char err[48];
         if(lz_svc_uninstall_local_app(a, keep_data, err, sizeof err)) {
             local_app_note_clear();
@@ -450,7 +188,7 @@ static void local_app_action_row(lv_obj_t *body, int idx, const char *title,
     lv_obj_set_style_pad_row(cl, 1, 0);
     lz_text(cl, title, LZ_F_BODY, LZ_TEXT);
     lz_text(cl, subtitle, LZ_F_SMALL, LZ_TEXT_META);
-    lz_nav_track(row, idx);
+    lz_nav_track_lens(row, idx, LQ_R_ROW);
 }
 
 void lz_scr_local_app(lv_obj_t *root)
@@ -547,10 +285,17 @@ void lz_scr_local_app(lv_obj_t *root)
     snprintf(api, sizeof api, "SDK %s", a->api_version);
     lz_app_permissions_list(a->permissions, perms, sizeof perms);
     lz_app_permissions_summary(a->permissions, access, sizeof access);
-    const lz_store_app_t *update = local_app_update_for(a);
-    if(update) snprintf(status, sizeof status, "Update available: v%s", update->version);
+    const lz_as_app_t *update = lz_as_find(a->id);
+    if(update && lz_as_same_publisher(a) && lz_as_version_cmp(update->version, a->version) > 0) snprintf(status, sizeof status, "Update available: v%s", update->version);
     else snprintf(status, sizeof status, "Manifest ready");
-    if(a->permissions & LZ_APP_PERM_STORAGE) {
+    /* measuring walks the app's data folder on the card: once per visit, not
+     * on every focus step (each one rebuilds this screen) */
+    static char     known[80], known_path[sizeof a->path];
+    static unsigned known_visit;
+    if((a->permissions & LZ_APP_PERM_STORAGE) && !g_usage_stale &&
+       known_visit == lz_nav_visit() && strcmp(known_path, a->path) == 0) {
+        snprintf(storage, sizeof storage, "%s", known);
+    } else if(a->permissions & LZ_APP_PERM_STORAGE) {
         if(lz_svc_prepare_app_data(a, data_path, sizeof data_path, data_err, sizeof data_err)) {
             uint32_t used = 0, quota = 0;
             if(lz_svc_app_data_usage(a, &used, &quota, data_err, sizeof data_err))
@@ -560,20 +305,29 @@ void lz_scr_local_app(lv_obj_t *root)
         } else {
             snprintf(storage, sizeof storage, "unavailable: %s", data_err[0] ? data_err : "unknown");
         }
+        snprintf(known, sizeof known, "%s", storage);
+        snprintf(known_path, sizeof known_path, "%s", a->path);
+        known_visit = lz_nav_visit();
+        g_usage_stale = false;
     } else {
         snprintf(storage, sizeof storage, "not requested");
     }
 
-    const char *ks[8] = { "Status", "API", "Permissions", "Access", "Storage", "App ID", "Entry", "Folder" };
-    const char *vs[8] = { status, api, perms, access, storage, a->id, a->entry, a->path };
-    for(int i = 0; i < 8; i++) {
+    char source[40];
+    if(a->from.source == LZ_APP_SOURCE_UNKNOWN) snprintf(source, sizeof source, "Not known, the SD card cannot be read");
+    else if(a->from.source == LZ_APP_SOURCE_LOCAL_ONLY) snprintf(source, sizeof source, "Copied to the SD card by hand");
+    else snprintf(source, sizeof source, "%s, key %02x%02x%02x%02x", lz_app_source_label(a->from.source),
+                  a->from.key[0], a->from.key[1], a->from.key[2], a->from.key[3]);
+    const char *ks[9] = { "Source", "Status", "API", "Permissions", "Access", "Storage", "App ID", "Entry", "Folder" };
+    const char *vs[9] = { source, status, api, perms, access, storage, a->id, a->entry, a->path };
+    for(int i = 0; i < 9; i++) {
         lv_obj_t *r = lz_box(card);
         lv_obj_set_width(r, lv_pct(100));
         lv_obj_set_height(r, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(r, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_style_pad_hor(r, 11, 0);
         lv_obj_set_style_pad_ver(r, 7, 0);
-        if(i < 7) {
+        if(i < 8) {
             lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
             lv_obj_set_style_border_width(r, 1, 0);
             lv_obj_set_style_border_color(r, lv_color_hex(0x21262D), 0);
@@ -606,6 +360,7 @@ void lz_scr_local_app_run(lv_obj_t *root)
     lz_local_app_t *a = &S.local_app_sel;
     lz_local_app_session_t *r = &S.local_app_run;
     if(!a->id[0]) { lz_back(); return; }
+    if(r->scripted) { lz_scr_app_run(root); return; }
 
     lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
     lz_navbar(root, r->title[0] ? r->title : a->name, "Close");
@@ -691,7 +446,7 @@ void lz_scr_local_app_run(lv_obj_t *root)
         lv_obj_set_width(lbl, 220);
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
         lz_text(cl, "SDK foreground action", LZ_F_SMALL, LZ_TEXT_META);
-        lz_nav_track(row, i);
+        lz_nav_track_lens(row, i, LQ_R_ROW);
     }
 
     char perms[104];
@@ -750,7 +505,7 @@ void lz_scr_local_app_run(lv_obj_t *root)
     lv_obj_t *close = lz_row(body, action_count == S.focus);
     lv_obj_set_style_radius(close, 11, 0);
     lz_text(close, "Close app", LZ_F_BODY, LZ_TEXT);
-    lz_nav_track(close, action_count);
+    lz_nav_track_lens(close, action_count, LQ_R_ROW);
     lz_nav_set(1, action_count + 1, local_app_run_activate);
 }
 
@@ -760,30 +515,8 @@ void lz_scr_local_app_run(lv_obj_t *root)
 
 static lz_node_rt *contact_list[LZ_MAX_NODES];
 static int contact_n;
-static char contact_trace_id[16];
-static char contact_trace_note[112];
 
 #define CONTACT_STRIDE 32   /* LQ_ROW_H2: rows sit flush inside one glass group */
-
-static void contact_trace_clear(void)
-{
-    contact_trace_id[0] = 0;
-    contact_trace_note[0] = 0;
-}
-
-static void contact_trace_set(lz_node_rt *n)
-{
-    if(!n) { contact_trace_clear(); return; }
-    snprintf(contact_trace_id, sizeof contact_trace_id, "%s", n->id);
-    lz_svc_node_trace(n, contact_trace_note, sizeof contact_trace_note);
-}
-
-static const char *contact_trace_for(const lz_node_rt *n)
-{
-    if(!n || !contact_trace_note[0] || strcmp(contact_trace_id, n->id) != 0)
-        return NULL;
-    return contact_trace_note;
-}
 
 static bool contact_locked(int idx)   /* MeshCore contacts inert until Stage 2 */
 {
@@ -818,16 +551,13 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
         snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", n->id, n->role);
 
     lv_obj_t *row = lq_row(content, n->name, meta, focused, locked);
-    lv_obj_set_y(row, y + 2);
-    lv_obj_set_x(row, 2);
-    lv_obj_set_width(row, lv_obj_get_width(content) - 4);
+    lv_obj_set_pos(row, 2, y);
+    lv_obj_set_width(row, LZ_W - 2 * LQ_MARGIN_CONTENT - 4);
 
     lq_row_lead_avatar(row, n->shortcode, n->net == LZ_NET_MC ? LQ_NET_MC : LQ_NET_MT);
 
     /* right side: SNR / distance on top, last-heard (or "MeshCore") below */
-    lv_obj_t *r = lv_obj_create(row);
-    lv_obj_remove_style_all(r);
-    lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *r = lq_obj(row);
     lv_obj_set_size(r, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
@@ -840,11 +570,12 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
         lz_fmt_ago(n->last_heard, ago, sizeof ago);
         lq_label(r, ago, LQ_F_META, LQ_INK_MUTED);
     } else {
-        lq_label(r, n->dist, LQ_F_ROW, LQ_INK_PRIMARY);
+        char far[16];
+        lq_label(r, lz_pos_to_short(n, far, sizeof far) ? far : n->dist, LQ_F_ROW, LQ_INK_PRIMARY);
         lq_label(r, "MeshCore", LQ_F_META, LQ_INK_MUTED);
     }
 
-    lz_nav_track(row, index);
+    lz_nav_track_lens(row, index, LQ_R_ROW);
     if(S.hints && index >= 0 && index < 9) {   /* '?' mode: 1-9 badge (also on rows built while scrolling) */
         char key[2] = { (char)('1' + index), 0 };
         lq_hint_badge(row, key, LV_ALIGN_LEFT_MID);
@@ -852,10 +583,25 @@ static lv_obj_t *contact_row_cb(lv_obj_t *content, int index, int y, bool focuse
     return row;
 }
 
+static uint32_t contact_look(int index) { return lz_node_look(contact_list[index]); }
+static int contact_heard;            /* all nodes, a number in the header */
+
+bool lz_contacts_live(void)
+{
+    const lz_node_rt *nodes;
+    int nn = lz_svc_nodes(&nodes), k = 0;
+    if(nn != contact_heard) return false;
+    for(int i = 0; i < nn; i++)
+        if(nodes[i].contact && (k >= contact_n || contact_list[k++] != &nodes[i])) return false;
+    if(k != contact_n) return false;
+    lz_vlist_refresh();
+    return true;
+}
+
 void lz_scr_contacts(lv_obj_t *root)
 {
     const lz_node_rt *nodes;
-    int nn = lz_svc_nodes(&nodes);
+    int nn = contact_heard = lz_svc_nodes(&nodes);
     contact_n = 0;
     for(int i = 0; i < nn; i++)
         if(nodes[i].contact) contact_list[contact_n++] = (lz_node_rt *)&nodes[i];
@@ -881,15 +627,8 @@ void lz_scr_contacts(lv_obj_t *root)
         return;
     }
 
-    lv_obj_t *content = lz_vlist(body, 0, contact_n, CONTACT_STRIDE, 0, contact_row_cb, NULL);
-
-    /* one glass panel behind the rows */
-    lv_obj_t *panel = lq_glass(content, LQ_GLASS_DARK, 12);
-    lv_obj_add_flag(panel, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_pos(panel, 0, 0);
-    lv_obj_set_size(panel, lv_pct(100), contact_n * CONTACT_STRIDE + 4);
-    lv_obj_move_background(panel);
+    lz_vlist(body, 2, contact_n, CONTACT_STRIDE, 0, contact_row_cb, NULL, contact_look);
+    lz_vlist_panel(0, contact_n * CONTACT_STRIDE + 4);
 
     lz_nav_set(1, contact_n, contacts_activate);
     lz_nav_set_skip(contact_locked);
@@ -903,41 +642,32 @@ void lz_scr_contacts(lv_obj_t *root)
 
 /* ===== Contact detail ===== */
 
+static bool contact_can_trace(const lz_node_rt *n) { return n->net == LZ_NET_MT; }
+
+/* Message and Add, or only Add; then Trace route */
 static void contact_activate(int idx)
 {
     lz_node_rt *n = S.contact_sel;
     if(!n) return;
-    bool messageable = lz_node_messageable(n);
-    if(idx == 0) {
-        if(messageable) {
-            lz_thread_rt *t = lz_svc_thread_for_node(n);
-            lz_open_convo(t);
-        } else if(!n->contact) {
-            contact_trace_clear();
-            lz_svc_add_contact(n);
-            lz_rebuild();
-        }
-        return;
-    }
-    /* Add-contact / Trace button */
-    if(idx == 1) {
-        if(messageable && !n->contact) {
-            contact_trace_clear();
-            lz_svc_add_contact(n);
-            lz_rebuild();
-        } else if(messageable) {
-            lz_rebuild();
-        } else {
-            contact_trace_set(n);
-            lz_rebuild();
-        }
-    }
+    int add = lz_node_messageable(n) ? 1 : 0;
+    if(idx < add) lz_open_convo(lz_svc_thread_for_node(n));
+    else if(idx == add) { if(!n->contact) { lz_svc_add_contact(n); lz_rebuild(); } }
+    else if(contact_can_trace(n)) lz_open_trace(n);
+}
+
+static uint32_t contact_shown;
+bool lz_contact_live(void)
+{
+    if(!S.contact_sel || lz_node_look(S.contact_sel) != contact_shown) return false;
+    if(contact_can_trace(S.contact_sel)) lz_trace_row_live();
+    return true;
 }
 
 void lz_scr_contact(lv_obj_t *root)
 {
     lz_node_rt *n = S.contact_sel;
     if(!n) { lz_back(); return; }
+    contact_shown = lz_node_look(n);
     bool messageable = lz_node_messageable(n);
     char ago[8], snrs[8];
     lz_fmt_ago(n->last_heard, ago, sizeof ago);
@@ -949,9 +679,7 @@ void lz_scr_contact(lv_obj_t *root)
     lv_obj_set_style_pad_column(body, 8, 0);
 
     /* ---- LEFT: avatar, name, tag, the two focusable buttons ---- */
-    lv_obj_t *left = lv_obj_create(body);
-    lv_obj_remove_style_all(left);
-    lv_obj_clear_flag(left, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *left = lq_obj(body);
     lv_obj_set_size(left, 116, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(left, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -963,7 +691,7 @@ void lz_scr_contact(lv_obj_t *root)
     lv_obj_t *name = lq_label(left, n->name, LQ_F_HEAD, LQ_INK_PRIMARY);
     lv_obj_set_width(name, lv_pct(100));
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    lq_label_dots(name);
 
     char tagbuf[48];
     snprintf(tagbuf, sizeof tagbuf, "%s \xC2\xB7 %s", lz_net_name(n->net), n->role);
@@ -971,49 +699,30 @@ void lz_scr_contact(lv_obj_t *root)
                              n->net == LZ_NET_MC ? LQ_INK_CORE : LQ_INK_MESH_SOFT);
     lv_obj_set_width(tag, lv_pct(100));
     lv_obj_set_style_text_align(tag, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(tag, LV_LABEL_LONG_DOT);
+    lq_label_dots(tag);
 
-    /* Messageable people get a Message button + Add/Saved;
-     * infrastructure (Router/Repeater/Sensor/Room) gets Add/Saved + Trace,
-     * never a Message button. */
-    lv_obj_t *b0, *b1;
-    if(messageable) {
-        b0 = lq_button(left, "Message", true, LZ_I_CHAT, NULL);
-        b1 = lq_button(left, n->contact ? "Saved" : "Add", false,
-                       n->contact ? LQ_G_CHECK : LZ_I_PERSON, NULL);
-    } else {
-        b0 = lq_button(left, n->contact ? "Contact saved" : "Add contact", true,
-                       n->contact ? LQ_G_CHECK : LZ_I_PERSON, NULL);
-        b1 = lq_button(left, "Trace route", false, LZ_I_ROUTE, NULL);
+    /* Messageable people get a Message button; infrastructure (Router/Repeater/
+     * Sensor/Room) never does. */
+    int count = 0;
+    lv_obj_t *btn[2];
+    if(messageable) btn[count++] = lq_button(left, "Message", true, LZ_I_CHAT, NULL);
+    btn[count] = lq_button(left, messageable ? (n->contact ? "Saved" : "Add") : n->contact ? "Contact saved" : "Add contact",
+                           !messageable, n->contact ? LQ_G_CHECK : LZ_I_PERSON, NULL);
+    count++;
+    for(int i = 0; i < count; i++) {
+        lv_obj_set_width(btn[i], lv_pct(100));
+        lz_nav_track_lens(btn[i], i, 13);
+        if(S.focus == i) lq_lens_target(btn[i], 13);
     }
-    lv_obj_set_width(b0, lv_pct(100));
-    lv_obj_set_width(b1, lv_pct(100));
-    lv_obj_set_style_pad_top(b0, 6, 0);
-    lz_nav_track(b0, 0);
-    lz_nav_track(b1, 1);
-    if(S.focus == 0) lq_lens_target(b0, 13);
-    if(S.focus == 1) lq_lens_target(b1, 13);
 
-    /* ---- RIGHT: trace note card + spec table ---- */
-    lv_obj_t *right = lv_obj_create(body);
-    lv_obj_remove_style_all(right);
-    lv_obj_clear_flag(right, LV_OBJ_FLAG_SCROLLABLE);
+    /* ---- RIGHT: the way to it, and the spec table ---- */
+    lv_obj_t *right = lq_obj(body);
     lv_obj_set_flex_grow(right, 1);
     lv_obj_set_height(right, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(right, 5, 0);
 
-    const char *trace_note = contact_trace_for(n);
-    if(trace_note) {
-        lv_obj_t *card = lq_glass(right, LQ_GLASS_DARK, LQ_R_CARD);
-        lv_obj_set_width(card, lv_pct(100));
-        lv_obj_set_height(card, LV_SIZE_CONTENT);
-        lv_obj_set_style_pad_hor(card, 9, 0);
-        lv_obj_set_style_pad_ver(card, 6, 0);
-        lv_obj_t *tl = lq_label(card, trace_note, LQ_F_META, LQ_INK_PRIMARY);
-        lv_obj_set_width(tl, lv_pct(100));
-        lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
-    }
+    if(contact_can_trace(n)) lz_trace_row(right, n, count++);
 
     /* spec table */
     char batt[8];
@@ -1023,26 +732,38 @@ void lz_scr_contact(lv_obj_t *root)
     fmt_location(n, loc, sizeof loc);
     fmt_altitude(n, alt, sizeof alt);
     fmt_telemetry(n, telem, sizeof telem);
-    const char *ks[8] = { "Node ID", "Hardware", "Location", "Altitude",
-                          "SNR", "Battery", "Telemetry", "Last heard" };
-    const char *vs[8] = { n->id, n->hw, loc, alt, snrs, batt, telem, ago };
-    static const char *const ICON[8] = { LZ_I_TAG, LZ_I_ROUTER, LZ_I_LOCATION,
-                                         LZ_I_LOCATION, LZ_I_MONITORING, LZ_I_BOLT,
-                                         LZ_I_MONITORING, LZ_I_SCHEDULE };
-    static const lq_tile_color_t TILE[8] = { LQ_TILE_SLATE, LQ_TILE_SLATE, LQ_TILE_BLUE,
-                                             LQ_TILE_CYAN, LQ_TILE_GREEN, LQ_TILE_AMBER,
-                                             LQ_TILE_TEAL, LQ_TILE_BLUE };
+    char far[32], seen[16] = "", near[28] = "";
+    bool placed = n->pos_flags & LZ_NODE_POS_VALID;
+    bool dist = lz_pos_to(n, far, sizeof far);
+    if(placed) lz_pos_within(n, near, sizeof near);
+    if(placed && n->pos_time) lz_fmt_ago(n->pos_time, seen, sizeof seen);
+    const struct { const char *title, *value, *icon; lq_tile_color_t tile; } ROW[] = {
+        { "Node ID",    n->id, LZ_I_TAG,        LQ_TILE_SLATE },
+        { "Hardware",   n->hw, LZ_I_ROUTER,     LQ_TILE_SLATE },
+        { "Distance",   dist ? far : "",    LZ_I_ROUTE,    LQ_TILE_GREEN },
+        { "Location",   loc,   LZ_I_LOCATION,   LQ_TILE_BLUE },
+        { "Precision",  near,  LZ_I_LOCATION,   LQ_TILE_BLUE },
+        { "Last seen there", seen, LZ_I_SCHEDULE, LQ_TILE_BLUE },
+        { "Altitude",   alt,   LZ_I_LOCATION,   LQ_TILE_CYAN },
+        { "SNR",        snrs,  LZ_I_MONITORING, LQ_TILE_GREEN },
+        { "Battery",    batt,  LZ_I_BOLT,       LQ_TILE_AMBER },
+        { "Telemetry",  telem, LZ_I_MONITORING, LQ_TILE_TEAL },
+        { "Last heard", ago,   LZ_I_SCHEDULE,   LQ_TILE_BLUE },
+    };
     lv_obj_t *grp = lq_group(right);
-    for(int i = 0; i < 8; i++) {
-        lv_obj_t *r = lq_row(grp, ks[i], NULL, false, false);
-        lq_row_lead_tile(r, ICON[i], TILE[i]);
-        lq_row_value(r, vs[i]);
+    for(size_t i = 0; i < sizeof ROW / sizeof ROW[0]; i++) {
+        bool ours = i == 2 || i == 4 || i == 5;        /* only there when there is something to say */
+        if(ours && !ROW[i].value[0]) continue;
+        lv_obj_t *r = lq_row(grp, ROW[i].title, NULL, false, false);
+        lq_row_lead_tile(r, ROW[i].icon, ROW[i].tile);
+        lq_row_value(r, ROW[i].value);
+        if(ROW[i].value == loc) lv_obj_add_flag(lv_obj_get_child(r, -1), LZ_FLAG_SECRET);
     }
 
     /* header last so it draws on top of the body */
     lq_header(root, n->name, "Contact", true);
 
-    lz_nav_set(2, 2, contact_activate);
+    lz_nav_set(1, count, contact_activate);
 }
 
 /* ===== Terminal ===== */
@@ -1064,7 +785,7 @@ static void blink_del_cb(lv_event_t *e)
  * appends to the scrollback. Same commands work over USB serial on hardware. */
 #define TERM_MAX   80
 #define TERM_COLS  44
-static char    g_term[TERM_MAX][64];
+static char  (*g_term)[64];             /* TERM_MAX lines, from the first use on */
 static uint8_t g_term_kind[TERM_MAX];   /* 0 dim, 1 cmd, 2 out, 3 err */
 static int     g_term_n;
 static char    g_term_in[TERM_COLS];
@@ -1072,6 +793,7 @@ static bool    g_term_seeded;
 
 static void term_put(uint8_t kind, const char *s)
 {
+    if(!g_term && !(g_term = (char (*)[64])lz_cold_calloc(TERM_MAX, sizeof *g_term))) return;
     if(g_term_n >= TERM_MAX) {           /* scroll the ring up by one */
         memmove(g_term[0], g_term[1], sizeof(g_term[0]) * (TERM_MAX - 1));
         memmove(g_term_kind, g_term_kind + 1, TERM_MAX - 1);
@@ -1194,7 +916,7 @@ static void term_run(const char *cmd)
         snprintf(l, sizeof l, "nets  : meshtastic[on] meshcore[%s]",
                  LZ_MESHCORE_ENABLED ? "on" : "soon"); term_put(2, l);
         snprintf(l, sizeof l, "nodes : %d reachable", lz_svc_node_count(LZ_NET_MT)); term_put(2, l);
-        term_put(2, "region: US   preset: LONG_FAST");
+        snprintf(l, sizeof l, "region: US   preset: %s", mt_radio_name()); term_put(2, l);
     } else if(strcmp(cmd, "nodes") == 0 || strcmp(cmd, "mesh --nodes") == 0) {
         const lz_node_rt *ns; int n = lz_svc_nodes(&ns);
         const lz_identity_t *me = lz_svc_identity();
@@ -1236,6 +958,25 @@ static void term_run(const char *cmd)
     }
 }
 
+/* typed text, updated in place: rebuilding lays out up to 80 lines per letter */
+static lv_obj_t   *g_term_body, *g_term_typed, *g_term_cur;
+static lv_timer_t *g_term_blink;
+static void term_input_show(void)
+{
+    char shown[TERM_COLS] = "";
+    if(g_term_in[0]) {
+        lz_term_mask_login(g_term_in, shown, sizeof shown);
+        lv_obj_clear_flag(g_term_typed, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(g_term_typed, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_label_set_text(g_term_typed, shown);
+    lv_obj_set_style_opa(g_term_cur, LV_OPA_COVER, 0);     /* cursor stays lit while typing */
+    lv_timer_reset(g_term_blink);
+    lv_obj_update_layout(g_term_body);
+    lv_obj_scroll_to_y(g_term_body, LV_COORD_MAX, LV_ANIM_OFF);
+}
+
 void lz_term_key(lz_key_t k, char c)
 {
     if(k == LZ_K_ENTER) {
@@ -1243,15 +984,13 @@ void lz_term_key(lz_key_t k, char c)
         g_term_in[0] = 0;
         lz_rebuild();
     } else if(k == LZ_K_DEL) {               /* backspace: delete a char, else back */
-        if(g_term_in[0]) { g_term_in[strlen(g_term_in) - 1] = 0; lz_rebuild(); }
+        if(g_term_in[0]) { g_term_in[strlen(g_term_in) - 1] = 0; term_input_show(); }
         else lz_back();
     } else if(k == LZ_K_BACK) {
         lz_back();
     } else if(k == LZ_K_CHAR && c >= 32 && c < 127) {
         size_t len = strlen(g_term_in);
-        if(len < TERM_COLS - 1) { g_term_in[len] = c; g_term_in[len + 1] = 0; lz_rebuild(); }
-    } else if(k == LZ_K_UP || k == LZ_K_DOWN) {
-        lz_ui_key(k, 0);   /* let the engine scroll the scrollback */
+        if(len < TERM_COLS - 1) { g_term_in[len] = c; g_term_in[len + 1] = 0; term_input_show(); }
     }
 }
 
@@ -1261,7 +1000,7 @@ static void term_poll_cb(lv_timer_t *t)
     (void)t;
     char l[64]; bool got = false;
     while(lz_backend_mc_cli_pop(l, sizeof l) > 0) { term_put(2, l); got = true; }
-    if(got) lz_rebuild();   /* deletes the screen (and this timer): touch nothing after */
+    if(got) lz_svc_ui_later();
 }
 #endif
 
@@ -1270,6 +1009,7 @@ void lz_scr_terminal(lv_obj_t *root)
     if(!g_term_seeded) term_seed();
 
     lv_obj_t *body = lq_body(root, false);
+    g_term_body = body;
     lv_obj_set_style_pad_bottom(body, lv_obj_get_style_pad_bottom(body, 0) + 22, 0);
 
     /* glass card holding the whole scrollback + live input line */
@@ -1290,22 +1030,23 @@ void lz_scr_terminal(lv_obj_t *root)
     }
 
     /* live input line: prompt + typed text + blinking block cursor */
-    lv_obj_t *prompt = lv_obj_create(card);
-    lv_obj_remove_style_all(prompt);
-    lv_obj_clear_flag(prompt, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *prompt = lq_obj(card);
     lv_obj_set_width(prompt, lv_pct(100));
     lv_obj_set_height(prompt, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(prompt, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(prompt, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(prompt, 1, 0);
     lq_label(prompt, "limitlezz:~$", LZ_F_MONO, LQ_INK_MESH);
-    if(g_term_in[0]) { char shown[TERM_COLS]; lz_term_mask_login(g_term_in, shown, sizeof shown); lq_label(prompt, shown, LZ_F_MONO, LQ_INK_PRIMARY); }
+    g_term_typed = lq_label(prompt, "", LZ_F_MONO, LQ_INK_PRIMARY);
     lv_obj_t *cur = lv_obj_create(prompt);
     lv_obj_remove_style_all(cur);
     lv_obj_set_size(cur, 6, 12);
     lv_obj_set_style_bg_color(cur, lq_ink(LQ_INK_MESH), 0);
     lv_obj_set_style_bg_opa(cur, LV_OPA_COVER, 0);
     lv_timer_t *tm = lv_timer_create(blink_cb, 530, cur);
+    g_term_cur = cur;
+    g_term_blink = tm;
+    term_input_show();
     lv_obj_add_event_cb(cur, blink_del_cb, LV_EVENT_DELETE, tm);
 #if LZ_MESHCORE_ENABLED
     lv_timer_t *pt = lv_timer_create(term_poll_cb, 500, NULL);
@@ -1345,7 +1086,7 @@ typedef struct {
     bool storage_root;
 } file_row_t;
 
-static file_row_t file_rows[FILE_ROW_MAX];
+static file_row_t *file_rows;           /* FILE_ROW_MAX, from the first use on */
 static int file_n;
 static bool file_more;
 static char file_root[96];
@@ -1388,9 +1129,9 @@ static const char *files_prepare_root(void)
             snprintf(file_root, sizeof file_root, "%s", file_roots[idx]);
             return file_root;
         }
+        if(file_path[0]) S.focus = 0;      /* that volume is gone; already on the picker: keep the focus */
         file_root[0] = 0;
         file_path[0] = 0;
-        S.focus = 0;
         return "Storage";
     }
 
@@ -1467,10 +1208,34 @@ static void files_sort(void)
     }
 }
 
+static bool files_read(void);
+
+/* The folder is read when it is opened, not on every rebuild: moving the focus
+ * rebuilds the screen, and each entry costs a stat() (a walk from the root of
+ * the card). Re-read after 10 s in case the card changed meanwhile. */
 static bool files_load(void)
+{
+    static char     path[sizeof file_path];
+    static unsigned visit;
+    static uint32_t at;
+    static int      roots;
+    static bool     ok;
+    if(!ok || visit != lz_nav_visit() || roots != file_root_n ||
+       strcmp(path, file_path) != 0 || lv_tick_elaps(at) > 10000) {
+        ok = files_read();
+        visit = lz_nav_visit();
+        roots = file_root_n;
+        snprintf(path, sizeof path, "%s", file_path);
+        at = lv_tick_get();
+    }
+    return ok;
+}
+
+static bool files_read(void)
 {
     file_n = 0;
     file_more = false;
+    if(!file_rows && !(file_rows = (file_row_t *)lz_cold_calloc(FILE_ROW_MAX, sizeof *file_rows))) return false;
     if(files_at_storage_picker()) {
         for(int i = 0; i < file_root_n && file_n < FILE_ROW_MAX; i++) {
             file_row_t *r = &file_rows[file_n++];
@@ -1534,7 +1299,19 @@ static void files_activate(int idx)
     }
     else return;
     S.focus = 0;
+    lz_nav_forget_place();
     lz_rebuild();
+}
+
+static lv_obj_t *file_row(lv_obj_t *g, int i)
+{
+    file_row_t *f = &file_rows[i];
+    lv_obj_t *row = lq_row(g, f->name, NULL, i == S.focus, false);
+    lq_row_lead_tile(row, f->dir ? LZ_I_FOLDER : LZ_I_DESCRIPTION,
+                     f->parent ? LQ_TILE_GLASS : f->dir ? LQ_TILE_BLUE : LQ_TILE_ORANGE);
+    lq_row_value(row, f->meta);
+    lz_nav_track_lens(row, i, LQ_R_ROW);
+    return row;
 }
 
 void lz_scr_files(lv_obj_t *root)
@@ -1569,9 +1346,7 @@ void lz_scr_files(lv_obj_t *root)
 
     if(files_at_storage_picker()) {
         /* two volume cards side by side */
-        lv_obj_t *cards = lv_obj_create(body);
-        lv_obj_remove_style_all(cards);
-        lv_obj_clear_flag(cards, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *cards = lq_obj(body);
         lv_obj_set_width(cards, lv_pct(100));
         lv_obj_set_height(cards, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(cards, LV_FLEX_FLOW_ROW);
@@ -1583,9 +1358,7 @@ void lz_scr_files(lv_obj_t *root)
             lv_obj_set_style_pad_all(c, 8, 0);
             lv_obj_set_style_pad_row(c, 3, 0);
             lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-            lv_obj_t *top = lv_obj_create(c);
-            lv_obj_remove_style_all(top);
-            lv_obj_clear_flag(top, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_t *top = lq_obj(c);
             lv_obj_set_size(top, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
             lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
             lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -1595,9 +1368,9 @@ void lz_scr_files(lv_obj_t *root)
             lq_label(top, file_rows[i].name, LQ_F_HEAD, LQ_INK_PRIMARY);
             lv_obj_t *pl = lq_label(c, file_rows[i].path, LZ_F_MONO, LQ_INK_MUTED);
             lv_obj_set_width(pl, lv_pct(100));
-            lv_label_set_long_mode(pl, LV_LABEL_LONG_DOT);
+            lq_label_dots(pl);
             if(i == S.focus) lq_lens_target(c, LQ_R_CARD);
-            lz_nav_track(c, i);
+            lz_nav_track_lens(c, i, LQ_R_CARD);
         }
         lz_nav_set(2, file_n, files_activate);
         return;
@@ -1605,14 +1378,7 @@ void lz_scr_files(lv_obj_t *root)
 
     /* folder listing */
     lv_obj_t *g = lq_group(body);
-    for(int i = 0; i < file_n; i++) {
-        file_row_t *f = &file_rows[i];
-        lv_obj_t *row = lq_row(g, f->name, NULL, i == S.focus, false);
-        lq_row_lead_tile(row, f->dir ? LZ_I_FOLDER : LZ_I_DESCRIPTION,
-                         f->parent ? LQ_TILE_GLASS : f->dir ? LQ_TILE_BLUE : LQ_TILE_ORANGE);
-        lq_row_value(row, f->meta);
-        lz_nav_track(row, i);
-    }
+    for(int i = 0; i < file_n; i++) lz_lazy_row(body, g, LQ_ROW_H1, i, file_row);
 
     if(file_more)
         lq_label(body, "Showing first 24 entries", LQ_F_META, LQ_INK_MUTED);

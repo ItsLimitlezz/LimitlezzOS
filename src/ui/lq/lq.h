@@ -48,6 +48,27 @@ lv_opa_t   lq_ink_opa(lq_ink_t ink);         /* MUTED -> 68%, else cover */
 lv_obj_t  *lq_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lq_ink_t ink);
 lv_obj_t  *lq_icon(lv_obj_t *parent, const char *glyph, const lv_font_t *icon_font, lq_ink_t ink);
 
+/* plain object without styles that never scrolls, and a bare label: use these
+ * instead of lv_obj_create() and lv_label_create(), they are cheaper to draw */
+lv_obj_t  *lq_obj(lv_obj_t *parent);
+lv_obj_t  *lq_label_create(lv_obj_t *parent);
+lv_obj_t  *lq_label_text(lv_obj_t *parent, const char *text);
+bool       lq_plain(const lv_obj_t *obj);     /* an lq_obj() that draws nothing outside itself */
+void       lq_label_dots(lv_obj_t *label);    /* long mode "..." for a new label */
+
+/* Building many objects at once (lq_layout.c). Between begin and end style changes
+ * have no effect on sizes yet; then lq_build_lay() every new tree, and
+ * lv_obj_update_layout() as usual. */
+void       lq_build_begin(void);
+void       lq_build_lay(lv_obj_t *tree);
+void       lq_build_end(void);
+bool       lq_building(void);
+/* one tree outside of lz_rebuild(), which does all this for the whole screen: laid
+ * out in one pass too, and redrawn as a whole. Pass on what begin() returned. */
+bool       lq_part_begin(void);
+void       lq_part_end(bool mine, lv_obj_t *tree);
+#define LQ_NO_DOTS 0xFFFFFFFFu                /* lv_label_t.dot_end, LV_LABEL_DOT_END_INV in lv_label.c */
+
 /* networks, for dots / chips / avatars */
 typedef enum { LQ_NET_NONE = -1, LQ_NET_MT = 0, LQ_NET_MC = 1 } lq_net_t;
 lv_color_t lq_net_color(lq_net_t net);       /* teal / amber */
@@ -56,6 +77,8 @@ lv_color_t lq_net_color(lq_net_t net);       /* teal / amber */
  * Outdoor -> white. Also selects which blurred copy glass panels sample. */
 typedef enum { LQ_WP_HOME = 0, LQ_WP_APP = 1 } lq_wp_t;
 void lq_paint_root(lv_obj_t *root, lq_wp_t wp);
+/* prepares fast copies of the wallpapers, a bit per call; false when done */
+bool lq_wallpaper_step(void);
 
 /* glass panel (§3.3): blurred-wallpaper backdrop clipped to the object and its
  * radius, then the tint, 1px edge and 1px top highlight. Solid look: opaque
@@ -104,14 +127,13 @@ lv_obj_t *lq_header_right(lv_obj_t *header);  /* right slot: flex row, gap 5 */
 /* 23px circle button: glass LIGHT, or the action gradient when primary */
 lv_obj_t *lq_circle_btn(lv_obj_t *parent, const char *glyph, bool primary);
 
-/* status pill (§5.1): capsule h18, glass LIGHT: Meshtastic dot + node count,
- * MeshCore ring (hollow amber when off), signal bars, battery % + glyph.
- * Placed by the caller (top right: x = 320 - 6 - w, y = 5). */
-lv_obj_t *lq_status_pill(lv_obj_t *parent);
-void      lq_status_pill_pulse(bool tx);      /* idea 05: 150ms teal (rx) / violet (tx) flash */
-
-/* status row for Home/Lock: time (TITLE font, left at x=10) + status pill (right) */
+/* status row for Home/Lock: time (TITLE font, left at x=10) + status pill (right).
+ * The pill (§5.1): capsule h18, glass LIGHT: Meshtastic dot + node count, MeshCore
+ * ring (hollow amber when off), signal bars, battery % + glyph. */
 void lq_status_row(lv_obj_t *root);
+void lq_status_live(void);                    /* bring it up to date in place, if there is one */
+void lq_status_pill_pulse(bool tx);           /* idea 05: 150ms teal (rx) / violet (tx) flash */
+void lq_label_set(lv_obj_t *label, const char *text);       /* only if it is another text */
 
 /* composer capsule at bottom (y = 240-7-33), glass DARKER: '+' circle, text or
  * placeholder, "<n> left" pill, primary send circle. */
@@ -138,6 +160,7 @@ lv_obj_t *lq_sheet(lv_obj_t *root, lv_coord_t w, lv_coord_t h);
  * glow (tiles do not use the lens). Returns the outer cell (tile + label). */
 lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph, lq_tile_color_t color,
                   const char *label, bool focused, int badge, bool soon);
+void lq_tile_set_focus(lv_obj_t *cell, bool focused);   /* move the ring without a rebuild */
 
 /* section label above a group: "NETWORKS" style (LABEL font, muted, tracked),
  * optional right text in an ink (e.g. "MESHTASTIC 100%" in MESH). */

@@ -1,0 +1,116 @@
+# Functions the T-Deck runs from internal RAM instead of flash.
+#
+# The instruction cache is 16 KB and a frame's code is larger, so what every
+# object, every style lookup or every letter runs through would be read from flash
+# again and again. scripts/pio_hot_iram.py puts these into internal RAM when
+# linking, and stops the build if one of them did not end up there.
+#
+# While a list scrolls, LVGL draws only the lines that come into view; opening a
+# screen, it draws everything. Both were traced in the simulator and run through a
+# model of the cache with the sizes of the T-Deck's functions. Listed is what saves
+# the most cache misses per byte. Each KB here is a KB less heap.
+#
+# Left out on purpose, they save least per byte: scroller.c's frame (2846 bytes,
+# runs once per frame), store (2011), pump, list_step. The compositor's loops
+# (b_copy to compose), src/ui/pix and the display's sender task are placed in
+# their sources.
+#
+# LVGL functions by name; static ones and our own as file.c:function.
+# In the comments: calls per scroll frame / per screen opened, bytes.
+
+# style lookups
+_lv_style_get_prop_group                         # 447 / 18779, 18
+_lv_style_prop_lookup_flags                      # 312 / 13694, 65
+lv_obj_get_style_prop                            # 303 / 13122, 406
+lv_style_prop_get_default                        # 214 / 8739, 214
+lv_style_get_prop                                # 165 / 7447, 182
+lv_obj_style_get_selector_part                   # 164 / 7603, 11
+lv_obj_style_get_selector_state                  # 163 / 7460, 8
+lq_core.c:has_style                              # 15 / 244, 42
+lv_style_set_prop                                # 12 / 880, 20
+lv_style_set_prop_helper                         # 12 / 880, 10
+_lv_obj_style_apply_color_filter                 # 7 / 101, 69
+lv_obj_enable_style_refresh                      # 6 / 566, 11
+
+# memory
+lv_tlsf.c:block_insert                           # 20 / 1946, 154
+lv_tlsf.c:remove_free_block                      # 20 / 1948, 103
+lv_tlsf.c:block_mark_as_free                     # 20 / 1946, 68
+lv_tlsf.c:adjust_request_size                    # 19 / 1582, 42
+lv_tlsf.c:block_mark_as_used                     # 17 / 1357, 62
+lv_tlsf.c:block_split                            # 16 / 1298, 110
+lv_mem_buf_release                               # 14 / 125, 46
+lv_mem_buf_get                                   # 14 / 100, 173
+lv_tlsf_malloc                                   # 10 / 795, 76
+lv_tlsf.c:block_locate_free                      # 10 / 795, 221
+lv_tlsf.c:block_absorb                           # 10 / 1154, 71
+lv_mem_alloc                                     # 8 / 599, 41
+lv_tlsf_free                                     # 4 / 647, 115
+lv_mem_free                                      # 4 / 641, 36
+
+# text
+lv_font_fmt_txt.c:get_glyph_dsc_id               # 85 / 2451, 279
+lv_font_get_glyph_dsc                            # 60 / 1805, 227
+lv_font_get_glyph_dsc_fmt_txt                    # 60 / 1805, 418
+lv_font_get_glyph_width                          # 45 / 1571, 46
+_lv_txt_encoded_letter_next_2                    # 23 / 956, 36
+lq_core.c:label_event                            # 20 / 674, 367
+lv_label_event                                   # 12 / 328, 931
+lv_font_get_glyph_bitmap                         # 10 / 184, 40
+lv_font_get_bitmap_fmt_txt                       # 10 / 184, 61
+_lv_txt_get_next_line                            # 5 / 216, 777
+
+# events
+lv_event_get_code                                # 143 / 4143, 13
+lv_obj_event_base                                # 138 / 4044, 56
+lv_event.c:event_send_core                       # 74 / 2194, 402
+lv_indev_get_act                                 # 74 / 2194, 10
+lv_event_send                                    # 68 / 1843, 56
+lv_event_get_current_target                      # 62 / 1901, 7
+lv_obj_event                                     # 62 / 1901, 1223
+lv_event_get_target                              # 49 / 1240, 7
+lq_core.c:obj_event                              # 44 / 1141, 64
+lv_event_get_param                               # 16 / 736, 7
+lv_event_get_draw_ctx                            # 8 / 134, 20
+lv_event_set_ext_draw_size                       # 5 / 396, 29
+
+# masks and shapes
+scroller.c:holes_at                              # 161 / 0, 141
+_lv_obj_get_ext_draw_size                        # 45 / 1509, 15
+lv_draw_sw_blend                                 # 32 / 718, 48
+lv_draw_sw_wait_for_finish                       # 24 / 654, 5
+lv_obj_redraw                                    # 22 / 153, 246
+lv_draw_mask_radius                              # 15 / 983, 773
+lv_draw_mask_apply                               # 12 / 698, 74
+lv_draw_rect_dsc_init                            # 6 / 99, 55
+
+# object tree and areas
+lv_obj_get_parent                                # 408 / 17231, 10
+lv_obj_get_child_cnt                             # 184 / 1467, 11
+lv_obj_has_flag                                  # 146 / 2376, 22
+_lv_area_intersect                               # 114 / 1545, 78
+_lv_ll_get_head                                  # 45 / 2595, 10
+_lv_obj_get_layer_type                           # 42 / 364, 18
+lv_obj_get_coords                                # 38 / 542, 29
+lv_obj_has_flag_any                              # 38 / 1083, 19
+lv_obj_get_screen                                # 38 / 2029, 30
+lv_obj_get_disp                                  # 34 / 2009, 86
+lv_area_increase                                 # 32 / 381, 45
+_lv_area_is_point_on                             # 24 / 253, 597
+lv_disp_is_invalidation_enabled                  # 20 / 1093, 38
+lv_obj_get_child                                 # 18 / 923, 35
+lv_obj_get_height                                # 17 / 683, 19
+lv_obj_get_width                                 # 17 / 800, 19
+lv_timer_resume                                  # 13 / 776, 16
+lv_obj_mark_layout_as_dirty                      # 12 / 775, 50
+_lv_refr_get_disp_refreshing                     # 11 / 954, 10
+_lv_area_is_in                                   # 11 / 322, 134
+_lv_ll_get_next                                  # 10 / 119, 11
+lv_area_set                                      # 10 / 300, 17
+lv_area_get_size                                 # 9 / 349, 30
+
+# LovyanGFX's register writes: the display's sender task (disp_send.h, placed in its
+# source) makes five for every block, 20 blocks per frame. Not listed:
+# Bus_SPI::writeBytes (1361, half of it unused here)
+_ZN4lgfx2v17Bus_SPI12writeCommandEjj             # 60, 123
+_ZN4lgfx2v17Bus_SPI9writeDataEjj                 # 40, 124

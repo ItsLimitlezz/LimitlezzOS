@@ -60,6 +60,7 @@ typedef struct {
     uint8_t        route_type;
     uint8_t        payload_type;
     uint8_t        version;
+    uint32_t       relay;       /* flooded: the repeater we have this copy from, its ID = the first 1-3 bytes of its key; 0 = the sender itself */
     const uint8_t *payload;
     int            payload_len;
 } mc_pkt_t;
@@ -116,6 +117,11 @@ typedef struct {
 
 /* parse the on-air framing; false if the header/path are malformed */
 bool mc_parse(const uint8_t *buf, int len, mc_pkt_t *out);
+/* how long the IDs are that repeaters add to the path of this flood of ours: mode + 1 bytes, as in
+ * MeshCore's path.hash.mode. Leaves other frames alone, as a direct one without a path goes no further. */
+void mc_set_path_mode(uint8_t *frame, int mode);
+/* tells packets apart and is the same for every copy of one, whatever way it came; never 0 */
+uint32_t mc_payload_hash(const mc_pkt_t *p);
 /* decode an ADVERT packet's identity + name; false if not an advert/too short */
 bool mc_advert_decode(const mc_pkt_t *p, mc_advert_t *out);
 /* the channel-hash byte a GRP_TXT/GRP_DATA payload is tagged with (payload[0]) */

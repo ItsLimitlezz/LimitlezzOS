@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <ctype.h>
+#include <stdlib.h>
 
 /* ---- state ------------------------------------------------------------- */
 
@@ -85,6 +86,13 @@ void lz_dbg_log(uint32_t cat, const char *tag, const char *fmt, ...)
 void lz_dbg_raw(const char *line)
 {
     if(g_sink && line) g_sink(line);
+}
+
+void lz_ui_out_of_memory(void);          /* LV_ASSERT_HANDLER, see lz_tick.h */
+void lz_ui_out_of_memory(void)
+{
+    lz_dbg_log(LZ_DBG_ERR, NULL, "ui memory full, restarting");
+    abort();                             /* the T-Deck reboots; 'dbg last' tells what was open */
 }
 
 void lz_dbg_set_tap(lz_dbg_sink_fn fn) { g_tap = fn; }
@@ -218,7 +226,7 @@ int lz_dbg_selftest(char *err, int cap)
     int c0 = lz_dbg_ring_count();
     lz_dbg_log(LZ_DBG_RADIO, NULL, "x");
     ST(st_calls == 1, "sink: called for disabled RADIO log");
-    ST(lz_dbg_ring_count() == c0 + 1, "ring: disabled line not recorded");
+    ST(lz_dbg_ring_count() == (c0 < LZ_DBG_RING_LINES ? c0 + 1 : c0), "ring: disabled line not recorded");
 
     lz_dbg_log(LZ_DBG_ERR, NULL, "boom");
     ST(st_calls == 2, "sink: ERR not always on");

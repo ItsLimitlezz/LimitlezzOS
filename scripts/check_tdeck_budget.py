@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 
-DEFAULT_MAX_FIRMWARE_BYTES = 2_600_000   # raised from 2.2 MB for the Liquid UI fonts/assets; OTA slot is 5 MB
+DEFAULT_MAX_FIRMWARE_BYTES = 3_200_000   # 3.0 MB until presets, traces, position and settings from the app; OTA slot is 5 MB
 DEFAULT_MAX_STATIC_RAM_BYTES = 307_200
 
 

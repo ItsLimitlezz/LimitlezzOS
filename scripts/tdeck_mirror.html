@@ -18,6 +18,8 @@ body { background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,sans-ser
 .glass:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
 .glass canvas { width:100%; height:100%; image-rendering:pixelated; display:block }
 .glass.stale canvas { opacity:.35 }
+.note { position:absolute; inset:0; display:grid; place-content:center; gap:4px; padding:24px; text-align:center; font-size:20px; font-weight:600; background:rgb(20 23 27 / .72) } .note[hidden] { display:none }
+.note small { font-size:14px; font-weight:400; color:var(--dim) }
 .box { position:absolute; border:1px solid var(--accent); pointer-events:none }
 .where { margin-top:10px; font-size:17px; font-weight:600 }
 .facts { color:var(--dim); font-size:13px; min-height:2.9em; max-width:var(--w,640px) }
@@ -64,6 +66,10 @@ form { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line
 <script>
 const W = 320, H = 240, T = 16, TX = W / T;
 const key = new URLSearchParams(location.search).get('key') || '';
+const PAGE_VERSION = '@PAGE_VERSION@';   // filled in by tdeck_mirror.py
+const PATIENCE = 20000;               // a restart takes less than this
+let released = null;                  // the server gave the serial port away: why
+let offline = 0;                      // since when the server is gone
 const NAMES = { tdeck: 'T-Deck', sim: 'Simulator' };
 const $ = id => document.getElementById(id);
 const dev = {};                       // name -> { ctx, px, state, texts, ... }
@@ -72,7 +78,7 @@ let active = null;                    // the device shown on the right
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
 function send(src, ...lines) {
-  fetch('/input?key=' + encodeURIComponent(key), { method: 'POST', body: JSON.stringify({ src, lines }) });
+  fetch('/input?key=' + encodeURIComponent(key), { method: 'POST', body: JSON.stringify({ src, lines }) }).catch(() => {});
 }
 
 function device(name) {
@@ -81,9 +87,10 @@ function device(name) {
   cv.width = W; cv.height = H; glass.tabIndex = 0;
   glass.setAttribute('role', 'application'); glass.setAttribute('aria-label', (NAMES[name] || name) + ' screen');
   const d = dev[name] = { name, root, glass, ctx: cv.getContext('2d'), px: new Uint16Array(W * H), state: {}, texts: [], perf: {}, trace: [],
-    link: el('span', 'link'), where: el('div', 'where', ' '), facts: el('div', 'facts') };
+    link: el('span', 'link'), where: el('div', 'where', ' '), facts: el('div', 'facts'), note: el('div', 'note'), s: {}, gone: 0 };
+  d.note.hidden = true; d.note.setAttribute('role', 'status');
   d.img = d.ctx.createImageData(W, H);
-  head.append(el('h2', '', NAMES[name] || name), d.link); glass.append(cv); root.append(head, glass, d.where, d.facts); $('screens').append(root);
+  head.append(el('h2', '', NAMES[name] || name), d.link); glass.append(cv, d.note); root.append(head, glass, d.where, d.facts); $('screens').append(root);
   if (!active) active = d;
   const two = Object.keys(dev).length > 1;
   $('diffbox').hidden = !two;
@@ -137,14 +144,32 @@ function draw() {
 }
 
 function status(d, s) {
-  d.live = s.live;
-  const [cls, txt] = s.link === 'end of recording' ? ['', s.link] : s.link !== 'connected' ? ['bad', s.link] : s.silent ? ['bad', 'not answering: frozen, restarting, or in companion mode'] : !s.live ? ['warn', 'connected, waiting for the picture']
-    : s.synced ? ['ok', 'exact copy'] : ['warn', 'updating'];
+  if (d.s.link === 'connected' && s.link !== 'connected') d.gone = Date.now();
+  d.s = s; paint(d);
+}
+
+// What to say about a device: [color, short text, big text over the picture, explanation]
+function describe(d) {
+  const s = d.s, now = Date.now();
+  if (offline) return now - offline < PATIENCE ? ['warn', 'restarting', 'Restarting...', 'The mirror is starting again.']
+    : ['bad', 'not running', 'The mirror is not running', 'This page continues by itself when tdeck_mirror.py is started.'];
+  if (released) return ['warn', 'paused', released, 'The picture comes back by itself.'];
+  if (s.link === 'end of recording') return ['', s.link];
+  const ok = s.link === 'connected';
+  if (ok && s.live && !s.silent) return s.synced ? ['ok', 'exact copy'] : ['warn', 'updating'];
+  if (now - d.gone < PATIENCE) return ['warn', 'restarting', 'Restarting...', 'The T-Deck is starting.'];
+  if (ok && !s.silent) return ['warn', 'connected, waiting for the picture'];
+  return ['bad', 'not answering', 'Not answering', ok ? 'The T-Deck is frozen, restarting, or in companion mode.' : s.link];
+}
+
+function paint(d) {
+  const s = d.s, [cls, txt, big, why] = describe(d), said = (big || '') + (why || '');
+  if (d.said !== said) { d.said = said; d.note.hidden = !big; d.note.replaceChildren(big || '', el('small', '', why)); }
   // Animations flip this many times a second, so only show "updating" when it lasts.
   clearTimeout(d.linkTimer);
   const show = () => { d.link.className = 'link ' + cls; d.link.textContent = txt; };
-  if (cls === 'warn' && s.live) d.linkTimer = setTimeout(show, 700); else show();
-  d.glass.classList.toggle('stale', !s.live || !!s.silent);
+  if (cls === 'warn' && !big && s.live) d.linkTimer = setTimeout(show, 700); else show();
+  d.glass.classList.toggle('stale', !!big || !s.live || !!s.silent);
 }
 
 function facts(d) {
@@ -204,10 +229,53 @@ const on = {
   texts(d, t) { d.texts = t; if (d === active) labels(); },
   trace(d, evs) { d.trace.push(...evs); d.trace.splice(0, Math.max(0, d.trace.length - 2000)); if (d === active) traceAdd(evs); },
 };
-const es = new EventSource('/events?key=' + encodeURIComponent(key));
-es.onopen = () => { Object.values(dev).forEach(d => { d.trace = []; }); if (active) $('trace').replaceChildren(); };
-es.onmessage = m => { for (const e of JSON.parse(m.data)) on[e.kind](device(e.src), e.data); };
-es.onerror = () => Object.values(dev).forEach(d => status(d, { link: 'tdeck_mirror.py is not running', live: false }));
+const paintAll = () => Object.values(dev).forEach(paint);
+const restarted = () => Object.values(dev).forEach(d => { d.gone = Date.now(); });
+
+function server(s) {
+  if (s.version !== PAGE_VERSION && sessionStorage.getItem('reloaded') !== s.version) {
+    sessionStorage.setItem('reloaded', s.version);      // once, whatever happens
+    location.reload();
+    return;
+  }
+  if (released && !s.released) restarted();
+  released = s.released;
+  paintAll();
+}
+
+// The connection to tdeck_mirror.py. The browser retries by itself while the server is
+// away; a refused key or a dead connection needs a new EventSource.
+let es, heard = 0;
+function connect() {
+  if (es) es.close();
+  heard = Date.now();
+  es = new EventSource('/events?key=' + encodeURIComponent(key));
+  es.onopen = () => {
+    heard = Date.now();
+    if (offline) { offline = 0; restarted(); }
+    Object.values(dev).forEach(d => { d.trace = []; });
+    if (active) $('trace').replaceChildren();
+  };
+  es.onmessage = m => {
+    heard = Date.now();
+    for (const e of JSON.parse(m.data)) e.kind === 'server' ? server(e.data) : on[e.kind](device(e.src), e.data);
+  };
+  es.onerror = () => {
+    if (!offline) offline = Date.now();
+    paintAll();
+    if (es.readyState === EventSource.CLOSED) refused();
+  };
+}
+async function refused() {
+  try {
+    const r = await fetch('/status?key=' + encodeURIComponent(key));
+    // This mirror has another key: the plain address leads to the right link.
+    if (r.status === 403 && r.headers.get('X-TDeck-Mirror')) return location.replace('/');
+  } catch { /* gone again */ }
+  setTimeout(connect, 1500);
+}
+setInterval(() => { if (es.readyState !== EventSource.CLOSED && Date.now() - heard > PATIENCE) connect(); paintAll(); }, 1000);
+connect();
 
 $('size').onchange = e => { sized = true; document.body.style.setProperty('--w', W * e.target.value + 'px'); };
 $('diff').onchange = () => Object.values(dev).forEach(d => { d.dirty = true; });

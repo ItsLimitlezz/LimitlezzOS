@@ -1,12 +1,13 @@
 /* ui_mirror: what the USB mirror needs to know from the UI (debug_mirror.h). */
 #include "ui_debug.h"
+#include "../services/card_copy.h"
 #include "../services/debug_mirror.h"
 #include "../services/debug_trace.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
-void lz_mirror_ui_invalidate(void) { lv_obj_invalidate(lv_scr_act()); }
+void lz_mirror_ui_invalidate(void) { lz_ui_watched(); lv_obj_invalidate(lv_scr_act()); }
 
 void lz_mirror_ui_key(const char *name, int ch)
 {
@@ -16,6 +17,17 @@ void lz_mirror_ui_key(const char *name, int ch)
             lz_ui_key((lz_key_t)k, (char)ch);
             return;
         }
+}
+
+bool lz_card_ui_locked(bool again)
+{
+    static bool pin;
+    if(again) {
+        lz_security_status_t st;
+        lz_svc_security_status(&st);
+        pin = st.configured;                   /* a damaged one counts as well */
+    }
+    return pin && S.view == LZ_V_LOCK;
 }
 
 int lz_mirror_ui_texts(void (*fn)(void *, int, int, int, int, const char *), void *ctx)
@@ -60,7 +72,7 @@ static void add_str(buf_t *b, const char *key, const char *s)
 /* first label that is words, not an icon (icons are private-use U+E000..F8FF) */
 static const char *first_text(lv_obj_t *o)
 {
-    if(lv_obj_check_type(o, &lv_label_class)) {
+    if(lv_obj_has_class(o, &lv_label_class)) {
         const char *t = lv_label_get_text(o);
         if(t[0] && (unsigned char)t[0] != 0xEE && (unsigned char)t[0] != 0xEF) return t;
     }
@@ -84,7 +96,7 @@ int lz_mirror_ui_state(char *out, size_t cap)
     add(&b, "],\"mt\":%s,\"mc\":%s,\"bright\":%d", S.net_mt ? "true" : "false", S.net_mc ? "true" : "false", S.settings.bright);
     if(ft) add_str(&b, "focus_text", ft);
     switch(S.view) {
-        case LZ_V_HOME:       add(&b, ",\"page\":%d", S.home_page); break;
+        case LZ_V_HOME:       add(&b, ",\"page\":%d,\"edit\":%s", S.home_page, lz_home_editing() ? "true" : "false"); break;
         case LZ_V_MESSAGES:   add(&b, ",\"tab\":%d,\"filter\":%d", (int)S.msg_tab, (int)S.msg_filter); break;
         case LZ_V_MESHTASTIC: add(&b, ",\"tab\":%d", S.mt_tab); break;
         case LZ_V_MESHCORE:   add(&b, ",\"tab\":%d", S.mc_tab); break;

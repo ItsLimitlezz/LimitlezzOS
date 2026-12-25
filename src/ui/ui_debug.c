@@ -10,7 +10,7 @@ const char *lz_view_name(lz_view_t v)
         "Meshtastic", "MeshCore", "AppStore",
         "LocalApp", "LocalAppRun", "Contacts", "Contact", "Settings",
         "System", "Terminal", "Files", "WiFi", "SetTime", "TZPick",
-        "TouchCal", "Control", "Search",
+        "TouchCal", "Control", "Search", "Storage", "StoreApp", "Channel", "ChannelAdd", "Companion", "Position", "MtPreset", "Trace",
     };
     _Static_assert(sizeof N / sizeof N[0] == LZ_V_COUNT, "name every view");
     return (unsigned)v < LZ_V_COUNT ? N[v] : "?";
@@ -26,7 +26,7 @@ const char *lz_key_name(lz_key_t k)
 bool lz_dbg_typing(void)
 {
     return S.view == LZ_V_CONVO || S.view == LZ_V_ONBOARD || S.view == LZ_V_TERMINAL ||
-           S.view == LZ_V_SEARCH || (S.view == LZ_V_WIFI && S.wifi_pw_mode);
+           S.view == LZ_V_SEARCH || S.view == LZ_V_LOCALAPP_RUN || lz_channel_typing() || lz_position_typing() || (S.view == LZ_V_WIFI && S.wifi_pw_mode);
 }
 
 static char g_last_input[32];
@@ -86,11 +86,12 @@ static void walk_one(lv_obj_t *o, lz_dbg_walk_ctx_t *w)
 {
     if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;   /* children too */
     if(o == g_hud_label) return;
-    if(lv_obj_check_type(o, &lv_label_class) && lv_obj_is_visible(o)) {
+    if(lv_obj_has_class(o, &lv_label_class) && lv_obj_is_visible(o)) {
         const char *t = lv_label_get_text(o);
         if(t && t[0] != '\0') {
             char clean[64];
-            clean_label_text(t, lv_label_get_recolor(o), clean, sizeof clean);
+            if(lv_obj_has_flag(o, LZ_FLAG_SECRET)) snprintf(clean, sizeof clean, "(hidden)");
+            else clean_label_text(t, lv_label_get_recolor(o), clean, sizeof clean);
             if(w->fn) {
                 lv_area_t a;
                 lv_obj_get_coords(o, &a);
@@ -109,6 +110,7 @@ int lz_dbg_walk_texts(lz_dbg_text_fn fn, void *ctx)
     lv_obj_t *root = lz_ui_root();
     if(root) walk_one(root, &w);
     walk_one(lv_layer_top(), &w);
+    walk_one(lv_layer_sys(), &w);
     return w.count;
 }
 
@@ -153,7 +155,7 @@ static bool labels_are_safe(void)
         case LZ_V_HOME: case LZ_V_MESHTASTIC: case LZ_V_MESHCORE: case LZ_V_APPSTORE:
         case LZ_V_LOCALAPP: case LZ_V_CONTACTS: case LZ_V_CONTACT: case LZ_V_SETTINGS:
         case LZ_V_SYSTEM: case LZ_V_SETTIME: case LZ_V_TZPICK: case LZ_V_TOUCHCAL:
-        case LZ_V_CONTROL:
+        case LZ_V_CONTROL: case LZ_V_STORAGE: case LZ_V_STOREAPP: case LZ_V_COMPANION: case LZ_V_MTPRESET: case LZ_V_TRACE:
             return true;
         case LZ_V_WIFI:
             return !S.wifi_pw_mode;
@@ -167,7 +169,7 @@ static bool labels_are_safe(void)
 static lv_obj_t *find_first_label(lv_obj_t *o)
 {
     if(!o) return NULL;
-    if(lv_obj_check_type(o, &lv_label_class)) {
+    if(lv_obj_has_class(o, &lv_label_class)) {
         const char *t = lv_label_get_text(o);
         if(t && t[0] && (unsigned char)t[0] != 0xEE && (unsigned char)t[0] != 0xEF) return o;
     }
@@ -183,7 +185,9 @@ void lz_dbg_describe_point(int x, int y, char *out, size_t cap)
     lv_point_t pt;
     pt.x = (lv_coord_t)x;
     pt.y = (lv_coord_t)y;
-    lv_obj_t *o = lv_indev_search_obj(lv_layer_top(), &pt);
+    lv_obj_t *o = lv_indev_search_obj(lv_layer_sys(), &pt);
+    if(o && o != lv_layer_sys()) { snprintf(out, cap, "the phone's PIN"); return; }     /* never what it says */
+    o = lv_indev_search_obj(lv_layer_top(), &pt);
     if(!o) {
         lv_obj_t *root = lz_ui_root();
         if(root) o = lv_indev_search_obj(root, &pt);

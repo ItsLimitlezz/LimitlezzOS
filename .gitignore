@@ -8,7 +8,9 @@ lzdata/
 lzdata_shots/
 lzdata_device/
 lzdata_simtest/
+lzdata_clocktest/
 lzdata_nodeschema/
 .claude/
 .serena/
 logs/
+lzdata_apprt/

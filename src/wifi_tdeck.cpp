@@ -43,6 +43,7 @@ static char        g_saved_ssid[33];
 static char        g_saved_pass[64];
 static bool        g_autoconnect = true;
 static bool        g_loaded;
+static bool        g_touched;        /* the user switched WiFi or BLE before lz_wifi_init() ran */
 
 static void load_saved(void)
 {
@@ -73,6 +74,9 @@ static void begin_connect(const char *ssid, const char *pass)
 
 extern "C" void lz_wifi_init(void)
 {
+    /* boot runs this after the UI is up: do not undo what the user just chose,
+     * and never start WiFi on top of BLE (they share DMA RAM) */
+    if(g_touched || lz_mtc_ble_enabled()) return;
     load_saved();
     WiFi.mode(WIFI_STA);
     WiFi.disconnect(true);
@@ -107,6 +111,7 @@ extern "C" void lz_wifi_set_enabled(bool on)
 {
     if(g_on != on) lz_dbg_log(LZ_DBG_SYS, NULL, on ? "wifi on" : "wifi off");
     g_on = on;
+    g_touched = true;
     if(on) {
         /* free the BT controller's internal RAM first or esp_wifi_init NO_MEMs */
         if(lz_mtc_ble_enabled()) lz_mtc_ble_set_enabled(false);
@@ -138,6 +143,7 @@ extern "C" bool lz_wifi_is_secure(const char *ssid)
 
 extern "C" void lz_wifi_connect(const char *ssid, const char *pass)
 {
+    g_touched = true;
     load_saved();
     /* reconnecting a saved network with no password: reuse the stored one */
     if((!pass || pass[0] == 0) && g_saved_ssid[0] && strcmp(ssid, g_saved_ssid) == 0)
@@ -226,7 +232,8 @@ extern "C" void lz_wifi_loop(void)
     if(g_status == LZ_WIFI_CONNECTING) {
         if(WiFi.status() == WL_CONNECTED) {
             snprintf(g_connected, sizeof g_connected, "%s", g_pending_ssid);
-            remember(g_pending_ssid, g_pending_pass);   /* confirm saved creds */
+            if(strcmp(g_saved_ssid, g_pending_ssid) || strcmp(g_saved_pass, g_pending_pass))
+                remember(g_pending_ssid, g_pending_pass);   /* skip the flash write if already saved */
             g_status = LZ_WIFI_CONNECTED;
             g_scan_retries = 0;
             lz_dbg_log(LZ_DBG_SYS, NULL, "wifi up %s rssi %d",

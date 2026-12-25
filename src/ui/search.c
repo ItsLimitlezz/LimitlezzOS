@@ -6,6 +6,7 @@
  */
 #include "search.h"
 #include "ui.h"
+#include "../services/cold_mem.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -60,16 +61,21 @@ typedef struct {
 
 static const lz_search_setting_t LZ_SEARCH_SETTINGS[] = {
     { "Wi-Fi",         "Settings \xC2\xB7 Connectivity", LZ_V_WIFI,     -1 },
-    { "Airtime",       "Settings \xC2\xB7 Radio",        LZ_V_SETTINGS,  2 },
-    { "TX power",      "Settings \xC2\xB7 Radio",        LZ_V_SETTINGS,  3 },
-    { "GPS",           "Settings \xC2\xB7 Connectivity", LZ_V_SETTINGS,  6 },
-    { "Brightness",    "Settings \xC2\xB7 Display",      LZ_V_SETTINGS,  7 },
-    { "Look",          "Settings \xC2\xB7 Display",      LZ_V_SETTINGS,  8 },
-    { "Keyboard light","Settings \xC2\xB7 Display",      LZ_V_SETTINGS,  9 },
-    { "Sleep after",   "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, 10 },
+    { "Airtime",       "Settings \xC2\xB7 Radio",        LZ_V_SETTINGS, LZ_SET_AIRTIME },
+    { "TX power",      "Settings \xC2\xB7 Radio",        LZ_V_SETTINGS, LZ_SET_TX },
+#if LZ_MESHCORE_ENABLED
+    { "MeshCore path size", "Settings \xC2\xB7 Radio",    LZ_V_SETTINGS, LZ_SET_MC_PATH },
+#endif
+    { "Meshtastic preset", "Settings \xC2\xB7 Radio",   LZ_V_SETTINGS, LZ_SET_MT_PRESET },
+    { "GPS",           "Settings \xC2\xB7 Connectivity", LZ_V_SETTINGS, LZ_SET_GPS },
+    { "My position",   "Settings \xC2\xB7 Connectivity", LZ_V_POSITION, -1 },
+    { "Brightness",    "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_BRIGHT },
+    { "Look",          "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_LOOK },
+    { "Keyboard light","Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_KEYLIGHT },
+    { "Sleep after",   "Settings \xC2\xB7 Display",      LZ_V_SETTINGS, LZ_SET_SLEEP },
     { "Time zone",     "Settings \xC2\xB7 Time",         LZ_V_TZPICK,   -1 },
     { "Set time",      "Settings \xC2\xB7 Time",         LZ_V_SETTIME,  -1 },
-    { "Power save",    "Settings \xC2\xB7 Power",        LZ_V_SETTINGS, 14 },
+    { "Power save",    "Settings \xC2\xB7 Power",        LZ_V_SETTINGS, LZ_SET_SAVE },
     { "Battery",       NULL,                              LZ_V_SYSTEM,  -1 },
     { "System",        "Settings \xC2\xB7 Device",       LZ_V_SYSTEM,   -1 },
 };
@@ -90,7 +96,8 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
     if(cap > LZ_SEARCH_MAX) cap = LZ_SEARCH_MAX;
     if(!q || !q[0]) return 0;
 
-    static lz_search_result_t cand[LZ_SEARCH_CAND_MAX];
+    static lz_search_result_t *cand;
+    if(!cand && !(cand = (lz_search_result_t *)lz_cold_calloc(LZ_SEARCH_CAND_MAX, sizeof *cand))) return 0;
     int n = 0;
     int qlen = (int)strlen(q);
 
@@ -142,6 +149,7 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
             lz_search_result_t *r = &cand[n++];
             r->kind  = LZ_SR_THREAD;
             r->ival  = i;
+            r->thread = t;
             r->score = s_name;
             snprintf(r->title, sizeof r->title, "%s", t->name);
             r->hl_at  = at_name;
@@ -155,6 +163,7 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
                 lz_search_result_t *r = &cand[n++];
                 r->kind  = LZ_SR_THREAD;
                 r->ival  = i;
+                r->thread = t;
                 r->score = s_msg - 20;
                 snprintf(r->title, sizeof r->title, "%.*s",
                          (int)sizeof r->title - 1, t->last_text);
@@ -180,6 +189,22 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
         r->hl_at  = at;
         r->hl_len = qlen;
         snprintf(r->sub, sizeof r->sub, "App");
+    }
+
+    /* installed apps, also those taken off Home (the list comes from memory) */
+    int locals = lz_svc_scan_apps(lz_app_lists()->apps, LZ_MAX_LOCAL_APPS);
+    for(int i = 0; i < locals && n < LZ_SEARCH_CAND_MAX; i++) {
+        const char *name = lz_app_lists()->apps[i].name;
+        int at = -1, score = lz_search_score(name, q, &at);
+        if(score <= 0) continue;
+        lz_search_result_t *r = &cand[n++];
+        r->kind  = LZ_SR_LOCAL;
+        r->ival  = i;
+        r->score = score;
+        snprintf(r->title, sizeof r->title, "%s", name);
+        r->hl_at  = at;
+        r->hl_len = qlen;
+        snprintf(r->sub, sizeof r->sub, "Installed app");
     }
 
     /* d. settings rows / screens */
@@ -239,8 +264,7 @@ void lz_search_open(const lz_search_result_t *r)
             break;
         }
         case LZ_SR_THREAD: {
-            lz_thread_rt *t = lz_svc_thread_at(r->ival);
-            if(t) lz_open_convo(t);
+            if(r->thread) lz_open_convo((lz_thread_rt *)r->thread);
             break;
         }
         case LZ_SR_APP: {
@@ -258,15 +282,14 @@ void lz_search_open(const lz_search_result_t *r)
             lz_go(v);
             break;
         }
+        case LZ_SR_LOCAL:
+            lz_open_local_app(&lz_app_lists()->apps[r->ival]);
+            break;
         case LZ_SR_SETTING: {
             if(r->ival < 0 || r->ival >= LZ_SEARCH_SETTINGS_N) break;
             const lz_search_setting_t *e = &LZ_SEARCH_SETTINGS[r->ival];
             if(e->view == LZ_V_SETTIME) lz_settime_enter();
-            lz_go(e->view);
-            if(e->focus >= 0) {
-                S.focus = e->focus;
-                lz_rebuild();
-            }
+            lz_go_focus(e->view, e->focus >= 0 ? e->focus : 0);
             break;
         }
     }

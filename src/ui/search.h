@@ -18,12 +18,14 @@ typedef enum {
     LZ_SR_NODE,      /* heard node / contact: ival = index into lz_svc_nodes() */
     LZ_SR_THREAD,    /* conversation (name or last message): ival = display index for lz_svc_thread_at() */
     LZ_SR_APP,       /* built-in app: ival = index into LZ_APPS */
+    LZ_SR_LOCAL,     /* installed app: ival = index into lz_app_lists()->apps */
     LZ_SR_SETTING    /* settings row or screen: ival = index into the static settings table */
 } lz_sr_kind_t;
 
 typedef struct {
     lz_sr_kind_t kind;
     int  ival;
+    void *thread;    /* LZ_SR_THREAD: the chat itself; list positions move as messages arrive */
     int  score;          /* higher = better; see lz_search_score() */
     char title[40];      /* "Base-01", "Basecamp-2G", "Battery" */
     char sub[56];        /* "Contact \xC2\xB7 Router \xC2\xB7 +9.5 SNR" ... */
