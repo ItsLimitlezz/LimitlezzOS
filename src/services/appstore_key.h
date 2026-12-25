@@ -8,8 +8,8 @@
 #ifndef LZ_APPSTORE_KEY_H
 #define LZ_APPSTORE_KEY_H
 
-/* https address of catalog.lzcat */
-#define LZ_APPSTORE_URL  "https://apps.limitlezz.tech/catalog.lzcat"
+/* https address of catalog.lzcat; empty = the App Store says "Coming soon" and asks nobody */
+#define LZ_APPSTORE_URL  ""
 /* 64 hex digits; to change keys, ship "new old" for a while: any of them counts */
 #define LZ_APPSTORE_KEYS "31e6488f4dfe40ed8d8b6a572e496c662071017a876e3f8479a2a65e3bbadf2d"
 

@@ -368,9 +368,9 @@ Files is a read-only browser for mounted storage roots.
 
 ## Local Apps
 
-Open App Store, pick an app and press Get. It needs Wi-Fi and an SD card; you can
-leave the screen while it downloads. An update keeps the app's data. (The store
-stays empty until a source is set up.)
+The App Store is coming soon, and its page says so. Once there is a public store, you
+will pick an app there and press Get. The page already shows the apps on your SD card,
+with their details.
 
 Local apps can also be copied to supported app directories such as SD or appfs app
 roots. Accepted app manifests appear in Home and App Store views.

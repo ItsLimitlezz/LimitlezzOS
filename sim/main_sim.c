@@ -824,6 +824,24 @@ static int shots(const char *dir)
             snprintf(path, sizeof path, "%s/%s.bmp", dir, L[i].name);
             write_bmp(path); printf("wrote %s\n", path);
         }
+        lz_as_sim_list(NULL);             /* as this firmware is: the store has no address yet */
+        S.view = LZ_V_HOME; S.focus = LZ_HOME_FOCUS; lz_rebuild();
+        pump(60);
+        snprintf(path, sizeof path, "%s/20h-home-store-soon.bmp", dir);
+        write_bmp(path); printf("wrote %s\n", path);
+        lz_go(LZ_V_APPSTORE);
+        pump(60);
+        snprintf(path, sizeof path, "%s/20i-store-soon.bmp", dir);
+        write_bmp(path); printf("wrote %s\n", path);
+        rename("lzdata_shots/apps", "lzdata_shots/apps_away");        /* the same without any app */
+        rename("lzdata_shots/appfs", "lzdata_shots/appfs_away");
+        S.view = LZ_V_HOME; lz_go(LZ_V_APPSTORE);
+        pump(60);
+        snprintf(path, sizeof path, "%s/20j-store-soon-empty.bmp", dir);
+        write_bmp(path); printf("wrote %s\n", path);
+        rename("lzdata_shots/apps_away", "lzdata_shots/apps");
+        rename("lzdata_shots/appfs_away", "lzdata_shots/appfs");
+        lz_svc_apps_rescan();
         sim_store_demo();
         sim_store_wifi(false);
         S.nav_depth = 0;

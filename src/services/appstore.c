@@ -499,6 +499,16 @@ void lz_as_select(int source)
     if(g_job && !g_job->install) g_job->cancel = true;      /* lz_as_poll() drops what it brings */
 }
 
+bool lz_as_coming_soon(int source)
+{
+    const char *url = LZ_APPSTORE_URL;
+#ifdef LZ_TARGET_SIM
+    if(g_source == -2) return false;                /* a list made up for a screenshot */
+    if(getenv("LZ_APPSTORE_URL")) url = getenv("LZ_APPSTORE_URL");
+#endif
+    return source != LZ_APP_SOURCE_COMMUNITY && !url[0];
+}
+
 static bool list_job(bool online)
 {
     if(g_source == LZ_APP_SOURCE_LOCAL_ONLY) return false;
@@ -525,6 +535,7 @@ void lz_as_enter(int source)
     if(g_source == -2) return;                      /* a list made up for a screenshot */
 #endif
     lz_as_select(source);
+    if(lz_as_coming_soon(source)) { g_list_err = LZ_AS_E_NO_SOURCE; return; }
     bool wifi = lz_wifi_status() == LZ_WIFI_CONNECTED;
     bool stale = !g_fresh || lz_tick_ms() - g_fresh_ms > FRESH_MS;
     if(!g_list || (wifi && stale)) list_job(wifi);
