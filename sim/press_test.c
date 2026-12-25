@@ -98,12 +98,13 @@ static lv_obj_t *one_chat(void)
     return at(160, 90);
 }
 /* one of focus_test.c's long chats, at its beginning */
-static void chat(const char *want)
+static void chat_in(int look, const char *want)
 {
     const char *name;
-    for(int c = 0; (name = focus_case_open(c, 0)) != NULL && strcmp(name, want) != 0; c++) focus_case_close(c);
+    for(int c = 0; (name = focus_case_open(c, look)) != NULL && strcmp(name, want) != 0; c++) focus_case_close(c);
     settle();
 }
+static void chat(const char *want) { chat_in(0, want); }
 
 static lv_point_t mid(const lv_obj_t *o)
 {
@@ -207,12 +208,20 @@ static void slide_tests(void)
     lz_wifi_connect("Basecamp-2G", "trailpass"); show(LZ_V_WIFI);
     touch(says("Basecamp-2G"), 60, 0, true);
     check(lz_wifi_is_saved("Basecamp-2G"), "a slide that comes to rest forgets no network");
+    show(LZ_V_WIFI); HOLD(says("TrailNet"));
+    check(lz_wifi_is_saved("Basecamp-2G") && S.view == LZ_V_WIFI && !S.wifi_pw_mode, "nor does a long press on one that is not saved");
+    show(LZ_V_WIFI); HOLD(says("Basecamp-2G"));
+    check(!lz_wifi_saved_ssid() && S.view == LZ_V_WIFI, "one on the saved network does");
     lz_wifi_forget();
 
     chat("Chat, channel"); touch(bubble(0), 60, 0, true);
     check(S.view == LZ_V_CONVO, "a slide that comes to rest on a message does not open who wrote it");
-    chat("Chat, channel"); HOLD(bubble(0));
-    check(S.view == LZ_V_CONTACT, "a long press does");
+    for(int look = 0; look < 3; look++) {          /* the bubble is put together differently */
+        const lz_msg_rt *m;
+        chat_in(look, "Chat, channel"); S.contact_sel = NULL; HOLD(bubble(0));
+        lz_node_rt *who = lz_svc_tail(&m) ? lz_svc_node_by_shortcode("T07") : NULL;
+        check(who && !strncmp(m[0].text, "T07:", 4) && S.view == LZ_V_CONTACT && S.contact_sel == who, "a long press does");
+    }
 
     chat("Chat, direct");
     const lz_msg_rt *m; int n = lz_svc_tail(&m);

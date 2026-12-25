@@ -133,7 +133,7 @@ static void channel_longpress_cb(lv_event_t *e)
 {
     if(lz_press_slid()) return;
     lv_obj_t *bub = lv_event_get_target(e);
-    lv_obj_t *lbl = lv_obj_get_child(bub, 0);
+    lv_obj_t *lbl = lv_obj_get_child(bub, -1);     /* the text comes last: in the Solid look the tail is before it */
     if(!lbl) return;
     const char *txt = lv_label_get_text(lbl);
     char sc[8]; int i = 0;
