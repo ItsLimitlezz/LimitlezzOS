@@ -9,8 +9,8 @@
 #define LZ_APPSTORE_KEY_H
 
 /* https address of catalog.lzcat */
-#define LZ_APPSTORE_URL  ""
+#define LZ_APPSTORE_URL  "https://apps.limitlezz.tech/catalog.lzcat"
 /* 64 hex digits; to change keys, ship "new old" for a while: any of them counts */
-#define LZ_APPSTORE_KEYS ""
+#define LZ_APPSTORE_KEYS "31e6488f4dfe40ed8d8b6a572e496c662071017a876e3f8479a2a65e3bbadf2d"
 
 #endif
