@@ -57,14 +57,16 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **Meshtastic channel messaging (LongFast)** — send **and** receive on the public channel.
 - **Private Meshtastic channels** — up to seven, each with a chat of its own. Checked against
   the official Python package (frames, share links, the app link) and the official firmware
-  2.7.26 on a computer (both read each other); not yet on the air.
+  2.7.26 on a computer (both read each other). A channel added in the iPhone app arrives on the
+  T-Deck; messages between two devices on the air are not tried yet.
 - **Meshtastic trace route** — the way to another device and back, from its contact page; the
   T-Deck answers the traces of others and adds itself to those it relays. Compared with the
-  official firmware 2.7.26 on a computer; not yet on the air.
+  official firmware 2.7.26 on a computer, and works on the air.
 - **Position sharing** — from a GPS (built in on the T-Deck Plus, or plugged in), the phone app
   or typed in. Off in every channel until you turn it on there, and as precise as you choose;
   contacts show how far away they are. Checked against the official firmware 2.7.26 on a
-  computer; not yet with a real GPS or on the air.
+  computer. The GPS of a T-Deck Plus and the distances work; how another device sees our
+  position is not tried yet.
 - **Meshtastic direct messages (PKI)** — encrypted DMs both ways with real nodes
   (X25519 + AES-256-CCM), keys exchanged via NodeInfo and **persisted across
   reboots**; we send a ROUTING ack so the sender sees "delivered". Hardware-verified.
@@ -131,7 +133,7 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
   screen, and the app can change names, private channels, how precisely each channel sees
   the position, a fixed position, the GPS switch, preset and frequency slot, transmit power,
   clock and favorites; everything else, OTA included, is refused with a reason (tested with
-  the official Python package, not yet with a phone).
+  the official Python package; pairing and adding a channel also with the iPhone app).
   2026-06-17 COM8 photo
   evidence shows Android connected to `limitlessdeck`, populated nodes, and
   LongFast send/receive through the app. Remaining checks: reconnect,
