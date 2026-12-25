@@ -1,0 +1,97 @@
+/* the battery level stays calm with a noisy pin, a sending radio and a charger */
+#include "services/battery.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static int fails;
+static void check(bool ok, const char *what)
+{
+    if(!ok) { printf("  FAIL battery: %s\n", what); fails++; }
+}
+
+static uint32_t g_seed = 7;
+static int noise(int amp) { g_seed = g_seed * 1103515245u + 12345u; return (int)((g_seed >> 16) % (unsigned)(2 * amp + 1)) - amp; }
+
+typedef struct { int lo, hi, changes; } seen_t;
+/* n readings, 2 s apart, around mv; every sag_every-th one 180 mV lower */
+static seen_t run(lz_batt_t *b, uint32_t *t, int n, int mv, int amp, int sag_every)
+{
+    seen_t s = { 101, -2, 0 };
+    int last = b->pct;
+    for(int i = 0; i < n; i++) {
+        *t += 2000;
+        lz_batt_feed(b, mv + noise(amp) - (sag_every && i % sag_every == 1 ? 180 : 0), *t);
+        if(b->pct < s.lo) s.lo = b->pct;
+        if(b->pct > s.hi) s.hi = b->pct;
+        if(last >= 0 && b->pct != last) s.changes++;
+        last = b->pct;
+    }
+    return s;
+}
+
+int battery_selftest(void)
+{
+    fails = 0;
+    int v[8] = { 1900, 1905, 0, 1895, 1900, 3100, 1902, 1898 };
+    int m = lz_batt_burst(v, 8);
+    check(m >= 1895 && m <= 1905, "a burst drops its extremes");
+    int one = 1234;
+    check(lz_batt_burst(&one, 1) == 1234, "a burst of one");
+
+    check(lz_batt_curve(4300) == 100 && lz_batt_curve(4190) == 100, "full");
+    check(lz_batt_curve(3100) == 0 && lz_batt_curve(2600) == 0, "empty");
+    check(fabsf(lz_batt_curve(3720) - 50) < 0.01f, "half");
+    bool rising = true;
+    for(int mv = 3000; mv < 4300; mv++) if(lz_batt_curve((float)mv + 1) < lz_batt_curve((float)mv)) rising = false;
+    check(rising, "more voltage is never less charge");
+
+    lz_batt_t b;
+    uint32_t t = 1000;
+    lz_batt_init(&b);
+    check(b.pct == -1, "unknown before the first reading");
+    lz_batt_feed(&b, 3720, t);
+    check(b.pct == 50 && !b.usb, "the first reading shows at once");
+
+    seen_t s = run(&b, &t, 900, 3720, 25, 4);           /* half an hour, sending every 8 s */
+    if(s.hi - s.lo > 2) printf("  level went %d..%d\n", s.lo, s.hi);
+    check(s.hi - s.lo <= 2, "noise and a sending radio move it by 2 % at most");
+    check(s.changes <= 20, "and hardly ever");
+
+    int up = 0, last;                                   /* 3 h from 4.1 V to 3.5 V */
+    lz_batt_init(&b);
+    for(int i = 0; i < 5400; i++) {
+        last = b.pct;
+        t += 2000;
+        lz_batt_feed(&b, 4100 - i / 9 + noise(15), t);
+        if(last >= 0 && b.pct > last) up += b.pct - last;
+    }
+    check(up <= 5, "while it empties, it does not climb");
+    check(abs(b.pct - (int)lz_batt_curve(3500)) <= 2, "and it ends at the right level");
+
+    lz_batt_init(&b);
+    run(&b, &t, 10, 4360, 10, 0);
+    check(b.usb && b.pct == 100, "a charger is seen");
+    int flips = 0;
+    for(int i = 0; i < 300; i++) { bool u = b.usb; t += 2000; lz_batt_feed(&b, 4295 + noise(25), t); flips += u != b.usb; }
+    check(flips == 0, "the bolt does not flicker at the limit");
+    run(&b, &t, 10, 4100, 10, 0);
+    check(!b.usb, "unplugged is seen");
+
+    run(&b, &t, 10, 300, 10, 0);
+    check(b.pct == -1 && b.usb, "no battery: unknown");
+    run(&b, &t, 10, 3800, 5, 0);
+    check(b.pct >= 59 && b.pct <= 61, "a battery that is back counts at once");
+
+    t += 3600000;                                       /* asleep for an hour */
+    lz_batt_feed(&b, 3630, t);
+    check(b.pct >= 39 && b.pct <= 42, "after a long pause the old readings do not count");
+
+    lz_batt_init(&b);
+    t = UINT32_MAX - 5000;
+    run(&b, &t, 20, 3720, 5, 0);
+    check(b.pct >= 49 && b.pct <= 51, "the clock may wrap around");
+
+    printf("battery test: %s\n", fails ? "FAIL" : "PASS");
+    return fails;
+}

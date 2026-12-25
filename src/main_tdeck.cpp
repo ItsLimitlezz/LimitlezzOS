@@ -50,6 +50,7 @@
 #include "ui/lq/lq.h"
 #include "ui/perf/lz_perf.h"
 #include "ui/pix/lz_pix.h"
+#include "services/battery.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
 #include "services/debug_trace.h"
@@ -1193,15 +1194,17 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
     if(!have || millis() - at >= 2000) {
         have = true;
         at = millis();
-        /* battery via ADC; T-Deck has no charge-detect line, so report voltage */
-        int mv = analogReadMilliVolts(BATTERY_PIN);
-        float v = (mv / 1000.0f) * BATTERY_MULT;
-        c.battery_v = v;
-        /* Li-ion 3.3V(0%)..4.2V(100%) rough curve */
-        int pct = (int)((v - 3.3f) / (4.2f - 3.3f) * 100.0f);
-        if(pct < 0) pct = 0; if(pct > 100) pct = 100;
-        c.battery_pct = (v > 2.5f) ? pct : -1;    /* <2.5V => no/over-USB, unknown */
-        c.usb = (v < 2.5f) || (v > 4.3f);
+        /* battery via ADC; T-Deck has no charge-detect line, so all there is, is
+         * the voltage. One reading is off by tens of mV: 16 at once, and
+         * battery.c smooths over time */
+        static lz_batt_t batt;
+        if(!batt.at) lz_batt_init(&batt);
+        int mv[16];
+        for(int i = 0; i < 16; i++) mv[i] = analogReadMilliVolts(BATTERY_PIN);
+        lz_batt_feed(&batt, (int)(lz_batt_burst(mv, 16) * BATTERY_MULT), at ? at : 1);
+        c.battery_v = batt.mv / 1000.0f;
+        c.battery_pct = batt.pct;                 /* -1: no battery, unknown */
+        c.usb = batt.usb;
         c.charging = false;
         c.temp_c = (int)temperatureRead();        /* on-die temp (approx) */
         c.ram_used_kb = c.ram_total_kb - ESP.getFreeHeap() / 1024;
