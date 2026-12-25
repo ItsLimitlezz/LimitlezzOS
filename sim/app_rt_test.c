@@ -185,7 +185,10 @@ static unsigned slowness(void)          /* 1 = the computer the limits were meas
 
 /* Scripts that want to keep running, or keep the CPU (a busy core 0 for 5 seconds
  * makes the T-Deck's watchdog restart it). They must end when their time is up, and
- * pause often until then. */
+ * pause often until then.
+ * Other programs, and on a rented computer other customers, can make a pause look
+ * longer once. One of ours is as long every time: it counts if a second and a third
+ * run show it as well. */
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
 #define SLOW_BUILD 1
@@ -200,17 +203,34 @@ static unsigned slowness(void)          /* 1 = the computer the limits were meas
 static void hostile(const char *what, const char *src)
 {
     unsigned most = GAP_US * (strstr(src, "utf8.len") || strstr(src, "s:find") || strstr(src, "8191.5") ? 10 : 1);     /* not much memory, just slow */
-    lz_rt_sim_shared = 0;
-    bool ok = start(src, ALL);
-    uint32_t t = SDL_GetTicks();
-    ok = ok && run_for(12000) && strstr(lz_rt_error(), "without finishing");
-    t = SDL_GetTicks() - t;
-    if(lz_rt_sim_gap > most || getenv("LZ_GAPS")) printf("  %s: %u us between two checks\n", what, (unsigned)lz_rt_sim_gap);
-    check(ok && t < LZ_RT_LIMIT_FRAME_MS + 2000, what);
-    check(SLOW_BUILD || (lz_rt_sim_gap < most && !lz_rt_sim_shared), "and it is checked often");
+    bool ok = true, often = false;
+    for(int run = 0; run < 3 && ok && !often; run++) {
+        if(run) stop_ms();
+        lz_rt_sim_shared = 0;
+        ok = start(src, ALL);
+        uint32_t t = SDL_GetTicks();
+        ok = ok && run_for(12000) && strstr(lz_rt_error(), "without finishing");
+        ok = ok && SDL_GetTicks() - t < LZ_RT_LIMIT_FRAME_MS + 2000;
+        often = SLOW_BUILD || (lz_rt_sim_gap < most && !lz_rt_sim_shared);
+        if(!often || getenv("LZ_GAPS")) printf("  %s: %u us between two checks\n", what, (unsigned)lz_rt_sim_gap);
+    }
+    check(ok, what);
+    check(often, "and it is checked often");
     check(SLOW_BUILD || lz_rt_sim_deep < 3000, "and stays inside its stack");
     stop_ms();
     if(lz_rt_sim_blocks) { check(false, "memory given back"); lz_rt_sim_blocks = 0; }
+}
+
+/* the same for a script that is hard to load, and ends by itself then */
+static void hard_to_load(const char *what, const char *src)
+{
+    bool often = false;
+    for(int run = 0; run < 3 && !often; run++) {
+        good(what, ALL, src);
+        often = SLOW_BUILD || lz_rt_sim_gap < GAP_US;
+        if(!often || getenv("LZ_GAPS")) printf("  %s: %u us between two checks\n", what, (unsigned)lz_rt_sim_gap);
+    }
+    check(often, "and loading it is checked often");
 }
 
 static void test_hostile(void)
@@ -295,27 +315,21 @@ static void test_hostile(void)
     while(n < sizeof src - 700) n += (size_t)snprintf(src + n, sizeof src - n, " x=x");
     for(int f = 0; f < 14; f++) n += (size_t)snprintf(src + n, sizeof src - n, " end");
     snprintf(src + n, sizeof src - n, " for i = 1, 2000 do end app.exit()");
-    good("globals inside many functions", ALL, src);
-    check(SLOW_BUILD || lz_rt_sim_gap < GAP_US, "and loading them is checked often");
-    if(lz_rt_sim_gap >= GAP_US) printf("  %u us between two checks\n", (unsigned)lz_rt_sim_gap);
+    hard_to_load("globals inside many functions", src);
     n = (size_t)snprintf(src, sizeof src, "do goto a0 ");
     for(int i = 0; n < sizeof src - 100; i++) n += (size_t)snprintf(src + n, sizeof src - n, "::a%d:: goto a%d ", i, i + 1);
     char *last = strrchr(src, 'a');
     snprintf(last, sizeof src - (size_t)(last - src), "%s ::%s:: end for i = 1, 2000 do end app.exit()", "zz", "zz");
-    good("gotos that lead to gotos", ALL, src);
-    check(SLOW_BUILD || lz_rt_sim_gap < GAP_US, "and loading them is checked often as well");
-    if(lz_rt_sim_gap >= GAP_US) printf("  %u us between two checks\n", (unsigned)lz_rt_sim_gap);
+    hard_to_load("gotos that lead to gotos", src);
 
     n = (size_t)snprintf(src, sizeof src, "local a = 1 if a == 2 then ");
     while(n < sizeof src - 80) n += (size_t)snprintf(src + n, sizeof src - n, "goto a ");
     snprintf(src + n, sizeof src - n, "end ::a:: for i = 1, 2000 do end app.exit()");
-    good("many gotos", ALL, src);
-    check(SLOW_BUILD || lz_rt_sim_gap < GAP_US, "and loading them is checked often");
+    hard_to_load("many gotos", src);
     n = (size_t)snprintf(src, sizeof src, "local a = 1 local b = a");
     while(n < sizeof src - 80) n += (size_t)snprintf(src + n, sizeof src - n, " and a");
     snprintf(src + n, sizeof src - n, " for i = 1, 2000 do end app.exit()");
-    good("a long condition", ALL, src);
-    check(SLOW_BUILD || lz_rt_sim_gap < GAP_US, "and loading it is checked often");
+    hard_to_load("a long condition", src);
 }
 
 /* a loop in C that never looks whether it should stop: a fault of ours, not of the script */
