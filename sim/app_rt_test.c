@@ -864,6 +864,7 @@ int app_rt_selftest(const char *datadir, void (*bmp)(const char *), const char *
 #ifndef _WIN32
     if(!bmp) test_samples_card(datadir);
 #endif
-    printf(fails ? "\nAPP RUNTIME: %d of %d FAILED\n" : "\nAPP RUNTIME: all passed (%2$d checks)\n", fails, checks);
+    if(fails) printf("\nAPP RUNTIME: %d of %d FAILED\n", fails, checks);
+    else printf("\nAPP RUNTIME: all passed (%d checks)\n", checks);
     return fails;
 }
