@@ -82,6 +82,20 @@ def main(dev):
     write(dev, packet(portnums_pb2.ADMIN_APP, A(set_fixed_position=PLACE), NUM, 0x506))
     check(dev.where()[0] == (TYPED, LAT, LON), "and set a fixed position")
     read(dev)
+    # it asks for more of our position on the public channel: the second time counts, but not that of the next phone
+    def wants(pid):
+        write(dev, packet(portnums_pb2.ADMIN_APP, A(set_channel=st.chan(0, "", b"\x01", st.Role.PRIMARY, position_precision=13)), NUM, pid))
+        write(dev, config)                  # and reads what is in force
+        time.sleep(0.4)
+        read(dev)
+        return dev.shared(0)
+    check(wants(0x510) == 0, "it wants to share our position on LongFast: not the first time")
+    dev.do("ble leave")
+    time.sleep(0.2)
+    dev.do("ble connect"); dev.do("ble pin"); dev.do("ble pair")
+    write(dev, config); time.sleep(0.4); read(dev)
+    check(wants(0x511) == 0, "it was gone in between: that is the first time again")
+    check(wants(0x512) == 13, "...and this the second one")
     # it leaves, and somebody else comes
     write(dev, packet(portnums_pb2.ADMIN_APP, A(begin_edit_settings=True), NUM, 0x507))
     write(dev, packet(portnums_pb2.ADMIN_APP, A(set_owner=mesh_pb2.User(long_name="Half done")), NUM, 0x508))

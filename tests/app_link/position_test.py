@@ -146,6 +146,13 @@ def open_channels(dev, app):
     app.close(); app = App()
     a = twice(app, begin, public(13), dict(set_channel=chan(4, "Brand new", K3)), commit)
     check(a[0][1] and a[1] == (R.NONE, None) and dev.shared(0) == 13, "a link with a new channel: the first time, too")
+    app.ask(**public(0))
+    app.ask(**public(13))
+    check(reread(app), "told")
+    app.ask(**begin); app.ask(**public(13)); app.ask(set_channel=chan(5, "Newer", K1[::-1])); a = app.ask(**commit)
+    check(dev.shared(0) == 0 and "nearby" in (a[1] or ""), f"the second time together with a new channel: not yet, and why: \"{a[1]}\"")
+    check(reread(app) and app.ask(**public(13)) == (R.NONE, None) and dev.shared(0) == 13, "...after that it is")
+    app.ask(set_channel=chan(5, role=st.Role.DISABLED))
     # leave it as it was
     app.ask(**public(0)); app.ask(set_channel=chan(3, role=st.Role.DISABLED)); app.ask(set_channel=chan(4, role=st.Role.DISABLED))
     app.close()
