@@ -1382,6 +1382,7 @@ static int codec_selftest(void)
 
     { extern int home_layout_selftest(void); fails += home_layout_selftest(); }
     { extern int clock_selftest(void); fails += clock_selftest(); }
+    { extern int trackball_selftest(void); fails += trackball_selftest(); }
 
     /* 1. default LongFast channel hash must be 0x08 */
     CHECK(mt_channel_hash() == 0x08, "channel hash(LongFast,defaultPSK) == 0x08");
