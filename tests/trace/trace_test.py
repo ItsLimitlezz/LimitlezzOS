@@ -38,7 +38,7 @@ class Device:
     def __init__(self, world, letter, port):
         self.world, self.letter, self.port, self.dir = world, letter, port, f"{root}/{world.name}{letter}"
         os.mkdir(self.dir)
-        self.air, self.sent, self.shown, self.notes, self.app = queue.Queue(), [], [], [], None
+        self.air, self.sent, self.shown, self.notes, self.app, self.asked = queue.Queue(), [], [], [], None, 0
         every.append(self)
         threading.Thread(target=self.deliver, daemon=True).start()
     def read(self, p, log):
@@ -69,6 +69,8 @@ class Device:
         app._timeout.expireTimeout = 16                 # times the devices on the way, 2 here
     def ask(self, to, channel=0, hops=3):
         """what the package shows, in letters"""
+        time.sleep(max(0, self.asked + 31 - time.time()))   # at() is not enough: the answer before this one can be late
+        self.asked = time.time()
         self.shown.clear()
         num = to if isinstance(to, (int, str)) else to.num
         try: self.app.sendTraceRoute(num, hops, channel)
