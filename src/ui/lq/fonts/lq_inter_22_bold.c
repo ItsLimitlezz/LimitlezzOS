@@ -9,6 +9,7 @@
 #else
 #include "lvgl.h"
 #endif
+#include "../lz_emoji.h"
 
 #ifndef LQ_INTER_22_BOLD
 #define LQ_INTER_22_BOLD 1
@@ -3115,7 +3116,8 @@ lv_font_t lq_inter_22_bold = {
     .underline_position = -3,
     .underline_thickness = 2,
 #endif
-    .dsc = &font_dsc           /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */
+    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */
+    .fallback = &lz_emoji_font
 };
 
 

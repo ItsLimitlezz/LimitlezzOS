@@ -194,6 +194,14 @@ static void s_chat_readonly(void)
     chat(&t, "treadonly", "Repeater");
 }
 static void s_chat_typing(void) { s_chat_direct(); }
+static void s_chat_emoji(void)
+{
+    s_chat_direct();
+    lz_convo_pick_close();
+    lz_rebuild();
+    lz_ui_key(LZ_K_RIGHT, 0); lz_ui_key(LZ_K_RIGHT, 0);
+    for(int i = 0; i < 10; i++) { lz_ui_key(LZ_K_UP, 0); lz_ui_key(LZ_K_LEFT, 0); }
+}
 
 #define D8 "dddddddd"
 #define U8 "uuuuuuuu"
@@ -250,6 +258,7 @@ static const struct {
     { "Chat, direct",          s_chat_direct,   "dddd]]u[[d[ud", 0, 0 },
     { "Chat, read-only",       s_chat_readonly, "dddd]]u[[d[ud", 0, 0 },
     { "Chat, typing",          s_chat_typing,   "On my way to the north ridge, wait there<<<<<<<<", 1, 0 },
+    { "Chat, emoji picker",    s_chat_emoji,    "ddrrrrrrrrrrdduuulllllllllld", 0, 0 },
 };
 #define NCASES (int)(sizeof CASES / sizeof CASES[0])
 
@@ -276,6 +285,7 @@ static void begin(int c, int look)
 
 static void end(int c)
 {
+    lz_convo_pick_close();
     if(CASES[c].setup == s_home_edit) lz_home_storage_ready();
     if(CASES[c].setup == s_term) { while(S.view == LZ_V_TERMINAL) lz_ui_key(LZ_K_DEL, 0); }
 }
@@ -319,7 +329,7 @@ static int run_case(int c, int look)
     for(int i = 0; i < n; i++) {
         unsigned long p = *g_flushed;
         press(keys[i]);
-        if(g_typing) { same_time(); lz_rebuild(); }        /* lz_nav_set_fast is about focus only */
+        if(g_typing || CASES[c].setup == s_chat_emoji) { same_time(); lz_rebuild(); }        /* lz_nav_set_fast is about focus only */
         render();
         px_ref += *g_flushed - p;
         memcpy(ref + (size_t)i * NPX, g_fb, sizeof snap);

@@ -1,0 +1,5 @@
+lz_emoji_data.c is made from Twemoji 16.0.1 (https://github.com/jdecked/twemoji),
+(c) Twitter, Inc. and other contributors. The graphics are licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/).
+
+Changed: scaled to 13 and 20 pixels, each with up to 15 colors (tools/gen_emoji.py).

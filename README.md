@@ -28,6 +28,7 @@ Solid, and Outdoor for sunlight.
 | **MeshCore** | Public-channel chat, encrypted DMs, self-advert Ed25519 signing, time-division multiplexed on the same SX1262 radio, wire-compatible with MeshCore v1.19.0 (Ed25519-verified adverts, encrypted PATH delivery ACKs, UTF-8 validated text) |
 | **Companion bridges** | Meshtastic over USB serial (official app), BLE GATT service (advertising + ToRadio/FromRadio), MeshCore MC0 over USB (v0) |
 | **Time** | NTP sync over Wi-Fi, named timezone picker (EST, PST...), automatic US/EU DST, 12-hour (AM/PM) or 24-hour format, manual clock editor |
+| **Emoji** | 1,408 in color in messages and names, picker with 40 in chats |
 | **Wi-Fi** | Scan, connect (masked password), auto-connect, forget, credentials stored in ESP32 NVS on T-Deck |
 | **Power** | Live battery %, charging state, sleep-after timeout (15s/30s/1m/5m/Never), CPU down-clock power save |
 | **Storage** | SD card (`/sd/limitlezz`): messages, threads, nodes, settings, identity, app data. FAT `appfs` partition (`/appfs`) for local apps |
@@ -576,6 +577,13 @@ left1/right2/click0; SX1262 CS9/DIO1-45/BUSY13/RST17, DIO2-as-RF-switch, TCXO 1.
 This is for the standard **T-Deck / T-Deck Plus (ESP32-S3 + SX1262)** - the
 **T-Deck Pro** is a different board with a different pin map. `partitions.csv`
 is locked per spec 11.
+
+## Credits
+
+- Emoji: [Twemoji](https://github.com/jdecked/twemoji), (c) Twitter, Inc. and other
+  contributors, graphics licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/);
+  made smaller, with fewer colors.
+- Text: [Inter](https://rsms.me/inter), SIL Open Font License 1.1.
 
 ## Sleep & power
 

@@ -502,7 +502,7 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
     lv_obj_set_style_pad_right(c, 5, 0);
     lv_obj_set_style_pad_column(c, 6, 0);
 
-    /* "+" circle button (glass LIGHT circle with label) */
+    /* emoji button (glass LIGHT circle) */
     lv_obj_t *plus = lq_obj(c);
     lv_obj_set_size(plus, 23, 23);
     lv_obj_set_style_radius(plus, LV_RADIUS_CIRCLE, 0);
@@ -514,7 +514,7 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
     lv_obj_set_flex_flow(plus, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(plus, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
-    lq_label(plus, "+", LQ_F_TITLE, LQ_INK_PRIMARY);
+    lq_label(plus, "\xF0\x9F\x99\x82", LQ_F_TITLE, LQ_INK_PRIMARY);
     lv_obj_center(plus);
 
     /* Text or placeholder */

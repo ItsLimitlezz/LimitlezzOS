@@ -2,6 +2,7 @@
 #include "vlist.h"
 #include "scroller.h"
 #include "ui_debug.h"
+#include "lq/lz_emoji.h"
 #include "lq/lq.h"
 #include "pix/lz_pix.h"
 #include "perf/lz_perf.h"
@@ -174,6 +175,7 @@ static void convo_scroll_capture(void)
 
 static void convo_scroll_reset(void)
 {
+    lz_convo_pick_close();
     g_convo_scroll_y = 0;
     g_convo_stick_bottom = true;
     g_convo_force_bottom = true;
@@ -1155,6 +1157,7 @@ void lz_ui_key(lz_key_t k, char c)
     if(S.view == LZ_V_TERMINAL && k != LZ_K_UP && k != LZ_K_DOWN) { lz_term_key(k, c); return; }   /* up/down scroll */
     if(S.view == LZ_V_SEARCH && lz_search_key(k, c)) return;
     if(S.view == LZ_V_HOME && lz_home_key(k, c)) return;
+    if(lz_convo_pick_key(k)) return;
     switch(k) {
         case LZ_K_UP: case LZ_K_DOWN: case LZ_K_LEFT: case LZ_K_RIGHT:
             move(k);
@@ -1168,7 +1171,7 @@ void lz_ui_key(lz_key_t k, char c)
              * the thread when the draft is already empty. Everywhere else it
              * acts as back (the T-Deck has no dedicated back key). */
             if(S.view == LZ_V_CONVO && S.draft[0]) {
-                S.draft[strlen(S.draft) - 1] = 0;
+                lz_text_pop(S.draft);
                 if(!lz_convo_draft_refresh()) lz_rebuild();
                 return;
             }

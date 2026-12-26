@@ -47,6 +47,7 @@
 #include "ui/ui.h"
 #include "ui/scroller.h"
 #include "ui/lq/lq.h"
+#include "ui/lq/lz_emoji.h"
 #include "ui/ui_debug.h"
 #include "services/app_permissions.h"
 #include "services/mt_channels.h"
@@ -784,6 +785,61 @@ static int shots(const char *dir)
     snprintf(path, sizeof path, "%s/18b-convo-reply.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
+    /* emoji: in a name, in messages, in the draft, and the picker */
+    {
+        static const char *const TALK[] = {
+            "Morning! \U0001F44B\U0001F3FD Summit is clear \u2600\uFE0F\U0001F3D4\uFE0F",
+            "Trail map \U0001F5FA\uFE0F says 6 km \U0001F97E bring water \U0001F4A7 and snacks \U0001F36B\U0001F34E",
+            "\U0001F602\U0001F602\U0001F602 \U0001F937\u200D\u2642\uFE0F \u2764\uFE0F \U0001F44D \U0001F98A \U0001F1EB\U0001F1EE",
+        };
+        const lq_look_t look = lq_look();
+        lz_core_on_nodeinfo(0x7e5700ee, "!7e5700ee", "Fox \U0001F98A base \U0001F3D5\uFE0F", "\U0001F98A", 0, "T-Deck", 5.5f);
+        for(int i = 0; i < 3; i++) lz_core_on_text(0x7e5700ee, lz_svc_identity()->num, TALK[i], 1, 5.5f);
+        for(int l = 0; l < 3; l++) {
+            lq_set_look((lq_look_t)l);
+            S.convo = NULL; S.nav_depth = 0; S.view = LZ_V_MESSAGES; S.focus = 0; lz_rebuild(); pump(60);
+            snprintf(path, sizeof path, "%s/18c-emoji-list-%d.bmp", dir, l);
+            write_bmp(path); printf("wrote %s\n", path);
+            lz_open_convo(lz_svc_thread_for_node(lz_svc_node_by_num(0x7e5700ee))); pump(60);
+            snprintf(path, sizeof path, "%s/18d-emoji-chat-%d.bmp", dir, l);
+            write_bmp(path); printf("wrote %s\n", path);
+            lz_ui_key(LZ_K_CHAR, 'g'); lz_ui_key(LZ_K_CHAR, 'o');
+            lz_ui_key(LZ_K_RIGHT, 0);
+            SHOT_CHECK(!strcmp(S.draft, "go"), "EMOJI: one roll to the right does nothing");
+            lz_ui_key(LZ_K_RIGHT, 0); pump(60);
+            snprintf(path, sizeof path, "%s/18e-emoji-picker-%d.bmp", dir, l);
+            write_bmp(path); printf("wrote %s\n", path);
+            for(int i = 0; i < 12; i++) { lz_ui_key(LZ_K_LEFT, 0); lz_ui_key(LZ_K_UP, 0); }
+            lz_ui_key(LZ_K_DOWN, 0); lz_ui_key(LZ_K_RIGHT, 0);
+            lz_ui_key(LZ_K_ENTER, 0); pump(60);
+            char want[LZ_DRAFT_MAX] = "go"; lz_emoji_pick_text(LZ_EMOJI_PICK_COLS + 1, want + 2);
+            SHOT_CHECK(!strcmp(S.draft, want), "EMOJI: arrows and Enter put the chosen one in the draft");
+            snprintf(path, sizeof path, "%s/18f-emoji-draft-%d.bmp", dir, l);
+            write_bmp(path); printf("wrote %s\n", path);
+            lz_ui_key(LZ_K_DEL, 0);
+            SHOT_CHECK(!strcmp(S.draft, "go"), "EMOJI: one backspace takes all of it");
+            m_x = 21; m_y = 217; m_down = true; pump(80); m_down = false; pump(80);       /* the smiley, then the fire */
+            m_x = 294; m_y = 151; m_down = true; pump(80); m_down = false; pump(80);
+            SHOT_CHECK(!strcmp(S.draft, "go\U0001F525"), "EMOJI: a tap opens the picker, another takes one");
+            m_x = 21; m_y = 217; m_down = true; pump(80); m_down = false; pump(80);
+            m_x = 294; m_y = 151; m_down = true; pump(80); m_x = 200; pump(80); m_down = false; pump(80);
+            lz_ui_key(LZ_K_BACK, 0);
+            SHOT_CHECK(S.view == LZ_V_CONVO && !strcmp(S.draft, "go\U0001F525"), "EMOJI: a slide takes none, Back closes the picker only");
+            lz_ui_key(LZ_K_DEL, 0);
+            lz_ui_key(LZ_K_RIGHT, 0); lz_ui_key(LZ_K_RIGHT, 0); lz_ui_key(LZ_K_CHAR, '!');
+            SHOT_CHECK(!strcmp(S.draft, "go!"), "EMOJI: typing closes the picker and types");
+            for(int i = 0; i < 40; i++) {
+                const size_t was = strlen(S.draft);
+                lz_ui_key(LZ_K_RIGHT, 0); lz_ui_key(LZ_K_RIGHT, 0); lz_ui_key(LZ_K_ENTER, 0);
+                if(strlen(S.draft) == was) { lz_ui_key(LZ_K_BACK, 0); break; }      /* still open: closes only the picker */
+            }
+            SHOT_CHECK(S.view == LZ_V_CONVO && strlen(S.draft) > LZ_DRAFT_MAX - 1 - 7, "EMOJI: a full draft takes no more");
+            pump(60);
+        }
+        lq_set_look(look);
+        S.nav_depth = 0; S.draft[0] = 0;
+    }
+
     /* App Store: an app's page through every state it can be in */
     {
         static const struct { const char *name, *id; bool wifi; lz_as_phase_t phase; int pct; lz_as_err_t err; } P[] = {
@@ -1382,6 +1438,7 @@ static int codec_selftest(void)
 
     { extern int home_layout_selftest(void); fails += home_layout_selftest(); }
     { extern int clock_selftest(void); fails += clock_selftest(); }
+    { extern int emoji_selftest(void); fails += emoji_selftest(); }
 
     /* 1. default LongFast channel hash must be 0x08 */
     CHECK(mt_channel_hash() == 0x08, "channel hash(LongFast,defaultPSK) == 0x08");
