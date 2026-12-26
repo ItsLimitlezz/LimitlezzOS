@@ -402,25 +402,13 @@ Exit criteria:
 
 Goal: update the OS without USB flashing.
 
-**Status:** partial. Implemented: a bounded `limitlezz.ota_manifest.v1`
-validator, cached manifest discovery from SD/appfs, serial `ota status`, serial
-`ota test`, and native selftest coverage. Fetch/download, binary hash verify,
-inactive-slot write, boot-partition switch, rollback, UI, and feedback routing
-remain TODO.
+**Status:** built, not tested on a device. Settings > Software update does all of
+it, see `docs/tdeck-ota-manifest.md`.
 
-Deliverables:
+Still to do:
 
-- Implement firmware update manifest alongside the app catalog. Implemented:
-  `docs/tdeck-ota-manifest.md` plus cached manifest diagnostics.
-- Download firmware binary over Wi-Fi.
-- Verify SHA256 before writing.
-- Write to inactive OTA partition.
-- Set OTA boot partition and reboot.
-- Support rollback if new firmware fails to mark itself healthy. Initial
-  implementation: a native-tested OTA boot policy chooses clean, pending
-  verification, mark-valid, and rollback actions before partition/API wiring.
-- Add update UI with simple confirmation language.
-- Route OTA progress and failure state through Feedback Manager.
+- Pass `docs/tdeck-ota-device-test.md` on a T-Deck and a T-Deck Plus.
+- Set the firmware key and publish the first update.
 
 Exit criteria:
 

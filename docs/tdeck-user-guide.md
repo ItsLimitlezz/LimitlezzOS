@@ -352,6 +352,18 @@ Keyboard light, `z` Time zone, `t` Set time, `p` Power saving, and `s` System
 & battery. Each jumps to that row and acts on it: cycles the value, toggles it,
 or opens it.
 
+## Software Update
+
+Settings > Software update looks for a new version when you press **Check now**, shows
+what is new, and installs it over Wi-Fi. It never looks by itself. If the page says "Not
+set up yet", your version cannot do this; new versions are then installed over USB.
+
+You can go on using the T-Deck during the download and cancel it at any time. It needs 30%
+battery or USB power. Messages, settings and keys stay.
+
+After **Restart now**, leave the T-Deck on for a minute. If the new version does not start
+properly, or is switched off too early, the old one comes back by itself and says so.
+
 ## Files And Storage
 
 Files is a read-only browser for mounted storage roots.
