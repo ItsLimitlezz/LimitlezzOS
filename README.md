@@ -325,6 +325,7 @@ src/services/wifi.{h,c} Wi-Fi scan/connect/status service
 src/services/mcproto.c MeshCore wire codec (v1.19-compatible)
 src/services/mc_x25519.c MeshCore X25519 helpers
 src/services/feedback.c feedback / notification service
+src/services/trackball.{h,c} trackball pulses to focus steps, and how sensitive it is
 src/services/power_policy.c battery state assessment (low/critical thresholds)
 src/services/emergency_guard.c emergency trigger state machine (hold > arm > confirm)
 src/services/app_permissions.c permission name/lookup for SDK apps
