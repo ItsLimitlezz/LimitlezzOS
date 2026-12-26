@@ -226,7 +226,7 @@ static void local_app_battery_token(char *out, size_t cap)
 {
     lz_sysinfo_t si;
     lz_svc_sysinfo(&si);
-    if(si.battery_pct >= 0) snprintf(out, cap, "%d%%", si.battery_pct);
+    if(si.battery_pct >= 0) snprintf(out, cap, "%s%d%%", si.battery_est ? "~" : "", si.battery_pct);
     else if(si.battery_v > 0.0f) snprintf(out, cap, "%.2fV", (double)si.battery_v);
     else if(si.usb) snprintf(out, cap, "USB");
     else snprintf(out, cap, "unknown");

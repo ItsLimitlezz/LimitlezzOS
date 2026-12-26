@@ -41,9 +41,11 @@ typedef struct {
     int      pct;                   /* what is shown; -1 = unknown */
     bool     usb;
     bool     est;                   /* pct is an estimate (on USB) */
-    lz_batt_keep_t keep;            /* load it after lz_batt_init */
+    lz_batt_keep_t keep;            /* load it with lz_batt_load */
     bool     save;                  /* keep is worth writing; the caller clears it */
-    uint32_t usb_ms, usb_saved;
+    uint32_t usb_ms, usb_saved;     /* _saved: as last written */
+    int      pct_saved;
+    bool     whole;                 /* this run saw all of the charge */
 } lz_batt_t;
 
 /* The middle of a burst of readings, without its extremes. Sorts v. */
@@ -51,6 +53,8 @@ int  lz_batt_burst(int *v, int n);
 /* 0..100 for the resting voltage of one Li-ion cell */
 float lz_batt_curve(float mv);
 void lz_batt_init(lz_batt_t *b);
+/* What was saved, after lz_batt_init; values that cannot be right are dropped. */
+void lz_batt_load(lz_batt_t *b, const lz_batt_keep_t *k);
 /* One reading (battery mV) taken at now_ms; updates mv, pct and usb. */
 void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms);
 

@@ -101,12 +101,12 @@ int battery_selftest(void)
     check(b.save, "and is worth keeping");
     lz_batt_keep_t k = b.keep;
     lz_batt_init(&b);                                   /* restarted on the charger */
-    b.keep = k;
+    lz_batt_load(&b, &k);
     s = run(&b, &t, 3600, 4800, 20, 0);
     check(b.est && b.pct >= 88 && b.pct <= 92, "a restart goes on from there");
     k = b.keep;
     lz_batt_init(&b);                                   /* restarted by unplugging */
-    b.keep = k;
+    lz_batt_load(&b, &k);
     run(&b, &t, 60, 4090, 5, 0);
     check(!b.est && b.keep.full_mv >= 4080 && b.keep.full_mv <= 4100, "4 h of charging: this is full");
     check(b.pct >= 99, "and full is 100 %");
@@ -122,6 +122,39 @@ int battery_selftest(void)
     run(&b, &t, 6000, 4800, 20, 0);
     run(&b, &t, 60, 3700, 5, 0);
     check(b.keep.full_mv == full, "a battery that did not fill up is not called full");
+
+    k = (lz_batt_keep_t){ .pct1 = 21, .usb_s = 900 };   /* it charged while switched off */
+    lz_batt_init(&b);
+    lz_batt_load(&b, &k);
+    run(&b, &t, 1800, 4800, 20, 0);
+    run(&b, &t, 60, 3780, 5, 0);
+    check(b.keep.rate == 0, "a charge it saw only a part of teaches no speed");
+
+    lz_batt_init(&b);                                   /* 5 h with a loose plug, then a restart */
+    run(&b, &t, 30, 3420, 5, 0);
+    for(int i = 0; i < 30; i++) {
+        run(&b, &t, 294, 4800, 20, 0);
+        if(b.save) { b.save = false; k = b.keep; }
+        run(&b, &t, 6, 3900, 5, 0);
+        if(b.save) { b.save = false; k = b.keep; }
+    }
+    check(k.usb_s >= 4 * 3600, "a loose plug does not lose the charge");
+
+    lz_batt_init(&b);
+    run(&b, &t, 30, 3800, 5, 0);
+    b.save = false;
+    int saves = 0;
+    for(int i = 0; i < 120; i++) {
+        run(&b, &t, 15, i % 2 ? 3800 : 4800, 5, 0);
+        saves += b.save;
+        b.save = false;
+    }
+    check(saves <= 5, "plugging in and out all the time hardly writes");
+
+    k = (lz_batt_keep_t){ .full_mv = 3720, .rate = -2000, .pct1 = -50 };
+    lz_batt_init(&b);
+    lz_batt_load(&b, &k);
+    check(!b.keep.full_mv && !b.keep.rate && !b.keep.pct1, "nonsense that was saved is dropped");
 
     lz_batt_init(&b);
     run(&b, &t, 10, 300, 10, 0);

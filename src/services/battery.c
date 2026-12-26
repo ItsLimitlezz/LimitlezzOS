@@ -11,13 +11,14 @@
 
 /* learning */
 #define FULL_MV     4190     /* a full cell, until this one has been measured */
-#define FULL_LOW    4050     /* a long charge that ends below this did not fill it */
+#define FULL_LOW    4030     /* a long charge that ends below this did not fill it */
 #define FULL_HIGH   4250
 #define FULL_AFTER  (3 * 3600)  /* s on the charger that fill it */
 #define HALF_MV     3720     /* the curve is stretched above this only */
 #define SETTLED     10       /* readings off the cable before it learns: 20 s */
 #define RATE        20       /* % per hour, until it has been measured */
 #define SAVE_S      900
+#define FULL_DROP   30       /* mV a known full voltage may fall per charge: cells age slowly */
 
 static void sort(int *v, int n)
 {
@@ -54,6 +55,27 @@ void lz_batt_init(lz_batt_t *b)
     b->pct = -1;
 }
 
+void lz_batt_load(lz_batt_t *b, const lz_batt_keep_t *k)
+{
+    b->keep = *k;
+    if(k->full_mv < FULL_LOW || k->full_mv > FULL_HIGH) b->keep.full_mv = 0;
+    if(k->rate < 5 || k->rate > 100) b->keep.rate = 0;
+    if(k->pct1 < 1 || k->pct1 > 101) b->keep.pct1 = 0;
+    if(k->usb_s > 365u * 86400u) b->keep.usb_s = 0;
+    b->usb_saved = b->keep.usb_s;
+    b->pct_saved = b->keep.pct1;
+}
+
+/* a measured level; written only when it is worth it */
+static void keep_level(lz_batt_t *b, int pct, bool now)
+{
+    b->keep.pct1 = pct + 1;
+    if(now || !b->pct_saved || abs(b->keep.pct1 - b->pct_saved) >= 5) {
+        b->pct_saved = b->keep.pct1;
+        b->save = true;
+    }
+}
+
 /* the level of this battery: the curve's upper half ends at its own full voltage */
 static float level(const lz_batt_t *b, float mv)
 {
@@ -76,19 +98,20 @@ static int estimate(const lz_batt_t *b)
 /* off the cable and settled: what did the charge show about this battery? */
 static void learn(lz_batt_t *b)
 {
-    lz_batt_keep_t *k = &b->keep;
+    lz_batt_keep_t *k = &b->keep, was = *k;
     int mv = (int)(b->mv + 0.5f);
-    if(mv >= FULL_LOW && mv <= FULL_HIGH && k->usb_s >= FULL_AFTER) k->full_mv = mv;
+    if(mv >= FULL_LOW && mv <= FULL_HIGH && k->usb_s >= FULL_AFTER)
+        k->full_mv = k->full_mv && mv < k->full_mv - FULL_DROP ? k->full_mv - FULL_DROP : mv;
     int now = (int)(level(b, b->mv) + 0.5f), from = k->pct1 - 1;
-    if(k->pct1 && k->usb_s >= 1800 && now <= 80 && now >= from + 10) {
+    if(b->whole && k->pct1 && k->usb_s >= 1800 && now <= 80 && now >= from + 10) {
         int r = (int)((uint32_t)(now - from) * 3600u / k->usb_s);
         r = r < 5 ? 5 : r > 100 ? 100 : r;
         k->rate = k->rate ? (k->rate + r) / 2 : r;
     }
+    keep_level(b, now, k->full_mv != was.full_mv || k->rate != was.rate || b->usb_saved);
     k->usb_s = 0;
     b->usb_ms = b->usb_saved = 0;
-    k->pct1 = now + 1;
-    b->save = true;
+    b->whole = false;
 }
 
 void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms)
@@ -116,12 +139,11 @@ void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms)
     if(mid > USB_ON_MV && !b->usb) {            /* plugged in: from here on it is counted */
         b->usb = true;
         if(b->pct >= 0 && b->seen >= SETTLED) {
-            b->keep.pct1 = b->pct + 1;
-            b->keep.usb_s = 0;
-            b->save = true;
+            keep_level(b, b->pct, b->usb_saved != 0);
+            b->keep.usb_s = b->usb_saved = 0;
+            b->whole = true;
         }
         b->usb_ms = 0;
-        b->usb_saved = b->keep.usb_s;
         dt = 0;
     }
     else if(mid < USB_OFF_MV && b->usb) {       /* unplugged: start over with the battery alone */
@@ -154,5 +176,5 @@ void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms)
     if(b->pct < 0 || fabsf(p - (float)b->pct) >= 1.0f) b->pct = (int)(p + 0.5f);
 
     /* a restart on the charger goes on from here */
-    if(b->seen > SETTLED && abs(b->pct + 1 - b->keep.pct1) >= 5) { b->keep.pct1 = b->pct + 1; b->save = true; }
+    if(b->seen > SETTLED) keep_level(b, b->pct, false);
 }

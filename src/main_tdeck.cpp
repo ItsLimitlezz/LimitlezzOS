@@ -1205,7 +1205,7 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
             Preferences p;
             if(p.begin("lzbatt", true)) {
                 lz_batt_keep_t k;
-                if(p.getBytesLength("keep") == sizeof k && p.getBytes("keep", &k, sizeof k) == sizeof k) batt.keep = k;
+                if(p.getBytesLength("keep") == sizeof k && p.getBytes("keep", &k, sizeof k) == sizeof k) lz_batt_load(&batt, &k);
                 p.end();
             }
         }
@@ -1213,7 +1213,7 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
         for(int i = 0; i < 16; i++) mv[i] = analogReadMilliVolts(BATTERY_PIN);
         lz_batt_feed(&batt, (int)(lz_batt_burst(mv, 16) * BATTERY_MULT), at ? at : 1);
         c.battery_v = batt.mv / 1000.0f;
-        if(batt.save) {                           /* a few times an hour at most */
+        if(batt.save) {                           /* a few times an hour */
             batt.save = false;
             Preferences p;
             if(p.begin("lzbatt", false)) { p.putBytes("keep", &batt.keep, sizeof batt.keep); p.end(); }
