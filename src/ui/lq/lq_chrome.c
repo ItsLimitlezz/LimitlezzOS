@@ -215,7 +215,7 @@ static void dot_delete_cb(lv_event_t *e)
 static void lq_pill_open_cc(void);
 
 /* what the pill shows (ints only: compared as a whole) */
-typedef struct { int nodes, lit, batt, usb, mc; } status_t;
+typedef struct { int nodes, lit, batt, usb, est, mc; } status_t;
 
 static status_t status_now(void)
 {
@@ -242,6 +242,7 @@ static status_t status_now(void)
     lz_sysinfo_t si;
     lz_svc_sysinfo(&si);
     s.batt = si.battery_pct;
+    s.est = si.battery_est;
     s.usb = si.usb;
     return s;
 }
@@ -314,7 +315,7 @@ static lv_obj_t *status_pill(lv_obj_t *parent, const status_t *s)
         lq_label(pill, "--", LQ_F_LABEL, LQ_INK_PRIMARY);
     else {
         char pctbuf[8];
-        snprintf(pctbuf, sizeof pctbuf, "%d%%", s->batt);
+        snprintf(pctbuf, sizeof pctbuf, "%s%d%%", s->est ? "~" : "", s->batt);
         lq_label(pill, pctbuf, LQ_F_LABEL, LQ_INK_PRIMARY);
     }
     lz_battery_glyph(pill);
@@ -435,7 +436,7 @@ static void status_right(lv_obj_t *root)
             lq_label(row, "USB", LQ_F_ROW, LQ_INK_PRIMARY);
         else {
             char bbuf[8];
-            snprintf(bbuf, sizeof bbuf, "%d%%", s.batt);
+            snprintf(bbuf, sizeof bbuf, "%s%d%%", s.est ? "~" : "", s.batt);
             lq_label(row, bbuf, LQ_F_ROW, LQ_INK_PRIMARY);
         }
     } else {

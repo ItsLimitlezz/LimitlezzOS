@@ -1198,12 +1198,30 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
          * the voltage. One reading is off by tens of mV: 16 at once, and
          * battery.c smooths over time */
         static lz_batt_t batt;
-        if(!batt.at) lz_batt_init(&batt);
+        static bool batt_ready;
+        if(!batt_ready) {
+            batt_ready = true;
+            lz_batt_init(&batt);
+            Preferences p;
+            if(p.begin("lzbatt", true)) {
+                lz_batt_keep_t k;
+                if(p.getBytesLength("keep") == sizeof k && p.getBytes("keep", &k, sizeof k) == sizeof k) batt.keep = k;
+                p.end();
+            }
+        }
         int mv[16];
         for(int i = 0; i < 16; i++) mv[i] = analogReadMilliVolts(BATTERY_PIN);
         lz_batt_feed(&batt, (int)(lz_batt_burst(mv, 16) * BATTERY_MULT), at ? at : 1);
         c.battery_v = batt.mv / 1000.0f;
+        if(batt.save) {                           /* a few times an hour at most */
+            batt.save = false;
+            Preferences p;
+            if(p.begin("lzbatt", false)) { p.putBytes("keep", &batt.keep, sizeof batt.keep); p.end(); }
+        }
         c.battery_pct = batt.pct;                 /* -1: no battery, unknown */
+        c.battery_est = batt.est;
+        c.battery_full_mv = batt.keep.full_mv;
+        c.battery_rate = batt.keep.rate;
         c.usb = batt.usb;
         c.charging = false;
         c.temp_c = (int)temperatureRead();        /* on-die temp (approx) */
@@ -1644,6 +1662,12 @@ void loop()
     else lz_cli_poll();                        /* otherwise: the text command console */
     uint32_t t1 = millis();
     lz_wdt_at("services");
+    static uint32_t batt_ms;             /* also with the screen off: unplugging must be seen */
+    if(g_boot_stage == BOOT_DONE && millis() - batt_ms >= 2000) {
+        batt_ms = millis();
+        lz_sysinfo_t si;
+        tdeck_sysinfo(&si);
+    }
     if(g_boot_stage > BOOT_RADIO) lz_svc_loop();
     uint32_t t2 = millis();
     static int last_wifi = -1;

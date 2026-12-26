@@ -5,8 +5,12 @@
  * pin. It is noisy, and it sags whenever the radio sends or the screen is bright.
  * This turns such readings into a level that is calm enough to show.
  *
- * On USB the pin carries the charger's 5 V, not the battery: the level is unknown
- * until the cable is out, and nothing measured on USB may count after that.
+ * On USB the pin carries the charger's 5 V, not the battery. The level is then an
+ * estimate: the last measured one plus the time on the charger. Nothing measured on
+ * USB may count after that.
+ *
+ * It learns this battery: what it reads when full (after a long charge, just off the
+ * cable) and how fast it charges. Both are kept in lz_batt_keep_t, over restarts too.
  */
 #ifndef LZ_BATTERY_H
 #define LZ_BATTERY_H
@@ -20,14 +24,26 @@ extern "C" {
 
 #define LZ_BATT_WINDOW 5
 
+/* What must outlive a restart. All 0 = nothing known yet. */
+typedef struct {
+    int      full_mv;               /* what this battery reads when full; 0 = not measured */
+    int      rate;                  /* % per hour on the charger; 0 = not measured */
+    int      pct1;                  /* last level off the cable, +1; 0 = none */
+    uint32_t usb_s;                 /* seconds on the charger since then */
+} lz_batt_keep_t;
+
 typedef struct {
     int      win[LZ_BATT_WINDOW];   /* the latest readings, mV */
     int      n, next;
     float    mv;                    /* smoothed; 0 = nothing yet */
     uint32_t at;                    /* ms of the latest reading */
     int      seen;                  /* readings in mv, up to the full smoothing */
-    int      pct;                   /* what is shown; -1 = unknown: no battery, or on USB */
+    int      pct;                   /* what is shown; -1 = unknown */
     bool     usb;
+    bool     est;                   /* pct is an estimate (on USB) */
+    lz_batt_keep_t keep;            /* load it after lz_batt_init */
+    bool     save;                  /* keep is worth writing; the caller clears it */
+    uint32_t usb_ms, usb_saved;
 } lz_batt_t;
 
 /* The middle of a burst of readings, without its extremes. Sorts v. */

@@ -228,8 +228,8 @@ int lz_search(const char *q, lz_search_result_t *out, int cap)
             if(si.battery_pct < 0)
                 snprintf(r->sub, sizeof r->sub, "System \xC2\xB7 power");
             else
-                snprintf(r->sub, sizeof r->sub, "System \xC2\xB7 %d%% \xC2\xB7 %s",
-                         si.battery_pct, si.usb ? "on USB" : "on battery");
+                snprintf(r->sub, sizeof r->sub, "System \xC2\xB7 %s%d%% \xC2\xB7 %s",
+                         si.battery_est ? "~" : "", si.battery_pct, si.usb ? "on USB" : "on battery");
         }
     }
 

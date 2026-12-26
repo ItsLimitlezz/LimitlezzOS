@@ -121,7 +121,7 @@ static void build_battery(lv_obj_t *card)
     lz_svc_sysinfo(&si);
     char pct[8];
     if(si.battery_pct < 0) snprintf(pct, sizeof pct, "--");
-    else snprintf(pct, sizeof pct, "%d%%", si.battery_pct);
+    else snprintf(pct, sizeof pct, "%s%d%%", si.battery_est ? "~" : "", si.battery_pct);
     line(card, "BATTERY", LQ_F_LABEL, LQ_INK_MESH_SOFT);
     lq_label(card, pct, LQ_F_HERO, LQ_INK_PRIMARY);
     line(card, si.usb ? "On USB" : "On battery", LQ_F_META, LQ_INK_MUTED);

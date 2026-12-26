@@ -179,7 +179,7 @@ static void live_text(int what, char *out, size_t cap)
     } else {
         lz_sysinfo_t si;
         lz_svc_sysinfo(&si);
-        if(si.battery_pct >= 0) snprintf(out, cap, "%d%% \xC2\xB7 %dC", si.battery_pct, si.temp_c);
+        if(si.battery_pct >= 0) snprintf(out, cap, "%s%d%% \xC2\xB7 %dC", si.battery_est ? "~" : "", si.battery_pct, si.temp_c);
         else                    snprintf(out, cap, "USB \xC2\xB7 %dC", si.temp_c);
     }
 }
@@ -574,7 +574,8 @@ void lz_scr_system(lv_obj_t *root)
     lz_sysinfo_t si; lz_svc_sysinfo(&si);
     bool have_batt = si.battery_pct >= 0;
     lv_obj_t *ring = lq_ring(left, 72, have_batt ? si.battery_pct : 0, 7);
-    char rpb[8]; snprintf(rpb, sizeof rpb, have_batt ? "%d%%" : "USB", si.battery_pct);
+    char rpb[8]; if(have_batt) snprintf(rpb, sizeof rpb, "%s%d%%", si.battery_est ? "~" : "", si.battery_pct);
+    else snprintf(rpb, sizeof rpb, "USB");
     lv_obj_t *rp = lq_label(ring, rpb, LQ_F_HERO, LQ_INK_PRIMARY);
     lv_obj_align(rp, LV_ALIGN_CENTER, 0, -5);
     char rvb[10]; snprintf(rvb, sizeof rvb, "%.2f V", (double)si.battery_v);

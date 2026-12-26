@@ -92,6 +92,38 @@ int battery_selftest(void)
         check(s.hi <= want + 3 && s.lo >= want - 3, "and it stays there");
     }
 
+    /* it learns what this battery reads when full, over a restart too */
+    lz_batt_init(&b);
+    run(&b, &t, 30, 3420, 5, 0);
+    check(b.keep.pct1 == 21, "the level is kept");
+    run(&b, &t, 3600, 4800, 20, 0);                     /* 2 h */
+    check(b.usb && b.est && b.pct >= 58 && b.pct <= 62, "on USB the level is an estimate that climbs");
+    check(b.save, "and is worth keeping");
+    lz_batt_keep_t k = b.keep;
+    lz_batt_init(&b);                                   /* restarted on the charger */
+    b.keep = k;
+    s = run(&b, &t, 3600, 4800, 20, 0);
+    check(b.est && b.pct >= 88 && b.pct <= 92, "a restart goes on from there");
+    k = b.keep;
+    lz_batt_init(&b);                                   /* restarted by unplugging */
+    b.keep = k;
+    run(&b, &t, 60, 4090, 5, 0);
+    check(!b.est && b.keep.full_mv >= 4080 && b.keep.full_mv <= 4100, "4 h of charging: this is full");
+    check(b.pct >= 99, "and full is 100 %");
+    check(b.keep.usb_s == 0, "it counts anew");
+    run(&b, &t, 300, 3720, 5, 0);
+    check(b.pct >= 49 && b.pct <= 51, "the lower half stays as it was");
+
+    int full = b.keep.full_mv;
+    run(&b, &t, 1800, 4800, 20, 0);                     /* 1 h from 50 % */
+    run(&b, &t, 60, 3850, 5, 0);
+    check(b.keep.full_mv == full, "a short charge says nothing about full");
+    check(b.keep.rate >= 15 && b.keep.rate <= 22, "but how fast it charges");
+    run(&b, &t, 6000, 4800, 20, 0);
+    run(&b, &t, 60, 3700, 5, 0);
+    check(b.keep.full_mv == full, "a battery that did not fill up is not called full");
+
+    lz_batt_init(&b);
     run(&b, &t, 10, 300, 10, 0);
     check(b.pct == -1 && b.usb, "no battery: unknown");
     run(&b, &t, 10, 3800, 5, 0);
