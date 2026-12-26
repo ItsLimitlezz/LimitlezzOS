@@ -40,6 +40,7 @@
  *                `--apptest` only the app runtime (sim/app_rt_test.c). With LZ_CARD_ONLY=1
  *                in the environment: only what a failing card does to it and to the store.
  * `--appshots <dir>` screenshots of the scripted sample apps.
+ * `--ota check|install`  software update without a window, for tests/test_ota.py.
  * `--store ...`, `--storeui`, `--storeplay ...`  App Store without a window, for tests/test_appstore.py.
  * scripts/draw_count.sh builds and runs a variant that counts what is drawn.
  */
@@ -56,6 +57,7 @@
 #include "services/emergency_guard.h"
 #include "services/app_rt.h"
 #include "services/appstore.h"
+#include "services/ota.h"
 #include "services/ota_boot.h"
 #include "services/debug_trace.h"
 #include "services/card_copy.h"
@@ -824,6 +826,48 @@ static int shots(const char *dir)
             snprintf(path, sizeof path, "%s/%s.bmp", dir, L[i].name);
             write_bmp(path); printf("wrote %s\n", path);
         }
+        /* Software update, through every state */
+        static const char UPDATE[] = "{\"schema\":\"limitlezz.ota_manifest.v1\",\"version\":\"0.8\",\"channel\":\"beta\",\"board\":\"tdeck\","
+            "\"firmware_url\":\"https://x/firmware.bin\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":3026976,"
+            "\"notes\":\"Emoji in messages. The battery level no longer jumps. Maps open twice as fast, and the list of nodes keeps its place when a new one is heard. "
+            "Fixed: a private channel could lose its name after a restart, and the trackball sometimes skipped a row in Settings.\"}";
+        static const struct { const char *name; bool key, wifi, newest, found; lz_fw_phase_t phase; int pct; lz_fw_err_t err; } U[] = {
+            { "21-update-not-set-up",   false, true },
+            { "21b-update",             true,  true },
+            { "21c-update-no-wifi",     true,  false },
+            { "21d-update-newest",      true,  true,  true },
+            { "21e-update-found",       true,  true,  false, true },
+            { "21f-update-downloading", true,  true,  false, true, LZ_FW_DOWNLOAD, 43 },
+            { "21g-update-restart",     true,  true,  false, true, LZ_FW_RESTART },
+            { "21h-update-damaged",     true,  true,  false, false, LZ_FW_IDLE, 0, LZ_FW_E_DAMAGED },
+            { "21i-update-battery",     true,  true,  false, true, LZ_FW_IDLE, 0, LZ_FW_E_BATTERY },
+            { "21j-update-not-genuine", true,  true,  false, false, LZ_FW_IDLE, 0, LZ_FW_E_SIGNATURE },
+        };
+        for(unsigned i = 0; i < sizeof U / sizeof *U; i++) {
+            SDL_setenv("LZ_OTA_KEY", U[i].key ? "31e6488f4dfe40ed8d8b6a572e496c662071017a876e3f8479a2a65e3bbadf2d" : "", 1);
+            sim_store_wifi(U[i].wifi);
+            if(U[i].wifi) pump(3000);         /* it connects on the clock of the shots */
+            lz_fw_sim_state(U[i].phase, U[i].pct, U[i].err, U[i].newest, U[i].found ? UPDATE : NULL);
+            S.view = LZ_V_SETTINGS; lz_go(LZ_V_UPDATE);
+            pump(60);
+            snprintf(path, sizeof path, "%s/%s.bmp", dir, U[i].name);
+            write_bmp(path); printf("wrote %s\n", path);
+            if(U[i].found && !U[i].phase && !U[i].err) {
+                lz_ui_key(LZ_K_DOWN, 0);
+                pump(400);
+                snprintf(path, sizeof path, "%s/21e-update-found-end.bmp", dir);
+                write_bmp(path); printf("wrote %s\n", path);
+            }
+        }
+        S.view = LZ_V_HOME; lz_go_focus(LZ_V_SETTINGS, LZ_SET_UPDATE);
+        lz_ui_note("Update taken back", "The new version did not start properly or was switched off too early, so Beta 0.7 is back. You can try the update again.");
+        pump(60);
+        snprintf(path, sizeof path, "%s/21k-update-taken-back.bmp", dir);
+        write_bmp(path); printf("wrote %s\n", path);
+        pump(7000);
+        lz_fw_sim_reset();
+        SDL_setenv("LZ_OTA_KEY", "", 1);
+
         lz_as_sim_list(NULL);             /* as this firmware is: the store has no address yet */
         S.view = LZ_V_HOME; S.focus = LZ_HOME_FOCUS; lz_rebuild();
         pump(60);
@@ -1382,6 +1426,7 @@ static int codec_selftest(void)
 
     { extern int home_layout_selftest(void); fails += home_layout_selftest(); }
     { extern int clock_selftest(void); fails += clock_selftest(); }
+    { extern int ota_selftest(void); fails += ota_selftest(); }
 
     /* 1. default LongFast channel hash must be 0x08 */
     CHECK(mt_channel_hash() == 0x08, "channel hash(LongFast,defaultPSK) == 0x08");
@@ -3526,6 +3571,7 @@ static int perf_selftest(void)
 }
 
 int appstore_cli(int argc, char **argv);        /* appstore_test.c */
+int ota_cli(int argc, char **argv);             /* ota_test.c */
 
 /* The App Store as a person uses it, with real key presses and the server in
  * LZ_APPSTORE_URL, which offers test.app. No window. */
@@ -3905,9 +3951,10 @@ int main(int argc, char **argv)
     if(argc >= 2 && strcmp(argv[1], "--postest") == 0)  return mt_position_selftest() != 0;
     if(argc >= 3 && strcmp(argv[1], "--chandump") == 0) return mt_channels_dump(argv[2]);
     if(argc >= 2 && strcmp(argv[1], "--store") == 0)    return appstore_cli(argc - 2, argv + 2);
+    if(argc >= 2 && strcmp(argv[1], "--ota") == 0)      return ota_cli(argc - 2, argv + 2);
 
     bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0 ||
-                                strcmp(argv[1], "--apptest") == 0 || strcmp(argv[1], "--chanuitest") == 0 || strcmp(argv[1], "--posuitest") == 0 ||
+                                strcmp(argv[1], "--apptest") == 0 || strcmp(argv[1], "--chanuitest") == 0 || strcmp(argv[1], "--posuitest") == 0 || strcmp(argv[1], "--updatetest") == 0 ||
                                 strcmp(argv[1], "--phonetest") == 0 || strcmp(argv[1], "--traceuitest") == 0);
     bool scrolltest = argc >= 2 && strcmp(argv[1], "--scrolltest") == 0;
     bool newstest = argc >= 2 && strcmp(argv[1], "--newstest") == 0;
@@ -4026,6 +4073,8 @@ int main(int argc, char **argv)
         if(strcmp(argv[1], "--chanuitest") == 0) return mt_channels_ui_test() + mt_preset_ui_test() + settings_selftest() != 0;
         if(strcmp(argv[1], "--phonetest") == 0) return mt_phone_ui_test() != 0;
         extern int mt_position_ui_test(void);
+        extern int ota_ui_selftest(void), ota_selftest(void);
+        if(strcmp(argv[1], "--updatetest") == 0) return ota_selftest() + ota_ui_selftest() != 0;
         if(strcmp(argv[1], "--posuitest") == 0) return mt_position_ui_test() != 0;
         if(scrolltest) return scroll_selftest(fb, false);
         if(newstest) return news_selftest(fb, &flushed_px, false);
@@ -4039,6 +4088,7 @@ int main(int argc, char **argv)
         bad += scroll_selftest(fb, true);
         if(all) bad += mt_channels_ui_test() + mt_preset_ui_test() + mt_phone_ui_test() + mt_position_ui_test();
         bad += heard_selftest() + settings_selftest();
+        bad += ota_ui_selftest();
         if(all) bad += app_rt_selftest(datadir, NULL, NULL);
         if(all) bad += mt_trace_ui_test() + card_selftest();
         return bad ? 1 : 0;
