@@ -1,5 +1,11 @@
 # LimitlezzOS
 
+<p align="center">
+  <img src="docs/media/hero.jpg" width="100%" alt="LimitlezzOS on three LILYGO T-Decks: the lock screen, a LongFast chat, and one inbox for Meshtastic and MeshCore">
+</p>
+
+<img src="docs/media/typing.gif" align="right" width="30%" alt="A message arrives on the lock screen, is opened and answered on the keyboard; it shows sending, then delivered, and the reply comes in">
+
 A mesh-native handheld OS for the **LilyGO T-Deck** (ESP32-S3, SX1262 LoRa,
 320x240 TFT, BlackBerry QWERTY, trackball) that unifies **Meshtastic** and
 **MeshCore** into a single network-tagged inbox, driven entirely by the
@@ -17,6 +23,31 @@ Solid, and Outdoor for sunlight.
 > lock-screen notifications. Some features are still unfinished (see below), and
 > the App Store is coming soon. Status reflects hands-on hardware testing on a
 > T-Deck Plus as of **2026-12-25**.
+
+<br clear="right"><br>
+
+<p align="center">
+  <img src="docs/media/looks.jpg" width="100%" alt="The Home screen in its three looks: Glass, Solid and Outdoor">
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/inbox.jpg" alt="Messages: Meshtastic and MeshCore chats in one list"></td>
+    <td width="50%"><img src="docs/media/chat.jpg" alt="A Meshtastic direct message, delivered"></td>
+  </tr>
+  <tr>
+    <td align="center">One inbox for Meshtastic and MeshCore</td>
+    <td align="center">Direct messages with delivery status</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/media/nodes.jpg" alt="Meshtastic nodes with signal and distance"></td>
+    <td width="50%"><img src="docs/media/trace.jpg" alt="Trace route to another device over two others"></td>
+  </tr>
+  <tr>
+    <td align="center">Nodes with signal and distance</td>
+    <td align="center">Trace route</td>
+  </tr>
+</table>
 
 ## Features at a glance
 
@@ -588,3 +619,5 @@ The Brightness slider drives the same LEDC backlight live.
 Brightness, sleep timeout, keyboard light mode, clock format, time zone, TX
 power, network toggles, GPS toggle, and power-save mode are restored on boot
 from `settings.cfg` when the SD-backed store is available.
+
+Meshtastic® is a registered trademark of Meshtastic LLC. LimitlezzOS is a community project and is not affiliated with Meshtastic, MeshCore or LILYGO.
