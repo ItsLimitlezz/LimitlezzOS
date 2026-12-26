@@ -73,6 +73,8 @@ class TestBackup(base.Case):
         self.card = self.dir / "lzdata_device"          # the simulator's SD card
         for path, data in CARD.items():
             self.put(path, data)
+            old = time.time() - 10       # a change in the same second, of the same size, cannot be seen
+            os.utime(self.card / path, (old, old))
         self.out, self.said = self.dir / "out", ""
 
     def put(self, path, data, mode="wb"):
