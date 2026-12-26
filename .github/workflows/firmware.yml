@@ -70,6 +70,10 @@ jobs:
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         run: python tests/test_appstore.py
 
+      - name: Test the software update against a local server
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        run: python tests/test_ota.py
+
       - name: Test the loop watchdog on a model of ESP-IDF's
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         run: python tests/test_loop_watchdog.py
