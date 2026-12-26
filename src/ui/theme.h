@@ -63,7 +63,8 @@
 #define LZ_F_HEAD   (&lv_font_montserrat_14)
 #define LZ_F_BODY   (&lv_font_montserrat_12)
 #define LZ_F_SMALL  (&lv_font_montserrat_10)
-#define LZ_F_MONO   (&lv_font_unscii_8)
+const lv_font_t *lz_mono_font(void);      /* unscii 8 with emoji, lq/lz_emoji.c */
+#define LZ_F_MONO   lz_mono_font()
 
 /* ---- Icon fonts (Material Symbols Rounded subsets) ---- */
 LV_FONT_DECLARE(lz_icons_24)   /* FILL=1, launcher tiles + lock     */

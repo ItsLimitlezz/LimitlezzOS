@@ -140,6 +140,20 @@ Keyboard shortcuts:
 Press `?` to see them as badges on the screen. The old 1/2/3 network filter
 keys are replaced by `a`, `t`, and `k`.
 
+## Emoji
+
+Emoji show in color in messages and names.
+
+To add one while writing, tap the smiley left of the message, or roll the
+trackball right twice quickly. Pick with the trackball and Enter, or tap.
+Backspace closes the picker without adding anything; typing closes it and goes on
+writing. The picker has 40 common emoji.
+
+- Backspace in a message removes a whole emoji.
+- An emoji uses 3 to 7 of the 63 characters a message can have ("left" counts them).
+- Skin tones and hair are not shown, a family appears as its people side by side,
+  and a flag as its two letters. The lone female and male signs are not shown.
+
 ## Sending A Channel Message
 
 1. Open Messages.

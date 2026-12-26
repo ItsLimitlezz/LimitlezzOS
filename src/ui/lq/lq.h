@@ -135,7 +135,7 @@ void lq_status_live(void);                    /* bring it up to date in place, i
 void lq_status_pill_pulse(bool tx);           /* idea 05: 150ms teal (rx) / violet (tx) flash */
 void lq_label_set(lv_obj_t *label, const char *text);       /* only if it is another text */
 
-/* composer capsule at bottom (y = 240-7-33), glass DARKER: '+' circle, text or
+/* composer capsule at bottom (y = 240-7-33), glass DARKER: emoji button, text or
  * placeholder, "<n> left" pill, primary send circle. */
 lv_obj_t *lq_composer(lv_obj_t *root, const char *text, const char *placeholder, int bytes_left);
 
