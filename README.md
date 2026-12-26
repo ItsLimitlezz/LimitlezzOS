@@ -240,10 +240,11 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **App flash (appfs)** - T-Deck builds mount the FAT `appfs` partition at
   `/appfs` without formatting, expose it beside SD/local storage in Files, and
   scan `/appfs/apps` even when the SD card is absent.
-- **OTA manifest diagnostics** - validate cached `limitlezz.ota_manifest.v1`
-  metadata from `/sd/limitlezz/ota`, `/sd/ota`, or `/appfs/ota`; serial
-  `ota status` and `ota test` prove the parser before Wi-Fi download,
-  inactive-slot write, and rollback are implemented.
+- **Software update over Wi-Fi** - Settings > Software update finds, downloads,
+  checks (Ed25519 signature, SHA-256 read back from flash) and installs a new
+  version, and goes back to the old one if it does not start. Not switched on yet:
+  the firmware key is not set, and it has not been tried on a device
+  ([how it works](docs/tdeck-ota-manifest.md)).
 - **Security**: optional device **password/PIN**, and **encrypt the data files**
   (messages, identity, keys) when a password is set.
 - **Credential hardening**: T-Deck Wi-Fi passwords are stored in ESP32 NVS, and
@@ -275,7 +276,8 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - [`docs/tdeck-release-artifacts.md`](docs/tdeck-release-artifacts.md) - release binary attachment runbook.
 - [`docs/tdeck-release-bug-gate.md`](docs/tdeck-release-bug-gate.md) - release P0/P1 bug gate.
 - [`docs/tdeck-app-catalog-schema.md`](docs/tdeck-app-catalog-schema.md) - App Store file formats.
-- [`docs/tdeck-ota-manifest.md`](docs/tdeck-ota-manifest.md) - cached OTA firmware manifest schema and serial diagnostics.
+- [`docs/tdeck-ota-manifest.md`](docs/tdeck-ota-manifest.md) - software update over Wi-Fi: how it works, how to set it up and how to publish.
+- [`docs/tdeck-ota-device-test.md`](docs/tdeck-ota-device-test.md) - step-by-step device test of the software update.
 - [`docs/tdeck-device-security.md`](docs/tdeck-device-security.md) - device PIN verifier contract and remaining encrypted-store work.
 - [`docs/tdeck-network-app-catalog.md`](docs/tdeck-network-app-catalog.md) - how the App Store works and how to publish apps.
 
@@ -328,13 +330,15 @@ src/services/feedback.c feedback / notification service
 src/services/power_policy.c battery state assessment (low/critical thresholds)
 src/services/emergency_guard.c emergency trigger state machine (hold > arm > confirm)
 src/services/app_permissions.c permission name/lookup for SDK apps
-src/services/ota_boot.c OTA boot-decision state machine (clean/pending/rollback)
+src/services/ota_boot.c OTA boot-decision state machine (clean/pending/rollback) and health check
+src/services/ota.c     software update: check, download, verify, switch
 src/backend_sx1262.cpp real Meshtastic radio over SX1262 (RadioLib) + MeshCore TDM
 sim/                   desktop simulator (SDL2, sim_fs.c, sim backend)
 src/main_tdeck.cpp     hardware bring-up: ST7789, GT911 touch, keyboard, trackball, SD
 src/serial_cli.cpp     USB-CDC command shell
 src/mtpki.{h,c}        Meshtastic PKI crypto (X25519 + SHA256 + AES-256-CCM)
 src/ota_boot.c         OTA boot-decision state machine
+src/ota_port_tdeck.cpp software update: the other slot, the trial after a restart
 src/mt_companion.cpp   Meshtastic companion bridge (USB + BLE)
 src/mc_companion.cpp   MeshCore companion bridge (USB, MC0 line protocol)
 examples/local-apps/   SDK 0.1 local app samples (Calculator, Field Notes, LoRa Chess, ...)
@@ -557,7 +561,7 @@ split bar reflects the live schedule.
 
 Still ahead: ACK/routing interop tests, map/weather consumers for decoded
 position/telemetry, MeshCore encrypted-payload (DM/channel) decode, the Lua app
-sandbox, OTA, and the Feedback Manager (LED/buzzer/backlight).
+sandbox, and the Feedback Manager (LED/buzzer/backlight).
 
 ## Flashing & first hardware test
 

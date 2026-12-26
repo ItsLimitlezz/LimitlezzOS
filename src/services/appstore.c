@@ -21,6 +21,7 @@
 #include "lz_http.h"
 #include "lzpkg.h"
 #include "mc_crypto.h"
+#include "ota.h"
 #include "wifi.h"
 #include <dirent.h>
 #include <fcntl.h>
@@ -473,8 +474,8 @@ static void job_main(void *arg)
 
 static lz_as_err_t start(job_t *j)
 {
-    lz_as_err_t e = LZ_AS_OK;
-    if((j->online || j->install) && !lz_port_memory_ok()) e = LZ_AS_E_MEMORY;
+    lz_as_err_t e = lz_fw_running() ? LZ_AS_E_UPDATE : LZ_AS_OK;
+    if(!e && (j->online || j->install) && !lz_port_memory_ok()) e = LZ_AS_E_MEMORY;
     bool card = !e && lz_card_use();                /* before there is a task: see the top of this file */
     if(!e && !card) e = LZ_AS_E_CARD;
     if(!e && !lz_port_run(job_main, j)) e = LZ_AS_E_MEMORY;
@@ -688,7 +689,7 @@ lz_as_err_t lz_as_app_error(const char *id)
 
 bool lz_as_app_opened(void)
 {
-    if(lz_as_installing(NULL)) return false;
+    if(lz_as_installing(NULL) || lz_fw_running() || lz_fw_pending()) return false;
     lz_as_cancel();                     /* a refresh of the list can wait */
     return g_open = true;
 }
@@ -718,6 +719,7 @@ static const struct { const char *title, *text; } TEXTS[LZ_AS_E_COUNT] = {
     [LZ_AS_E_TOO_NEW]     = { "Needs an update", "This app needs a newer version of LimitlezzOS." },
     [LZ_AS_E_OTHER_APP]   = { "Name already in use", "The app with this ID on your device is not from this publisher. To get this one, first remove that app and its data." },
     [LZ_AS_E_OTHER_DATA]  = { "Name already in use", "An app with this ID from another publisher left its data here. You can delete that data at the end of the App Store list." },
+    [LZ_AS_E_UPDATE]      = { "Software update is running", "Wait until it is done, then try again." },
 };
 const char *lz_as_error_title(lz_as_err_t e) { return TEXTS[e < LZ_AS_E_COUNT ? e : 0].title; }
 const char *lz_as_error_text(lz_as_err_t e)  { return TEXTS[e < LZ_AS_E_COUNT ? e : 0].text; }

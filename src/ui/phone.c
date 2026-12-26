@@ -4,6 +4,7 @@
 #include "ui.h"
 #include "lq/lq.h"
 #include "../services/mt_admin.h"
+#include "../services/ota.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -78,7 +79,7 @@ bool lz_phone_key(lz_key_t k)
 
 #define NOTE_MS 6000
 #define TICK_MS 200
-static struct { char what[MT_ADMIN_NOTE]; lv_obj_t *box; int left_ms; } N;
+static struct { char what[MT_ADMIN_NOTE]; bool phone; lv_obj_t *box; int left_ms; } N;
 
 static void note_hide(void)
 {
@@ -86,11 +87,29 @@ static void note_hide(void)
     memset(&N, 0, sizeof N);
 }
 
+void lz_ui_note(const char *title, const char *text)
+{
+    note_hide();
+    snprintf(N.what, sizeof N.what, "%s", text);
+    N.left_ms = NOTE_MS;
+    bool mine = lq_part_begin();
+    N.box = lq_glass(lv_layer_sys(), LQ_GLASS_DARKER, LQ_R_CARD);
+    lv_obj_clear_flag(N.box, LV_OBJ_FLAG_CLICKABLE);              /* touches go through */
+    lv_obj_set_size(N.box, 260, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(N.box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_all(N.box, 8, 0);
+    lv_obj_set_style_pad_row(N.box, 2, 0);
+    middle(N.box, title, LQ_F_META, LQ_INK_MUTED);
+    middle(N.box, N.what, LQ_F_BODY, LQ_INK_PRIMARY);
+    lv_obj_align(N.box, LV_ALIGN_TOP_MID, 0, 46);
+    lq_part_end(mine, N.box);
+}
+
 /* what: the kinds of things that changed, "name, channels" */
 void lz_phone_note(const char *what)
 {
     char all[sizeof N.what] = "";
-    const char *part[2] = { N.what, what };          /* apps send their changes one by one */
+    const char *part[2] = { N.phone ? N.what : "", what };          /* apps send their changes one by one */
     for(int i = 0; i < 2; i++) for(const char *p = part[i]; *p; ) {
         int n = (int)strcspn(p, ","), kind = (int)strcspn(p, ", ");
         bool again = false;                          /* "preset LongSlow", then "preset ShortFast": only the last counts */
@@ -101,20 +120,8 @@ void lz_phone_note(const char *what)
         p += n;
         p += strspn(p, ", ");
     }
-    note_hide();
-    snprintf(N.what, sizeof N.what, "%s", all);
-    N.left_ms = NOTE_MS;
-    bool mine = lq_part_begin();
-    N.box = lq_glass(lv_layer_sys(), LQ_GLASS_DARKER, LQ_R_CARD);
-    lv_obj_clear_flag(N.box, LV_OBJ_FLAG_CLICKABLE);              /* touches go through */
-    lv_obj_set_size(N.box, 260, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(N.box, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_all(N.box, 8, 0);
-    lv_obj_set_style_pad_row(N.box, 2, 0);
-    middle(N.box, "Changed from the phone", LQ_F_META, LQ_INK_MUTED);
-    middle(N.box, N.what, LQ_F_BODY, LQ_INK_PRIMARY);
-    lv_obj_align(N.box, LV_ALIGN_TOP_MID, 0, 46);
-    lq_part_end(mine, N.box);
+    lz_ui_note("Changed from the phone", all);
+    N.phone = true;
 }
 
 /* ===== */
@@ -122,6 +129,8 @@ void lz_phone_note(const char *what)
 static void tick(lv_timer_t *t)
 {
     (void)t;
+    const char *title, *text;
+    if(lz_fw_news(&title, &text) && S.view != LZ_V_UPDATE) lz_ui_note(title, text);
     uint32_t pin = lz_mtc_pair_pin();
     if(pin != P.pin) {
         if(pin) pin_show(pin); else pin_hide();

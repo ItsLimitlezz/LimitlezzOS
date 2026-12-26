@@ -358,7 +358,7 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
         { LZ_V_MESHCORE, "v-end-meshcore" }, { LZ_V_CONTACTS, "v-end-contacts" }, { LZ_V_CONTACT, "v-end-contact" },
         { LZ_V_SETTINGS, "v-end-settings" }, { LZ_V_SYSTEM, "v-end-system" }, { LZ_V_TERMINAL, "v-end-terminal" },
         { LZ_V_FILES, "v-end-files" }, { LZ_V_WIFI, "v-end-wifi" }, { LZ_V_TZPICK, "v-end-tz" }, { LZ_V_MTPRESET, "v-end-preset" },
-        { LZ_V_APPSTORE, "v-end-store" }, { LZ_V_LOCALAPP, "v-end-local-app" },
+        { LZ_V_APPSTORE, "v-end-store" }, { LZ_V_LOCALAPP, "v-end-local-app" }, { LZ_V_UPDATE, "v-end-update" },
     };
     S.msg_tab = LZ_TAB_DMS; S.msg_filter = LZ_FILT_ALL; S.mt_tab = S.mc_tab = 0;
     S.convo = lz_svc_thread_at(0);

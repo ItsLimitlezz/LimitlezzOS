@@ -289,6 +289,7 @@ typedef struct {
     uint32_t size_bytes;
     char min_version[24];
     char notes_url[96];
+    char notes[321];             /* what is new, a few sentences */
 } lz_ota_manifest_t;
 
 typedef struct {
@@ -354,6 +355,7 @@ void lz_svc_feedback_status(lz_feedback_status_t *out);
 int  lz_svc_feedback_diag(char *buf, int n);
 int  lz_svc_feedback_selftest(char *buf, int n);
 bool lz_svc_ota_manifest_status(lz_ota_manifest_t *out);
+bool lz_store_ota_manifest_parse(const char *json, lz_ota_manifest_t *out);     /* false: out->error says why */
 int  lz_svc_ota_manifest_selftest(char *buf, int n);
 bool lz_svc_security_status(lz_security_status_t *out);
 bool lz_svc_security_set_pin(const char *pin, char *err, int err_cap);

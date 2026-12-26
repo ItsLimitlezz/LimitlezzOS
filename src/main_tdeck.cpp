@@ -55,6 +55,8 @@
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
 #include "services/disp_phase.h"
+#include "services/ota.h"
+#include "ota_guard.h"
 #include "input_tdeck.h"
 #include "sd_bus.h"
 
@@ -285,8 +287,10 @@ static void monitor_cb(lv_disp_drv_t *drv, uint32_t time_ms, uint32_t px)
     perf_frame(time_ms, px);
 }
 
+static uint32_t g_frames_all;        /* since the start: the health check of an update */
 static void perf_frame(uint32_t time_ms, uint32_t px)
 {
+    g_frames_all++;
     if(!g_perf_t0) g_perf_t0 = millis();
     g_perf_frames++;
     lz_dbg_frame_done();
@@ -1689,6 +1693,13 @@ void loop()
     ntp_poll();
     lz_wdt_at("card/idle");
     lz_sd_poll(g_datadir);
+    lz_fw_looped();
+    if(g_boot_stage == BOOT_DONE && lz_fw_pending()) {       /* a new version must draw to stay */
+        static bool once;
+        if(!once) lv_obj_invalidate(lv_scr_act());
+        once = true;
+    }
+    lz_fw_boot_tick(millis(), g_boot_stage == BOOT_DONE, g_frames_all);
     static uint32_t look_ms;             /* keep the first frame's copy of the settings fresh */
     if(g_boot_stage == BOOT_DONE && millis() - look_ms > 5000) { look_ms = millis(); boot_look_save(); }
     lz_idle_tick();                      /* sleep-after: dim + lock when idle */

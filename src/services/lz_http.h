@@ -1,6 +1,7 @@
 /**
- * A small HTTP/1.1 GET for the App Store: one request per connection, resume
- * with Range, redirects (never from https to http), plain or chunked bodies.
+ * A small HTTP/1.1 GET for the App Store and the software update: one request
+ * per connection, resume with Range, redirects (never from https to http), plain
+ * or chunked bodies.
  */
 #ifndef LZ_HTTP_H
 #define LZ_HTTP_H
@@ -12,7 +13,8 @@
 extern "C" {
 #endif
 
-#define LZ_URL_MAX 256
+#define LZ_URL_MAX 256          /* an address that somebody types in or that a list holds */
+#define LZ_URL_HOP 1536         /* one a server redirects to: GitHub's are about 1000 long */
 
 /* A server that sends headers one byte at a time never counts as silent. This is
  * the most all of them together may take. (A slow body only takes long: it has a
@@ -40,9 +42,10 @@ typedef struct {
     uint32_t head_t0;           /* when the headers, or a line between chunks, began */
     int      in_n, in_pos;
     uint8_t  in[512];
-    char     line[512];
-    char     url[LZ_URL_MAX];
-} lz_http_t;                    /* 1.4 KB: never on a stack */
+    char     line[LZ_URL_HOP + 256];    /* also the request */
+    bool     line_cut;          /* it was longer than that */
+    char     url[LZ_URL_HOP], next[LZ_URL_HOP];
+} lz_http_t;                    /* 5.5 KB: never on a stack */
 
 /* `ref` as found in a page at `base`. False = not a web address or too long. */
 bool lz_url_resolve(const char *base, const char *ref, char *out, int cap);

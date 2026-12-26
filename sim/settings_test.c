@@ -30,6 +30,7 @@ static const struct row { const char *label; const void *value; size_t size; lz_
     { "Clock format",       VALUE(settings.clock24) },
     { "Power saving",       VALUE(settings.save), 'p', "Power save" },
     { "System & battery",   NULL, 0, LZ_V_SYSTEM, 's' },
+    { "Software update",    NULL, 0, LZ_V_UPDATE, 0, NULL },
     { "Calibrate touch",    NULL, 0, LZ_V_TOUCHCAL },
     { "Developer Mode",     VALUE(settings.developer) },
     { "SD card trouble",    NULL, 0, LZ_V_STORAGE },       /* only there while files on the card cannot be read */
