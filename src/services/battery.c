@@ -61,14 +61,27 @@ void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms)
     if(mid < NONE_MV) {
         b->mv = (float)mid;
         b->pct = -1;
-        b->usb = true;
+        b->usb = true;                          /* it runs, so on USB */
         return;
     }
     if(mid > USB_ON_MV) b->usb = true;
-    else if(mid < USB_OFF_MV) b->usb = false;
+    else if(mid < USB_OFF_MV && b->usb) {       /* unplugged: start over with the battery alone */
+        b->usb = false;
+        b->win[0] = mid;
+        b->n = b->next = 1;
+        b->seen = 0;
+    }
+    if(b->usb) {                                /* the charger's voltage, not the battery's */
+        b->mv = (float)mid;
+        b->pct = -1;
+        return;
+    }
 
-    if(b->mv < NONE_MV) b->mv = (float)mid;     /* the first one, or the battery is back */
-    else b->mv += ((float)mid - b->mv) * (float)dt / ((float)dt + SMOOTH_MS);
+    /* the first ones count evenly, so that one odd reading does not stay for long */
+    if(b->seen < 1000) b->seen++;
+    float part = (float)dt / ((float)dt + SMOOTH_MS), even = 1.0f / (float)b->seen;
+    if(b->seen == 1) b->mv = (float)mid;
+    else b->mv += ((float)mid - b->mv) * (part > even ? part : even);
 
     /* a whole percent away before the number moves: it never flips between two */
     float p = lz_batt_curve(b->mv);

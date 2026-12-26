@@ -308,7 +308,9 @@ static lv_obj_t *status_pill(lv_obj_t *parent, const status_t *s)
     }
 
     /* 5. Battery percent + glyph */
-    if (s->batt < 0)
+    if (s->batt < 0 && s->usb)
+        ;                                   /* on USB: the bolt says it all */
+    else if (s->batt < 0)
         lq_label(pill, "--", LQ_F_LABEL, LQ_INK_PRIMARY);
     else {
         char pctbuf[8];

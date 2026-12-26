@@ -349,7 +349,7 @@ static void self_update(void)
     g_self.short_name = id->short_name;
     g_self.pubkey = lz_mtpki_ready() ? lz_mtpki_pubkey() : NULL;
     g_self.now = lz_svc_epoch();
-    g_self.batt = si.battery_pct > 100 ? 100 : si.battery_pct;
+    g_self.batt = si.usb ? 101 : si.battery_pct > 100 ? 100 : si.battery_pct;
     g_self.voltage = si.battery_v;
     g_self.uptime_s = si.uptime_s;
     g_self.nodeinfo_secs = MT_NODEINFO_SECS;

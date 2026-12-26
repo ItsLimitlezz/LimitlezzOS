@@ -71,12 +71,26 @@ int battery_selftest(void)
 
     lz_batt_init(&b);
     run(&b, &t, 10, 4360, 10, 0);
-    check(b.usb && b.pct == 100, "a charger is seen");
+    check(b.usb && b.pct == -1, "a charger is seen, and its voltage is no level");
     int flips = 0;
     for(int i = 0; i < 300; i++) { bool u = b.usb; t += 2000; lz_batt_feed(&b, 4295 + noise(25), t); flips += u != b.usb; }
     check(flips == 0, "the bolt does not flicker at the limit");
     run(&b, &t, 10, 4100, 10, 0);
     check(!b.usb, "unplugged is seen");
+
+    /* unplugged from 5.13 V: the level of the battery at once, not a slide down to it */
+    static const int cell[3] = { 3900, 3600, 3150 };
+    for(int c = 0; c < 3; c++) {
+        lz_batt_init(&b);
+        run(&b, &t, 30, 5130, 10, 0);
+        check(b.usb && b.pct == -1, "on USB the level is unknown");
+        int want = (int)(lz_batt_curve((float)cell[c]) + 0.5f), n = 0;
+        while(b.pct < 0 && n++ < 10) { t += 2000; lz_batt_feed(&b, cell[c] + noise(10), t); }
+        check(n <= 3, "a level within 6 s of unplugging");
+        check(abs(b.pct - want) <= 3, "and it is the battery's");
+        s = run(&b, &t, 150, cell[c], 10, 4);
+        check(s.hi <= want + 3 && s.lo >= want - 3, "and it stays there");
+    }
 
     run(&b, &t, 10, 300, 10, 0);
     check(b.pct == -1 && b.usb, "no battery: unknown");
