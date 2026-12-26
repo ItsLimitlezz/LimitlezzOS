@@ -372,7 +372,8 @@ static bool live(void)
         /* these show nothing of it */
         case LZ_V_APPSTORE: case LZ_V_STOREAPP: case LZ_V_LOCALAPP: case LZ_V_LOCALAPP_RUN:
         case LZ_V_FILES: case LZ_V_STORAGE: case LZ_V_WIFI: case LZ_V_TERMINAL:
-        case LZ_V_SETTIME: case LZ_V_TZPICK: case LZ_V_TOUCHCAL: case LZ_V_CHANNEL_ADD: return true;
+        case LZ_V_SETTIME: case LZ_V_TZPICK: case LZ_V_TOUCHCAL: case LZ_V_CHANNEL_ADD:
+        case LZ_V_UPDATE: return true;
         default: return false;
     }
 }
@@ -825,6 +826,7 @@ static void build_screen(void)
         case LZ_V_TRACE:      lz_scr_trace(g_root); break;
         case LZ_V_POSITION:   lz_scr_position(g_root); break;
         case LZ_V_MTPRESET:   lz_scr_mt_preset(g_root); break;
+        case LZ_V_UPDATE:     lz_scr_update(g_root); break;
         default: break;
     }
     lq_build_lay(g_root);

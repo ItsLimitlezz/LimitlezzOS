@@ -78,6 +78,7 @@ static const lz_search_setting_t LZ_SEARCH_SETTINGS[] = {
     { "Power save",    "Settings \xC2\xB7 Power",        LZ_V_SETTINGS, LZ_SET_SAVE },
     { "Battery",       NULL,                              LZ_V_SYSTEM,  -1 },
     { "System",        "Settings \xC2\xB7 Device",       LZ_V_SYSTEM,   -1 },
+    { "Software update", "Settings \xC2\xB7 Device",     LZ_V_UPDATE,   -1 },
 };
 #define LZ_SEARCH_SETTINGS_N ((int)(sizeof LZ_SEARCH_SETTINGS / sizeof LZ_SEARCH_SETTINGS[0]))
 

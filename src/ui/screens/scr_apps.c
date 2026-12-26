@@ -6,6 +6,7 @@
 #include "../../services/mt_preset.h"
 #include "../../services/app_permissions.h"
 #include "../../services/appstore.h"
+#include "../../services/ota.h"
 #include "../../services/debug_trace.h"
 #include "../../services/cold_mem.h"
 #include "../../services/mt_position.h"
@@ -109,7 +110,8 @@ void lz_start_local_app(void)
     else {
         memset(&S.local_app_run, 0, sizeof S.local_app_run);
         snprintf(S.local_app_run.title, sizeof S.local_app_run.title, "%s", S.local_app_sel.name);
-        snprintf(S.local_app_run.error, sizeof S.local_app_run.error, "Wait until the install is done");
+        snprintf(S.local_app_run.error, sizeof S.local_app_run.error, "%s",
+                 lz_fw_pending() ? "Just updated: try again in a minute" : "Wait until the install is done");
     }
     lz_dbg_log(ok ? LZ_DBG_UI : LZ_DBG_ERR, NULL,
                ok ? "app start %s" : "app failed %.40s",

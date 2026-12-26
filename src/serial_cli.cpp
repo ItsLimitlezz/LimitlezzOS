@@ -17,7 +17,9 @@
 #include "services/appstore.h"
 #include "services/feedback.h"
 #include "services/power_policy.h"
+#include "services/ota.h"
 #include "services/ota_boot.h"
+#include "services/ota_port.h"
 #include "services/wifi.h"
 #include "services/debug_trace.h"
 #include "services/cold_mem.h"
@@ -170,6 +172,7 @@ COMMAND cmd_help(void)
         "  mt channel remove <n>   leave channel n, its key is deleted\n"
         "  mt trace <name|!id>  show the path to a Meshtastic device (SENDS ON THE AIR, up to 3 times)\n"
         "  stats                radio TX/RX + airtime utilization\n"
+        "  ota state|check|install|cancel|restart   software update over Wi-Fi, as in Settings\n"
         "  ota [status|test]    cached OTA firmware manifest diagnostics\n"
         "  security [status|test|set <pin>|check <pin>|clear <pin>]\n"
         "  wifi [scan|on|off]   wifi status / control\n"
@@ -705,8 +708,32 @@ COMMAND cmd_stats(void)
                   (unsigned)st.tx_count, (unsigned)st.rx_count, st.util_pct);
 }
 
+static void ota_print_state(void)
+{
+    static const char *const PHASE[] = { "idle", "check", "download", "verify", "restart needed" };
+    static const char *const BOOT[] = { "normal", "on trial", "other slot was given up" };
+    const lz_ota_manifest_t *m = lz_fw_update();
+    Serial.printf("update: this=\"%s\" %s key=%s boot=%s phase=%s percent=%d found=%s newest=%d error=\"%s\"\n",
+                  lz_fw_this(), lz_fw_build(), lz_fw_set_up() ? "set" : "none", BOOT[lz_fw_boot_state()], PHASE[lz_fw_phase()], lz_fw_percent(),
+                  m ? m->version : "-", lz_fw_newest(), lz_fw_error_title(lz_fw_error()));
+}
+
 COMMAND cmd_ota(char *args)
 {
+    if(args && (!strcmp(args, "check") || !strcmp(args, "install"))) {
+        bool ok = args[0] == 'c' ? lz_fw_check() : lz_fw_install();
+        lz_update_follow();
+        if(ok) Serial.println("[ok] started, see 'ota state'");
+        else   Serial.printf("[err] %s\n", lz_fw_error() ? lz_fw_error_title(lz_fw_error()) : "nothing to do: first 'ota check'");
+        return;
+    }
+    if(args && !strcmp(args, "cancel")) { lz_fw_cancel(); Serial.println("[ok] cancelled, if one was running"); return; }
+    if(args && !strcmp(args, "restart")) {
+        if(lz_fw_phase() == LZ_FW_RESTART) lz_fw_restart();
+        Serial.println("[err] no update is waiting for a restart");
+        return;
+    }
+    if(args && !strcmp(args, "state")) { ota_print_state(); return; }
     if(args && strcmp(args, "boot-test") == 0) {
         char err[64];
         bool ok = lz_ota_boot_selftest(err, sizeof err);
@@ -743,7 +770,7 @@ COMMAND cmd_ota(char *args)
         return;
     }
     if(args && args[0] && strcmp(args, "status") != 0) {
-        Serial.println("usage: ota [status|test|boot-policy ...|boot-test]");
+        Serial.println("usage: ota [state|check|install|cancel|restart|status|test|boot-policy ...|boot-test]");
         return;
     }
 
