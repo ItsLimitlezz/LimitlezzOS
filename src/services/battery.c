@@ -114,11 +114,23 @@ static void learn(lz_batt_t *b)
     b->whole = false;
 }
 
+bool lz_batt_cable(lz_batt_t *b, int mv)
+{
+    if(!b->n || mv < NONE_MV) return false;
+    bool other = b->usb ? mv < USB_OFF_MV : mv > USB_ON_MV;
+    b->other = other ? b->other + 1 : 0;
+    if(b->other < 2) return false;
+    b->other = 0;
+    b->flip = true;
+    return true;
+}
+
 void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms)
 {
     uint32_t dt = now_ms - b->at;
     b->at = now_ms;
-    if(b->n && dt > GAP_MS) { b->n = b->next = 0; }
+    if((b->n && dt > GAP_MS) || b->flip) { b->n = b->next = 0; }     /* what was before the cable is over */
+    b->flip = false;
     b->win[b->next] = mv;
     b->next = (b->next + 1) % LZ_BATT_WINDOW;
     if(b->n < LZ_BATT_WINDOW) b->n++;
@@ -151,6 +163,8 @@ void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms)
         b->win[0] = mid;
         b->n = b->next = 1;
         b->seen = 0;
+        b->skip = true;
+        return;                                 /* the voltage may still be falling: the number waits for the next */
     }
     if(b->usb) {                                /* the charger's voltage, not the battery's */
         b->mv = (float)mid;
@@ -162,7 +176,12 @@ void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms)
         b->est = b->pct >= 0;
         return;
     }
-    if(b->est) { b->est = false; b->pct = -1; }
+    if(b->skip) {
+        b->skip = b->est = false;
+        b->win[0] = mid = mv;
+        b->n = b->next = 1;
+        b->pct = -1;
+    }
 
     /* the first ones count evenly, so that one odd reading does not stay for long */
     if(b->seen < 1000) b->seen++;

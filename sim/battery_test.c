@@ -86,11 +86,26 @@ int battery_selftest(void)
         check(b.usb && b.pct == -1, "on USB the level is unknown");
         int want = (int)(lz_batt_curve((float)cell[c]) + 0.5f), n = 0;
         while(b.pct < 0 && n++ < 10) { t += 2000; lz_batt_feed(&b, cell[c] + noise(10), t); }
-        check(n <= 3, "a level within 6 s of unplugging");
+        check(n <= 4, "a level soon after unplugging");
         check(abs(b.pct - want) <= 3, "and it is the battery's");
         s = run(&b, &t, 150, cell[c], 10, 4);
         check(s.hi <= want + 3 && s.lo >= want - 3, "and it stays there");
     }
+
+    /* looked at four times a second, the plug shows at once */
+    lz_batt_init(&b);
+    run(&b, &t, 30, 3600, 5, 0);
+    check(!lz_batt_cable(&b, 4800) && !lz_batt_cable(&b, 3600) && !lz_batt_cable(&b, 4800), "one odd look is not a plug");
+    check(lz_batt_cable(&b, 4800), "two are: plugged in");
+    t += 300; lz_batt_feed(&b, 4800, t);
+    check(b.usb && b.est && b.pct == b.keep.pct1 - 1, "the bolt at once, and the number goes on");
+    run(&b, &t, 30, 4800, 20, 0);
+    lz_batt_cable(&b, 4100);
+    check(lz_batt_cable(&b, 4000), "unplugged");
+    t += 300; lz_batt_feed(&b, 3950, t);                /* still falling */
+    check(!b.usb && b.pct >= 0, "the bolt goes at once");
+    t += 2000; lz_batt_feed(&b, 3600, t);
+    check(!b.est && b.pct >= 36 && b.pct <= 38, "the measured level with the next reading");
 
     /* it learns what this battery reads when full, over a restart too */
     lz_batt_init(&b);

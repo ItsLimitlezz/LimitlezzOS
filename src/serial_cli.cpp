@@ -885,10 +885,10 @@ COMMAND cmd_sys(void)
                   si.battery_est ? "~" : "", si.battery_pct, si.battery_v,
                   si.usb ? (si.charging ? " charging" : " USB") : "",
                   si.cpu_mhz, si.ram_used_kb, si.ram_total_kb, (unsigned)si.uptime_s);
-    char full[24] = "not measured yet", rate[24] = "not measured yet";
+    char full[24] = "unknown yet", rate[24] = "unknown yet";
     if(si.battery_full_mv) snprintf(full, sizeof full, "%d mV", si.battery_full_mv);
     if(si.battery_rate) snprintf(rate, sizeof rate, "%d%% an hour", si.battery_rate);
-    Serial.printf("this battery: full at %s, charges %s\n", full, rate);
+    Serial.printf("this battery: full: %s, charging: %s\n", full, rate);
     Serial.printf("main loop: %u of %u bytes of stack never used\n",
                   (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)getArduinoLoopTaskStackSize());
 }

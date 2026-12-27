@@ -45,6 +45,8 @@ typedef struct {
     bool     save;                  /* keep is worth writing; the caller clears it */
     uint32_t usb_ms, usb_saved;     /* _saved: as last written */
     int      pct_saved;
+    int      other;                 /* quick looks in a row that say the cable has changed */
+    bool     flip, skip;
     bool     whole;                 /* this run saw all of the charge */
 } lz_batt_t;
 
@@ -55,6 +57,9 @@ float lz_batt_curve(float mv);
 void lz_batt_init(lz_batt_t *b);
 /* What was saved, after lz_batt_init; values that cannot be right are dropped. */
 void lz_batt_load(lz_batt_t *b, const lz_batt_keep_t *k);
+/* A quick look between readings: true when the cable was plugged in or out. Then feed
+ * a reading at once. */
+bool lz_batt_cable(lz_batt_t *b, int mv);
 /* One reading (battery mV) taken at now_ms; updates mv, pct and usb. */
 void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms);
 

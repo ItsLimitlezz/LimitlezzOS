@@ -1180,6 +1180,15 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
     static lz_sysinfo_t c;
     static uint32_t at;
     static bool have;
+    static lz_batt_t batt;
+    static uint32_t cable_at;
+    bool cable = false;
+    if(have && millis() - cable_at >= 250) {      /* the bolt should follow the plug at once */
+        cable_at = millis();
+        int q[4];
+        for(int i = 0; i < 4; i++) q[i] = analogReadMilliVolts(BATTERY_PIN);
+        cable = lz_batt_cable(&batt, (int)(lz_batt_burst(q, 4) * BATTERY_MULT));
+    }
     if(!have) {
         /* cannot change while running. For the image the header is enough:
          * getSketchSize() verifies all of it (~190 ms), and the first frame's
@@ -1191,13 +1200,12 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
         esp_partition_pos_t pos = { app ? app->address : 0, app ? app->size : 0 };
         if(app && esp_image_get_metadata(&pos, &img) == ESP_OK) c.flash_used_kb = img.image_len / 1024;
     }
-    if(!have || millis() - at >= 2000) {
+    if(!have || cable || millis() - at >= 2000) {
         have = true;
         at = millis();
         /* battery via ADC; T-Deck has no charge-detect line, so all there is, is
          * the voltage. One reading is off by tens of mV: 16 at once, and
          * battery.c smooths over time */
-        static lz_batt_t batt;
         static bool batt_ready;
         if(!batt_ready) {
             batt_ready = true;
@@ -1663,7 +1671,7 @@ void loop()
     uint32_t t1 = millis();
     lz_wdt_at("services");
     static uint32_t batt_ms;             /* also with the screen off: unplugging must be seen */
-    if(g_boot_stage == BOOT_DONE && millis() - batt_ms >= 2000) {
+    if(g_boot_stage == BOOT_DONE && millis() - batt_ms >= 250) {
         batt_ms = millis();
         lz_sysinfo_t si;
         tdeck_sysinfo(&si);

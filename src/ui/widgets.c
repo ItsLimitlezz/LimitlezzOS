@@ -130,7 +130,7 @@ static uint32_t ver_battery(void)
 {
     lz_sysinfo_t si;
     lz_svc_sysinfo(&si);
-    return (uint32_t)(si.battery_pct + 1) * 2 + (si.usb ? 1 : 0);
+    return (uint32_t)(si.battery_pct + 1) * 4 + (si.usb ? 1 : 0) + (si.battery_est ? 2 : 0);
 }
 
 /* share of time the radio channel is busy */
