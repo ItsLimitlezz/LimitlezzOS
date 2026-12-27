@@ -1172,6 +1172,19 @@ extern "C" bool lz_backlight_test(int level)
 #define BATTERY_PIN     4        /* ADC1 GPIO4, 2:1 divider (Meshtastic T-Deck) */
 #define BATTERY_MULT    2.11f
 extern "C" uint8_t temprature_sens_read();   /* legacy fallback */
+/* The last readings off the cable, to see how the cell holds up. On USB it stands still,
+ * so that it can be read afterwards: `batt` on the console. */
+static struct { uint32_t s; uint16_t lo, mv; int8_t pct; } g_batt_log[120];
+static unsigned g_batt_n;
+extern "C" void lz_batt_log_print(void)
+{
+    unsigned have = g_batt_n < 120 ? g_batt_n : 120;
+    Serial.printf("%u readings off the cable (uptime s, lowest mV, mV, %%):\n", have);
+    for(unsigned i = g_batt_n - have; i < g_batt_n; i++) {
+        auto &r = g_batt_log[i % 120];
+        Serial.printf("%u %u %u %d\n", (unsigned)r.s, r.lo, r.mv, r.pct);
+    }
+}
 static void tdeck_sysinfo(lz_sysinfo_t *o)
 {
     /* Every status bar asks for this, on every rebuild. Setting up the ADC,
@@ -1219,7 +1232,12 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
         }
         int mv[16];
         for(int i = 0; i < 16; i++) mv[i] = analogReadMilliVolts(BATTERY_PIN);
-        lz_batt_feed(&batt, (int)(lz_batt_burst(mv, 16) * BATTERY_MULT), at ? at : 1);
+        int cell = (int)(lz_batt_burst(mv, 16) * BATTERY_MULT);      /* sorts mv */
+        lz_batt_feed(&batt, cell, at ? at : 1);
+        if(!batt.usb) {
+            auto &r = g_batt_log[g_batt_n++ % 120];
+            r.s = at / 1000; r.lo = (uint16_t)(mv[0] * BATTERY_MULT); r.mv = (uint16_t)cell; r.pct = (int8_t)batt.pct;
+        }
         c.battery_v = batt.mv / 1000.0f;
         if(batt.save) {                           /* a few times an hour */
             batt.save = false;

@@ -15,6 +15,7 @@
 #define FULL_HIGH   4250
 #define FULL_AFTER  (3 * 3600)  /* s on the charger that fill it */
 #define HALF_MV     3720     /* the curve is stretched above this only */
+#define CALM        5        /* readings off the cable before a number: a cell sags at first */
 #define SETTLED     10       /* readings off the cable before it learns: 20 s */
 #define RATE        20       /* % per hour, until it has been measured */
 #define SAVE_S      900
@@ -164,7 +165,7 @@ void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms)
         b->n = b->next = 1;
         b->seen = 0;
         b->skip = true;
-        return;                                 /* the voltage may still be falling: the number waits for the next */
+        return;                                 /* the voltage may still be falling */
     }
     if(b->usb) {                                /* the charger's voltage, not the battery's */
         b->mv = (float)mid;
@@ -177,10 +178,9 @@ void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms)
         return;
     }
     if(b->skip) {
-        b->skip = b->est = false;
+        b->skip = false;
         b->win[0] = mid = mv;
         b->n = b->next = 1;
-        b->pct = -1;
     }
 
     /* the first ones count evenly, so that one odd reading does not stay for long */
@@ -188,6 +188,13 @@ void lz_batt_feed(lz_batt_t *b, int mv, uint32_t now_ms)
     float part = (float)dt / ((float)dt + SMOOTH_MS), even = 1.0f / (float)b->seen;
     if(b->seen == 1) b->mv = (float)mid;
     else b->mv += ((float)mid - b->mv) * (part > even ? part : even);
+
+    /* until it is calm, the last number stays (with a ~), then one step to the real one */
+    if(b->seen < CALM) {
+        if(b->pct < 0 && b->keep.pct1) { b->pct = b->keep.pct1 - 1; b->est = true; }
+        return;
+    }
+    if(b->seen == CALM) { b->mv = (float)mid; b->est = false; b->pct = -1; }
 
     /* a whole percent away before the number moves: it never flips between two */
     if(b->seen == SETTLED && b->keep.usb_s) learn(b);

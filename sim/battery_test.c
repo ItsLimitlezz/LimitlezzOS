@@ -50,8 +50,8 @@ int battery_selftest(void)
     uint32_t t = 1000;
     lz_batt_init(&b);
     check(b.pct == -1, "unknown before the first reading");
-    lz_batt_feed(&b, 3720, t);
-    check(b.pct == 50 && !b.usb, "the first reading shows at once");
+    run(&b, &t, 5, 3720, 0, 0);
+    check(b.pct == 50 && !b.usb, "a level after 10 s");
 
     seen_t s = run(&b, &t, 900, 3720, 25, 4);           /* half an hour, sending every 8 s */
     if(s.hi - s.lo > 2) printf("  level went %d..%d\n", s.lo, s.hi);
@@ -85,8 +85,8 @@ int battery_selftest(void)
         run(&b, &t, 30, 5130, 10, 0);
         check(b.usb && b.pct == -1, "on USB the level is unknown");
         int want = (int)(lz_batt_curve((float)cell[c]) + 0.5f), n = 0;
-        while(b.pct < 0 && n++ < 10) { t += 2000; lz_batt_feed(&b, cell[c] + noise(10), t); }
-        check(n <= 4, "a level soon after unplugging");
+        while((b.pct < 0 || b.est) && n++ < 12) { t += 2000; lz_batt_feed(&b, cell[c] + noise(10), t); }
+        check(n <= 9, "a level soon after unplugging");
         check(abs(b.pct - want) <= 3, "and it is the battery's");
         s = run(&b, &t, 150, cell[c], 10, 4);
         check(s.hi <= want + 3 && s.lo >= want - 3, "and it stays there");
@@ -104,8 +104,12 @@ int battery_selftest(void)
     check(lz_batt_cable(&b, 4000), "unplugged");
     t += 300; lz_batt_feed(&b, 3950, t);                /* still falling */
     check(!b.usb && b.pct >= 0, "the bolt goes at once");
-    t += 2000; lz_batt_feed(&b, 3600, t);
-    check(!b.est && b.pct >= 36 && b.pct <= 38, "the measured level with the next reading");
+    static const int sag[5] = { 3648, 3560, 3464, 3360, 3348 };      /* as seen on a T-Deck Plus */
+    int steps = 0, was = b.pct;
+    for(int i = 0; i < 5; i++) { t += 2000; lz_batt_feed(&b, sag[i], t); steps += b.pct != was; was = b.pct; }
+    check(steps == 1 && !b.est, "a cell that sags moves the number once");
+    s = run(&b, &t, 30, 3345, 5, 0);
+    check(s.lo >= 13 && s.hi - s.lo <= 12 && !b.usb, "and it does not jump after that");
 
     /* it learns what this battery reads when full, over a restart too */
     lz_batt_init(&b);
