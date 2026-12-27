@@ -548,6 +548,9 @@ typedef struct {
     float    battery_v;       /* 0 if unknown   */
     bool     charging;
     bool     usb;             /* on USB power   */
+    bool     battery_est;     /* battery_pct is an estimate: shown with a ~ */
+    int      battery_full_mv; /* measured on this battery; 0 = not yet */
+    int      battery_rate;    /* % per hour on USB, measured; 0 = not yet */
     int      cpu_mhz;
     int      ram_used_kb, ram_total_kb;
     int      flash_used_kb, flash_total_kb;

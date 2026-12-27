@@ -326,6 +326,7 @@ src/services/mcproto.c MeshCore wire codec (v1.19-compatible)
 src/services/mc_x25519.c MeshCore X25519 helpers
 src/services/feedback.c feedback / notification service
 src/services/power_policy.c battery state assessment (low/critical thresholds)
+src/services/battery.c     battery level from a noisy voltage: median, smoothing, Li-ion curve
 src/services/emergency_guard.c emergency trigger state machine (hold > arm > confirm)
 src/services/app_permissions.c permission name/lookup for SDK apps
 src/services/ota_boot.c OTA boot-decision state machine (clean/pending/rollback)

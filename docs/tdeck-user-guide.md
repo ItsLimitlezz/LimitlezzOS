@@ -352,6 +352,17 @@ Keyboard light, `z` Time zone, `t` Set time, `p` Power saving, and `s` System
 & battery. Each jumps to that row and acts on it: cycles the value, toggles it,
 or opens it.
 
+### Battery
+
+On USB the T-Deck cannot measure its battery, only the cable. The level is then an
+estimate with a `~`: the last one measured plus the time on the charger. It is empty
+until the T-Deck has run off the cable once. Off the cable it is measured again within
+seconds.
+
+The T-Deck learns its battery. Charge it for more than 3 hours, then unplug it and
+leave it on for half a minute: what it reads then counts as 100 % from there on. Unplug
+it within the first hour or two now and then, and it learns how fast it charges.
+
 ## Files And Storage
 
 Files is a read-only browser for mounted storage roots.

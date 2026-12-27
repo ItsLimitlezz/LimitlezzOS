@@ -1380,6 +1380,7 @@ static int codec_selftest(void)
         sim_backend_mute(false);
     }
 
+    { extern int battery_selftest(void); fails += battery_selftest(); }
     { extern int home_layout_selftest(void); fails += home_layout_selftest(); }
     { extern int clock_selftest(void); fails += clock_selftest(); }
 

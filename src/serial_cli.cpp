@@ -881,10 +881,14 @@ COMMAND cmd_sys(void)
 {
     lz_sysinfo_t si;
     lz_svc_sysinfo(&si);
-    Serial.printf("battery: %d%% (%.2fV)%s  cpu %dMHz  ram %d/%dKB  up %us\n",
-                  si.battery_pct, si.battery_v,
+    Serial.printf("battery: %s%d%% (%.2fV)%s  cpu %dMHz  ram %d/%dKB  up %us\n",
+                  si.battery_est ? "~" : "", si.battery_pct, si.battery_v,
                   si.usb ? (si.charging ? " charging" : " USB") : "",
                   si.cpu_mhz, si.ram_used_kb, si.ram_total_kb, (unsigned)si.uptime_s);
+    char full[24] = "unknown yet", rate[24] = "unknown yet";
+    if(si.battery_full_mv) snprintf(full, sizeof full, "%d mV", si.battery_full_mv);
+    if(si.battery_rate) snprintf(rate, sizeof rate, "%d%% an hour", si.battery_rate);
+    Serial.printf("this battery: full: %s, charging: %s\n", full, rate);
     Serial.printf("main loop: %u of %u bytes of stack never used\n",
                   (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)getArduinoLoopTaskStackSize());
 }
