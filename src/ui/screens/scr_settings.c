@@ -395,6 +395,9 @@ void lz_scr_settings(lv_obj_t *root)
     }
     /* --- ABOUT (static) --- */
     lq_section(body, "ABOUT", NULL, LQ_INK_MUTED);
+    lv_obj_t *brand = lq_obj(body);
+    lv_obj_set_size(brand, lv_pct(100), 46);
+    lv_obj_center(lq_logo_img(brand));
     lv_obj_t *about = lq_group(body);
     const char *ks[2] = { "Device", "Firmware" };
     const char *vs[2] = { "LilyGo T-Deck", LZ_OS_VERSION };

@@ -58,6 +58,7 @@ END = "end of recording"
 CATS = "ui input radio perf mem err sys"
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = Path(__file__).resolve().with_name("tdeck_mirror.html")
+FAVICON = Path(__file__).resolve().with_name("favicon.ico")   # made by tools/gen_logo.py
 
 TRACE_RE = re.compile(r"^(\d+)\s+([A-Z]{2,4})\s+(.*)$")
 KEYS = {"up", "down", "left", "right", "enter", "back", "del"}
@@ -737,7 +738,7 @@ def make_handler(hub: Hub, token: str, releases: "Releases", page: bytes, about:
         def do_GET(self):
             path = urlparse(self.path).path
             if path == "/favicon.ico":
-                return self._reply(204)
+                return self._reply(200, FAVICON.read_bytes(), "image/x-icon") if FAVICON.is_file() else self._reply(204)
             if not self._allowed():
                 return None
             if path == "/":

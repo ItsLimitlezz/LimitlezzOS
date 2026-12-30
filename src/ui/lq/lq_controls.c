@@ -4,6 +4,7 @@
  */
 #include "lq.h"
 #include "lq_fonts.h"
+#include "assets/lq_logo.h"
 #include "../ui.h"
 #include "../theme.h"
 #include <string.h>
@@ -137,6 +138,20 @@ lv_obj_t *lq_tile(lv_obj_t *parent, lv_coord_t size, const char *glyph,
     }
 
     return cell;
+}
+
+/* ================================================================
+ * lq_logo_img
+ * ================================================================ */
+lv_obj_t *lq_logo_img(lv_obj_t *parent)
+{
+    lv_obj_t *img = lv_img_create(parent);
+    lv_img_set_src(img, &lq_logo);
+    if(lq_look() == LQ_LOOK_OUTDOOR) {
+        lv_obj_set_style_img_recolor(img, LQ_C_OUT_TEXT, 0);
+        lv_obj_set_style_img_recolor_opa(img, LV_OPA_COVER, 0);
+    }
+    return img;
 }
 
 /* ================================================================

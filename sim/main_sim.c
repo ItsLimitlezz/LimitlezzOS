@@ -882,6 +882,12 @@ static int shots(const char *dir)
     snprintf(path, sizeof path, "%s/25-settings-autoscroll.bmp", dir);
     write_bmp(path); printf("wrote %s\n", path);
 
+    /* the end of the list, reached with the trackball alone: the logo and the version */
+    for(int i = 0; i < 40; i++) lz_ui_key(LZ_K_DOWN, 0);
+    pump(400);
+    snprintf(path, sizeof path, "%s/25b-settings-about.bmp", dir);
+    write_bmp(path); printf("wrote %s\n", path);
+
     /* interactive serial console: type a command, get live output */
     S.view = LZ_V_TERMINAL; S.focus = 0; lz_rebuild();
     for(const char *p = "nodes"; *p; p++) lz_ui_key(LZ_K_CHAR, *p);

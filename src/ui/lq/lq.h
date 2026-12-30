@@ -165,6 +165,7 @@ void lq_tile_set_focus(lv_obj_t *cell, bool focused);   /* move the ring without
 /* section label above a group: "NETWORKS" style (LABEL font, muted, tracked),
  * optional right text in an ink (e.g. "MESHTASTIC 100%" in MESH). */
 lv_obj_t *lq_section(lv_obj_t *parent, const char *label, const char *right, lq_ink_t right_ink);
+lv_obj_t *lq_logo_img(lv_obj_t *parent);     /* the LimitlezzOS logo, 72 px wide; black in the Outdoor look */
 
 /* list group: glass DARK, radius 12, pad 3, rows stacked with 1px gap, full width */
 lv_obj_t *lq_group(lv_obj_t *parent);
