@@ -118,6 +118,12 @@ class TestServer(Case):
             self.assertEqual(self.get(path, "POST", **TYPED)[0].status, 403)
         self.assertEqual(self.get("/?key=" + self.key)[1], b"PAGE")
 
+    def test_favicon(self):
+        res, body = self.get("/favicon.ico")
+        self.assertEqual((res.status, res.getheader("Content-Type")), (200, "image/x-icon"))
+        self.assertEqual(body[:6], b"\0\0\1\0\3\0")       # an icon file with three sizes
+        self.assertNotIn(self.key.encode(), body)
+
     def test_plain_address(self):
         res, _ = self.get("/", **TYPED)
         self.assertEqual((res.status, res.getheader("Location")), (302, "/?key=" + self.key))

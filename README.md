@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/brand/logo.svg" width="220" alt=""></p>
+
 # LimitlezzOS
 
 <p align="center">

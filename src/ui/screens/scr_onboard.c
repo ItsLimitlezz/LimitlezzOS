@@ -120,6 +120,7 @@ void lz_scr_onboard(lv_obj_t *root)
 
     if(S.ob_step == 0) {
         static const lq_hint_t HINTS[2] = { { "Enter", "Next" }, { "Esc", "Back" } };
+        lq_logo_img(col);
         onboard_dots(col);
         onboard_title(col, "What should people call you?");
         onboard_sub(col, "Your name on the mesh, shown to everyone nearby.");
