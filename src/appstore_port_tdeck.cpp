@@ -99,6 +99,14 @@ struct Net { WiFiClient *c; };
 
 bool lz_net_online(void) { return WiFi.status() == WL_CONNECTED; }
 
+/* stop() of the library ends with its memory set to 0, so the next one, in the destructor
+ * at the latest, takes 0 for its socket and closes that: whatever file is open as number 0.
+ * It was the app being downloaded, and could be any other file. */
+class SecureClient : public WiFiClientSecure {
+public:
+    void stop() override { WiFiClientSecure::stop(); sslclient->socket = -1; }
+};
+
 void *lz_net_open(const char *host, uint16_t port, bool tls, int *result)
 {
     *result = LZ_NET_UNREACHABLE;
@@ -106,7 +114,7 @@ void *lz_net_open(const char *host, uint16_t port, bool tls, int *result)
     WiFiClient *c;
     bool ok;
     if(tls) {
-        WiFiClientSecure *s = new WiFiClientSecure;
+        SecureClient *s = new SecureClient;
         s->setCACertBundle(x509_crt_bundle);
         s->setHandshakeTimeout(20);
         ok = s->connect(host, port, CONNECT_MS);
