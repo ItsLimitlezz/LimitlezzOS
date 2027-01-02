@@ -307,6 +307,27 @@ On Contacts, 1-9 open the contact in that position. On the Meshtastic screen,
 `n` shows Nodes and `c` shows Channels. On MeshCore, `c` shows Contacts and
 `r` shows Rooms.
 
+### When a key changes
+
+Direct messages on Meshtastic are encrypted with the key of the other device. LimitlezzOS keeps
+the first key it hears from a device. Anybody can send another key under the same name, so a new
+one is not used until you say so:
+
+- The chat says "Key changed?", and there is a row with the same name on the contact page.
+- Open it to see the start of both keys. Ask the other person, not over the mesh, what theirs is.
+  On a T-Deck it is in Settings, under Networks, as "My Meshtastic key". In the Meshtastic app
+  it is the start of the public key.
+- "Keep the old key" changes nothing. "Use the new key" is right after they reset their device
+  or got another one. Until then you cannot read each other's direct messages.
+
+The first key is taken without a question. If it matters, compare it once.
+
+### When somebody floods the mesh
+
+LimitlezzOS limits how many made-up devices get into its lists and how often it answers or relays.
+Your contacts, your chats and the devices you have known for a while stay. Nothing can help
+against a transmitter that simply blocks the frequency.
+
 ## Wi-Fi
 
 Open Settings, then Wi-Fi, to scan and join a network.

@@ -644,7 +644,7 @@ void lz_scr_contacts(lv_obj_t *root)
 
 static bool contact_can_trace(const lz_node_rt *n) { return n->net == LZ_NET_MT; }
 
-/* Message and Add, or only Add; then Trace route */
+/* Message and Add, or only Add; then the key, if there is something to decide, and Trace route */
 static void contact_activate(int idx)
 {
     lz_node_rt *n = S.contact_sel;
@@ -652,6 +652,7 @@ static void contact_activate(int idx)
     int add = lz_node_messageable(n) ? 1 : 0;
     if(idx < add) lz_open_convo(lz_svc_thread_for_node(n));
     else if(idx == add) { if(!n->contact) { lz_svc_add_contact(n); lz_rebuild(); } }
+    else if(n->key_state && idx == add + 1) lz_open_key(n);
     else if(contact_can_trace(n)) lz_open_trace(n);
 }
 
@@ -722,6 +723,7 @@ void lz_scr_contact(lv_obj_t *root)
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(right, 5, 0);
 
+    if(n->key_state) lz_key_row(right, n, count++);
     if(contact_can_trace(n)) lz_trace_row(right, n, count++);
 
     /* spec table */
@@ -732,7 +734,8 @@ void lz_scr_contact(lv_obj_t *root)
     fmt_location(n, loc, sizeof loc);
     fmt_altitude(n, alt, sizeof alt);
     fmt_telemetry(n, telem, sizeof telem);
-    char far[32], seen[16] = "", near[28] = "";
+    char far[32], seen[16] = "", near[28] = "", keys[LZ_KEY_SHORT] = "";
+    if(n->has_key && n->net == LZ_NET_MT) lz_key_short(n->pubkey, keys);
     bool placed = n->pos_flags & LZ_NODE_POS_VALID;
     bool dist = lz_pos_to(n, far, sizeof far);
     if(placed) lz_pos_within(n, near, sizeof near);
@@ -749,10 +752,11 @@ void lz_scr_contact(lv_obj_t *root)
         { "Battery",    batt,  LZ_I_BOLT,       LQ_TILE_AMBER },
         { "Telemetry",  telem, LZ_I_MONITORING, LQ_TILE_TEAL },
         { "Last heard", ago,   LZ_I_SCHEDULE,   LQ_TILE_BLUE },
+        { "Key",        keys,  LZ_I_KEY,        LQ_TILE_AMBER },
     };
     lv_obj_t *grp = lq_group(right);
     for(size_t i = 0; i < sizeof ROW / sizeof ROW[0]; i++) {
-        bool ours = i == 2 || i == 4 || i == 5;        /* only there when there is something to say */
+        bool ours = i == 2 || i == 4 || i == 5 || ROW[i].value == keys;        /* only there when there is something to say */
         if(ours && !ROW[i].value[0]) continue;
         lv_obj_t *r = lq_row(grp, ROW[i].title, NULL, false, false);
         lq_row_lead_tile(r, ROW[i].icon, ROW[i].tile);

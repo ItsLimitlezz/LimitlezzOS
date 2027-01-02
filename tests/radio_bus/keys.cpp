@@ -58,12 +58,19 @@ bool lz_svc_node_pubkey(uint32_t num, uint8_t out[32])
     for(lz_node_rt &n : nodes) if(n.num == num && n.has_key) { memcpy(out, n.pubkey, 32); return true; }
     return false;
 }
-void lz_core_on_pubkey(uint32_t from, const uint8_t *pub)
+bool lz_core_on_pubkey(uint32_t from, const uint8_t *pub)
 {
     lz_node_rt *n = node(from, LZ_NET_MT);
+    if(n->has_key) return !memcmp(n->pubkey, pub, 32);          /* the first one stays */
     n->has_key = true;
     memcpy(n->pubkey, pub, 32);
     keys_log("key of %x", from);
+    return true;
+}
+void lz_core_on_nodeinfo(uint32_t from, const char *, const char *name, const char *, int, const char *, float)
+{
+    lz_node_rt *n = node(from, LZ_NET_MT);
+    if(name) snprintf(n->name, sizeof n->name, "%s", name);
 }
 void lz_core_on_mc_node(const uint8_t *pub, const char *name, int, float)
 {

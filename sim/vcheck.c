@@ -439,6 +439,18 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
             S.contact_sel = b; at(LZ_V_CONTACT, 1); pump(40); shot("v-trace-contact-router");
         }
         S.contact_sel = n;
+        if(n) {
+            lz_node_rt was = *n;
+            static const uint8_t K[2][32] = { { 0x5b, 0x91, 0x3e, 0xd7 }, { 0xc4, 0x0d, 0x77, 0xa2 } };
+            if(!n->has_key) lz_core_on_pubkey(n->num, K[0]);
+            lz_core_on_pubkey(n->num, K[1]);
+            at(LZ_V_CONTACT, 2); pump(40); shot("v-key-contact");
+            lz_open_key(n); pump(40); shot("v-key");
+            end_check(pump, shot, "v-key-end");
+            lz_svc_key_answer(n, K[1], false);
+            at(LZ_V_CONTACT, 2); pump(40); shot("v-key-contact-kept");
+            *n = was;
+        }
     }
 
     /* onboarding, every step, both ends */

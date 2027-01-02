@@ -9,6 +9,8 @@ lzdata_shots/
 lzdata_device/
 lzdata_simtest/
 lzdata_clocktest/
+lzdata_flood/
+lzdata_key/
 lzdata_nodeschema/
 .claude/
 .serena/

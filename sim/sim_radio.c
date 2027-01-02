@@ -439,17 +439,13 @@ static bool mc_emit_public(sim_peer_t *speaker, const char *text, float snr)
     return true;
 }
 
-/* MeshCore DM to us. ECDH/group crypto for MeshCore DMs is a later stage on
- * this branch, so the decoded plaintext is delivered through lz_core_on_text as
- * a directed message (to == us) — exercising the DM thread, unread bump and
- * reorder. The peer is learned via a real ADVERT first so it shows as a
- * MeshCore Chat node. */
+/* MeshCore DM to us, delivered decoded, as the radio does it after the decryption.
+ * The peer is learned via a real ADVERT first so it shows as a MeshCore Chat node. */
 static bool mc_emit_dm_to_us(sim_peer_t *speaker, const char *text, float snr)
 {
-    if(!tuned(LZ_NET_MC)) return false;
-    if(speaker) mc_emit_advert(speaker, snr);
-    uint32_t from = speaker ? speaker->num : 0x9d4f2107u;  /* fallback MC pubkey leading bytes */
-    lz_core_on_text(from, SIM_SELF_NUM, text, 1, snr);      /* directed -> DM thread */
+    if(!speaker || !tuned(LZ_NET_MC)) return false;
+    mc_emit_advert(speaker, snr);
+    lz_core_on_mc_dm(speaker->mc_pub, speaker->name, text, snr);
     g_stats.rx_count++;
     return true;
 }

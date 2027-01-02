@@ -198,6 +198,30 @@ static void check_merged(const char *what)
     check(is("home.cfg", &g_was[HOM]), t);
 }
 
+/* somebody announces keys while the saved ones cannot be read */
+static void test_keys(void)
+{
+    uint8_t k[32], mc[32] = { 0, 0, 0x90, 2, 7 };          /* its number is that of a Meshtastic contact */
+    put_all_back();
+    boot();
+    lz_core_on_pubkey(0x9001, g_key);
+    lz_svc_flush();
+    cf_set("nodes.db", -1, 0);
+    boot();
+    lz_core_on_pubkey(0x9001, g_other);
+    lz_core_on_mc_node(mc, "Fake", 1, 5);
+    bool away = lz_store_held() && lz_svc_node_pubkey(0x9001, k) && !memcmp(k, g_other, 32);
+    cf_clear();
+    lz_svc_storage_retry();
+    lz_svc_flush();
+    lz_node_rt *n = lz_svc_node_by_num(0x9001), *c = lz_svc_node_by_num(0x9002);
+    check(away && n && !memcmp(n->pubkey, g_key, 32) && n->key_state == LZ_KEY_OFFERED && !memcmp(n->key_offered, g_other, 32),
+          "another key came while the saved one could not be read: the saved one counts, the user is asked");
+    check(c && c->net == LZ_NET_MT && c->contact && !strcmp(c->name, "Person 2"), "...and a device of the other network does not replace a saved contact");
+    boot();
+    check(lz_svc_node_pubkey(0x9001, k) && !memcmp(k, g_key, 32), "...also after a restart");
+}
+
 static void test_fault(long at, const char *what)
 {
     char t[120];
@@ -520,7 +544,14 @@ static void test_room(void)
     check(listed(u) && !listed(u)->unread, "full list: which does not make old messages new");
     for(int i = 0; i < LZ_MAX_THREADS; i++) lz_svc_thread_at(i)->unread = 1;
     writes(0x9501, "hello");
-    check(!listed(0x9501) && lz_svc_thread_count_all() == LZ_MAX_THREADS, "full list: with something unread in every chat nobody goes");
+    check(listed(0x9501) && lz_svc_thread_count_all() == LZ_MAX_THREADS && listed(LZ_BROADCAST) && listed(u - 1),
+          "full list: with something unread in every chat one of a stranger goes, none we wrote in");
+    for(int i = 0; i < LZ_MAX_THREADS; i++) {
+        lz_svc_thread_at(i)->unread = 1;
+        lz_svc_thread_at(i)->stranger = false;
+    }
+    writes(0x9502, "hello");
+    check(!listed(0x9502) && lz_svc_thread_count_all() == LZ_MAX_THREADS, "full list: if we know them all nobody goes");
 
     put_all_back();
     boot();
@@ -1137,6 +1168,7 @@ int card_selftest(void)
     for(int i = 0; i < 3; i++) free(bad[LONG[i]].b);
 
     test_settings();
+    test_keys();
     test_late_clock(false);
     test_late_clock(true);
     test_old_files();

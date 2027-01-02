@@ -311,10 +311,11 @@ static void parse_user(const uint8_t *b, int len, uint32_t from, float snr)
     }
     if(g_rxlog) Serial.printf("[ni] from=!%08x name='%s' short='%s' hw=%d pubkey=%s (userlen=%d)\n",
                               (unsigned)from, longn, shortn, hw, pubkey ? "YES" : "no", len);
+    /* with another key than before it may be anybody: then the name is not theirs either */
+    if(pubkey && !lz_core_on_pubkey(from, pubkey)) return;      /* pend_service() sends the DMs that waited for the key */
     lz_core_on_nodeinfo(from, id[0] ? id : NULL, longn[0] ? longn : NULL,
                         shortn[0] ? shortn : NULL, role,
                         hw > 0 ? lz_svc_mt_hw_label(hw) : NULL, snr);
-    if(pubkey) lz_core_on_pubkey(from, pubkey);      /* pend_service() sends the DMs that waited for it */
 }
 
 /* ================= transmit queue =================
@@ -323,6 +324,7 @@ static void parse_user(const uint8_t *b, int len, uint32_t from, float snr)
  * or reconfigures the radio until it finishes or times out. */
 #define TXQ_N            12
 #define TXQ_BG_RESERVE   4        /* slots background traffic must leave for user sends and ACKs */
+#define TXQ_ACK_RESERVE  2        /* and ACKs for user sends */
 #define TX_BUSY_MAX_MS   4000     /* MeshCore: channel busy for this long: send anyway, as its own firmware does */
 #define TX_HW_TRIES      2        /* attempts when the radio itself fails */
 #define TX_LOST          1        /* not a RadioLib code: nothing went out, because the chip needs a reset first */
@@ -500,6 +502,48 @@ static int txq_free(void)
     return n;
 }
 
+/* Anybody in range can ask us things, under as many made-up names as they like, and every
+ * answer costs battery and a channel all others need too. So each kind of answer has an
+ * allowance: some at once, then one every so often. People hardly ever reach it. */
+typedef struct { uint8_t burst; uint32_t every_ms, used, ms; } allow_t;
+static struct { uint32_t acks, answers, relays; } g_held;         /* not sent for that reason, `rf` */
+static bool allow(allow_t *a, int prof)
+{
+    uint32_t every = prof == PROF_MT ? at_least(a->every_ms, mt_wait_long(a->every_ms)) : a->every_ms, now = millis();
+    uint32_t n = (now - a->ms) / every;
+    a->used = n >= a->used ? 0 : a->used - n;
+    a->ms = a->used ? a->ms + n * every : now;
+    if(a->used >= a->burst) return false;
+    a->used++;
+    return true;
+}
+static allow_t g_allow_ack[2] = { { 6, 6000 }, { 6, 6000 } };    /* "delivered", per network */
+static allow_t g_allow_name = { 3, 30000 }, g_allow_other = { 4, 30000 };      /* our name and key; traces and "cannot do that" */
+static bool may_answer(allow_t *a) { if(allow(a, PROF_MT)) return true; g_held.answers++; return false; }
+
+/* `sure`: the sender has proven with its key who it is. Then a contact always gets its ack. */
+static bool may_ack(int prof, const lz_node_rt *from, bool sure)
+{
+    if((sure && from && from->contact) || allow(&g_allow_ack[prof], prof)) return true;
+    g_held.acks++;
+    return false;
+}
+
+/* So many packets of one sender we pass on: others do too, and nobody has that much to say */
+static bool may_relay(uint32_t from)
+{
+    static struct { uint32_t from; allow_t a; } who[16];
+    int at = 0;
+    for(int i = 0; i < 16; i++) {
+        if(who[i].a.burst && who[i].from == from) { at = i; break; }
+        if(!who[i].a.burst || (who[at].a.burst && (int32_t)(who[i].a.ms - who[at].a.ms) < 0)) at = i;
+    }
+    if(!who[at].a.burst || who[at].from != from) who[at] = { from, { 12, 5000, 0, millis() } };
+    if(allow(&who[at].a, PROF_MT)) return true;
+    g_held.relays++;
+    return false;
+}
+
 /* Queue one assembled frame for `prof`, not to be sent before `delay_ms` from
  * now. Returns the entry (so the caller can add delivery details), or NULL when
  * it cannot be accepted. Accepted means queued: a later radio failure is
@@ -509,8 +553,8 @@ static txq_t *tx_frame(int prof, const uint8_t *frame, int len, uint32_t delay_m
 {
     int room = txq_free();
     if(!g_ok || len <= 0 || len > (int)sizeof g_txq[0].frame - 1) return NULL;
-    if(room == 0 || ((flags & TXF_BG) && room <= TXQ_BG_RESERVE)) {
-        lz_dbg_log((flags & TXF_BG) ? LZ_DBG_RADIO : LZ_DBG_ERR, NULL,
+    if(room <= (flags & TXF_BG ? TXQ_BG_RESERVE : flags & TXF_ACK ? TXQ_ACK_RESERVE : 0)) {
+        lz_dbg_log((flags & (TXF_BG | TXF_ACK)) ? LZ_DBG_RADIO : LZ_DBG_ERR, NULL,
                    "tx queue full, dropped %s len %d", prof == PROF_MT ? "mt" : "mc", len);
         return NULL;
     }
@@ -1028,11 +1072,13 @@ static void relay_dup(uint8_t *buf, int len, mt_frame_t *f, float snr, mt_data_t
 static struct { uint32_t from, id, ms, chan; uint8_t hops; } g_acked[8];
 static int g_acked_head;
 
-static void ack_packet(const mt_frame_t *f, uint32_t chan, uint8_t hops)
+static void ack_packet(const mt_frame_t *f, uint32_t chan, uint8_t hops, bool pki)
 {
-    g_acked[g_acked_head] = { f->from, f->id, millis(), chan, hops };
+    bool now = may_ack(PROF_MT, lz_svc_node_by_num(f->from), pki);
+    /* not now: when the sender repeats it, perhaps */
+    g_acked[g_acked_head] = { f->from, f->id, now ? millis() : millis() - at_least(3000, mt_wait(3000)), chan, hops };
     g_acked_head = (g_acked_head + 1) % 8;
-    send_routing(f->from, f->id, MT_ROUTE_NONE, hops, chan);
+    if(now) send_routing(f->from, f->id, MT_ROUTE_NONE, hops, chan);
 }
 
 static bool ack_queued(uint32_t id)
@@ -1048,6 +1094,7 @@ static void ack_again(const mt_frame_t *f)
     for(int i = 0; i < 8; i++) {
         if(g_acked[i].from != f->from || g_acked[i].id != f->id) continue;
         if((uint32_t)(millis() - g_acked[i].ms) < at_least(3000, mt_wait(3000))) return;
+        if(!may_ack(PROF_MT, NULL, false)) return;
         g_acked[i].ms = millis();
         if(!ack_queued(f->id)) send_routing(f->from, f->id, MT_ROUTE_NONE, g_acked[i].hops, g_acked[i].chan, true);
         return;
@@ -1057,7 +1104,10 @@ static void ack_again(const mt_frame_t *f)
 /* Answer a request to trace us. A repeat of it only gets an ack for the last hop. */
 static bool answer_trace(const mt_frame_t *f, const mt_data_t *d, uint32_t chan)
 {
-    if(!lz_trace_answer(f, d, chan)) return false;
+    if(d->portnum != MT_PORT_TRACEROUTE || !d->want_response || d->request_id || d->reply_id) return false;      /* no request */
+    if(f->to == MT_BROADCAST && f->hop_limit < f->hop_start) return lz_trace_answer(f, d, chan);      /* says nothing */
+    if(!may_answer(&g_allow_other)) return true;
+    if(!lz_trace_answer(f, d, chan)) { if(g_allow_other.used) g_allow_other.used--; return false; }     /* the refusal counts instead */
     if(f->to == MT_BROADCAST) return true;
     g_acked[g_acked_head] = { f->from, f->id, millis(), chan, 0 };
     g_acked_head = (g_acked_head + 1) % 8;
@@ -1074,16 +1124,16 @@ static void acknowledge(const mt_frame_t *f, const mt_data_t *d, uint32_t chan, 
     if(!pki && answer_trace(f, d, chan)) return;
     if(d->want_response && !is_reply && d->portnum == MT_PORT_POSITION) {
         int said = lz_pos_asked(f->from, f->id, chan, hops);
-        if(!said && f->want_ack) ack_packet(f, chan, hops);           /* it knows already */
+        if(!said && f->want_ack) ack_packet(f, chan, hops, pki);      /* it knows already */
         if(said >= 0) return;                                         /* our position is the answer */
     }
     if(d->want_response && !is_reply && d->portnum != MT_PORT_TEXT) { /* nothing here can answer it */
-        send_routing(f->from, f->id, MT_ROUTE_NO_RESPONSE, hops, chan);
+        if(may_answer(&g_allow_other)) send_routing(f->from, f->id, MT_ROUTE_NO_RESPONSE, hops, chan);
     } else if(f->want_ack && (d->portnum == MT_PORT_TEXT || !is_reply)) {
-        if(d->portnum != MT_PORT_ROUTING) ack_packet(f, chan, hops);
+        if(d->portnum != MT_PORT_ROUTING) ack_packet(f, chan, hops, pki);
     } else if((f->want_ack && mt_hops_away(f, d->has_bitfield) == 0) ||
               (f->next_hop == mt_relay_id(lz_svc_identity()->num) && f->hop_limit > 0)) {
-        ack_packet(f, chan, 0);         /* a reply, or handed to us by a relay: only stop the last hop */
+        ack_packet(f, chan, 0, pki);    /* a reply, or handed to us by a relay: only stop the last hop */
     }
 }
 
@@ -1256,7 +1306,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
             if(f.to == me && (err == MT_ROUTE_NONE || err == MT_ROUTE_NO_CHANNEL ||
                               err == MT_ROUTE_PKI_FAILED || err == MT_ROUTE_PKI_UNKNOWN_PUBKEY)) {
                 msg_cancel(d.request_id, f.from);       /* a repeat may be waiting to go out */
-                if(err == MT_ROUTE_PKI_UNKNOWN_PUBKEY) send_nodeinfo(f.from, false, 0, 0, chan);   /* they lack our key */
+                if(err == MT_ROUTE_PKI_UNKNOWN_PUBKEY && may_answer(&g_allow_name)) send_nodeinfo(f.from, false, 0, 0, chan);   /* they lack our key */
                 if(err == MT_ROUTE_NONE) lz_core_on_ack(f.from, d.request_id);         /* delivered */
                 else lz_core_on_nak(f.from, d.request_id, err == MT_ROUTE_PKI_UNKNOWN_PUBKEY);
             }
@@ -1264,7 +1314,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
         if(!pki) lz_core_on_node_channel(f.from, chan, d.portnum == MT_PORT_NODEINFO);
     }
 
-    if(f.to == me && f.want_ack && !decoded)        /* tell the sender why it cannot reach us */
+    if(f.to == me && f.want_ack && !decoded && may_answer(&g_allow_other))      /* tell the sender why it cannot reach us */
         send_routing(f.from, f.id, no_key ? MT_ROUTE_PKI_UNKNOWN_PUBKEY : MT_ROUTE_NO_CHANNEL,
                      mt_reply_hop_limit(&f, false));
 
@@ -1272,7 +1322,7 @@ static void handle_rx_mt(uint8_t *buf, int len, float snr, int rssi)
 
     /* managed flood: rebroadcast packets not addressed to us, unless the sender
      * picked another node as its next hop */
-    if(mt_should_relay(&f, me)) {
+    if(mt_should_relay(&f, me) && may_relay(f.from)) {
         if(lz_dbg_on(LZ_DBG_RADIO))
             lz_dbg_log(LZ_DBG_RADIO, NULL, "relay 0x%08x hop %d", (unsigned)f.id, (int)f.hop_limit - 1);
         if(traced) len = lz_trace_rewrite(buf, len, MT_LORA_MAX, &f, &d, slot);
@@ -1553,6 +1603,7 @@ static void answer_nodeinfo(const mt_frame_t *f, uint32_t chan)
         if(last && now - last < NODEINFO_ANSWER_MS) return;
         last = now | 1;
     } else if(f->to != lz_svc_identity()->num) return;
+    if(!may_answer(&g_allow_name)) return;
     send_nodeinfo(f->from, false, f->id, f->to == MT_BROADCAST ? 2 * contention_ms() : contention_ms(), chan);
 }
 
@@ -1944,6 +1995,7 @@ static void handle_mc_dm(const mc_pkt_t *p, float snr)
     }
     const mc_dm_msg_t &dm = o.dm;
     uint8_t ppub[32]; char pname[24];
+    const uint32_t num = peer->num;
     memcpy(ppub, peer->pubkey, 32);
     snprintf(pname, sizeof pname, "%s", peer->name);
     if(dm.txt_type == MC_TXT_TYPE_CLI_COMMAND) return;   /* we never execute remote commands */
@@ -1961,7 +2013,7 @@ static void handle_mc_dm(const mc_pkt_t *p, float snr)
         mc_dm_ack4_signed(ack4, dm.timestamp, type_byte, dm.sender_prefix, dm.text, g_mc_pub);
     else
         mc_dm_ack4(ack4, dm.timestamp, type_byte, dm.text, ppub);
-    send_mc_ack(ack4);                                /* so the sender sees delivery */
+    if(may_ack(PROF_MC, lz_svc_node_by_num(num), true)) send_mc_ack(ack4);       /* so the sender sees delivery */
 }
 
 static void handle_mc_ack(const uint8_t *ack4)
@@ -2653,6 +2705,13 @@ extern "C" bool lz_backend_mc_tune(float freq, float bw, int sf, int cr, int syn
     return true;
 }
 
+extern "C" bool lz_backend_own_key(uint8_t out[32])
+{
+    if(!lz_mtpki_ready()) return false;
+    memcpy(out, lz_mtpki_pubkey(), 32);
+    return true;
+}
+
 /* MeshCore identity (pubkey hex) for the serial console */
 extern "C" int lz_backend_mc_id(char *buf, int n)
 {
@@ -2765,6 +2824,7 @@ extern "C" void lz_backend_rf_reset(void)
     memset(g_tx_n, 0, sizeof g_tx_n);
     memset(g_crc_n, 0, sizeof g_crc_n);
     memset(&g_relays, 0, sizeof g_relays);
+    memset(&g_held, 0, sizeof g_held);
     memset(g_own_n, 0, sizeof g_own_n);
     for(auto &o : g_own) o.back = true;           /* not counted when they come back later */
     g_tx_expired = 0;
@@ -2812,6 +2872,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         "MeshCore:   %.3f MHz BW%.1f SF%d   rx %lu  crc %lu  tx %lu\n"
         "Meshtastic preset: %s, frequency slot %d%s\n"
         "relays: queued %lu sent %lu, not needed %lu, too late %lu, better copy %lu\n"
+        "too many at once, left out: acks %lu, other answers %lu, relays %lu\n"
         "our own packets repeated by others: Meshtastic %lu of %lu, MeshCore %lu of %lu\n"
         "last MeshCore advert to all: %s%s\n"
         "radio chip: %s, reset %lu times, last setup took %lu ms\n"
@@ -2830,6 +2891,7 @@ extern "C" int lz_backend_tdm_info(char *buf, int n)
         g_mt->name, mt_radio_slot(), mt_radio().slot ? "" : " (automatic)",
         (unsigned long)g_relays.queued, (unsigned long)g_relays.sent, (unsigned long)g_relays.cancelled,
         (unsigned long)g_relays.expired, (unsigned long)g_relays.better,
+        (unsigned long)g_held.acks, (unsigned long)g_held.answers, (unsigned long)g_held.relays,
         (unsigned long)g_own_n[0].back, (unsigned long)g_own_n[0].sent, (unsigned long)g_own_n[1].back, (unsigned long)g_own_n[1].sent,
         adv, heard, g_chip_lost ? "NOT ANSWERING" : "ok", (unsigned long)g_fix.n, (unsigned long)g_fix.ms,
         (unsigned long)radio_hal.refused, (unsigned long)radio_hal.refused_busy, radio.wake ? " (wake on)" : "",

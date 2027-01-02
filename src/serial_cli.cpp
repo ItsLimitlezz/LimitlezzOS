@@ -686,7 +686,7 @@ COMMAND cmd_nodes(char *args)
                            (double)nd->temp_c10 / 10.0);
         Serial.printf("  [%-4s] %-10s %-15s %s SNR %.1f %s%s%s%s\n",
                       nd->shortcode, nd->id, nd->name, nd->net == LZ_NET_MC ? "MC" : "MT",
-                      nd->snr, ago, nd->has_key ? " key" : "",
+                      nd->snr, ago, !nd->has_key ? "" : nd->key_state == LZ_KEY_OFFERED ? " key (ANOTHER OFFERED)" : " key",
                       nd->contact ? " *contact" : "", extra);
     }
 }
