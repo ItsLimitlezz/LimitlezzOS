@@ -164,7 +164,7 @@ static lz_fw_err_t http_err(job_t *j, int e)
 
 static bool again(int e) { return e == LZ_HTTP_LOST || e == LZ_HTTP_UNREACHABLE; }
 
-static void wait(job_t *j, int tries)
+static void job_wait(job_t *j, int tries)
 {
     for(uint32_t ms = 1000u << tries; ms && !j->cancel; ms -= 200) lz_port_sleep(200);
 }
@@ -173,7 +173,7 @@ static lz_fw_err_t run_check(job_t *j)
 {
     int n = 0, got = 0, e = LZ_HTTP_LOST;
     for(int t = 0; t < 3 && again(e); t++) {
-        if(t) wait(j, t - 1);
+        if(t) job_wait(j, t - 1);
         n = 0;
         e = lz_http_get(&j->http, manifest_url(), 0, &j->cancel);
         while(!e && n < (int)sizeof j->file &&
@@ -237,7 +237,7 @@ static lz_fw_err_t download(job_t *j)
         if(!again(e)) return http_err(j, e);
         if(have > was) tries = 0;
         if(++tries >= TRIES) return http_err(j, e);
-        wait(j, tries - 1);
+        job_wait(j, tries - 1);
         if(j->cancel) return LZ_FW_E_CANCELLED;
     }
 }

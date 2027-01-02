@@ -422,7 +422,7 @@ static bool on_screen(const lv_obj_t *o, const char *text)
 }
 static bool page(const char *text) { return S.view == LZ_V_UPDATE && on_screen(lz_ui_root(), text); }
 
-static void wait(int ms)
+static void wait_ms(int ms)
 {
     for(; ms > 0; ms -= 10) {
         sim_clock_us += 10000;
@@ -435,10 +435,10 @@ static void wait(int ms)
 
 static bool until(const char *text)
 {
-    for(int i = 0; i < 200 && !page(text); i++) wait(50);
+    for(int i = 0; i < 200 && !page(text); i++) wait_ms(50);
     return page(text);
 }
-static void press(void) { wait(600); lz_ui_key(LZ_K_ENTER, 0); wait(20); }
+static void press(void) { wait_ms(600); lz_ui_key(LZ_K_ENTER, 0); wait_ms(20); }
 
 int ota_ui_selftest(void)
 {
@@ -463,7 +463,7 @@ int ota_ui_selftest(void)
     press();
     check(until("This is the newest version"), "nothing newer");
     web(OTA_GOOD);
-    wait(600);
+    wait_ms(600);
     lv_event_send(lz_nav_focus_obj(), LV_EVENT_SHORT_CLICKED, NULL);
     check(until("Download and install") && page("Beta 0.8") && page("Quicker maps.") && page("0.0 MB"), "a tap finds the new version");
     lz_ui_key(LZ_K_DOWN, 0);
@@ -485,8 +485,8 @@ int ota_ui_selftest(void)
     press();
     lz_back();
     check(S.view == LZ_V_SETTINGS, "one can leave the page during a download");
-    for(int i = 0; i < 200 && lz_fw_phase() != LZ_FW_RESTART; i++) wait(50);
-    wait(300);
+    for(int i = 0; i < 200 && lz_fw_phase() != LZ_FW_RESTART; i++) wait_ms(50);
+    wait_ms(300);
     check(on_screen(lv_layer_sys(), "Update installed"), "and is told when it is done");
     lz_go(LZ_V_UPDATE);
     check(page("Restart now") && page("leave it on for a minute"), "then it wants a restart");
@@ -495,7 +495,7 @@ int ota_ui_selftest(void)
     check(sim_fw.restarts == before, "not by the press that was meant for Cancel");
     press();
     check(sim_fw.restarts == before + 1, "but by the next one");
-    wait(6500);                                 /* the note goes */
+    wait_ms(6500);                              /* the note goes */
     S.view = LZ_V_HOME; S.nav_depth = 0;
     lz_rebuild();
     end(wifi);
