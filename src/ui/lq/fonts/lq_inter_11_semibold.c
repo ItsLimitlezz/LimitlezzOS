@@ -9,6 +9,7 @@
 #else
 #include "lvgl.h"
 #endif
+#include "../lz_emoji.h"
 
 #ifndef LQ_INTER_11_SEMIBOLD
 #define LQ_INTER_11_SEMIBOLD 1
@@ -1433,7 +1434,8 @@ lv_font_t lq_inter_11_semibold = {
     .underline_position = -2,
     .underline_thickness = 1,
 #endif
-    .dsc = &font_dsc           /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */
+    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */
+    .fallback = &lz_emoji_font
 };
 
 

@@ -6,6 +6,7 @@
  * Paint depends on lq_look() (Glass / Solid / Outdoor).
  */
 #include "lq.h"
+#include "lz_emoji.h"
 #include "lq_fonts.h"
 #include "../theme.h"
 #include "../ui.h"
@@ -215,7 +216,7 @@ static void dot_delete_cb(lv_event_t *e)
 static void lq_pill_open_cc(void);
 
 /* what the pill shows (ints only: compared as a whole) */
-typedef struct { int nodes, lit, batt, usb, mc; } status_t;
+typedef struct { int nodes, lit, batt, usb, est, mc; } status_t;
 
 static status_t status_now(void)
 {
@@ -242,6 +243,7 @@ static status_t status_now(void)
     lz_sysinfo_t si;
     lz_svc_sysinfo(&si);
     s.batt = si.battery_pct;
+    s.est = si.battery_est;
     s.usb = si.usb;
     return s;
 }
@@ -308,11 +310,13 @@ static lv_obj_t *status_pill(lv_obj_t *parent, const status_t *s)
     }
 
     /* 5. Battery percent + glyph */
-    if (s->batt < 0)
+    if (s->batt < 0 && s->usb)
+        ;                                   /* on USB: the bolt says it all */
+    else if (s->batt < 0)
         lq_label(pill, "--", LQ_F_LABEL, LQ_INK_PRIMARY);
     else {
         char pctbuf[8];
-        snprintf(pctbuf, sizeof pctbuf, "%d%%", s->batt);
+        snprintf(pctbuf, sizeof pctbuf, "%s%d%%", s->est ? "~" : "", s->batt);
         lq_label(pill, pctbuf, LQ_F_LABEL, LQ_INK_PRIMARY);
     }
     lz_battery_glyph(pill);
@@ -433,7 +437,7 @@ static void status_right(lv_obj_t *root)
             lq_label(row, "USB", LQ_F_ROW, LQ_INK_PRIMARY);
         else {
             char bbuf[8];
-            snprintf(bbuf, sizeof bbuf, "%d%%", s.batt);
+            snprintf(bbuf, sizeof bbuf, "%s%d%%", s.est ? "~" : "", s.batt);
             lq_label(row, bbuf, LQ_F_ROW, LQ_INK_PRIMARY);
         }
     } else {
@@ -502,7 +506,7 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
     lv_obj_set_style_pad_right(c, 5, 0);
     lv_obj_set_style_pad_column(c, 6, 0);
 
-    /* "+" circle button (glass LIGHT circle with label) */
+    /* emoji button (glass LIGHT circle) */
     lv_obj_t *plus = lq_obj(c);
     lv_obj_set_size(plus, 23, 23);
     lv_obj_set_style_radius(plus, LV_RADIUS_CIRCLE, 0);
@@ -514,8 +518,11 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
     lv_obj_set_flex_flow(plus, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(plus, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
-    lq_label(plus, "+", LQ_F_TITLE, LQ_INK_PRIMARY);
-    lv_obj_center(plus);
+    /* a box of just the picture: as a letter it has a gap to its right and sits
+     * low in its line, which puts it off the middle of the circle */
+    lv_obj_t *face = lq_label(plus, "\xF0\x9F\x99\x82", &lz_emoji_font, LQ_INK_PRIMARY);
+    lv_label_set_long_mode(face, LV_LABEL_LONG_CLIP);
+    lv_obj_set_size(face, LZ_EMOJI_SIZE, LZ_EMOJI_SIZE);
 
     /* Text or placeholder */
     lv_obj_t *txt;

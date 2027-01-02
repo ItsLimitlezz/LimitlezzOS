@@ -3,6 +3,7 @@
 #include "../../services/mt_channels.h"
 #include "../ui.h"
 #include "../lq/lq.h"
+#include "../lq/lz_emoji.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -30,10 +31,12 @@ static void draft_label_text(const lz_thread_rt *t, char *out, size_t cap, bool 
     lv_txt_get_size(&sz, S.draft, LQ_F_BODY, 0, 0, LV_COORD_MAX, 0);
     if(sz.x <= maxw) return;
 
-    int start = 0, w = sz.x;                  /* keys only type ASCII: one byte, one glyph */
+    uint32_t start = 0;
+    int w = sz.x;
     while(S.draft[start] && w > maxw - 12) {  /* leave room for the ellipsis */
-        w -= lv_font_get_glyph_width(LQ_F_BODY, (uint8_t)S.draft[start], (uint8_t)S.draft[start + 1]);
-        start++;
+        uint32_t next = start, cp = _lv_txt_encoded_next(S.draft, &next);
+        w -= lv_font_get_glyph_width(LQ_F_BODY, cp, _lv_txt_encoded_next(S.draft + next, NULL));
+        start = next;
     }
     snprintf(out, cap, "...%s", S.draft + start);
 }
@@ -74,6 +77,120 @@ void lz_open_convo(lz_thread_rt *t)
     S.draft[0] = 0;
     lz_svc_open_thread(t);
     lz_go(LZ_V_CONVO);
+}
+
+/* ---- emoji picker: over the quick replies, opened with the button left of the draft
+ * or two rolls to the right ---- */
+#define PICK_ROWS   (LZ_EMOJI_PICK_N / LZ_EMOJI_PICK_COLS)
+#define PICK_CELL_W 30
+#define PICK_CELL_H 27
+static bool g_pick;
+static int g_pick_at;            /* stays where it was: the same one again is one press */
+static lv_obj_t *g_pick_panel;
+static lv_obj_t *g_pick_cur;     /* what the lens is on */
+
+void lz_convo_pick_close(void) { g_pick = false; }
+
+static void pick_show(bool on)
+{
+    g_pick = on;
+    lz_rebuild();
+}
+static void tap_pick(void) { pick_show(!g_pick); }
+
+static void pick_insert(int i)
+{
+    char e[8];
+    const size_t n = strlen(S.draft), add = (size_t)lz_emoji_pick_text(i, e);
+    g_pick_at = i;
+    if(n + add > LZ_DRAFT_MAX - 1) return;     /* no room: "N left" says why */
+    memcpy(S.draft + n, e, add + 1);
+    pick_show(false);
+}
+
+static void pick_place(void)
+{
+    const lv_coord_t in = 4 - lv_obj_get_style_border_width(g_pick_panel, 0);
+    lv_obj_set_pos(g_pick_cur, in + g_pick_at % LZ_EMOJI_PICK_COLS * PICK_CELL_W, in + g_pick_at / LZ_EMOJI_PICK_COLS * PICK_CELL_H);
+    lq_lens_target(g_pick_cur, LQ_R_ROW);
+}
+static void pick_move(int at)
+{
+    if(at == g_pick_at) return;
+    g_pick_at = at;
+    pick_place();
+    lv_obj_update_layout(g_pick_panel);
+    lq_lens_flush();
+}
+
+/* the lens goes to the finger, and lifting it there takes that one */
+static void pick_cb(lv_event_t *e)
+{
+    lv_point_t p;
+    lv_area_t a;
+    lv_indev_get_point(lv_indev_get_act(), &p);
+    lv_obj_get_coords(g_pick_panel, &a);
+    const int x = p.x - a.x1 - 4, y = p.y - a.y1 - 4;
+    if(x < 0 || y < 0 || x >= LZ_EMOJI_PICK_COLS * PICK_CELL_W || y >= PICK_ROWS * PICK_CELL_H) return;
+    const int at = y / PICK_CELL_H * LZ_EMOJI_PICK_COLS + x / PICK_CELL_W;
+    if(lv_event_get_code(e) == LV_EVENT_PRESSED) pick_move(at);
+    else if(!lz_press_slid() && at == g_pick_at) pick_insert(at);
+}
+
+/* true = the key was for the picker */
+bool lz_convo_pick_key(lz_key_t k)
+{
+    if(S.view != LZ_V_CONVO || !S.convo || !S.convo->messageable) return false;
+    if(!g_pick) {
+        static uint32_t last;            /* twice, as for going back: scrolling must not open it */
+        if(k != LZ_K_RIGHT) { last = 0; return false; }
+        const uint32_t now = lz_tick_ms() | 1;
+        const bool twice = last && now - last < 550;
+        last = twice ? 0 : now;
+        if(twice) pick_show(true);
+        return true;
+    }
+    int at = g_pick_at;
+    switch(k) {
+        case LZ_K_UP:    if(at >= LZ_EMOJI_PICK_COLS) at -= LZ_EMOJI_PICK_COLS; break;
+        case LZ_K_DOWN:  if(at + LZ_EMOJI_PICK_COLS < LZ_EMOJI_PICK_N) at += LZ_EMOJI_PICK_COLS; break;
+        case LZ_K_RIGHT: if((at + 1) % LZ_EMOJI_PICK_COLS) at++; break;
+        case LZ_K_LEFT:  if(at % LZ_EMOJI_PICK_COLS) at--; break;
+        case LZ_K_ENTER: pick_insert(at); return true;
+        case LZ_K_DEL:
+        case LZ_K_BACK:  pick_show(false); return true;
+        default:         pick_show(false); return false;      /* a letter: typed as usual */
+    }
+    if(g_pick_panel) pick_move(at);
+    return true;
+}
+
+static void pick_build(lv_obj_t *root)
+{
+    lv_obj_t *p = g_pick_panel = lq_glass(root, LQ_GLASS_DARKER, LQ_R_CARD);
+    const int w = LZ_EMOJI_PICK_COLS * PICK_CELL_W + 8, h = PICK_ROWS * PICK_CELL_H + 8;
+    lv_obj_set_size(p, w, h);
+    lv_obj_set_pos(p, (LZ_W - w) / 2, 240 - 7 - 33 - 4 - h);
+    lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);       /* a tap between two must not reach the chat behind */
+    lv_obj_add_event_cb(p, pick_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(p, pick_cb, LV_EVENT_CLICKED, NULL);
+    g_pick_cur = lq_obj(p);
+    lv_obj_clear_flag(g_pick_cur, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(g_pick_cur, PICK_CELL_W, PICK_CELL_H);
+
+    /* one label for all: an object for each would not fit in LVGL's memory next to a full chat */
+    char all[LZ_EMOJI_PICK_N * 8];
+    int n = 0;
+    for(int i = 0; i < LZ_EMOJI_PICK_N; i++) {
+        if(i && i % LZ_EMOJI_PICK_COLS == 0) all[n++] = '\n';
+        n += lz_emoji_pick_text(i, all + n);
+    }
+    lv_obj_t *l = lq_label(p, all, &lz_emoji_pick_font, LQ_INK_PRIMARY);
+    lv_obj_set_style_text_letter_space(l, PICK_CELL_W - LZ_EMOJI_PICK_SIZE - 1, 0);
+    lv_obj_set_style_text_line_space(l, PICK_CELL_H - LZ_EMOJI_PICK_SIZE, 0);
+    const lv_coord_t in = 4 - lv_obj_get_style_border_width(p, 0);
+    lv_obj_set_pos(l, in + (PICK_CELL_W - LZ_EMOJI_PICK_SIZE) / 2, in + (PICK_CELL_H - LZ_EMOJI_PICK_SIZE) / 2);
+    pick_place();
 }
 
 static lz_thread_rt *g_opened;   /* chat opened from the list: focused again when coming back */
@@ -374,6 +491,7 @@ void lz_scr_convo(lv_obj_t *root)
 {
     g_draft_label = NULL;
     g_left_label = NULL;
+    g_pick_panel = NULL;
     g_draft_thread = NULL;
     lz_thread_rt *t = S.convo;
     if(!t) t = lz_svc_thread_at(0);
@@ -493,25 +611,29 @@ void lz_scr_convo(lv_obj_t *root)
     }
 
     /* quick replies: three chips above the composer, keys 1/2/3 */
-    lv_obj_t *qr = lq_obj(root);
-    lv_obj_set_size(qr, 308, LQ_CHIP_H);
-    lv_obj_set_pos(qr, 6, 240 - 7 - 33 - 5 - LQ_CHIP_H);
-    lv_obj_set_flex_flow(qr, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(qr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(qr, 5, 0);
-    static const char *const KEYS[3] = { "1", "2", "3" };
-    for(int i = 0; i < 3; i++) {
-        lv_obj_t *ch = lq_chip(qr, QUICK[i], false, LQ_NET_NONE, KEYS[i]);
-        lv_obj_add_flag(ch, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
-        lv_obj_add_event_cb(ch, quick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    if(g_pick) pick_build(root);
+    else {
+        lv_obj_t *qr = lq_obj(root);
+        lv_obj_set_size(qr, 308, LQ_CHIP_H);
+        lv_obj_set_pos(qr, 6, 240 - 7 - 33 - 5 - LQ_CHIP_H);
+        lv_obj_set_flex_flow(qr, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(qr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(qr, 5, 0);
+        static const char *const KEYS[3] = { "1", "2", "3" };
+        for(int i = 0; i < 3; i++) {
+            lv_obj_t *ch = lq_chip(qr, QUICK[i], false, LQ_NET_NONE, KEYS[i]);
+            lv_obj_add_flag(ch, LV_OBJ_FLAG_CLICKABLE | LZ_FLAG_TAPPABLE);
+            lv_obj_add_event_cb(ch, quick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        }
     }
 
-    /* glass composer: '+', draft text, bytes-left pill, send */
+    /* glass composer: emoji button, draft text, bytes-left pill, send */
     lv_obj_t *comp = lq_composer(root, NULL, "", (int)(LZ_DRAFT_MAX - 1 - strlen(S.draft)));
     g_draft_thread = t;
     g_draft_label = lv_obj_get_child(comp, 1);
     lv_label_set_long_mode(g_draft_label, LV_LABEL_LONG_CLIP);
     g_left_label = lv_obj_get_child(lv_obj_get_child(comp, 2), 0);
+    lz_on_click(lv_obj_get_child(comp, 0), tap_pick);
     lz_on_click(lv_obj_get_child(comp, 3), tap_send);
     lz_convo_draft_refresh();
 

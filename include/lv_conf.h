@@ -67,6 +67,7 @@
 #define LV_USE_CANVAS 1
 #define LV_USE_CHECKBOX 0
 #define LV_USE_DROPDOWN 0
+#define LV_USE_IMGFONT 1    /* emoji: letters that are pictures */
 #define LV_USE_IMG 1        /* needed by snapshot */
 #define LV_USE_LABEL 1
 #define LV_USE_LINE 1       /* composer send-arrow glyph */

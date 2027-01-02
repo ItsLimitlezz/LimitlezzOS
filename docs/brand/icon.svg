@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="LimitlezzOS">
+<defs><linearGradient id="tile" x2="1" y2="1"><stop stop-color="#0B2230"/><stop offset="1" stop-color="#2A1848"/></linearGradient><linearGradient id="line" gradientUnits="userSpaceOnUse" x1="211.35" y1="0" x2="300.65" y2="0"><stop stop-color="#3FE6C8"/><stop offset="1" stop-color="#F0B24A"/></linearGradient></defs>
+<rect width="512" height="512" rx="115.2" fill="url(#tile)"/>
+<path d="M238.63 238.63 L203.37 203.37 A74.42 74.42 0 1 0 203.37 308.63 L308.63 203.37 A74.42 74.42 0 1 1 308.63 308.63 L273.37 273.37" fill="none" stroke="url(#line)" stroke-width="29.77"/>
+</svg>

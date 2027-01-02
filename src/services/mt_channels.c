@@ -662,7 +662,7 @@ void lz_chan_command(char *args, void (*print)(const char *line))
     if(!strcmp(what, "add")) {
         char *link = args;
         while(*link == ' ') link++;
-        lz_chan_added_t got;
+        lz_chan_added_t got = { 0 };          /* without a link nobody fills it */
         lz_chan_result_t r = *link ? lz_chan_add_link(link, &got) : LZ_CHAN_BAD_LINK;
         wipe(link, strlen(link));
         if(r != LZ_CHAN_OK) snprintf(line, sizeof line, "[err] %s", lz_chan_result_text(r));

@@ -71,6 +71,7 @@ extern "C" int  lz_input_cmd(const char *args, char *buf, int n) __attribute__((
 extern "C" int  lz_mtpki_selftest(char *buf, int n)       __attribute__((weak));
 extern "C" void lz_backend_set_rxlog(bool on)             __attribute__((weak));
 extern "C" bool lz_backend_rxlog_enabled(void)            __attribute__((weak));
+extern "C" void lz_batt_log_print(void)                  __attribute__((weak));
 extern "C" bool lz_backlight_test(int level)              __attribute__((weak));
 extern "C" int  lz_disp_perf(char *buf, int n)            __attribute__((weak));
 extern "C" int  lz_disp_cmd(const char *args, char *buf, int n) __attribute__((weak));
@@ -188,6 +189,7 @@ COMMAND cmd_help(void)
         "  dbg [on|off <cats>]  debug trace (cats: ui input radio perf mem err sys all)\n"
         "  dbg dump|clear       recent debug events | clear them\n"
         "  dbg screen|hud|last  what's on screen | on-screen HUD | events before last reset\n"
+        "  batt                 the last battery readings off the cable\n"
         "  bl <1..16>|off       test: backlight by counted pulses, to compare with the slider\n"
         "  hang yes             freeze loop() to test the watchdog (Developer mode)\n"
         "  reboot               restart the device"));
@@ -908,10 +910,14 @@ COMMAND cmd_sys(void)
 {
     lz_sysinfo_t si;
     lz_svc_sysinfo(&si);
-    Serial.printf("battery: %d%% (%.2fV)%s  cpu %dMHz  ram %d/%dKB  up %us\n",
-                  si.battery_pct, si.battery_v,
+    Serial.printf("battery: %s%d%% (%.2fV)%s  cpu %dMHz  ram %d/%dKB  up %us\n",
+                  si.battery_est ? "~" : "", si.battery_pct, si.battery_v,
                   si.usb ? (si.charging ? " charging" : " USB") : "",
                   si.cpu_mhz, si.ram_used_kb, si.ram_total_kb, (unsigned)si.uptime_s);
+    char full[24] = "unknown yet", rate[24] = "unknown yet";
+    if(si.battery_full_mv) snprintf(full, sizeof full, "%d mV", si.battery_full_mv);
+    if(si.battery_rate) snprintf(rate, sizeof rate, "%d%% an hour", si.battery_rate);
+    Serial.printf("this battery: full: %s, charging: %s\n", full, rate);
     Serial.printf("main loop: %u of %u bytes of stack never used\n",
                   (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)getArduinoLoopTaskStackSize());
 }
@@ -1028,6 +1034,7 @@ static void dispatch(char *line)
     else if(!strcmp(line, "sys"))     cmd_sys();
     else if(!strcmp(line, "sd"))      lz_sd_command(args);
     else if(!strcmp(line, "power"))   cmd_power();
+    else if(!strcmp(line, "batt") && lz_batt_log_print) lz_batt_log_print();
     else if(!strcmp(line, "id"))      cmd_id();
     else if(!strcmp(line, "dbg"))     lz_dbg_command(args);
     else if(!strcmp(line, "bl")) {

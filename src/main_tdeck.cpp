@@ -50,11 +50,13 @@
 #include "ui/lq/lq.h"
 #include "ui/perf/lz_perf.h"
 #include "ui/pix/lz_pix.h"
+#include "services/battery.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
 #include "services/disp_phase.h"
+#include "services/trackball.h"
 #include "services/ota.h"
 #include "ota_guard.h"
 #include "input_tdeck.h"
@@ -953,16 +955,16 @@ static void IRAM_ATTR isr_down(void)  { tb_down++; }
 static void IRAM_ATTR isr_left(void)  { tb_left++; }
 static void IRAM_ATTR isr_right(void) { tb_right++; }
 
-/* whole focus steps rolled since the last loop, at most `max`. Pulses that came
- * in during a slow loop count as well, instead of being thrown away */
-static int tb_take(volatile int *n, int step, int max)
+/* the focus steps rolled since the last loop. Pulses that came in during a slow
+ * loop count as well, instead of being thrown away */
+static lz_ball_t g_ball;
+static lz_ball_steps_t ball_take(void)
 {
     noInterrupts();
-    int steps = *n / step;
-    if(steps > max) { steps = max; *n = 0; }
-    else *n -= steps * step;
+    const int up = tb_up, down = tb_down, left = tb_left, right = tb_right;
+    tb_up = tb_down = tb_left = tb_right = 0;
     interrupts();
-    return steps;
+    return lz_ball_roll(&g_ball, up, down, left, right, millis());
 }
 
 /* a click that starts and ends between two loops: loop() only samples the level.
@@ -985,6 +987,7 @@ static int ball_sideways(void)
     const int n = tb_right - tb_left;
     tb_up = tb_down = tb_left = tb_right = 0;
     interrupts();
+    g_ball = lz_ball_t{};
     return n;
 }
 static bool ball_clicked(void)
@@ -1175,6 +1178,19 @@ extern "C" bool lz_backlight_test(int level)
 #define BATTERY_PIN     4        /* ADC1 GPIO4, 2:1 divider (Meshtastic T-Deck) */
 #define BATTERY_MULT    2.11f
 extern "C" uint8_t temprature_sens_read();   /* legacy fallback */
+/* The last readings off the cable, to see how the cell holds up. On USB it stands still,
+ * so that it can be read afterwards: `batt` on the console. */
+static struct { uint32_t s; uint16_t lo, mv; int8_t pct; } g_batt_log[120];
+static unsigned g_batt_n;
+extern "C" void lz_batt_log_print(void)
+{
+    unsigned have = g_batt_n < 120 ? g_batt_n : 120;
+    Serial.printf("%u readings off the cable (uptime s, lowest mV, mV, %%):\n", have);
+    for(unsigned i = g_batt_n - have; i < g_batt_n; i++) {
+        auto &r = g_batt_log[i % 120];
+        Serial.printf("%u %u %u %d\n", (unsigned)r.s, r.lo, r.mv, r.pct);
+    }
+}
 static void tdeck_sysinfo(lz_sysinfo_t *o)
 {
     /* Every status bar asks for this, on every rebuild. Setting up the ADC,
@@ -1183,6 +1199,15 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
     static lz_sysinfo_t c;
     static uint32_t at;
     static bool have;
+    static lz_batt_t batt;
+    static uint32_t cable_at;
+    bool cable = false;
+    if(have && millis() - cable_at >= 250) {      /* the bolt should follow the plug at once */
+        cable_at = millis();
+        int q[4];
+        for(int i = 0; i < 4; i++) q[i] = analogReadMilliVolts(BATTERY_PIN);
+        cable = lz_batt_cable(&batt, (int)(lz_batt_burst(q, 4) * BATTERY_MULT));
+    }
     if(!have) {
         /* cannot change while running. For the image the header is enough:
          * getSketchSize() verifies all of it (~190 ms), and the first frame's
@@ -1194,18 +1219,42 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
         esp_partition_pos_t pos = { app ? app->address : 0, app ? app->size : 0 };
         if(app && esp_image_get_metadata(&pos, &img) == ESP_OK) c.flash_used_kb = img.image_len / 1024;
     }
-    if(!have || millis() - at >= 2000) {
+    if(!have || cable || millis() - at >= 2000) {
         have = true;
         at = millis();
-        /* battery via ADC; T-Deck has no charge-detect line, so report voltage */
-        int mv = analogReadMilliVolts(BATTERY_PIN);
-        float v = (mv / 1000.0f) * BATTERY_MULT;
-        c.battery_v = v;
-        /* Li-ion 3.3V(0%)..4.2V(100%) rough curve */
-        int pct = (int)((v - 3.3f) / (4.2f - 3.3f) * 100.0f);
-        if(pct < 0) pct = 0; if(pct > 100) pct = 100;
-        c.battery_pct = (v > 2.5f) ? pct : -1;    /* <2.5V => no/over-USB, unknown */
-        c.usb = (v < 2.5f) || (v > 4.3f);
+        /* battery via ADC; T-Deck has no charge-detect line, so all there is, is
+         * the voltage. One reading is off by tens of mV: 16 at once, and
+         * battery.c smooths over time */
+        static bool batt_ready;
+        if(!batt_ready) {
+            batt_ready = true;
+            lz_batt_init(&batt);
+            Preferences p;
+            if(p.begin("lzbatt", true)) {
+                lz_batt_keep_t k;
+                if(p.getBytesLength("keep") == sizeof k && p.getBytes("keep", &k, sizeof k) == sizeof k) lz_batt_load(&batt, &k);
+                p.end();
+            }
+        }
+        int mv[16];
+        for(int i = 0; i < 16; i++) mv[i] = analogReadMilliVolts(BATTERY_PIN);
+        int cell = (int)(lz_batt_burst(mv, 16) * BATTERY_MULT);      /* sorts mv */
+        lz_batt_feed(&batt, cell, at ? at : 1);
+        if(!batt.usb) {
+            auto &r = g_batt_log[g_batt_n++ % 120];
+            r.s = at / 1000; r.lo = (uint16_t)(mv[0] * BATTERY_MULT); r.mv = (uint16_t)cell; r.pct = (int8_t)batt.pct;
+        }
+        c.battery_v = batt.mv / 1000.0f;
+        if(batt.save) {                           /* a few times an hour */
+            batt.save = false;
+            Preferences p;
+            if(p.begin("lzbatt", false)) { p.putBytes("keep", &batt.keep, sizeof batt.keep); p.end(); }
+        }
+        c.battery_pct = batt.pct;                 /* -1: no battery, unknown */
+        c.battery_est = batt.est;
+        c.battery_full_mv = batt.keep.full_mv;
+        c.battery_rate = batt.keep.rate;
+        c.usb = batt.usb;
         c.charging = false;
         c.temp_c = (int)temperatureRead();        /* on-die temp (approx) */
         c.ram_used_kb = c.ram_total_kb - ESP.getFreeHeap() / 1024;
@@ -1590,11 +1639,6 @@ void loop()
     LZ_STAGE(LAST);
     lz_disp_release();                   /* finish display DMA before radio/SD use the bus */
     LZ_STAGE_END(LAST);
-    /* trackball roll: 2 pulses per focus step debounces jitter; a strong left
-     * flick (many pulses at once) is a deliberate back gesture */
-    /* vertical is responsive; horizontal has a bigger deadzone so left/right
-     * (tab switch / back / column move) isn't twitchy */
-    static const int STEP_V = 2, STEP_H = 3;
     static uint32_t boot_gap_ms;
     uint32_t boot_gap = millis() - boot_gap_ms;
     if(g_boot_stage != BOOT_DONE &&      /* a finger on the screen delays a step, but not forever */
@@ -1611,11 +1655,11 @@ void loop()
     lz_wdt_at("input");
     LZ_STAGE(KEYS);
     bool input = false;
-    for(int n = tb_take(&tb_up, STEP_V, 3); n > 0; n--)    { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
-    for(int n = tb_take(&tb_down, STEP_V, 3); n > 0; n--)  { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_DOWN, 0);  input = true; }
-    /* sideways one step per loop: left is also "back", one flick must not leave twice */
-    if(tb_take(&tb_left, STEP_H, 1))  { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_LEFT, 0);  input = true; }
-    if(tb_take(&tb_right, STEP_H, 1)) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_RIGHT, 0); input = true; }
+    const lz_ball_steps_t roll = ball_take();
+    for(int n = roll.rows; n < 0; n++) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
+    for(int n = roll.rows; n > 0; n--) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_DOWN, 0);  input = true; }
+    if(roll.left)                      { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_LEFT, 0);  input = true; }
+    if(roll.right)                     { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_RIGHT, 0); input = true; }
 
     static bool click_was = false;
     bool missed = tb_clicked;
@@ -1645,6 +1689,12 @@ void loop()
     else lz_cli_poll();                        /* otherwise: the text command console */
     uint32_t t1 = millis();
     lz_wdt_at("services");
+    static uint32_t batt_ms;             /* also with the screen off: unplugging must be seen */
+    if(g_boot_stage == BOOT_DONE && millis() - batt_ms >= 250) {
+        batt_ms = millis();
+        lz_sysinfo_t si;
+        tdeck_sysinfo(&si);
+    }
     if(g_boot_stage > BOOT_RADIO) lz_svc_loop();
     uint32_t t2 = millis();
     static int last_wifi = -1;
