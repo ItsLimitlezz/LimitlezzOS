@@ -179,7 +179,7 @@ a Close button.
 | Runtime alone, against 863dd2c | +170,704 B | +344 B |
 | Runtime and App Store, against 33ee895 | +209,936 B, now 2,782,736 B | -2,696 B, now 204,060 B |
 
-The CI limit was 3,000,000 B then and is 3,200,000 B now. The app slot holds 5 MB.
+The CI limit was 3,000,000 B then and is 3,400,000 B now. The app slot holds 5 MB.
 The runtime's growth is Lua, the maths functions it needs, the 20 px font (used by no screen
 before) and about 20 KB of our own code. Text size 40 is the 20 px font doubled: a
 real 48 px font would add 92 KB.

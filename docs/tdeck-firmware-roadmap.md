@@ -53,7 +53,7 @@ These maintainer-provided beta labels are the canonical near-term sequence. The 
 | V0.6 | MeshCore public chat and split airtime config | In progress - public chat send/receive hardware-verified; split-airtime serial dwell/switch smoke passed on COM8; packet-loss, latency, and real dual-network traffic soak still open |
 | V0.7 | MeshCore DMs and private chats | ✅ Encrypted DMs (X25519 ECDH + AES) send/receive hardware-verified against a real MeshCore peer |
 | V0.8 | MeshCore USB companion and MeshCore BLE companion | In progress - USB MC0 mode now covers identity/status/node/thread snapshots, send boundaries, revision counters, event controls, and COM8 smoke hooks; BLE and external-app compatibility are still planned |
-| V0.9 | Code review, optimization, and emoji polish | In progress - scrolling at 60 frames per second without tearing, fast start-up; emoji still open |
+| V0.9 | Code review, optimization, and emoji polish | In progress - scrolling at 60 frames per second without tearing, fast start-up; emoji in color in messages and names, with a picker |
 | V0.95 | Basic app SDK and infrastructure; Home UI supports adding apps and multiple home screens | 🚧 Lua runtime, Home pages, edit mode and widgets done; App Store coming soon |
 | V0.96 | Upgraded Wi-Fi password storage | ✅ Implemented on T-Deck hardware: credentials use ESP32 NVS, legacy `wifi.cfg` migrates/removes, and diagnostics do not print passwords |
 
@@ -241,7 +241,8 @@ Deliverables:
   bounds, truncated headers, and malformed protobuf tag/value/length rejection
   for Data, POSITION, and TELEMETRY decoders.
 - Clean up dead demo data and stale comments that no longer match product state.
-- Add basic emoji rendering/input support appropriate for the T-Deck screen and memory budget.
+- Add basic emoji rendering/input support appropriate for the T-Deck screen and memory budget. Implemented:
+  1,408 color emoji behind every text font (186 KB) and a picker of 40 in chats.
 - Re-run hardware dogfood tests on Meshtastic-only, MeshCore-only, and split-airtime modes.
 
 Exit criteria:

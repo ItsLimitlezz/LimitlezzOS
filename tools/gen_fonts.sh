@@ -38,6 +38,12 @@ center_line() {
     perl -pi -e 's/(\.(?:line_height|base_line) = )(-?\d+)/$1.($2+1)/e' "$f"
 }
 
+# What Inter does not have comes from the emoji font (src/ui/lq/lz_emoji.h).
+emoji_behind() {
+    local f="src/ui/lq/fonts/$1.c"
+    perl -0pi -e 's/(\.dsc = &font_dsc) ( +\/\*[^\n]*\n)/$1,$2    .fallback = &lz_emoji_font\n/; s/(#include "lvgl.h"\n#endif\n)/$1#include "..\/lz_emoji.h"\n/' "$f"
+}
+
 run_font "lq_inter_56_light"  "$TTF_DIR/Inter-Light.ttf"    56 yes
 run_font "lq_inter_22_bold"   "$TTF_DIR/Inter-Bold.ttf"     22 no
 run_font "lq_inter_13_semibold" "$TTF_DIR/Inter-SemiBold.ttf" 13 no
@@ -49,6 +55,10 @@ run_font "lq_inter_8_bold"      "$TTF_DIR/Inter-Bold.ttf"     8  no
 
 for f in lq_inter_13_semibold lq_inter_9_medium lq_inter_8_regular lq_inter_8_bold; do
     center_line "$f"      # 11 px and the clock come out even; the 22 px digits are centred where used
+done
+
+for f in 22_bold 13_semibold 11_semibold 11_regular 9_medium 8_regular 8_bold; do
+    emoji_behind "lq_inter_$f"
 done
 
 echo "Done. Generated $(ls src/ui/lq/fonts/*.c | wc -l) font files."

@@ -234,6 +234,8 @@ bool lz_convo_draft_refresh(void);       /* update compose text without a full r
 bool lz_onboard_name_refresh(void);      /* same for the onboarding name field; false = rebuild needed */
 bool lz_wifi_pw_refresh(void);           /* same for the Wi-Fi password field */
 void lz_quick_fill(int i);
+bool lz_convo_pick_key(lz_key_t k);      /* the emoji picker of a chat: true = it took the key */
+void lz_convo_pick_close(void);          /* the next chat opens without it */
 void lz_scr_meshtastic(lv_obj_t *root);
 void lz_scr_meshcore(lv_obj_t *root);
 void lz_scr_channel(lv_obj_t *root);      /* one private channel */
