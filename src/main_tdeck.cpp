@@ -55,6 +55,7 @@
 #include "services/debug_trace.h"
 #include "services/debug_mirror.h"
 #include "services/disp_phase.h"
+#include "services/trackball.h"
 #include "input_tdeck.h"
 #include "sd_bus.h"
 
@@ -949,16 +950,16 @@ static void IRAM_ATTR isr_down(void)  { tb_down++; }
 static void IRAM_ATTR isr_left(void)  { tb_left++; }
 static void IRAM_ATTR isr_right(void) { tb_right++; }
 
-/* whole focus steps rolled since the last loop, at most `max`. Pulses that came
- * in during a slow loop count as well, instead of being thrown away */
-static int tb_take(volatile int *n, int step, int max)
+/* the focus steps rolled since the last loop. Pulses that came in during a slow
+ * loop count as well, instead of being thrown away */
+static lz_ball_t g_ball;
+static lz_ball_steps_t ball_take(void)
 {
     noInterrupts();
-    int steps = *n / step;
-    if(steps > max) { steps = max; *n = 0; }
-    else *n -= steps * step;
+    const int up = tb_up, down = tb_down, left = tb_left, right = tb_right;
+    tb_up = tb_down = tb_left = tb_right = 0;
     interrupts();
-    return steps;
+    return lz_ball_roll(&g_ball, up, down, left, right, millis());
 }
 
 /* a click that starts and ends between two loops: loop() only samples the level.
@@ -981,6 +982,7 @@ static int ball_sideways(void)
     const int n = tb_right - tb_left;
     tb_up = tb_down = tb_left = tb_right = 0;
     interrupts();
+    g_ball = lz_ball_t{};
     return n;
 }
 static bool ball_clicked(void)
@@ -1586,11 +1588,6 @@ void loop()
     LZ_STAGE(LAST);
     lz_disp_release();                   /* finish display DMA before radio/SD use the bus */
     LZ_STAGE_END(LAST);
-    /* trackball roll: 2 pulses per focus step debounces jitter; a strong left
-     * flick (many pulses at once) is a deliberate back gesture */
-    /* vertical is responsive; horizontal has a bigger deadzone so left/right
-     * (tab switch / back / column move) isn't twitchy */
-    static const int STEP_V = 2, STEP_H = 3;
     static uint32_t boot_gap_ms;
     uint32_t boot_gap = millis() - boot_gap_ms;
     if(g_boot_stage != BOOT_DONE &&      /* a finger on the screen delays a step, but not forever */
@@ -1607,11 +1604,11 @@ void loop()
     lz_wdt_at("input");
     LZ_STAGE(KEYS);
     bool input = false;
-    for(int n = tb_take(&tb_up, STEP_V, 3); n > 0; n--)    { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
-    for(int n = tb_take(&tb_down, STEP_V, 3); n > 0; n--)  { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_DOWN, 0);  input = true; }
-    /* sideways one step per loop: left is also "back", one flick must not leave twice */
-    if(tb_take(&tb_left, STEP_H, 1))  { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_LEFT, 0);  input = true; }
-    if(tb_take(&tb_right, STEP_H, 1)) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_RIGHT, 0); input = true; }
+    const lz_ball_steps_t roll = ball_take();
+    for(int n = roll.rows; n < 0; n++) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_UP, 0);    input = true; }
+    for(int n = roll.rows; n > 0; n--) { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_DOWN, 0);  input = true; }
+    if(roll.left)                      { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_LEFT, 0);  input = true; }
+    if(roll.right)                     { lz_dbg_set_input_src("trackball"); lz_ui_key(LZ_K_RIGHT, 0); input = true; }
 
     static bool click_was = false;
     bool missed = tb_clicked;
