@@ -507,6 +507,14 @@ void vcheck_states(void (*pump)(int), void (*shot)(const char *))
         at(LZ_V_COMPANION, k); pump(40); shot(PAGE[k]);
         if(k == 2) end_check(pump, shot, "v-end-phone");
     }
+    S.phone_mc = true;
+    for(int k = 0; k < 3; k++) {
+        static const char *const PAGE[] = { "v-phone-mc", "v-phone-mc-on", "v-phone-mc-other" };
+        lz_ble_set_app(k == 0 ? LZ_BLE_OFF : k == 1 ? LZ_BLE_MC : LZ_BLE_MT);
+        at(LZ_V_COMPANION, k & 1); pump(40); shot(PAGE[k]);
+    }
+    S.phone_mc = false;
+    at(LZ_V_COMPANION, 2);
     lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-phone-forget");
     S.focus = 1; lz_ui_key(LZ_K_ENTER, 0); pump(40); shot("v-phone-forgotten");
     lz_mtc_ble_set_enabled(false);

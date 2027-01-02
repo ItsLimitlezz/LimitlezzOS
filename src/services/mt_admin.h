@@ -35,6 +35,7 @@ void mt_admin_link_gone(void);   /* ...and it is not connected any more: also wh
 typedef struct {
     uint8_t tx;                  /* 0-3, MT_ADMIN_TX_DBM */
     bool    clock24, gps;
+    uint8_t mc_path;             /* 0-2, MeshCore's path.hash.mode. Only its app changes it */
 } lz_phone_settings_t;
 extern const uint8_t MT_ADMIN_TX_DBM[4];
 void lz_phone_settings(lz_phone_settings_t *out);

@@ -862,6 +862,21 @@ const char *lz_fmt_hm(uint32_t ts, char *buf, size_t n)
     return fmt_hm_local((ts + eff_tz_min() * 60) % 86400, buf, n);   /* stored UTC -> local */
 }
 
+/* Its place goes to the last one: like a node that makes room for a new one, somebody who
+ * looks at it right now sees another one there. */
+bool lz_svc_mc_forget(const uint8_t pub[32])
+{
+    for(int i = 0; i < g_node_count; i++) {
+        lz_node_rt *n = &g_nodes[i];
+        if(n->net != LZ_NET_MC || !n->has_key || memcmp(n->pubkey, pub, 32)) continue;
+        *n = g_nodes[--g_node_count];
+        nodes_mark_dirty(0);
+        mark_dirty_now();
+        return true;
+    }
+    return false;
+}
+
 bool lz_node_messageable(const lz_node_rt *n)
 {
     if(!n) return false;

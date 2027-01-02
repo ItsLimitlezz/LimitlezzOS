@@ -54,6 +54,8 @@ These maintainer-provided beta labels are the canonical near-term sequence. The 
 | V0.7 | MeshCore DMs and private chats | ✅ Encrypted DMs (X25519 ECDH + AES) send/receive hardware-verified against a real MeshCore peer |
 | V0.8 | MeshCore USB companion and MeshCore BLE companion | In progress - USB MC0 mode now covers identity/status/node/thread snapshots, send boundaries, revision counters, event controls, and COM8 smoke hooks; BLE and external-app compatibility are still planned |
 | V0.9 | Code review, optimization, and emoji polish | In progress - scrolling at 60 frames per second without tearing, fast start-up; emoji in color in messages and names, with a picker |
+| V0.8 | MeshCore USB companion and MeshCore BLE companion | In progress - USB MC0 mode now covers identity/status/node/thread snapshots, send boundaries, revision counters, event controls, and COM8 smoke hooks; the official app connects over BLE with MeshCore's own protocol, tested with the official Python package, a phone is still to be tried |
+| V0.9 | Code review, optimization, and emoji polish | In progress - scrolling at 60 frames per second without tearing, fast start-up; emoji still open |
 | V0.95 | Basic app SDK and infrastructure; Home UI supports adding apps and multiple home screens | 🚧 Lua runtime, Home pages, edit mode and widgets done; App Store coming soon |
 | V0.96 | Upgraded Wi-Fi password storage | ✅ Implemented on T-Deck hardware: credentials use ESP32 NVS, legacy `wifi.cfg` migrates/removes, and diagnostics do not print passwords |
 
@@ -199,8 +201,9 @@ hello|status|nodes|threads|send|dm|test` still exercises the firmware-owned
 MeshCore snapshots and send boundaries for COM8 validation, and formal
 `companion mc usb on` MC0 mode now handles `HELLO`, `IDENTITY`, `STATUS`,
 `NODES`, `THREADS`, `SEND_PUBLIC`, `SEND_DM`, `EVENTS`, and `EXIT` with
-snapshot revisions plus a bounded event drain. BLE transport and real external
-MeshCore app compatibility are still planned work.
+snapshot revisions plus a bounded event drain. The official app connects over BLE
+with MeshCore's own companion protocol (v1.19.0, `phone_mc.c`). That is tested with the
+official Python package over a simulated link, not yet with a phone.
 
 Deliverables:
 
@@ -210,9 +213,9 @@ Deliverables:
   mode is implemented for identity, status, node/thread snapshots, send
   boundaries, event controls, and reconnect/resync counters; deeper event
   coverage and external protocol mapping remain.
-- Implement MeshCore BLE companion mode.
+- Implement MeshCore BLE companion mode. Implemented: MeshCore > Phone app, `companion mc ble on|off|status`.
 - Add UI and serial commands that distinguish Meshtastic companion from MeshCore companion.
-- Decide whether one companion session or one network can own the external-app bridge at a time.
+- Decide whether one companion session or one network can own the external-app bridge at a time. Decided: Bluetooth serves the app of one network at a time.
 - Confirm the real MeshCore app protocol before claiming compatibility with existing external MeshCore apps.
 - Hardware-test pairing, reconnect, send, receive, and disconnect flows.
 

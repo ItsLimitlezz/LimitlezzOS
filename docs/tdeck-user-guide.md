@@ -452,6 +452,29 @@ Everything else is refused, and the app shows why, for example how often the pos
 updated from the phone. After each change the T-Deck shows "Changed from the phone" with what
 it was. Settings that come by radio from other nodes are never used.
 
+### The MeshCore app
+
+In the firmware with MeshCore, the official MeshCore app can use the T-Deck, too. Open
+MeshCore and choose Phone app. Pairing works as above; in the MeshCore app the T-Deck is
+called `MeshCore-<your long name>`. Bluetooth is for one of the two apps at a time: switching
+it on here switches it off for the Meshtastic app. A phone has to be paired only once for both.
+This is new and has not been tried with a phone yet.
+
+In the app you can:
+
+- read and write direct messages, with their delivery, and the public channel. What you write
+  there also appears in the chats on the T-Deck
+- log in to rooms and repeaters, ask for their status and telemetry, and send them commands
+- see your contacts, add, rename, remove and star them, and share your own card
+- change your name, the time, the transmit power (2, 8, 17 or 22 dBm) and the path size
+
+The last 64 messages wait for the app while it is away. They are kept from the first time you
+switch Bluetooth on for it, until the T-Deck restarts; in the chats on the T-Deck they stay.
+
+The app shows an error for what the T-Deck does not do: private MeshCore channels, a route set
+by hand, another frequency, regions, your position, restart and reset. Your private key cannot be read out
+or replaced by the app.
+
 ## Developer Mode
 
 Developer Mode reveals Terminal and extra diagnostics. Normal users should not

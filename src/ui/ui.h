@@ -31,7 +31,7 @@ typedef enum {
     LZ_V_STOREAPP,
     LZ_V_CHANNEL,          /* one private channel */
     LZ_V_CHANNEL_ADD,
-    LZ_V_COMPANION,        /* the Meshtastic app on a phone: Bluetooth, USB, paired phones */
+    LZ_V_COMPANION,        /* the app of a network (S.phone_mc) on a phone: Bluetooth, USB, paired phones */
     LZ_V_POSITION,         /* where we are */
     LZ_V_MTPRESET,
     LZ_V_TRACE,            /* the path to a Meshtastic device */
@@ -79,6 +79,7 @@ typedef struct {
 
     int mt_tab;            /* 0 nodes, 1 channels  */
     int mc_tab;            /* 0 contacts, 1 rooms  */
+    bool phone_mc;         /* "Phone app" is about the MeshCore app */
     lz_node_rt *contact_sel;
     lz_local_app_t local_app_sel;
     lz_local_app_session_t local_app_run;

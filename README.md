@@ -59,7 +59,7 @@ Solid, and Outdoor for sunlight.
 | **Input** | Trackball focus engine (row-major grid), GT911 capacitive touch (3-tap calibration), ESP32-C3 QWERTY keyboard |
 | **Meshtastic** | Public channel send/receive on LongFast or one of eight other radio presets (US band; new, tested against firmware 2.7.26 on a computer), up to 7 private channels (new, by key or by link; QR code to share), PKI DMs (X25519 + AES-256-CCM), node discovery (250 max), message history, delivery status (sending/delivered/failed + long-press resend) |
 | **MeshCore** | Public-channel chat, encrypted DMs, self-advert Ed25519 signing, time-division multiplexed on the same SX1262 radio, wire-compatible with MeshCore v1.19.0 (Ed25519-verified adverts, encrypted PATH delivery ACKs, UTF-8 validated text) |
-| **Companion bridges** | Meshtastic over USB serial (official app), BLE GATT service (advertising + ToRadio/FromRadio), MeshCore MC0 over USB (v0) |
+| **Companion bridges** | Meshtastic over USB serial (official app), BLE GATT service (advertising + ToRadio/FromRadio), the official MeshCore app over Bluetooth (new, not yet tried with a phone), MeshCore MC0 over USB (v0) |
 | **Time** | NTP sync over Wi-Fi, named timezone picker (EST, PST...), automatic US/EU DST, 12-hour (AM/PM) or 24-hour format, manual clock editor |
 | **Emoji** | 1,408 in color in messages and names, picker with 40 in chats |
 | **Wi-Fi** | Scan, connect (masked password), auto-connect, forget, credentials stored in ESP32 NVS on T-Deck |
@@ -147,6 +147,12 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 
 ### In testing
 
+- **MeshCore app over Bluetooth** — in the firmware with MeshCore, the official MeshCore app
+  can use the T-Deck like a companion radio (MeshCore > Phone app, or `companion mc ble on`):
+  contacts, direct messages with delivery, the public channel, rooms and repeaters with their
+  administration, name, time and transmit power. Private MeshCore channels, fixed routes and
+  another frequency are refused. Bluetooth serves the app of one network at a time. Tested
+  with the official Python package over a simulated link; a test with a phone is still open.
 - **Meshtastic BLE companion** — the firmware offers the official Meshtastic BLE service
   (`ToRadio`, `FromRadio`, `FromNum`) through NimBLE, follows the client API of Meshtastic
   2.7.26 (latest stable) and reports `2.7.26.limitlezz`. A phone pairs with a 6-digit PIN
@@ -199,9 +205,8 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 - **MeshCore companion bridge** — V0 USB foundation is in progress:
   `companion mc ...` covers console smoke, and `companion mc usb on` enters
   formal MC0 mode for identity/status/node/thread snapshots, send boundaries,
-  revision counters, and event controls. BLE transport remains planned, and it
-  is not official MeshCore app compatible unless the real MeshCore app protocol
-  is confirmed.
+  revision counters, and event controls. MC0 is for our own tools; the official
+  app uses Bluetooth (see In testing).
 - **Roll the iPhone look everywhere** — grouped cards / dividers across Messages, Nodes, Contacts.
 ### In progress
 
@@ -214,9 +219,8 @@ Synced with upstream **MeshCore companion/repeater v1.19.0** (2026-12). Limitlez
 
 - **MeshCore companion bridge** — V0 protocol foundation is drafted, and an
   initial `companion mc ...` USB serial-console smoke surface can report
-  snapshots and exercise send boundaries; the formal USB/BLE bridge remains
-  planned, and it is not official MeshCore app compatible unless the real
-  MeshCore app protocol is confirmed.
+  snapshots and exercise send boundaries. MC0 is for our own tools; the official
+  app uses Bluetooth (see In testing).
 - **Local app platform** - scan local app manifests from `/sd/limitlezz/apps`,
   `/sd/apps`, `/appfs/apps`, and simulator data dirs, then show accepted apps
   across paged Home launcher screens and App Store detail shells. Home can open
@@ -340,7 +344,8 @@ src/main_tdeck.cpp     hardware bring-up: ST7789, GT911 touch, keyboard, trackba
 src/serial_cli.cpp     USB-CDC command shell
 src/mtpki.{h,c}        Meshtastic PKI crypto (X25519 + SHA256 + AES-256-CCM)
 src/ota_boot.c         OTA boot-decision state machine
-src/mt_companion.cpp   Meshtastic companion bridge (USB + BLE)
+src/mt_companion.cpp   Meshtastic companion bridge (USB + BLE), and the BLE link of the MeshCore app
+src/services/phone_mc.c what the official MeshCore app says and hears (companion protocol v1.19)
 src/mc_companion.cpp   MeshCore companion bridge (USB, MC0 line protocol)
 examples/local-apps/   SDK 0.1 local app samples (Calculator, Field Notes, LoRa Chess, ...)
 lzdata_appinstall/     install-pipeline test packages
@@ -538,7 +543,8 @@ for local apps and read-only inspection when present.
 - **Companion bridge controls** - USB companion mode and BLE companion advertising
   are separate rows in Meshtastic > Nodes. Only one external app transport owns
   the bridge at a time: enabling BLE returns USB to the serial console; enabling
-  USB turns BLE advertising/connection off. `companion` reports BLE session
+  USB turns BLE advertising/connection off. The MeshCore app has its own page in
+  MeshCore > Phone app, and takes Bluetooth over from Meshtastic. `companion` reports BLE session
   counters (`c`/`d`), last disconnect reason (`r`), MTU, ToRadio writes,
   FromRadio reads, and FromNum reads/writes for official-app debugging.
 - **Terminal / Files** - Developer Mode mono console with blinking cursor;

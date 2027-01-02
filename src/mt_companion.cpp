@@ -1,5 +1,6 @@
 /**
- * Meshtastic companion bridge (USB serial Stream API + Bluetooth LE).
+ * Meshtastic companion bridge (USB serial Stream API + Bluetooth LE), and the Bluetooth link
+ * of the MeshCore app.
  *
  * When companion mode is on, the radio speaks the Meshtastic client API so the
  * official phone / desktop apps can drive it. Over USB each protobuf is framed:
@@ -19,6 +20,11 @@
  *     are acknowledged, and answered with a Routing ACK / error for that id;
  *   - packets addressed to this radio (settings, telemetry) never go on the air;
  *     what they may change is decided in services/mt_admin.c.
+ *
+ * Bluetooth serves the app of one network at a time (lz_ble_set_app): two services do not
+ * fit into one advertisement, and there is one phone at most. Both are always there, as
+ * phones remember what a paired device has, but only the one in use answers. What the
+ * MeshCore app says and hears is in services/phone_mc.c.
  */
 #ifdef LZ_TARGET_TDECK
 
@@ -36,6 +42,7 @@
 #include "services/mt_pair.h"
 #include "services/mt_trace.h"
 #include "services/mt_preset.h"
+#include "services/phone_mc.h"
 #include "mtpki.h"
 #include "services/debug_trace.h"
 #include "services/wifi.h"   /* BLE<->WiFi are mutually exclusive (shared internal RAM) */
@@ -54,6 +61,11 @@ extern "C" bool lz_mtc_active(void) { return g_companion; }
 #define MTC_BLE_FROM_UUID      "2c55e69e-4993-11ed-b878-0242ac120002"
 #define MTC_BLE_TO_UUID        "f75c76d2-129e-4dad-a1dd-7866124401e7"
 #define MTC_BLE_FROMNUM_UUID   "ed9da18c-a800-4f66-a670-aa7547e34453"
+
+/* MeshCore's, which are those of the Nordic UART: RX from the app, TX to it (notified) */
+#define MCC_BLE_SERVICE_UUID   "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+#define MCC_BLE_RX_UUID        "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+#define MCC_BLE_TX_UUID        "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 
 #define MTC_BLE_PAIRED_READ  (NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::READ_AUTHEN)
 #define MTC_BLE_PAIRED_WRITE (NIMBLE_PROPERTY::WRITE_ENC | NIMBLE_PROPERTY::WRITE_AUTHEN)
@@ -79,7 +91,9 @@ static NimBLECharacteristic *g_ble_fromnum;
  * neither side caches a stale value in a register across the task boundary */
 static volatile bool g_ble_ready;
 static volatile bool g_ble_enabled;
-static volatile bool g_ble_connected;     /* a phone that is paired: only then anything is sent or taken */
+static volatile bool g_ble_mc;            /* for the MeshCore app. Changed only while Bluetooth is off */
+static volatile bool g_ble_connected;     /* the Meshtastic app on a phone that is paired: only then anything is sent or taken */
+static volatile bool g_mc_connected;      /* the same for the MeshCore app */
 static mt_pair_t g_pair;                  /* under g_ble_mux */
 static volatile int g_ble_phones = -1;    /* how many are paired, -1 = count them */
 static volatile uint32_t g_ble_connect_count;
@@ -139,6 +153,8 @@ extern "C" bool btStarted(void);   /* Arduino core: true while the BT controller
 
 extern "C" bool lz_mtc_ble_enabled(void) { return g_ble_enabled; }
 extern "C" bool lz_mtc_ble_connected(void) { return g_ble_connected; }
+extern "C" bool lz_ble_connected(void) { return g_ble_connected || g_mc_connected; }
+extern "C" lz_ble_app_t lz_ble_app(void) { return !g_ble_enabled ? LZ_BLE_OFF : g_ble_mc ? LZ_BLE_MC : LZ_BLE_MT; }
 extern "C" bool lz_mtc_any_active(void) { return g_companion || g_ble_connected; }
 
 static void reset_fromradio_ids(void)
@@ -874,7 +890,7 @@ class MtcBleServerCallbacks : public NimBLEServerCallbacks {
     {
         taskENTER_CRITICAL(&g_ble_mux);
         bool ok = mt_pair_done(&g_pair, connInfo.getConnHandle(), connInfo.isEncrypted(), connInfo.isAuthenticated());
-        bool first = ok && !g_ble_connected;
+        bool first = ok && !g_ble_connected && !g_mc_connected;
         if(first) {
             g_ble_head = g_ble_count = 0;
             g_ble_to_head = g_ble_to_count = 0;
@@ -883,7 +899,8 @@ class MtcBleServerCallbacks : public NimBLEServerCallbacks {
             g_ble_notify_pending = false;
             g_ble_cfg_active = false;
         }
-        g_ble_connected = ok;
+        g_ble_connected = ok && !g_ble_mc;
+        g_mc_connected = ok && g_ble_mc;
         g_ble_phones = -1;
         taskEXIT_CRITICAL(&g_ble_mux);
         if(first) {
@@ -899,7 +916,7 @@ class MtcBleServerCallbacks : public NimBLEServerCallbacks {
         taskENTER_CRITICAL(&g_ble_mux);
         bool ours = mt_pair_gone(&g_pair, connInfo.getConnHandle());
         if(ours) {
-            g_ble_connected = false;
+            g_ble_connected = g_mc_connected = false;
             g_ble_head = g_ble_count = 0;
             g_ble_to_head = g_ble_to_count = 0;
             g_ble_notify_pending = false;
@@ -921,40 +938,50 @@ class MtcBleServerCallbacks : public NimBLEServerCallbacks {
     }
 };
 
-/* The library only lets a paired phone read and write. Asked here again, it costs nothing. */
-static bool ble_may(NimBLEConnInfo &connInfo)
+/* The library only lets a paired phone read and write. Asked here again, it costs nothing.
+ * mc: it is a characteristic of the MeshCore app. The other app's are dead. */
+static bool ble_may(NimBLEConnInfo &connInfo, bool mc = false)
 {
+    if(mc != g_ble_mc) return false;
     taskENTER_CRITICAL(&g_ble_mux);
     bool ok = mt_pair_open(&g_pair, connInfo.getConnHandle());
     taskEXIT_CRITICAL(&g_ble_mux);
     return ok;
 }
 
-class MtcBleToRadioCallbacks : public NimBLECharacteristicCallbacks {
-    /* Runs in the NimBLE host task. Copy the frame into the ToRadio ring and let
-     * lz_mtc_ble_poll() replay it on the main loop — handle_toradio() drives the
-     * radio, which must never be touched from this task. */
-    void onWrite(NimBLECharacteristic *chr, NimBLEConnInfo &connInfo) override
-    {
-        if(!ble_may(connInfo)) return;
-        std::string v = chr->getValue();
-        size_t vlen = v.size();
-        if(v.empty() || vlen > MTC_BLE_MAX_PACKET || !g_ble_to_q) return;
-        uint32_t now = millis();
-        taskENTER_CRITICAL(&g_ble_mux);
-        if(g_ble_to_count >= MTC_BLE_QUEUE_N) {     /* drop oldest on overflow */
-            g_ble_to_head = (g_ble_to_head + 1) % MTC_BLE_QUEUE_N;
-            g_ble_to_count--;
-        }
-        int idx = (g_ble_to_head + g_ble_to_count) % MTC_BLE_QUEUE_N;
-        g_ble_to_q[idx].len = (uint16_t)vlen;
-        memcpy(g_ble_to_q[idx].data, v.data(), vlen);
-        g_ble_to_count++;
-        g_ble_to_write_count++;
-        g_ble_last_to_len = (uint16_t)vlen;
-        g_ble_last_io_ms = now;
-        taskEXIT_CRITICAL(&g_ble_mux);
+/* Runs in the NimBLE host task. Copy the frame into the ring and let lz_mtc_ble_poll() replay
+ * it on the main loop: what it leads to drives the radio, which must never be touched from
+ * this task. */
+static void ble_take(NimBLECharacteristic *chr)
+{
+    std::string v = chr->getValue();
+    size_t vlen = v.size();
+    if(v.empty() || vlen > MTC_BLE_MAX_PACKET || !g_ble_to_q) return;
+    uint32_t now = millis();
+    taskENTER_CRITICAL(&g_ble_mux);
+    if(g_ble_to_count >= MTC_BLE_QUEUE_N) {     /* drop oldest on overflow */
+        g_ble_to_head = (g_ble_to_head + 1) % MTC_BLE_QUEUE_N;
+        g_ble_to_count--;
     }
+    int idx = (g_ble_to_head + g_ble_to_count) % MTC_BLE_QUEUE_N;
+    g_ble_to_q[idx].len = (uint16_t)vlen;
+    memcpy(g_ble_to_q[idx].data, v.data(), vlen);
+    g_ble_to_count++;
+    g_ble_to_write_count++;
+    g_ble_last_to_len = (uint16_t)vlen;
+    g_ble_last_io_ms = now;
+    taskEXIT_CRITICAL(&g_ble_mux);
+}
+
+class MtcBleToRadioCallbacks : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic *chr, NimBLEConnInfo &connInfo) override { if(ble_may(connInfo)) ble_take(chr); }
+};
+class MccBleRxCallbacks : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic *chr, NimBLEConnInfo &connInfo) override { if(ble_may(connInfo, true)) ble_take(chr); }
+};
+/* What was notified last is its value, for whoever reads it. Nobody has to. */
+class MccBleTxCallbacks : public NimBLECharacteristicCallbacks {
+    void onRead(NimBLECharacteristic *chr, NimBLEConnInfo &) override { chr->setValue((const uint8_t *)NULL, 0); }
 };
 
 class MtcBleFromRadioCallbacks : public NimBLECharacteristicCallbacks {
@@ -1003,21 +1030,80 @@ static MtcBleServerCallbacks g_ble_server_cb;
 static MtcBleToRadioCallbacks g_ble_to_cb;
 static MtcBleFromRadioCallbacks g_ble_from_cb;
 static MtcBleFromNumCallbacks g_ble_num_cb;
+static MccBleRxCallbacks g_mc_rx_cb;
+static MccBleTxCallbacks g_mc_tx_cb;
 
-/* What phones see. Made when Bluetooth is switched on: after a change of the short name the
- * old one stays until it is switched off. */
-extern "C" const char *lz_mtc_ble_name(void)
+/* What phones see. Made when Bluetooth is switched on: after a change of the name the old one
+ * stays until it is switched off. MeshCore's app looks for its own prefix, and shows the name
+ * that the mesh knows, too. 29 bytes fit in the packet. */
+extern "C" const char *lz_ble_name(lz_ble_app_t app)
 {
-    static char name[32];
-    const char *mine = lz_svc_identity()->short_name;
-    if(!g_ble_ready) snprintf(name, sizeof name, "Limitlezz-%s", mine[0] ? mine : "TDeck");
+    static char names[2][32];
+    const lz_identity_t *me = lz_svc_identity();
+    bool mc = app == LZ_BLE_MC;
+    char *name = names[mc];
+    if(g_ble_ready && mc == g_ble_mc) return name;
+    if(mc) snprintf(name, sizeof names[0], "MeshCore-%.*s", mc_utf8_prefix_len(me->long_name, 20), me->long_name);
+    else snprintf(name, sizeof names[0], "Limitlezz-%s", me->short_name[0] ? me->short_name : "TDeck");
     return name;
+}
+
+/* ---------- the link of the MeshCore app: one message, one notification ---------- */
+#define MCC_OUT_N      24
+#define MCC_GAP_MS     12                       /* faster than a connection event there is no point */
+typedef struct { uint8_t len, b[LZ_MCP_FRAME]; } mcc_out_t;
+static mcc_out_t *g_mc_out;                     /* main loop only, as all of this but g_mc_connected */
+static int g_mc_out_at, g_mc_out_n;
+static bool g_mc_up;
+static NimBLECharacteristic *g_mc_tx;
+static uint32_t g_mc_sent, g_mc_lost;
+
+extern "C" int lz_mc_link_room(void) { return g_mc_up && g_mc_out ? MCC_OUT_N - g_mc_out_n : 0; }
+
+extern "C" bool lz_mc_link_send(const uint8_t *b, int len)
+{
+    if(!g_mc_up || !g_mc_out || len < 1 || len > LZ_MCP_FRAME) return false;
+    if(g_mc_out_n == MCC_OUT_N) { g_mc_lost++; return false; }
+    mcc_out_t *o = &g_mc_out[(g_mc_out_at + g_mc_out_n++) % MCC_OUT_N];
+    o->len = (uint8_t)len;
+    memcpy(o->b, b, len);
+    return true;
+}
+
+static bool ble_next_frame(uint8_t *out, int *len);     /* fwd */
+
+static void mc_link_poll(void)
+{
+    static uint32_t s_conn, s_ms;
+    static uint8_t in[MTC_BLE_MAX_PACKET];
+    static int in_len;
+    bool up = g_mc_connected;
+    uint32_t conn = g_ble_connect_count;
+    if(up != g_mc_up || (up && conn != s_conn)) {        /* another link, perhaps between two passes */
+        g_mc_up = up;
+        s_conn = conn;
+        g_mc_out_at = g_mc_out_n = in_len = 0;
+        lz_mcp_link(up);
+        lz_dbg_log(LZ_DBG_SYS, NULL, up ? "ble MeshCore app connected" : "ble MeshCore app disconnected");
+    }
+    if(!up) return;
+    /* one a pass, and only with room for the answer */
+    if(lz_mc_link_room() > 1 && (in_len || ble_next_frame(in, &in_len)) && lz_mcp_frame(in, in_len)) in_len = 0;
+    lz_mcp_poll();
+    uint32_t now = millis();
+    if(!g_mc_out_n || now - s_ms < MCC_GAP_MS || !g_mc_tx) return;
+    mcc_out_t *o = &g_mc_out[g_mc_out_at];
+    s_ms = now;
+    if(!g_mc_tx->notify(o->b, o->len, g_pair.conn)) return;      /* no buffer free: the same again */
+    g_mc_sent++;
+    g_mc_out_at = (g_mc_out_at + 1) % MCC_OUT_N;
+    g_mc_out_n--;
 }
 
 extern "C" void lz_mtc_ble_begin(void)
 {
     if(g_ble_ready) return;
-    const char *name = lz_mtc_ble_name();
+    const char *name = lz_ble_name(g_ble_mc ? LZ_BLE_MC : LZ_BLE_MT);
 
     if(!NimBLEDevice::init(name)) return;   /* controller init failed: leave g_ble_ready false */
     NimBLEDevice::setMTU(MTC_BLE_ATT_MTU);
@@ -1046,6 +1132,13 @@ extern "C" void lz_mtc_ble_begin(void)
     g_ble_fromnum->setCallbacks(&g_ble_num_cb);
     ble_set_fromnum(0, false);
 
+    NimBLEService *mc = g_ble_server->createService(MCC_BLE_SERVICE_UUID);
+    NimBLECharacteristic *mc_rx = mc->createCharacteristic(MCC_BLE_RX_UUID, NIMBLE_PROPERTY::WRITE | MTC_BLE_PAIRED_WRITE, LZ_MCP_FRAME);
+    g_mc_tx = mc->createCharacteristic(MCC_BLE_TX_UUID, NIMBLE_PROPERTY::READ | MTC_BLE_PAIRED_READ | NIMBLE_PROPERTY::NOTIFY, LZ_MCP_FRAME);
+    mc_rx->setCallbacks(&g_mc_rx_cb);
+    g_mc_tx->setCallbacks(&g_mc_tx_cb);
+    if(g_ble_mc && !g_mc_out) g_mc_out = (mcc_out_t *)psram_calloc(MCC_OUT_N, sizeof *g_mc_out);
+
     /* Allocate both rings once (PSRAM preferred — ~66 KB total — internal heap as
      * a fallback). They persist across BLE on/off toggles (the controller is
      * deinited but the PSRAM rings are reused), so only allocate if not present. */
@@ -1058,13 +1151,14 @@ extern "C" void lz_mtc_ble_begin(void)
 
     g_ble_server->start();
     NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
+    if(g_ble_mc) adv->enableScanResponse(true);          /* before the name: it goes there, as the two do not fit together */
     adv->setName(name);
-    adv->addServiceUUID(MTC_BLE_SERVICE_UUID);
+    adv->addServiceUUID(g_ble_mc ? MCC_BLE_SERVICE_UUID : MTC_BLE_SERVICE_UUID);
     adv->enableScanResponse(true);
     g_ble_ready = true;
 }
 
-extern "C" void lz_mtc_ble_set_enabled(bool on)
+static void ble_switch(bool on)
 {
     if(on) {
         /* BLE controller and the WiFi driver both need internal DMA RAM and can't
@@ -1080,7 +1174,7 @@ extern "C" void lz_mtc_ble_set_enabled(bool on)
             lz_wifi_set_enabled(true);         /* don't strand the user — restore WiFi */
             return;
         }
-        if(!g_ble_enabled) lz_dbg_log(LZ_DBG_SYS, NULL, "ble on");
+        if(!g_ble_enabled) lz_dbg_log(LZ_DBG_SYS, NULL, g_ble_mc ? "ble on for MeshCore" : "ble on");
         g_ble_enabled = true;
         NimBLEDevice::startAdvertising();
     } else {
@@ -1096,7 +1190,7 @@ extern "C" void lz_mtc_ble_set_enabled(bool on)
                 g_ble_server->disconnect(peers[i]);
         }
         taskENTER_CRITICAL(&g_ble_mux);
-        g_ble_connected = false;
+        g_ble_connected = g_mc_connected = false;
         g_ble_head = g_ble_count = 0;
         g_ble_to_head = g_ble_to_count = 0;
         g_ble_notify_pending = false;
@@ -1114,10 +1208,22 @@ extern "C" void lz_mtc_ble_set_enabled(bool on)
          * pointers and clear the ready flag so a later begin() rebuilds cleanly.
          * The PSRAM rings are kept and reused. */
         g_ble_server = NULL;
-        g_ble_fromradio = g_ble_toradio = g_ble_fromnum = NULL;
+        g_ble_fromradio = g_ble_toradio = g_ble_fromnum = g_mc_tx = NULL;
         g_ble_ready = false;
     }
 }
+
+extern "C" void lz_ble_set_app(lz_ble_app_t app)
+{
+    if(app == lz_ble_app()) return;
+    if(app == LZ_BLE_MC && !lz_mcp_start()) return;      /* out of memory */
+    if(g_ble_enabled) ble_switch(false);                 /* also from one app to the other: the phone sees another device */
+    if(app == LZ_BLE_OFF) return;
+    g_ble_mc = app == LZ_BLE_MC;
+    ble_switch(true);
+}
+
+extern "C" void lz_mtc_ble_set_enabled(bool on) { lz_ble_set_app(on ? LZ_BLE_MT : LZ_BLE_OFF); }
 
 /* ---------- pairing, for the screen ---------- */
 
@@ -1163,15 +1269,32 @@ extern "C" int lz_mtc_ble_phones(void)
 
 extern "C" bool lz_mtc_ble_forget(void)
 {
-    bool was = g_ble_enabled;
-    if(was) lz_mtc_ble_set_enabled(false);               /* the library also has them in memory */
+    lz_ble_app_t was = lz_ble_app();
+    lz_ble_set_app(LZ_BLE_OFF);                          /* the library also has them in memory */
     Preferences p;
     bool ok = p.begin(BONDS, false);
     if(ok) { ok = p.clear(); p.end(); }
     g_ble_phones = -1;
     lz_dbg_log(LZ_DBG_SYS, NULL, "ble paired phones forgotten%s", ok ? "" : ": failed");
-    if(was) lz_mtc_ble_set_enabled(true);
+    lz_ble_set_app(was);
     return ok;
+}
+
+/* the next one the phone wrote */
+static bool ble_next_frame(uint8_t *out, int *len)
+{
+    int n = 0;
+    if(!g_ble_to_q) return false;
+    taskENTER_CRITICAL(&g_ble_mux);
+    if(g_ble_to_count > 0) {
+        n = g_ble_to_q[g_ble_to_head].len;
+        memcpy(out, g_ble_to_q[g_ble_to_head].data, n);
+        g_ble_to_head = (g_ble_to_head + 1) % MTC_BLE_QUEUE_N;
+        g_ble_to_count--;
+    }
+    taskEXIT_CRITICAL(&g_ble_mux);
+    *len = n;
+    return n > 0;
 }
 
 extern "C" void lz_mtc_ble_poll(void)
@@ -1189,23 +1312,10 @@ extern "C" void lz_mtc_ble_poll(void)
     /* Drain phone->radio writes here, on the main loop, so the SX1262 is only
      * ever driven from one task (never the BLE host task alongside the TDM
      * scheduler). Copy each frame out under the lock, then transmit unlocked. */
-    if(g_ble_to_q) {
-        static uint8_t frame[MTC_BLE_MAX_PACKET];   /* main-loop only: single-task */
-        for(;;) {
-            int flen = -1;
-            taskENTER_CRITICAL(&g_ble_mux);
-            if(g_ble_to_count > 0) {
-                int idx = g_ble_to_head;
-                flen = g_ble_to_q[idx].len;
-                if(flen) memcpy(frame, g_ble_to_q[idx].data, flen);
-                g_ble_to_head = (g_ble_to_head + 1) % MTC_BLE_QUEUE_N;
-                g_ble_to_count--;
-            }
-            taskEXIT_CRITICAL(&g_ble_mux);
-            if(flen < 0) break;
-            if(flen > 0) handle_toradio(frame, flen, true);
-        }
-    }
+    mc_link_poll();
+    static uint8_t frame[MTC_BLE_MAX_PACKET];   /* main-loop only: single-task */
+    int flen;
+    while(!g_ble_mc && ble_next_frame(frame, &flen)) handle_toradio(frame, flen, true);
 
     pend_poll();                         /* called every loop, so it also serves USB */
     if(mt_api_channels_changed() && (g_companion || g_ble_connected) && work_ready())
@@ -1234,7 +1344,7 @@ extern "C" int lz_mtc_ble_status(char *buf, int n)
     int phones = lz_mtc_ble_phones();
     taskENTER_CRITICAL(&g_ble_mux);
     enabled = g_ble_enabled;
-    connected = g_ble_connected;
+    connected = lz_ble_connected();
     waiting = !connected && g_pair.at != MT_PAIR_NONE;
     latest = g_ble_next_num ? g_ble_next_num - 1 : 0;
     from_q = g_ble_count;
@@ -1260,15 +1370,16 @@ extern "C" int lz_mtc_ble_status(char *buf, int n)
                                 : (last_disconnect ? now - last_disconnect : 0);
     uint32_t io_age_ms = last_io ? now - last_io : 0;
     return snprintf(buf, n,
-                    "BLE companion: %s | paired=%d q=%d/%d sync=%s seq=%lu c=%lu d=%lu r=%d mtu=%u "
-                    "to=%lu/%uB fr=%lu fn=%lu/%lu %s=%lums io=%lums svc=%.8s",
-                    state, phones, from_q, to_q, syncing ? "config" : "idle",
+                    "BLE companion%s: %s | paired=%d q=%d/%d sync=%s seq=%lu c=%lu d=%lu r=%d mtu=%u "
+                    "to=%lu/%uB fr=%lu fn=%lu/%lu %s=%lums io=%lums svc=%.8s mc=%d+%d/%lu-%lu",
+                    g_ble_mc ? " (MeshCore app)" : "", state, phones, from_q, to_q, syncing ? "config" : "idle",
                     (unsigned long)latest, (unsigned long)connects,
                     (unsigned long)disconnects, last_reason, (unsigned)mtu,
                     (unsigned long)to_writes, (unsigned)last_to_len,
                     (unsigned long)from_reads, (unsigned long)fromnum_reads,
                     (unsigned long)fromnum_writes, age_label, (unsigned long)age_ms,
-                    (unsigned long)io_age_ms, MTC_BLE_SERVICE_UUID);
+                    (unsigned long)io_age_ms, g_ble_mc ? MCC_BLE_SERVICE_UUID : MTC_BLE_SERVICE_UUID,
+                    lz_mcp_waiting(), g_mc_out_n, (unsigned long)g_mc_sent, (unsigned long)g_mc_lost);
 }
 
 extern "C" int lz_mtc_ble_selftest(char *buf, int n)
@@ -1277,7 +1388,7 @@ extern "C" int lz_mtc_ble_selftest(char *buf, int n)
      * internal RAM WiFi needs. Require the companion to be on already. */
     if(!g_ble_ready)
         return snprintf(buf, n, "BLE mailbox selftest: enable BLE first (companion ble on)");
-    if(g_pair.at != MT_PAIR_NONE || g_ble_count)
+    if(g_pair.at != MT_PAIR_NONE || g_ble_count || g_ble_mc)
         return snprintf(buf, n, "BLE mailbox selftest skipped (active connection/queue)");
     bool old_enabled = g_ble_enabled;
     bool old_connected = g_ble_connected;

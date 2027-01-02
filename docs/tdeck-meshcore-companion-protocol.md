@@ -5,7 +5,7 @@ Status: Phase 5 / V0.8 USB-first protocol foundation. The firmware exposes
 for USB console validation, plus formal `companion mc usb on` MC0 mode for
 `HELLO`, `IDENTITY`, `STATUS`, `NODES`, `THREADS`, `SEND_PUBLIC`, `SEND_DM`,
 `EVENTS`, and `EXIT`. Snapshot revision counters and a bounded event drain are
-implemented; BLE transport and external app compatibility are still planned.
+implemented. The official MeshCore app does not use this protocol: see Compatibility Boundary.
 
 ## Goal
 
@@ -25,9 +25,15 @@ BLE can reuse the same logical lines later, but USB is the V0 transport.
 
 ## Compatibility Boundary
 
-This V0 protocol is not external-app compatible yet. Do not claim that existing
-MeshCore phone or desktop apps can connect to LimitlezzOS through this bridge
-unless a real MeshCore app protocol is confirmed and mapped.
+This V0 protocol is not external-app compatible: existing MeshCore phone or
+desktop apps cannot connect through this USB bridge.
+
+The official app connects over Bluetooth (`companion mc ble on`, or MeshCore >
+Phone app). There the firmware speaks MeshCore's own binary companion protocol,
+as in companion firmware v1.19.0: `src/services/phone_mc.c` is the conversation,
+`src/mt_companion.cpp` the link, with MeshCore's service
+`6e400001-b5a3-f393-e0a9-e50e24dcca9e` and the same pairing as for Meshtastic.
+What the T-Deck cannot do is answered with an error, never accepted and ignored.
 
 For V0, supported clients are test tools and purpose-built LimitlezzOS
 companion experiments. The T-Deck remains the source of truth for MeshCore

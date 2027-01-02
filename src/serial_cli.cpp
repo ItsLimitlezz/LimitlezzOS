@@ -147,6 +147,7 @@ COMMAND cmd_help(void)
         "  mc test              build+verify our advert (proves nodes will accept it)\n"
         "  companion on|off     USB acts as a Meshtastic-app companion radio\n"
         "  companion ble on|off|test  BLE Meshtastic-app companion advertising\n"
+        "  companion mc ble on|off|status  the same for the MeshCore app (one app at a time)\n"
         "  companion mc hello|status|nodes|threads|send|dm|test  MeshCore companion v0\n"
         "  companion mc usb on|off|status|test  USB speaks MeshCore MC0\n"
         "  companion test       loopback-verify the companion protocol\n"
@@ -545,6 +546,20 @@ COMMAND cmd_companion(char *args)
             Serial.println("usage: companion mc usb on|off|status|test");
             return;
         }
+        if(strncmp(sub, "ble", 3) == 0 && (sub[3] == 0 || sub[3] == ' ')) {       /* the official app, on a phone */
+            char *state = sub + 3;
+            while(*state == ' ') state++;
+            if(!LZ_MESHCORE_ENABLED) { Serial.println("[--] MeshCore is not in this firmware"); return; }
+            if(strcmp(state, "on") == 0) {
+                lz_mcc_usb_set_active(false);
+                lz_ble_set_app(LZ_BLE_MC);
+                if(lz_ble_app() != LZ_BLE_MC) { Serial.println("[err] out of memory"); return; }
+            } else if(strcmp(state, "off") == 0) {
+                if(lz_ble_app() == LZ_BLE_MC) lz_ble_set_app(LZ_BLE_OFF);
+            } else if(state[0] && strcmp(state, "status") != 0) { Serial.println("usage: companion mc ble on|off|status"); return; }
+            if(lz_mtc_ble_status) { lz_mtc_ble_status(b, OUT); Serial.println(b); }
+            return;
+        }
         if(!sub[0] || strcmp(sub, "status") == 0) {
             lz_svc_mc_companion_status(b, OUT); Serial.print(b);
             return;
@@ -591,7 +606,7 @@ COMMAND cmd_companion(char *args)
                 Serial.println("[err] mc companion DM failed");
             return;
         }
-        Serial.println("usage: companion mc hello|status|nodes|threads|send <text>|dm <peer> <text>|test|usb on|off|status|test");
+        Serial.println("usage: companion mc hello|status|nodes|threads|send <text>|dm <peer> <text>|test|usb on|off|status|test|ble on|off|status");
         return;
     }
     if(args && strncmp(args, "ble", 3) == 0) {
