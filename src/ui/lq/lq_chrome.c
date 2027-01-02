@@ -6,6 +6,7 @@
  * Paint depends on lq_look() (Glass / Solid / Outdoor).
  */
 #include "lq.h"
+#include "lz_emoji.h"
 #include "lq_fonts.h"
 #include "../theme.h"
 #include "../ui.h"
@@ -514,8 +515,11 @@ lv_obj_t *lq_composer(lv_obj_t *root, const char *text,
     lv_obj_set_flex_flow(plus, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(plus, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
-    lq_label(plus, "\xF0\x9F\x99\x82", LQ_F_TITLE, LQ_INK_PRIMARY);
-    lv_obj_center(plus);
+    /* a box of just the picture: as a letter it has a gap to its right and sits
+     * low in its line, which puts it off the middle of the circle */
+    lv_obj_t *face = lq_label(plus, "\xF0\x9F\x99\x82", &lz_emoji_font, LQ_INK_PRIMARY);
+    lv_label_set_long_mode(face, LV_LABEL_LONG_CLIP);
+    lv_obj_set_size(face, LZ_EMOJI_SIZE, LZ_EMOJI_SIZE);
 
     /* Text or placeholder */
     lv_obj_t *txt;
