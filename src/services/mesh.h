@@ -144,6 +144,10 @@ typedef struct {
 #define LZ_NODE_TEL_UPTIME  0x10u
 #define LZ_NODE_DB_SCHEMA_VERSION 2u
 
+/* The first key of a device stays. Nobody can prove that another one is from the same device,
+ * so the user is asked. OFFERED: not yet; KEPT: they want the old one. */
+enum { LZ_KEY_OK = 0, LZ_KEY_OFFERED, LZ_KEY_KEPT };
+
 typedef struct {
     uint32_t num;                /* node number (low 32 of MAC on Meshtastic) */
     char     id[16];             /* "!7c3af1d0" / "MC-4f8e" */
@@ -158,7 +162,9 @@ typedef struct {
     uint32_t last_heard;         /* epoch seconds */
     bool     contact;            /* purposely added by the user */
     uint8_t  pubkey[32];         /* Meshtastic X25519 public key (PKI DMs) */
-    bool     has_key;            /* pubkey known (learned from NodeInfo this session) */
+    bool     has_key;            /* pubkey known */
+    uint8_t  key_state;          /* LZ_KEY_*. Not saved: it is offered again with their next NodeInfo */
+    uint8_t  key_offered[32];    /* another key somebody sent under this number, not used */
     uint8_t  pos_flags;          /* LZ_NODE_POS_* */
     int32_t  lat_i, lon_i;       /* Meshtastic degrees * 1e7 */
     int32_t  alt_m;              /* meters, if LZ_NODE_POS_ALT */
@@ -172,6 +178,7 @@ typedef struct {
     uint32_t uptime_s;
     uint32_t chan;               /* private channel its last NodeInfo came on, or the only one we know it from; 0 = none */
     bool     pub;                /* also heard on the public channel */
+    uint32_t new_ms;             /* first heard then (lz_tick_ms(), never 0), and not again 10 minutes later, see ensure_node(); 0 = known. Not saved */
 } lz_node_rt;
 
 #define LZ_BROADCAST 0xFFFFFFFFu     /* Meshtastic broadcast addr (primary channel) */
@@ -192,6 +199,8 @@ typedef struct {
     bool     left;               /* private channel the user has left: not in the list any more */
     uint32_t chan;               /* private Meshtastic channel (mt_channel_t.id), 0 = none. Its
                                   * node_num is 0: whoever overlooks this field sends to nobody */
+    bool     stranger;           /* they wrote, and we never did: first to go from a full list. Not saved,
+                                  * lz_svc_init_history_step() finds out again */
 } lz_thread_rt;
 
 /* delivery status for our own DMs */
@@ -652,7 +661,11 @@ void lz_core_on_mc_channel_self(const char *text, uint32_t pkt_id);      /* our 
 void lz_core_on_mc_dm(const uint8_t *pubkey, const char *name, const char *text, float snr);
 void lz_core_on_mc_dm_self(const uint8_t *pubkey, const char *name, const char *text);  /* our DM send */
 /* Meshtastic PKI: learn a node's X25519 public key (from its NodeInfo) */
-void lz_core_on_pubkey(uint32_t from, const uint8_t *pub32);
+bool lz_core_on_pubkey(uint32_t from, const uint8_t *pub32);      /* false = not the key we know them by: do not believe the rest either */
+bool lz_svc_key_answer(lz_node_rt *n, const uint8_t offered[32], bool use);      /* false = it is not that key that is offered */
+#define LZ_KEY_SHORT 16
+const char *lz_key_short(const uint8_t key[32], char out[LZ_KEY_SHORT]);         /* its start, as base64 like in the phone app */
+bool lz_backend_own_key(uint8_t out[32]);                         /* our own, for Meshtastic */
 bool lz_svc_node_pubkey(uint32_t num, uint8_t out32[32]);   /* true if known */
 
 #ifdef __cplusplus

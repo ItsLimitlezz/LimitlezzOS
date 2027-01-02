@@ -96,3 +96,10 @@ const char *lz_mtc_ble_name(void) { static char t[24]; snprintf(t, sizeof t, "Li
 int  lz_mtc_ble_phones(void) { return sim_pair_phones; }
 bool lz_mtc_ble_forget(void) { sim_pair_phones = 0; return true; }
 int  lz_mtc_ble_status(char *buf, int n) { return snprintf(buf, n, "BLE companion: unavailable in simulator"); }
+
+/* a made-up key of our own */
+bool lz_backend_own_key(uint8_t out[32])
+{
+    for(int i = 0; i < 32; i++) out[i] = (uint8_t)(i * 29 + 11);
+    return true;
+}

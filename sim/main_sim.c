@@ -1315,6 +1315,8 @@ int mt_channels_selftest(void);
 int mt_trace_selftest(void);
 int mt_position_selftest(void);
 int mt_preset_selftest(void);
+int flood_selftest(void);
+int key_selftest(void);
 int mt_channels_dump(const char *path);
 
 static long path_size(const char *path)       /* -1 = no such file */
@@ -1606,6 +1608,8 @@ static int codec_selftest(void)
     fails += mt_trace_selftest();
     fails += mt_position_selftest();
     fails += mt_preset_selftest();
+    fails += flood_selftest();
+    fails += key_selftest();
 
     /* 5. POSITION decode: lat/lon fixed32, altitude varint, precision_bits */
     {
@@ -3966,6 +3970,9 @@ int main(int argc, char **argv)
 {
     if(argc >= 2 && strcmp(argv[1], "--selftest") == 0 && codec_selftest()) return 1;
     if(argc >= 2 && strcmp(argv[1], "--simtest") == 0)  return sim_scenario_run();
+    if(argc >= 2 && strcmp(argv[1], "--codectest") == 0) return codec_selftest() != 0;      /* the first part of --selftest */
+    if(argc >= 2 && strcmp(argv[1], "--floodtest") == 0) return flood_selftest() != 0;
+    if(argc >= 2 && strcmp(argv[1], "--keytest") == 0) return key_selftest() != 0;
     if(argc >= 2 && strcmp(argv[1], "--chantest") == 0) return mt_channels_selftest() + mt_preset_selftest() != 0;
     if(argc >= 2 && strcmp(argv[1], "--tracetest") == 0) return mt_trace_selftest() != 0;
     if(argc >= 2 && strcmp(argv[1], "--postest") == 0)  return mt_position_selftest() != 0;
@@ -3974,7 +3981,7 @@ int main(int argc, char **argv)
 
     bool uitest = argc >= 2 && (strcmp(argv[1], "--selftest") == 0 || strcmp(argv[1], "--focustest") == 0 ||
                                 strcmp(argv[1], "--apptest") == 0 || strcmp(argv[1], "--chanuitest") == 0 || strcmp(argv[1], "--posuitest") == 0 ||
-                                strcmp(argv[1], "--phonetest") == 0 || strcmp(argv[1], "--traceuitest") == 0);
+                                strcmp(argv[1], "--phonetest") == 0 || strcmp(argv[1], "--traceuitest") == 0 || strcmp(argv[1], "--keyuitest") == 0);
     bool scrolltest = argc >= 2 && strcmp(argv[1], "--scrolltest") == 0;
     bool newstest = argc >= 2 && strcmp(argv[1], "--newstest") == 0;
     uitest = uitest || scrolltest || newstest;
@@ -4088,6 +4095,8 @@ int main(int argc, char **argv)
         extern int mt_preset_ui_test(void);
         extern int mt_phone_ui_test(void);
         extern int mt_trace_ui_test(void);
+        extern int key_ui_test(void);
+        if(strcmp(argv[1], "--keyuitest") == 0) return key_ui_test() != 0;
         if(strcmp(argv[1], "--traceuitest") == 0) return mt_trace_ui_test() != 0;
         if(strcmp(argv[1], "--chanuitest") == 0) return mt_channels_ui_test() + mt_preset_ui_test() + settings_selftest() != 0;
         if(strcmp(argv[1], "--phonetest") == 0) return mt_phone_ui_test() != 0;
@@ -4106,7 +4115,7 @@ int main(int argc, char **argv)
         if(all) bad += mt_channels_ui_test() + mt_preset_ui_test() + mt_phone_ui_test() + mt_position_ui_test();
         bad += heard_selftest() + settings_selftest();
         if(all) bad += app_rt_selftest(datadir, NULL, NULL);
-        if(all) bad += mt_trace_ui_test() + card_selftest();
+        if(all) bad += mt_trace_ui_test() + key_ui_test() + card_selftest();
         return bad ? 1 : 0;
     }
     if(appshots) {

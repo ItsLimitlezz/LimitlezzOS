@@ -369,6 +369,7 @@ static bool live(void)
         case LZ_V_CHANNEL:    return lz_channel_live();
         case LZ_V_COMPANION:  return lz_companion_live();
         case LZ_V_TRACE:      return lz_trace_live();
+        case LZ_V_KEY:        return lz_key_live();
         case LZ_V_POSITION:   return lz_position_live();
         case LZ_V_MTPRESET:   return lz_mt_preset_live();
         /* these show nothing of it */
@@ -825,6 +826,7 @@ static void build_screen(void)
         case LZ_V_CHANNEL_ADD: lz_scr_channel_add(g_root); break;
         case LZ_V_COMPANION:  lz_scr_companion(g_root); break;
         case LZ_V_TRACE:      lz_scr_trace(g_root); break;
+        case LZ_V_KEY:        lz_scr_key(g_root); break;
         case LZ_V_POSITION:   lz_scr_position(g_root); break;
         case LZ_V_MTPRESET:   lz_scr_mt_preset(g_root); break;
         default: break;

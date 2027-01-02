@@ -953,24 +953,45 @@ lz_node_rt *lz_svc_node_by_shortcode(const char *sc)
     return NULL;
 }
 
+/* Anybody can make up devices, hundreds in a few minutes. So a full table gives up those it
+ * has only just met before those it knows: heard again after a while, or from before the
+ * start. The new ones share LZ_NODES_NEW places then, and a flood only pushes out itself. */
+#define LZ_NODES_NEW     50
+#define LZ_NODE_KNOWN_MS 600000u
+
+static void node_met(lz_node_rt *n)
+{
+    if(n->new_ms && lz_tick_ms() - n->new_ms >= LZ_NODE_KNOWN_MS) n->new_ms = 0;
+}
+
+/* who makes room in a full table: never a contact, and somebody we have a chat with only
+ * if there is nobody else */
+static lz_node_rt *node_to_drop(void)
+{
+    enum { NEW, KNOWN, CHAT, KINDS };
+    lz_node_rt *old[KINDS] = { NULL };
+    int fresh = 0;
+    for(int i = 0; i < g_node_count; i++) {
+        lz_node_rt *n = &g_nodes[i];
+        if(n->contact || n->num == g_id.num) continue;
+        int k = find_thread(n->num) ? CHAT : n->new_ms ? NEW : KNOWN;
+        fresh += k == NEW;
+        if(!old[k] || n->last_heard <= old[k]->last_heard) old[k] = n;
+    }
+    if(fresh >= LZ_NODES_NEW || !old[KNOWN]) return old[NEW] ? old[NEW] : old[CHAT];
+    return old[KNOWN];
+}
+
 static lz_node_rt *ensure_node(uint32_t num, const char *id, lz_net_t net)
 {
     lz_node_rt *n = find_node(num);
-    if(n) return n;
-    if(g_node_count < LZ_MAX_NODES) {
-        n = &g_nodes[g_node_count++];
-    } else {
-        /* table full: evict the stalest non-contact node so new nodes keep
-         * appearing (a busy mesh has more nodes than slots) */
-        int oldest = -1; uint32_t best = 0xFFFFFFFFu;
-        for(int i = 0; i < g_node_count; i++) {
-            if(g_nodes[i].contact || g_nodes[i].num == g_id.num) continue;
-            if(g_nodes[i].last_heard <= best) { best = g_nodes[i].last_heard; oldest = i; }
-        }
-        if(oldest < 0) return NULL;        /* every slot is a saved contact */
-        n = &g_nodes[oldest];
-    }
+    /* On Meshtastic anybody can use any number, also that of somebody on MeshCore */
+    if(n && n->net != net) return NULL;
+    if(n) { node_met(n); return n; }
+    if(g_node_count < LZ_MAX_NODES) n = &g_nodes[g_node_count++];
+    else if(!(n = node_to_drop())) return NULL;       /* every slot is a saved contact */
     memset(n, 0, sizeof *n);
+    n->new_ms = (lz_tick_ms() - 1) | 1u;              /* never in the future */
     nodes_mark_dirty(LZ_NODES_SOON_MS);
     n->num = num;
     n->net = net;
@@ -1254,20 +1275,44 @@ static bool delivery_waits(const char *addr)
     return false;
 }
 
+/* The quietest chat of somebody who wrote and never got a word from us, and is no contact:
+ * one that was read, if there is any. *n: how many there are */
+static lz_thread_rt *thread_stranger(int *n)
+{
+    lz_thread_rt *old = NULL;
+    *n = 0;
+    for(int i = 0; i < g_thread_count; i++) {
+        lz_thread_rt *t = &g_threads[i];
+        if(!t->stranger || t == g_open || t->is_channel || t->muted || delivery_waits(t->addr)) continue;
+        const lz_node_rt *who = find_node(t->node_num);
+        if(who && who->contact) continue;
+        ++*n;
+        if(!old || (!t->unread && old->unread) || (!t->unread == !old->unread && t->last_ts < old->last_ts)) old = t;
+    }
+    return old;
+}
+
 /* Room for one more chat. A full list gives up the one that has been quiet the longest,
  * unless there is something in it to be seen, sent or answered. Its messages stay on the
  * card: it is back with them when the next one arrives, or when it is opened from the
- * contacts. NULL: all are needed. */
+ * contacts. With more than LZ_STRANGERS strangers in the list it is one of theirs, read or
+ * not: anybody can make up people who write, and they must not take the place of others.
+ * NULL: all are needed. */
+#define LZ_STRANGERS 12
 static lz_thread_rt *thread_new(void)
 {
     lz_thread_rt *t = g_thread_count < LZ_MAX_THREADS ? &g_threads[g_thread_count++] : NULL;
     for(int i = 0; !t && i < g_thread_count; i++)      /* a channel that was left, unless its chat is still on the screen */
         if(g_threads[i].left && &g_threads[i] != g_open) { t = &g_threads[i]; g_left_n--; g_threads_saved_n = -1; mark_dirty_now(); }
     if(!t) {
-        for(int i = 0; i < g_thread_count; i++) {
+        int strangers;
+        lz_thread_rt *s = thread_stranger(&strangers);
+        if(strangers > LZ_STRANGERS) t = s;
+        for(int i = 0; i < g_thread_count && !(t && t == s); i++) {
             lz_thread_rt *o = &g_threads[i];
             if(o != g_open && !o->unread && !o->is_channel && !o->muted && !delivery_waits(o->addr) && (!t || o->last_ts < t->last_ts)) t = o;
         }
+        if(!t) t = s;
         if(!t) {
             lz_dbg_log(LZ_DBG_ERR, NULL, "store: chats are full and none can go: no room for a new one");
             return NULL;
@@ -1292,6 +1337,15 @@ static lz_thread_rt *ensure_thread(lz_node_rt *n)
     t->messageable = lz_node_messageable(n);
     t->is_channel = false;
     snprintf(t->path, sizeof t->path, "direct");
+    return t;
+}
+
+/* the chat for a message that came in */
+static lz_thread_rt *thread_from(lz_node_rt *n)
+{
+    bool there = find_thread(n->num) != NULL;
+    lz_thread_rt *t = ensure_thread(n);
+    if(t && !there) t->stranger = true;
     return t;
 }
 
@@ -1593,6 +1647,9 @@ bool lz_svc_init_history_step(void)
         g_threads_dirty = true;
         moved = true;
     }
+    bool wrote = !n;
+    for(int i = 0; i < n; i++) wrote |= ring[i].self;
+    g_threads[t].stranger = !wrote;
     for(int i = 0; i < n; i++)
         if(ring[i].self && ring[i].pkt_id && ring[i].status == LZ_MSG_SENDING) delivery_resume(g_threads[t].addr, &ring[i]);
     if(moved) { reorder_threads(); mark_dirty(); }
@@ -1673,6 +1730,7 @@ bool lz_svc_send_text(lz_thread_rt *t, const char *text)
         return true;
     }
 
+    t->stranger = false;
     uint8_t status = track ? LZ_MSG_SENDING : LZ_MSG_NONE;
     lz_msg_rt m = { .self = true, .ts = ts, .status = status,
                     .pkt_id = track ? pid : 0, .sent_ms = lz_tick_ms() };
@@ -2431,6 +2489,7 @@ void lz_core_on_heard(uint32_t from, float snr)
 {
     lz_node_rt *n = find_node(from);
     if(!n) return;
+    node_met(n);
     if(!isnan(snr)) n->snr = snr;
     n->last_heard = now_epoch();
 }
@@ -2448,7 +2507,7 @@ void lz_core_on_channel_text(uint32_t chan, uint32_t from, uint32_t to, const ch
 
     /* broadcasts go to the LongFast channel (a group chat); directed messages
      * go to that sender's DM thread (which needs the node) */
-    lz_thread_rt *t = broadcast ? (chan ? chan_ensure(chan) : lz_svc_channel_thread()) : (n ? ensure_thread(n) : NULL);
+    lz_thread_rt *t = broadcast ? (chan ? chan_ensure(chan) : lz_svc_channel_thread()) : (n ? thread_from(n) : NULL);
     if(!t) return;                       /* no thread (DM w/o node, or table full): drop, never corrupt */
     if(!broadcast) {
         if(hops_used <= 0) snprintf(t->path, sizeof t->path, "direct");
@@ -2522,10 +2581,20 @@ void lz_core_on_mc_node(const uint8_t *pubkey, const char *name, int adv_type, f
                    ((uint32_t)pubkey[2] << 8) | (uint32_t)pubkey[3];
     char id[16];
     snprintf(id, sizeof id, "MC-%02x%02x", pubkey[0], pubkey[1]);
-    lz_node_rt *n = ensure_node(num, id, LZ_NET_MC);
+    lz_node_rt *n = find_node(num);
+    if(n && n->net != LZ_NET_MC) {       /* a Meshtastic device with this number: made up, unless we know it */
+        if(n->contact || n->num == g_id.num || find_thread(num)) return;
+        n->net = LZ_NET_MC;
+        n->has_key = false;
+        n->key_state = LZ_KEY_OK;
+        snprintf(n->id, sizeof n->id, "%s", id);
+    }
+    /* The number is only the start of the key. Another key with the same start is another
+     * device, made to look like this one. */
+    if(n && n->has_key && memcmp(n->pubkey, pubkey, 32)) return;
+    n = ensure_node(num, id, LZ_NET_MC);
     if(!n) return;
     lz_node_rt was = *n;
-    n->net = LZ_NET_MC;
     memcpy(n->pubkey, pubkey, 32);       /* persist the Ed25519 key so DM ECDH survives reboot */
     n->has_key = true;
     if(name && name[0]) snprintf(n->name, sizeof n->name, "%s", name);
@@ -2560,16 +2629,16 @@ static void mc_thread_append(lz_thread_rt *t, bool self, const char *text)
     if(self) mark_dirty_now(); else mark_dirty();
 }
 
-static lz_thread_rt *mc_dm_thread(const uint8_t *pubkey, const char *name, float snr)
+static lz_thread_rt *mc_dm_thread(const uint8_t *pubkey, const char *name, float snr, bool self)
 {
     uint32_t num = ((uint32_t)pubkey[0] << 24) | ((uint32_t)pubkey[1] << 16) |
                    ((uint32_t)pubkey[2] << 8) | (uint32_t)pubkey[3];
     lz_node_rt *n = find_node(num);
     if(!n) { lz_core_on_mc_node(pubkey, name, 1 /*Chat*/, snr); n = find_node(num); }
-    if(!n) return NULL;
-    n->net = LZ_NET_MC;
+    if(!n || n->net != LZ_NET_MC || (n->has_key && memcmp(n->pubkey, pubkey, 32))) return NULL;      /* not them, see lz_core_on_mc_node() */
     if(name && name[0]) snprintf(n->name, sizeof n->name, "%s", name);
-    lz_thread_rt *t = ensure_thread(n);
+    lz_thread_rt *t = self ? ensure_thread(n) : thread_from(n);
+    if(t && self) t->stranger = false;
     if(t) { t->net = LZ_NET_MC; t->messageable = true; }   /* a chat peer we can DM back */
     return t;
 }
@@ -2595,13 +2664,13 @@ void lz_core_on_mc_channel_self(const char *text, uint32_t pkt_id)
 /* a MeshCore direct message arrived from `pubkey` -> that peer's DM thread */
 void lz_core_on_mc_dm(const uint8_t *pubkey, const char *name, const char *text, float snr)
 {
-    mc_thread_append(mc_dm_thread(pubkey, name, snr), false, text);
+    mc_thread_append(mc_dm_thread(pubkey, name, snr, false), false, text);
 }
 
 /* our own DM send -> show it in that peer's DM thread */
 void lz_core_on_mc_dm_self(const uint8_t *pubkey, const char *name, const char *text)
 {
-    mc_thread_append(mc_dm_thread(pubkey, name, 0.0f), true, text);
+    mc_thread_append(mc_dm_thread(pubkey, name, 0.0f, true), true, text);
 }
 
 void lz_core_on_battery(uint32_t from, int batt)
@@ -2694,22 +2763,58 @@ void lz_core_on_telemetry(uint32_t from, const lz_node_telemetry_t *telem, float
     mark_dirty_node();
 }
 
-/* Meshtastic PKI: store a node's X25519 public key learned from its NodeInfo.
- * Kept in RAM only (re-learned each session); not persisted to nodes.db. */
-void lz_core_on_pubkey(uint32_t from, const uint8_t *pub32)
+static void key_set(lz_node_rt *n, const uint8_t *pub32)
 {
-    lz_node_rt *n = ensure_node(from, NULL, LZ_NET_MT);
-    if(!n) return;
-    if(n->has_key && memcmp(n->pubkey, pub32, 32) == 0) return;   /* unchanged */
     memcpy(n->pubkey, pub32, 32);
     n->has_key = true;
+    n->key_state = LZ_KEY_OK;
+    memset(n->key_offered, 0, sizeof n->key_offered);
     nodes_mark_dirty(LZ_NODES_SOON_MS);   /* persist so DMs survive reboot */
+}
+
+/* Meshtastic PKI: a node's X25519 public key, from its NodeInfo. Anybody can send one under
+ * any number, so only the first key is taken (see LZ_KEY_OFFERED). */
+bool lz_core_on_pubkey(uint32_t from, const uint8_t *pub32)
+{
+    lz_node_rt *n = ensure_node(from, NULL, LZ_NET_MT);
+    if(!n) return false;
+    if(!n->has_key) { key_set(n, pub32); return true; }
+    if(memcmp(n->pubkey, pub32, 32) == 0) return true;
+    if(n->key_state == LZ_KEY_OK || memcmp(n->key_offered, pub32, 32)) {      /* not asked about this one yet */
+        memcpy(n->key_offered, pub32, 32);
+        n->key_state = LZ_KEY_OFFERED;
+        lz_dbg_log(LZ_DBG_SYS, NULL, "%s: another key was offered, the old one stays", n->id);
+        mark_dirty();
+    }
+    return false;
+}
+
+bool lz_svc_key_answer(lz_node_rt *n, const uint8_t offered[32], bool use)
+{
+    if(!n || n->key_state == LZ_KEY_OK || memcmp(n->key_offered, offered, 32)) return false;
+    if(use) { uint8_t k[32]; memcpy(k, offered, sizeof k); key_set(n, k); }
+    else n->key_state = LZ_KEY_KEPT;
+    mark_dirty_now();
+    return true;
+}
+
+const char *lz_key_short(const uint8_t key[32], char out[LZ_KEY_SHORT])
+{
+    static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char *o = out;
+    for(int i = 0; i < 9; i += 3) {
+        uint32_t v = (uint32_t)key[i] << 16 | (uint32_t)key[i + 1] << 8 | key[i + 2];
+        if(i) *o++ = ' ';
+        for(int b = 18; b >= 0; b -= 6) *o++ = B64[v >> b & 63];
+    }
+    *o = 0;
+    return out;
 }
 
 bool lz_svc_node_pubkey(uint32_t num, uint8_t out32[32])
 {
     lz_node_rt *n = find_node(num);
-    if(!n || !n->has_key) return false;
+    if(!n || !n->has_key || n->net != LZ_NET_MT) return false;
     memcpy(out32, n->pubkey, 32);
     return true;
 }
@@ -2908,6 +3013,7 @@ static void merge_node(const lz_node_rt *f)
         if(n) *n = *f;
         return;
     }
+    if(n->net != f->net) { *n = *f; return; }       /* ensure_node(): one of them is made up. The saved one was first */
     lz_node_rt now = *n;
     char blank[8];
     snprintf(blank, sizeof blank, "%.4s", now.id + 1);       /* what ensure_node() gives */
@@ -2923,7 +3029,11 @@ static void merge_node(const lz_node_rt *f)
     if(now.batt >= 0) n->batt = now.batt;
     if(now.hw[0]) memcpy(n->hw, now.hw, sizeof n->hw);
     if(now.dist[0] && now.dist[0] != '-') memcpy(n->dist, now.dist, sizeof n->dist);
-    if(now.has_key) { n->has_key = true; memcpy(n->pubkey, now.pubkey, sizeof n->pubkey); }
+    /* the saved key was there first */
+    bool same = f->has_key && now.has_key && !memcmp(f->pubkey, now.pubkey, sizeof f->pubkey);
+    if(now.has_key && !f->has_key) { n->has_key = true; memcpy(n->pubkey, now.pubkey, sizeof n->pubkey); same = true; }
+    if(same) { n->key_state = now.key_state; memcpy(n->key_offered, now.key_offered, sizeof n->key_offered); }
+    else if(now.has_key && f->net == LZ_NET_MT) { n->key_state = LZ_KEY_OFFERED; memcpy(n->key_offered, now.pubkey, sizeof n->key_offered); }
     if(now.pos_flags) {
         n->pos_flags = now.pos_flags; n->lat_i = now.lat_i; n->lon_i = now.lon_i;
         n->alt_m = now.alt_m; n->pos_time = now.pos_time; n->precision_bits = now.precision_bits;

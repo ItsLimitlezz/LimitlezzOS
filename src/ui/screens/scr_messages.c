@@ -476,7 +476,7 @@ static uint32_t convo_look(const lz_thread_rt *t, const lz_node_rt *peer)
     uint32_t h = lz_hash(lz_hash(0, t, sizeof *t), m, (size_t)n * sizeof *m);
     h = lz_hash(lz_hash(h, &heard, sizeof heard), &peer, sizeof peer);
     if(t->chan) { bool key = lz_chan_by_id(t->chan) != NULL; h = lz_hash(h, &key, sizeof key); }
-    return peer ? lz_hash(h, peer->shortcode, sizeof peer->shortcode) : h;
+    return peer ? lz_hash(lz_hash(h, &peer->key_state, sizeof peer->key_state), peer->shortcode, sizeof peer->shortcode) : h;
 }
 static uint32_t g_convo_look;
 
@@ -508,7 +508,9 @@ void lz_scr_convo(lv_obj_t *root)
     if(!t->chan) snprintf(cap, sizeof cap, "Encrypted \xC2\xB7 %s \xC2\xB7 %s", lz_net_name(t->net), t->addr);
     else snprintf(cap, sizeof cap, "%s", !chan ? "No key for this channel: nothing is sent" :
                   lz_chan_is_open(chan) ? "Not private: its key is public" : "Only people with the key can read this");
-    lv_obj_t *caption = lq_label(body, cap, LQ_F_META, LQ_INK_MUTED);
+    bool asks = peer && peer->key_state == LZ_KEY_OFFERED;
+    if(asks) snprintf(cap, sizeof cap, "Key changed? Check it on their page.");
+    lv_obj_t *caption = lq_label(body, cap, LQ_F_META, asks ? LQ_INK_DANGER : LQ_INK_MUTED);
     lv_obj_set_width(caption, lv_pct(100));
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
 

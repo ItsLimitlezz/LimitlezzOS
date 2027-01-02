@@ -364,6 +364,10 @@ void lz_scr_settings(lv_obj_t *root)
         lz_nav_track_lens(row, i, LQ_R_ROW);   /* make the toggle respond to touch, not just the trackball */
     }
 
+    uint8_t own[32];
+    char mine[LZ_KEY_SHORT];                   /* for others to compare, see scr_key.c */
+    if(lz_backend_own_key(own)) lq_row_value(lq_row(nets, "My Meshtastic key", NULL, false, false), lz_key_short(own, mine));
+
     /* --- grouped rows --- */
     static const struct { const char *title; int first, count; } GROUPS[6] = {
         { "RADIO",   LZ_SET_AIRTIME, 4 }, { "CONNECTIVITY", LZ_SET_WIFI,   4 },
