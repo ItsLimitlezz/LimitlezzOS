@@ -23,6 +23,7 @@
 
 #define LZ_RADIO_PRIO 10           /* of the radio task; the display's is 9, the main loop's 1 */
 #define LZ_BUSY_MS    20           /* longest legitimate BUSY is about 9 ms: crystal start and calibration */
+#define LZ_BUSY_STEP_US 2000       /* of a gap between two looks at BUSY, only so much counts */
 #define LZ_HOLD_MS    500          /* longest hold(): the setup takes 32 ms (tests/radio_bus), 59 if the chip hangs on the way */
 
 class LzRadioHal : public ArduinoHal {
@@ -91,9 +92,13 @@ public:
         if(pin == RADIOLIB_NC) return LOW;
         uint32_t v = ::digitalRead(pin);
         if(pin != m_busy) return v;
+        uint32_t now = ::micros(), step = now - m_seen;
+        m_seen = now;
         if(v == LOW || asleep) m_high = 0;
-        else if(!m_high) m_high = (::micros() - 1) | 1u;                  /* never 0, never in the future */
-        else if(::micros() - m_high > busy_ms * 1000u) dead = true;
+        else if(!m_high) m_high = 1;
+        /* Only time in which we looked counts: writing flash (a software update) stops both
+         * cores for 45 ms and more, and the chip may have been ready, and busy again, in it. */
+        else if((m_high += step < LZ_BUSY_STEP_US ? step : LZ_BUSY_STEP_US) > busy_ms * 1000u) dead = true;
         return dead ? LOW : v;
     }
     void delay(RadioLibTime_t ms) override { if(!dead) ::delay(ms); }
@@ -111,7 +116,8 @@ private:
     bool held(void) { return m_hold && m_owner == xTaskGetCurrentTaskHandle(); }
 
     const uint32_t        m_cs, m_busy;
-    uint32_t              m_high = 0;                     /* BUSY seen high since, micros() */
+    uint32_t              m_high = 0;                     /* BUSY seen high for so many us, + 1; 0 = it was low */
+    uint32_t              m_seen = 0;                     /* when we last looked, micros() */
     uint32_t              m_ahead = 0;
     volatile TaskHandle_t m_owner = NULL;                 /* the task inside a transaction of ours */
     volatile bool         m_hold = false;

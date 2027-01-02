@@ -64,6 +64,7 @@ typedef enum {
     LZ_AS_E_TOO_NEW,
     LZ_AS_E_OTHER_APP,      /* the app of that name here is somebody else's */
     LZ_AS_E_OTHER_DATA,     /* it is gone, but its data is still here */
+    LZ_AS_E_UPDATE,         /* the software update uses the connection */
     LZ_AS_E_COUNT
 } lz_as_err_t;
 

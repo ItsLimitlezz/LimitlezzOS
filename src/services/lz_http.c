@@ -58,6 +58,7 @@ static int fill(lz_http_t *h)
 static int read_line(lz_http_t *h)
 {
     int n = 0;
+    h->line_cut = false;
     for(;;) {
         if(h->in_pos >= h->in_n) {
             int e = fill(h);
@@ -67,6 +68,7 @@ static int read_line(lz_http_t *h)
         char c = (char)h->in[h->in_pos++];
         if(c == '\n') break;
         if(n < (int)sizeof h->line - 1) h->line[n++] = c;
+        else h->line_cut = true;
     }
     if(n && h->line[n - 1] == '\r') n--;
     h->line[n] = 0;
@@ -82,7 +84,7 @@ static const char *header(const char *line, const char *name)
     return line;
 }
 
-static int request(lz_http_t *h, uint32_t from, char *location, int location_cap)
+static int request(lz_http_t *h, uint32_t from)
 {
     bool tls = is_https(h->url);
     const char *host = strstr(h->url, "://") + 3, *path = strpbrk(host, "/?#");
@@ -121,7 +123,9 @@ static int request(lz_http_t *h, uint32_t from, char *location, int location_cap
         const char *v;
         if((v = header(h->line, "Content-Length"))) h->left = strtoll(v, NULL, 10);
         else if((v = header(h->line, "Transfer-Encoding"))) h->chunked = strcasecmp(v, "chunked") == 0;
-        else if((v = header(h->line, "Location"))) snprintf(location, (size_t)location_cap, "%s", v);
+        else if((v = header(h->line, "Location"))) {
+            if(h->line_cut || snprintf(h->next, sizeof h->next, "%s", v) >= (int)sizeof h->next) return LZ_HTTP_BAD;
+        }
         else if((v = header(h->line, "Content-Encoding"))) { if(strcasecmp(v, "identity") != 0) return LZ_HTTP_BAD; }
         else if((v = header(h->line, "Content-Range"))) {
             unsigned long a, b, all;
@@ -138,21 +142,21 @@ int lz_http_get(lz_http_t *h, const char *url, uint32_t from, const volatile boo
     if(!is_url(url) || !clean(url) || snprintf(h->url, sizeof h->url, "%s", url) >= (int)sizeof h->url)
         return LZ_HTTP_BAD;
     for(int hop = 0; ; hop++) {
-        char next[LZ_URL_MAX] = "";
+        h->next[0] = 0;
         h->cancel = cancel;
         h->total = h->left = -1;
         h->start = 0;
         h->chunked = false;
         h->in_n = h->in_pos = 0;
         if(cancel && *cancel) return LZ_HTTP_CANCELLED;
-        int e = request(h, from, next, sizeof next);
+        int e = request(h, from);
         if(e) { lz_http_close(h); return e; }
         if(h->status == 200) { h->start = 0; h->total = h->chunked ? -1 : h->left; return LZ_HTTP_OK; }
         if(h->status == 206 && from && h->start == from) return LZ_HTTP_OK;
         lz_http_close(h);
         if(h->status < 300 || h->status > 399) return h->status == 206 ? LZ_HTTP_BAD : LZ_HTTP_STATUS;
         /* the new address ends up in h->url; `line` is free to build it in */
-        if(hop == MAX_REDIRECTS || !lz_url_resolve(h->url, next, h->line, sizeof h->url)) return LZ_HTTP_BAD;
+        if(hop == MAX_REDIRECTS || !lz_url_resolve(h->url, h->next, h->line, sizeof h->url)) return LZ_HTTP_BAD;
         memcpy(h->url, h->line, sizeof h->url);
     }
 }

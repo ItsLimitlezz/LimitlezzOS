@@ -24,6 +24,8 @@
 #include <unistd.h>
 #endif
 
+const sim_net_t *sim_net;
+
 static void (*g_fn)(void *);
 static SDL_threadID g_task;
 static long g_steps, g_cut, g_slow;
@@ -83,17 +85,19 @@ bool lz_net_online(void) { return true; }
 #ifdef _WIN32
 void *lz_net_open(const char *host, uint16_t port, bool tls, int *result)
 {
+    if(sim_net) return sim_net->dial(host, port, tls, result);
     (void)host; (void)port; (void)tls;
     *result = LZ_NET_UNREACHABLE;
     return NULL;
 }
-bool lz_net_send(void *net, const char *data, int len) { (void)net; (void)data; (void)len; return false; }
-int  lz_net_recv(void *net, uint8_t *buf, int cap) { (void)net; (void)buf; (void)cap; return LZ_NET_LOST; }
+bool lz_net_send(void *net, const char *data, int len) { return sim_net && sim_net->say(net, data, len); }
+int  lz_net_recv(void *net, uint8_t *buf, int cap) { return sim_net ? sim_net->hear(net, buf, cap) : LZ_NET_LOST; }
 void lz_net_close(void *net) { (void)net; }
 #else
 void *lz_net_open(const char *host, uint16_t port, bool tls, int *result)
 {
     *result = LZ_NET_UNREACHABLE;
+    if(sim_net) return sim_net->dial(host, port, tls, result);
     if(tls) return NULL;
     char service[8];
     snprintf(service, sizeof service, "%u", port);
@@ -109,12 +113,16 @@ void *lz_net_open(const char *host, uint16_t port, bool tls, int *result)
     return (void *)(intptr_t)(fd + 1);
 }
 static int sock(void *net) { return (int)(intptr_t)net - 1; }
-bool lz_net_send(void *net, const char *data, int len) { return send(sock(net), data, (size_t)len, 0) == len; }
+bool lz_net_send(void *net, const char *data, int len)
+{
+    return sim_net ? sim_net->say(net, data, len) : send(sock(net), data, (size_t)len, 0) == len;
+}
 int lz_net_recv(void *net, uint8_t *buf, int cap)
 {
+    if(sim_net) return sim_net->hear(net, buf, cap);
     ssize_t n = recv(sock(net), buf, (size_t)cap, 0);
     if(n >= 0) return (int)n;
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? LZ_NET_WAIT : LZ_NET_LOST;
 }
-void lz_net_close(void *net) { close(sock(net)); }
+void lz_net_close(void *net) { if(!sim_net) close(sock(net)); }
 #endif

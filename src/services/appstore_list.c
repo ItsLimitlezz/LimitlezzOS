@@ -18,7 +18,7 @@ static int hex_digit(char c)
     return -1;
 }
 
-static bool unhex(const char *s, uint8_t *out, int n)
+bool lz_as_unhex(const char *s, uint8_t *out, int n)
 {
     for(int i = 0; i < n; i++) {
         int a = hex_digit(s[i * 2]), b = a < 0 ? -1 : hex_digit(s[i * 2 + 1]);
@@ -29,11 +29,11 @@ static bool unhex(const char *s, uint8_t *out, int n)
 }
 
 /* next key of the list; 0 = no more, -1 = not a key */
-static int next_key(const char **p, uint8_t key[32])
+int lz_as_next_key(const char **p, uint8_t key[32])
 {
     while(**p == ' ' || **p == '\r' || **p == '\n') (*p)++;
     if(!**p) return 0;
-    if(!unhex(*p, key, 32)) return -1;
+    if(!lz_as_unhex(*p, key, 32)) return -1;
     *p += 64;
     if(**p && !strchr(" \r\n", **p)) return -1;
     uint8_t any = 0;
@@ -45,7 +45,7 @@ bool lz_as_keys_ok(const char *keys)
 {
     uint8_t key[32];
     int r, n = 0;
-    while((r = next_key(&keys, key)) > 0) n++;
+    while((r = lz_as_next_key(&keys, key)) > 0) n++;
     return r == 0 && n > 0;
 }
 
@@ -108,7 +108,7 @@ static bool js_string(js_t *j, char *out, int cap)
             c = e == 'n' || e == 't' || e == 'r' || e == 'b' || e == 'f' ? ' ' : (unsigned char)e;
             if(e == 'u') {
                 uint8_t h[2];
-                if(j->end - j->p < 4 || !unhex(j->p, h, 2)) { if(cap) out[0] = 0; j->bad = true; return false; }
+                if(j->end - j->p < 4 || !lz_as_unhex(j->p, h, 2)) { if(cap) out[0] = 0; j->bad = true; return false; }
                 j->p += 4;
                 c = (unsigned)h[0] << 8 | h[1];
                 if(c >= 0xD800 && c < 0xE000) c = '?';      /* outside our fonts anyway */
@@ -226,7 +226,7 @@ static bool js_app(js_t *j, lz_as_app_t *a)
         }
         else if(strcmp(key, "sha256") == 0) {
             js_string(j, text, sizeof text);
-            sha = strlen(text) == 64 && unhex(text, a->sha256, 32);
+            sha = strlen(text) == 64 && lz_as_unhex(text, a->sha256, 32);
         }
         else if(strcmp(key, "bytes") == 0) a->bytes = js_number(j);
         else if(strcmp(key, "unpacked") == 0) a->unpacked = js_number(j);
@@ -281,9 +281,9 @@ lz_as_catalog_t *lz_as_list_open(const char *raw, int len, const char *keys, int
     const char *all = keys;
     bool good = false;
     *err = LZ_AS_E_SIGNATURE;
-    if(len <= HEAD_N || memcmp(raw, MAGIC, MAGIC_N) != 0 || !unhex(raw + MAGIC_N, sig, 64) ||
+    if(len <= HEAD_N || memcmp(raw, MAGIC, MAGIC_N) != 0 || !lz_as_unhex(raw + MAGIC_N, sig, 64) ||
        raw[HEAD_N - 1] != '\n') return NULL;
-    while(!good && next_key(&keys, key) > 0)
+    while(!good && lz_as_next_key(&keys, key) > 0)
         good = lz_ed25519_verify(sig, (uint8_t *)raw + HEAD_N, (size_t)(len - HEAD_N), key);
     if(!good) return NULL;
     lz_as_catalog_t *c = lz_as_list_parse(raw + HEAD_N, len - HEAD_N);
@@ -291,7 +291,7 @@ lz_as_catalog_t *lz_as_list_open(const char *raw, int len, const char *keys, int
     if(!c) return NULL;
     c->from.source = (uint8_t)source;
     key_print(key, c->from.key);                    /* the one that signed */
-    while(c->key_n < LZ_AS_MAX_KEYS && next_key(&all, key) > 0) {
+    while(c->key_n < LZ_AS_MAX_KEYS && lz_as_next_key(&all, key) > 0) {
         key_print(key, print);
         memcpy(c->keys[c->key_n++], print, sizeof print);
     }

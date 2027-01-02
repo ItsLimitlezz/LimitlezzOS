@@ -1,9 +1,9 @@
 # T-Deck Upgrade Path
 
-This guide documents the upgrade path that is available today. LimitlezzOS has
-an OTA-capable partition layout, but over-the-air firmware updates are still
-roadmap work. Current releases upgrade through a USB flash of an exact release
-or GitHub Actions artifact.
+This guide documents the upgrade over USB, from an exact release or GitHub Actions
+artifact. Updates over Wi-Fi are built in but not switched on yet, and have not been
+tried on a device: see [software update over Wi-Fi](tdeck-ota-manifest.md). The first
+version that can do them must be installed as described here.
 
 ## Current Support
 
@@ -18,10 +18,9 @@ Supported today:
 
 Not supported yet:
 
-- downloading firmware over Wi-Fi
-- writing a candidate to the inactive OTA slot from the device UI
-- automatic rollback based on a firmware health marker
-- signed OTA manifests or release-channel selection
+- updates over Wi-Fi for users: they need the firmware key and a passed
+  [device test](tdeck-ota-device-test.md) first
+- a choice between release channels
 
 ## Partition Layout
 
@@ -151,7 +150,7 @@ another COM port unless that device's ownership has been confirmed.
 
 ## Rollback
 
-Rollback today means reflashing a previous known-good artifact over USB.
+After a USB flash, rollback means reflashing a previous known-good artifact over USB.
 
 Procedure:
 
@@ -163,8 +162,8 @@ Procedure:
 6. Record whether SD-backed history, settings, Wi-Fi credentials, and local apps
    survived the rollback.
 
-Rollback is not automatic yet. A future OTA implementation must add a health
-marker and boot-slot rollback before release notes can claim automatic recovery.
+Only an update over Wi-Fi goes back by itself when the new version does not start.
+Release notes can claim that once the [device test](tdeck-ota-device-test.md) has passed.
 
 ## Release Notes Checklist
 
@@ -189,5 +188,5 @@ Pause the upgrade and fix the release candidate when:
 - esptool hash verification fails
 - serial smoke cannot reach the `lz>` prompt after the device re-enumerates
 - a normal upgrade erases SD-backed state without a documented migration reason
-- the release claims OTA or automatic rollback support before Phase 10 has
-  implemented and tested it
+- the release claims OTA or automatic rollback support before the
+  [device test](tdeck-ota-device-test.md) has passed

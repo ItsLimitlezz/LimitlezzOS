@@ -2270,7 +2270,7 @@ static bool hex64(const char *s)
     return s[64] == 0;
 }
 
-static bool parse_ota_manifest_json(const char *json, lz_ota_manifest_t *out)
+bool lz_store_ota_manifest_parse(const char *json, lz_ota_manifest_t *out)
 {
     char schema[36];
     if(!json || !out) return false;
@@ -2278,25 +2278,33 @@ static bool parse_ota_manifest_json(const char *json, lz_ota_manifest_t *out)
     out->valid = false;
     out->error[0] = 0;
 
-    if(!json_get_string(json, "schema", schema, sizeof schema))
+    if(!json_get_string_bounded(json, "schema", schema, sizeof schema))
         return ota_fail(out, "missing schema");
     if(strcmp(schema, LZ_OTA_MANIFEST_SCHEMA) != 0)
         return ota_fail(out, "unsupported schema");
-    if(!json_get_string(json, "version", out->version, sizeof out->version))
+    if(!json_get_string_bounded(json, "version", out->version, sizeof out->version))
         return ota_fail(out, "missing version");
-    if(!json_get_string(json, "channel", out->channel, sizeof out->channel))
+    if(!json_get_string_bounded(json, "channel", out->channel, sizeof out->channel))
         return ota_fail(out, "missing channel");
-    if(!json_get_string(json, "board", out->board, sizeof out->board))
+    if(!json_get_string_bounded(json, "board", out->board, sizeof out->board))
         return ota_fail(out, "missing board");
-    if(!json_get_string(json, "firmware_url", out->firmware_url, sizeof out->firmware_url))
+    if(!json_get_string_bounded(json, "firmware_url", out->firmware_url, sizeof out->firmware_url))
         return ota_fail(out, "missing firmware_url");
-    if(!json_get_string(json, "sha256", out->sha256, sizeof out->sha256))
+    if(!json_get_string_bounded(json, "sha256", out->sha256, sizeof out->sha256))
         return ota_fail(out, "missing sha256");
     if(!json_get_u32(json, "size", &out->size_bytes))
         return ota_fail(out, "missing size");
 
-    json_get_string(json, "min_version", out->min_version, sizeof out->min_version);
-    json_get_string(json, "notes_url", out->notes_url, sizeof out->notes_url);
+    /* optional, but one that is there must fit */
+    if(json_value_for(json, "min_version") &&
+       !json_get_string_bounded(json, "min_version", out->min_version, sizeof out->min_version))
+        return ota_fail(out, "bad min_version");
+    if(json_value_for(json, "notes_url") &&
+       !json_get_string_bounded(json, "notes_url", out->notes_url, sizeof out->notes_url))
+        return ota_fail(out, "bad notes_url");
+    if(json_value_for(json, "notes") &&
+       !json_get_string_bounded(json, "notes", out->notes, sizeof out->notes))
+        return ota_fail(out, "bad notes");
 
     if(!safe_ota_token(out->version)) return ota_fail(out, "bad version");
     if(!safe_ota_token(out->channel)) return ota_fail(out, "bad channel");
@@ -2336,7 +2344,7 @@ static bool load_ota_manifest_path(const char *path, lz_ota_manifest_t *out)
     if(n == 0) return ota_fail(out, "empty manifest");
     if(n >= sizeof json - 1) return ota_fail(out, "manifest too large");
 
-    parse_ota_manifest_json(json, out);
+    lz_store_ota_manifest_parse(json, out);
     return true;
 }
 
@@ -2390,17 +2398,17 @@ int lz_store_ota_manifest_selftest(char *buf, int n)
 
     lz_ota_manifest_t m;
     memset(&m, 0, sizeof m);
-    bool ok_valid = parse_ota_manifest_json(good, &m) && m.valid &&
+    bool ok_valid = lz_store_ota_manifest_parse(good, &m) && m.valid &&
                     m.size_bytes == 1539920u && strcmp(m.board, LZ_OTA_BOARD_TDECK) == 0;
 
     memset(&m, 0, sizeof m);
-    bool ok_sha = !parse_ota_manifest_json(bad_sha, &m) &&
+    bool ok_sha = !lz_store_ota_manifest_parse(bad_sha, &m) &&
                   strcmp(m.error, "bad sha256") == 0;
     char sha_error[48];
     snprintf(sha_error, sizeof sha_error, "%s", m.error);
 
     memset(&m, 0, sizeof m);
-    bool ok_size = !parse_ota_manifest_json(bad_size, &m) &&
+    bool ok_size = !lz_store_ota_manifest_parse(bad_size, &m) &&
                    strcmp(m.error, "bad size") == 0;
 
     bool pass = ok_valid && ok_sha && ok_size;

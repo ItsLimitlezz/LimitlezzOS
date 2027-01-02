@@ -46,6 +46,23 @@ bool lz_ota_boot_decide(const lz_ota_boot_signals_t *signals,
     return decide(out, LZ_OTA_BOOT_PENDING_VERIFY, false, false, "waiting for confirmation");
 }
 
+void lz_ota_health_begin(lz_ota_health_t *h, uint32_t now_ms)
+{
+    memset(h, 0, sizeof *h);
+    h->begin_ms = h->last_ms = h->steady_ms = now_ms;
+}
+
+void lz_ota_health_tick(lz_ota_health_t *h, uint32_t now_ms, bool ready, uint32_t frames,
+                        lz_ota_boot_signals_t *out)
+{
+    if((ready && !h->ready) || now_ms - h->last_ms > LZ_OTA_STALL_MS) h->steady_ms = now_ms;
+    if(ready && !h->ready) h->frames = frames;
+    h->ready = ready;
+    h->last_ms = now_ms;
+    out->user_confirmed = ready && frames != h->frames && now_ms - h->steady_ms >= LZ_OTA_STEADY_MS;
+    out->boot_selftest_passed = out->user_confirmed || now_ms - h->begin_ms < LZ_OTA_TRIAL_MS;
+}
+
 static bool self_check(bool expr, char *err, int err_cap, const char *msg)
 {
     if(expr) return true;
@@ -99,6 +116,29 @@ bool lz_ota_boot_selftest(char *err, int err_cap)
                    strcmp(d.reason, "critical fault before confirmation") == 0,
                    err, err_cap, "fault decision failed"))
         return false;
+
+    /* the trial, from 1 s before the clock wraps around, one tick per 100 ms */
+    static const struct { uint32_t ready_at, frame_at, stall_at, valid_at; } T[] = {
+        { 3000, 3100, 0, 23000 }, { 3000, 30000, 0, 30000 }, { 3000, 3100, 20000, 46000 },
+        { 3000, UINT32_MAX, 0, 0 }, { UINT32_MAX, 100, 0, 0 },          /* 0 = goes back */
+    };
+    for(int i = 0; i < (int)(sizeof T / sizeof T[0]); i++) {
+        lz_ota_health_t h;
+        uint32_t t0 = UINT32_MAX - 1000, t = 0;
+        lz_ota_health_begin(&h, t0);
+        memset(&s, 0, sizeof s);
+        s.pending_verify = true;
+        do {
+            t += 100;
+            if(T[i].stall_at && t == T[i].stall_at) t += 6000;
+            lz_ota_health_tick(&h, t0 + t, t >= T[i].ready_at, t >= T[i].frame_at ? 2 : 1, &s);
+            lz_ota_boot_decide(&s, &d);
+        } while(d.action == LZ_OTA_BOOT_PENDING_VERIFY && t < 2 * LZ_OTA_TRIAL_MS);
+        if(!self_check(T[i].valid_at ? d.action == LZ_OTA_BOOT_MARK_VALID && t == T[i].valid_at
+                                     : d.action == LZ_OTA_BOOT_ROLLBACK && t == LZ_OTA_TRIAL_MS,
+                       err, err_cap, "health check failed"))
+            return false;
+    }
 
     return true;
 }

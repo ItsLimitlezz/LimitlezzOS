@@ -121,7 +121,8 @@ Before a release is published:
 
 Deferred roadmap items should be explicit, not treated as hidden bugs. Examples:
 
-- OTA download and automatic rollback remain Phase 10 work until implemented.
+- updates over Wi-Fi and automatic rollback are not to be claimed until the
+  [device test](tdeck-ota-device-test.md) has passed.
 - richer app runtime APIs and network catalog installs remain later app-platform
   work until implemented.
 - BLE companion phone-session behavior must stay marked as in testing until

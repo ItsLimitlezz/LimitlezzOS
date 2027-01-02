@@ -55,6 +55,16 @@ bool  lz_net_send(void *net, const char *data, int len);
 int   lz_net_recv(void *net, uint8_t *buf, int cap);    /* bytes, or LZ_NET_*; waits 200 ms at most */
 void  lz_net_close(void *net);
 
+#ifdef LZ_TARGET_SIM
+/* a made-up server inside the program, for the tests */
+typedef struct {
+    void *(*dial)(const char *host, uint16_t port, bool tls, int *result);
+    bool  (*say)(void *net, const char *data, int len);
+    int   (*hear)(void *net, uint8_t *buf, int cap);
+} sim_net_t;
+extern const sim_net_t *sim_net;
+#endif
+
 #ifdef __cplusplus
 }
 #endif

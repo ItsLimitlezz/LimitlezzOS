@@ -6,6 +6,7 @@
 #include "../../services/appstore.h"
 #include "../../services/gps.h"
 #include "../../services/mt_preset.h"
+#include "../../services/ota.h"
 #include <stdio.h>
 
 static const char *TXPOW[]    = { "Low", "Medium", "High", "Max" };
@@ -37,6 +38,7 @@ static const struct { const char *label, *icon; lq_tile_color_t tile; } SROWS[LZ
     [LZ_SET_CLOCK]    = { "Clock format",       LZ_I_SCHEDULE,   LQ_TILE_SLATE  },
     [LZ_SET_SAVE]     = { "Power saving",       LZ_I_BOLT,       LQ_TILE_GREEN  },
     [LZ_SET_SYSTEM]   = { "System & battery",   LZ_I_MONITORING, LQ_TILE_SLATE  },
+    [LZ_SET_UPDATE]   = { "Software update",    LZ_I_DESCRIPTION, LQ_TILE_GREEN },
     [LZ_SET_TOUCH]    = { "Calibrate touch",    LZ_I_LOCATION,   LQ_TILE_PINK   },
     [LZ_SET_DEV]      = { "Developer Mode",     LZ_I_TERMINAL,   LQ_TILE_RED    },
     [LZ_SET_CARD]     = { "SD card trouble",    LZ_I_FOLDER,     LQ_TILE_RED    },
@@ -128,6 +130,7 @@ static void settings_activate(int f)
         case LZ_SET_CLOCK: S.settings.clock24 = !S.settings.clock24; lz_svc_set_clock24(S.settings.clock24); break;
         case LZ_SET_SAVE: S.settings.save = !S.settings.save; break;
         case LZ_SET_SYSTEM: lz_go(LZ_V_SYSTEM); return;
+        case LZ_SET_UPDATE: lz_go(LZ_V_UPDATE); return;
         case LZ_SET_TOUCH: S.cal_step = 0; lz_go(LZ_V_TOUCHCAL); return;
         case LZ_SET_DEV: S.settings.developer = !S.settings.developer; break;
         case LZ_SET_CARD: lz_go(LZ_V_STORAGE); return;
@@ -269,6 +272,11 @@ static lv_obj_t *settings_row(lv_obj_t *card, int f)
         }
         case LZ_SET_CLOCK: value_chevron(row, S.settings.clock24 ? "24-hour" : "12-hour"); break;
         case LZ_SET_SAVE: lq_row_toggle(row, S.settings.save, false); break;
+        case LZ_SET_UPDATE:
+            if(lz_fw_phase() == LZ_FW_RESTART) lq_row_value(row, "Restart needed");
+            else if(lz_fw_running()) lq_row_value(row, "Running");
+            lq_row_chevron(row);
+            break;
         case LZ_SET_TOUCH: lq_row_chevron(row); break;   /* Calibrate touch (NAV) */
         case LZ_SET_DEV: lq_row_toggle(row, S.settings.developer, false); break;
     }
@@ -368,7 +376,7 @@ void lz_scr_settings(lv_obj_t *root)
     static const struct { const char *title; int first, count; } GROUPS[6] = {
         { "RADIO",   LZ_SET_AIRTIME, 4 }, { "CONNECTIVITY", LZ_SET_WIFI,   4 },
         { "DISPLAY", LZ_SET_BRIGHT,  4 }, { "TIME",         LZ_SET_ZONE,   3 },
-        { "POWER",   LZ_SET_SAVE,    1 }, { "DEVICE",       LZ_SET_SYSTEM, 3 },
+        { "POWER",   LZ_SET_SAVE,    1 }, { "DEVICE",       LZ_SET_SYSTEM, 4 },
     };
     for(int g = 0; g < 6; g++) {
         lq_section(body, GROUPS[g].title, NULL, LQ_INK_MUTED);
