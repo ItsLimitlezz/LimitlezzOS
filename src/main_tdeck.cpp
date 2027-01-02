@@ -50,6 +50,7 @@
 #include "ui/lq/lq.h"
 #include "ui/perf/lz_perf.h"
 #include "ui/pix/lz_pix.h"
+#include "services/battery.h"
 #include "services/mesh.h"
 #include "services/wifi.h"
 #include "services/debug_trace.h"
@@ -1173,6 +1174,19 @@ extern "C" bool lz_backlight_test(int level)
 #define BATTERY_PIN     4        /* ADC1 GPIO4, 2:1 divider (Meshtastic T-Deck) */
 #define BATTERY_MULT    2.11f
 extern "C" uint8_t temprature_sens_read();   /* legacy fallback */
+/* The last readings off the cable, to see how the cell holds up. On USB it stands still,
+ * so that it can be read afterwards: `batt` on the console. */
+static struct { uint32_t s; uint16_t lo, mv; int8_t pct; } g_batt_log[120];
+static unsigned g_batt_n;
+extern "C" void lz_batt_log_print(void)
+{
+    unsigned have = g_batt_n < 120 ? g_batt_n : 120;
+    Serial.printf("%u readings off the cable (uptime s, lowest mV, mV, %%):\n", have);
+    for(unsigned i = g_batt_n - have; i < g_batt_n; i++) {
+        auto &r = g_batt_log[i % 120];
+        Serial.printf("%u %u %u %d\n", (unsigned)r.s, r.lo, r.mv, r.pct);
+    }
+}
 static void tdeck_sysinfo(lz_sysinfo_t *o)
 {
     /* Every status bar asks for this, on every rebuild. Setting up the ADC,
@@ -1181,6 +1195,15 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
     static lz_sysinfo_t c;
     static uint32_t at;
     static bool have;
+    static lz_batt_t batt;
+    static uint32_t cable_at;
+    bool cable = false;
+    if(have && millis() - cable_at >= 250) {      /* the bolt should follow the plug at once */
+        cable_at = millis();
+        int q[4];
+        for(int i = 0; i < 4; i++) q[i] = analogReadMilliVolts(BATTERY_PIN);
+        cable = lz_batt_cable(&batt, (int)(lz_batt_burst(q, 4) * BATTERY_MULT));
+    }
     if(!have) {
         /* cannot change while running. For the image the header is enough:
          * getSketchSize() verifies all of it (~190 ms), and the first frame's
@@ -1192,18 +1215,42 @@ static void tdeck_sysinfo(lz_sysinfo_t *o)
         esp_partition_pos_t pos = { app ? app->address : 0, app ? app->size : 0 };
         if(app && esp_image_get_metadata(&pos, &img) == ESP_OK) c.flash_used_kb = img.image_len / 1024;
     }
-    if(!have || millis() - at >= 2000) {
+    if(!have || cable || millis() - at >= 2000) {
         have = true;
         at = millis();
-        /* battery via ADC; T-Deck has no charge-detect line, so report voltage */
-        int mv = analogReadMilliVolts(BATTERY_PIN);
-        float v = (mv / 1000.0f) * BATTERY_MULT;
-        c.battery_v = v;
-        /* Li-ion 3.3V(0%)..4.2V(100%) rough curve */
-        int pct = (int)((v - 3.3f) / (4.2f - 3.3f) * 100.0f);
-        if(pct < 0) pct = 0; if(pct > 100) pct = 100;
-        c.battery_pct = (v > 2.5f) ? pct : -1;    /* <2.5V => no/over-USB, unknown */
-        c.usb = (v < 2.5f) || (v > 4.3f);
+        /* battery via ADC; T-Deck has no charge-detect line, so all there is, is
+         * the voltage. One reading is off by tens of mV: 16 at once, and
+         * battery.c smooths over time */
+        static bool batt_ready;
+        if(!batt_ready) {
+            batt_ready = true;
+            lz_batt_init(&batt);
+            Preferences p;
+            if(p.begin("lzbatt", true)) {
+                lz_batt_keep_t k;
+                if(p.getBytesLength("keep") == sizeof k && p.getBytes("keep", &k, sizeof k) == sizeof k) lz_batt_load(&batt, &k);
+                p.end();
+            }
+        }
+        int mv[16];
+        for(int i = 0; i < 16; i++) mv[i] = analogReadMilliVolts(BATTERY_PIN);
+        int cell = (int)(lz_batt_burst(mv, 16) * BATTERY_MULT);      /* sorts mv */
+        lz_batt_feed(&batt, cell, at ? at : 1);
+        if(!batt.usb) {
+            auto &r = g_batt_log[g_batt_n++ % 120];
+            r.s = at / 1000; r.lo = (uint16_t)(mv[0] * BATTERY_MULT); r.mv = (uint16_t)cell; r.pct = (int8_t)batt.pct;
+        }
+        c.battery_v = batt.mv / 1000.0f;
+        if(batt.save) {                           /* a few times an hour */
+            batt.save = false;
+            Preferences p;
+            if(p.begin("lzbatt", false)) { p.putBytes("keep", &batt.keep, sizeof batt.keep); p.end(); }
+        }
+        c.battery_pct = batt.pct;                 /* -1: no battery, unknown */
+        c.battery_est = batt.est;
+        c.battery_full_mv = batt.keep.full_mv;
+        c.battery_rate = batt.keep.rate;
+        c.usb = batt.usb;
         c.charging = false;
         c.temp_c = (int)temperatureRead();        /* on-die temp (approx) */
         c.ram_used_kb = c.ram_total_kb - ESP.getFreeHeap() / 1024;
@@ -1638,6 +1685,12 @@ void loop()
     else lz_cli_poll();                        /* otherwise: the text command console */
     uint32_t t1 = millis();
     lz_wdt_at("services");
+    static uint32_t batt_ms;             /* also with the screen off: unplugging must be seen */
+    if(g_boot_stage == BOOT_DONE && millis() - batt_ms >= 250) {
+        batt_ms = millis();
+        lz_sysinfo_t si;
+        tdeck_sysinfo(&si);
+    }
     if(g_boot_stage > BOOT_RADIO) lz_svc_loop();
     uint32_t t2 = millis();
     static int last_wifi = -1;
