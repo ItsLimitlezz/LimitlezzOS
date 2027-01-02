@@ -24,6 +24,7 @@ bool mc_parse(const uint8_t *buf, int len, mc_pkt_t *o)
     if(i >= len) return false;
     uint8_t path_len = buf[i++];
     if(!mc_path_len_valid(path_len)) return false;
+    o->path_len = path_len;
     int size = (path_len >> 6) + 1, path = (path_len & 63) * size;
     i += path;
     if(i >= len) return false;                                /* path overruns, or empty payload */
@@ -262,6 +263,7 @@ int mc_dm_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
     pt[pl++] = type_byte;
     memcpy(pt + pl, text, tl); pl += tl;
     pt[pl++] = 0;                                          /* NUL */
+    if(attempt > 3) pt[pl++] = attempt;
     int padded = (pl + 15) & ~15;
     if(padded > (int)sizeof pt) return -1;
     memset(pt + pl, 0, padded - pl);
@@ -460,9 +462,9 @@ int mc_login_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
 }
 
 /* RESPONSE frame: [dest_hash:1][src_hash:1][mac:2][ct] */
-int mc_response_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
-                       uint8_t dest_hash, uint8_t src_hash, uint32_t tag,
-                       const uint8_t *data, int data_len)
+static int tagged_encode(int type, uint8_t *frame, int cap, const uint8_t shared32[32],
+                         uint8_t dest_hash, uint8_t src_hash, uint32_t tag,
+                         const uint8_t *data, int data_len)
 {
     if(data_len < 0 || 4 + data_len > 176) return -1;
 
@@ -479,7 +481,7 @@ int mc_response_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
     int need = 2 + 1 + 1 + 2 + padded;
     if(need > cap) return -1;
     int fl = 0;
-    frame[fl++] = (MC_PAYLOAD_RESPONSE << MC_TYPE_SHIFT) | MC_ROUTE_FLOOD;
+    frame[fl++] = (uint8_t)(type << MC_TYPE_SHIFT) | MC_ROUTE_FLOOD;
     frame[fl++] = 0;
     frame[fl++] = dest_hash;
     frame[fl++] = src_hash;
@@ -487,6 +489,20 @@ int mc_response_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
     frame[fl++] = mac[1];
     memcpy(frame + fl, ct, padded); fl += padded;
     return fl;
+}
+
+int mc_response_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
+                       uint8_t dest_hash, uint8_t src_hash, uint32_t tag,
+                       const uint8_t *data, int data_len)
+{
+    return tagged_encode(MC_PAYLOAD_RESPONSE, frame, cap, shared32, dest_hash, src_hash, tag, data, data_len);
+}
+
+int mc_request_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
+                      uint8_t dest_hash, uint8_t src_hash, uint32_t tag,
+                      const uint8_t *data, int data_len)
+{
+    return tagged_encode(MC_PAYLOAD_REQ, frame, cap, shared32, dest_hash, src_hash, tag, data, data_len);
 }
 
 /* decode a RESPONSE payload: [dest_hash][src_hash][mac:2][ct...] */

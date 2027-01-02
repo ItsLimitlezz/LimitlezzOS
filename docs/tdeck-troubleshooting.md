@@ -235,7 +235,8 @@ USB companion:
 
 BLE companion:
 
-- `companion ble on` enables BLE diagnostics.
+- `companion ble on` enables BLE diagnostics, `companion mc ble on` does for the MeshCore app.
+- An app finds the T-Deck only while Bluetooth is on for that app: it serves one of the two at a time.
 - The official app connect-then-disconnect issue is still tracked as a known
   validation gap; do not mark BLE phone validation complete from the mailbox
   selftest alone.

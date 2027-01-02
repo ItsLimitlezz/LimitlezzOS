@@ -370,6 +370,7 @@ void lz_svc_add_contact(lz_node_rt *n);
 void lz_svc_remove_contact(lz_node_rt *n);
 bool lz_node_messageable(const lz_node_rt *n);          /* people, not infrastructure */
 int  lz_svc_node_count(lz_net_t net);
+bool lz_svc_mc_forget(const uint8_t pub[32]);           /* the MeshCore node with this key is not in the list any more, until it is heard again */
 const char *lz_svc_mt_role_label(int role);
 const char *lz_svc_mt_hw_label(int hw);
 
@@ -600,20 +601,44 @@ bool lz_backend_mc_login(const char *name, const char *password); /* ANON_REQ lo
 bool lz_backend_mc_cli(const char *name, const char *command);     /* TXT_MSG with txt_type CLI_DATA */
 int  lz_backend_mc_cli_pop(char *buf, int n);   /* next remote-admin output line; 0 if none */
 int  lz_backend_mc_sessions(char *buf, int n);  /* list login sessions; returns count */
+/* for the MeshCore app on a phone (phone_mc.c), which names nodes by their key. false = it was
+ * not sent. *wait_ms: an answer that has not come until then does not come */
+typedef struct { uint32_t khz, bw_hz; uint8_t sf, cr; } lz_mc_radio_t;
+typedef struct {
+    uint8_t     type, attempt;           /* MC_TXT_TYPE_*; and which repeat this is, from 0 */
+    bool        show;                    /* also in our chat with them */
+    uint32_t    ts;
+    const char *text;
+} lz_mc_text_t;
+const uint8_t *lz_backend_mc_key(void);  /* our public key, NULL = it could not be read */
+void lz_backend_mc_radio(lz_mc_radio_t *out);
+bool lz_backend_mc_ready(const uint8_t pub[32]);     /* the secret shared with them is there. false = it is being worked out, ask again */
+bool lz_backend_mc_text(const uint8_t pub[32], const lz_mc_text_t *t, uint8_t ack4[4], uint32_t *wait_ms);
+bool lz_backend_mc_public_at(uint32_t ts, const char *text);          /* in one packet, with the app's own time */
+bool lz_backend_mc_login_to(const uint8_t pub[32], uint32_t since, const char *password, uint32_t *wait_ms);
+bool lz_backend_mc_request(const uint8_t pub[32], const uint8_t *data, int len, uint32_t *tag, uint32_t *wait_ms);
+/* 0 = a signature is being worked out, the same again in the next pass; -1 = no */
+int  lz_backend_mc_self_advert(uint8_t *out, int cap);                /* as it would be sent; its length */
+int  lz_backend_mc_import(const uint8_t *frame, int len);             /* somebody's advert: 1 = they are in the list now */
+/* Bluetooth is for the app of one network at a time. What is switched off or on with it: see mt_companion.cpp */
+typedef enum { LZ_BLE_OFF, LZ_BLE_MT, LZ_BLE_MC } lz_ble_app_t;
+lz_ble_app_t lz_ble_app(void);
+void lz_ble_set_app(lz_ble_app_t app);
+bool lz_ble_connected(void);             /* a paired phone, with either app */
+const char *lz_ble_name(lz_ble_app_t app);           /* what a phone sees */
 /* companion bridge: USB serial speaks the Meshtastic app protocol when active */
 bool lz_mtc_active(void);
 void lz_mtc_set_active(bool on);
 bool lz_mtc_any_active(void);
 void lz_mtc_ble_begin(void);
 void lz_mtc_ble_poll(void);
-bool lz_mtc_ble_enabled(void);
-bool lz_mtc_ble_connected(void);
-void lz_mtc_ble_set_enabled(bool on);
+bool lz_mtc_ble_enabled(void);           /* Bluetooth is on, for whichever app */
+bool lz_mtc_ble_connected(void);         /* the Meshtastic app is there */
+void lz_mtc_ble_set_enabled(bool on);    /* on for the Meshtastic app, or off */
 int  lz_mtc_ble_status(char *buf, int n);
 uint32_t lz_mtc_pair_pin(void);          /* to be shown while a phone is being paired, else 0 */
 bool lz_mtc_pair_wakes(void);            /* false: too many failed, so it does not light up the screen */
 void lz_mtc_pair_cancel(void);
-const char *lz_mtc_ble_name(void);      /* what a phone sees */
 int  lz_mtc_ble_phones(void);            /* how many are paired */
 bool lz_mtc_ble_forget(void);            /* all of them. Switches Bluetooth off and on if it is on */
 int  lz_mtc_ble_selftest(char *buf, int n);

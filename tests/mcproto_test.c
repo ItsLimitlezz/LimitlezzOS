@@ -232,6 +232,17 @@ int main(void)
         uint8_t bad[32]; memcpy(bad, sh, 32); bad[0] ^= 1;
         CHECK(!mc_path_decode(&p, bad, &pm), "PATH wrong key rejected");
 
+        /* the answer to a flooded request comes in a PATH, whole */
+        uint8_t d3[2 + 120] = { 0x00, MC_PAYLOAD_RESPONSE }, f3[180];
+        for(int i = 2; i < (int)sizeof d3; i++) d3[i] = (uint8_t)i;
+        memcpy(f3, f, 4);
+        n = 4; n += etm(sh, f3 + n, d3, sizeof d3);
+        CHECK(mc_parse(f3, n, &p) && mc_path_decode(&p, sh, &pm) && pm.extra_type == MC_PAYLOAD_RESPONSE && pm.extra_len >= 120 &&
+              !memcmp(pm.extra, d3 + 2, 120), "PATH with a long RESPONSE");
+
+        uint8_t hops[8] = { (MC_PAYLOAD_ACK << MC_TYPE_SHIFT) | MC_ROUTE_FLOOD, 0x40 | 1, 0xAB, 0xCD, 1, 2, 3, 4 };
+        CHECK(mc_parse(hops, 8, &p) && p.path_len == (0x40 | 1) && p.payload_len == 4, "the path length is kept as sent");
+
         data[0] = 0xC0 | 1;                      /* reserved hash size */
         n = 4; n += etm(sh, f + n, data, dl);
         CHECK(mc_parse(f, n, &p) && !mc_path_decode(&p, sh, &pm), "PATH bad path_len rejected");
@@ -365,6 +376,30 @@ int main(void)
             CHECK(mc_login_reply_ok(r.data, r.data_len, &adm, &perm), "login_reply_ok true");
             CHECK(adm == true, "is_admin true");
             CHECK(perm == 7, "perms == 7");
+        }
+
+        /* a request: the same layout, and another type */
+        {
+            uint8_t data[9] = { 0x01, 0, 0, 0, 0, 9, 8, 7, 6 };
+            mc_pkt_t q;
+            mc_response_t r;
+            int nq = mc_request_encode(frame, sizeof frame, shared32, dest_hash, src_hash, 0x55667788, data, 9);
+            CHECK(nq > 0 && mc_parse(frame, nq, &q) && q.payload_type == MC_PAYLOAD_REQ, "request frame");
+            CHECK(!mc_response_decode(&q, shared32, &r), "a request is no response");
+            q.payload_type = MC_PAYLOAD_RESPONSE;
+            CHECK(mc_response_decode(&q, shared32, &r) && r.tag == 0x55667788 && !memcmp(r.data, data, 9), "its tag and data");
+            CHECK(mc_request_encode(frame, 20, shared32, dest_hash, src_hash, 1, data, 9) == -1, "request_encode cap too small");
+        }
+
+        /* repeats of a message: each another packet, also those whose number does not fit in its two bits */
+        {
+            uint8_t f1[200], f5[200], a1[4], a5[4];
+            mc_pkt_t q;
+            mc_dm_msg_t m;
+            int n1 = mc_dm_encode(f1, sizeof f1, shared32, dest_hash, src_hash, ts, MC_TXT_TYPE_PLAIN, 1, "hi", sender_pub, a1);
+            int n5 = mc_dm_encode(f5, sizeof f5, shared32, dest_hash, src_hash, ts, MC_TXT_TYPE_PLAIN, 5, "hi", sender_pub, a5);
+            CHECK(n1 == n5 && memcmp(f1, f5, (size_t)n1) != 0 && !memcmp(a1, a5, 4), "attempt 5: another packet, acknowledged like 1");
+            CHECK(mc_parse(f5, n5, &q) && mc_dm_decode(&q, shared32, &m) && !strcmp(m.text, "hi") && m.attempt == 1, "and it reads the same");
         }
 
         /* f. decode with different shared secret -> false */

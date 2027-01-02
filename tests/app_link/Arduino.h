@@ -73,11 +73,21 @@ struct NimBLECharacteristic {
     int  props = 0;
     NimBLECharacteristicCallbacks *calls = nullptr;
     void setValue(const uint8_t *b, size_t n) { value.assign(n ? (const char *)b : "", n); }
-    void notify(const uint8_t *, size_t, uint16_t) {}
+    inline bool notify(const uint8_t *b, size_t n, uint16_t conn);
     std::string getValue() { return value; }
     void setCallbacks(NimBLECharacteristicCallbacks *c) { calls = c; }
 };
-inline NimBLECharacteristic g_chr[3];                /* in the order they are made: from, to, number */
+inline NimBLECharacteristic g_chr[5];                /* in the order they are made: from, to, number; of the MeshCore app: to us, from us */
+inline std::vector<std::string> g_told;              /* what the MeshCore app was notified of */
+inline int g_deaf;                                   /* so many notifications find no buffer */
+bool NimBLECharacteristic::notify(const uint8_t *b, size_t n, uint16_t conn)
+{
+    if(this != &g_chr[4]) return true;
+    if(!g_phone.paired || conn != g_phone.conn) return false;
+    if(g_deaf > 0) { g_deaf--; return false; }
+    g_told.emplace_back((const char *)b, n);
+    return true;
+}
 struct NimBLEService {
     int n = 0;
     NimBLECharacteristic *createCharacteristic(const char *, int props, int) { g_chr[n].props = props; return &g_chr[n++]; }
@@ -85,7 +95,7 @@ struct NimBLEService {
 struct NimBLEServer {
     NimBLEService svc;
     void setCallbacks(NimBLEServerCallbacks *c, bool) { g_ble_calls = c; }
-    NimBLEService *createService(const char *) { svc.n = 0; return &svc; }
+    NimBLEService *createService(const char *) { return &svc; }
     void start() {}
     void updateConnParams(uint16_t, int, int, int, int) {}
     void setDataLen(uint16_t, int) {}
@@ -100,19 +110,22 @@ struct NimBLEServer {
 };
 inline NimBLEServer g_ble_srv;
 struct NimBLEAdvertising {
-    void setName(const char *) {}
-    void addServiceUUID(const char *) {}
-    void enableScanResponse(bool) {}
+    std::string name, uuid;
+    bool        more = false, name_apart = false;    /* in the scan response: whether that was so when it got the name */
+    void setName(const char *s) { name = s; name_apart = more; }
+    void addServiceUUID(const char *s) { uuid = s; }
+    void enableScanResponse(bool on) { more = on; }
     bool isAdvertising() { return false; }
 };
+inline NimBLEAdvertising g_adv;
 struct NimBLEDevice {
     static bool init(const char *) { return true; }
     static void setMTU(int) {}
     static void setSecurityAuth(bool, bool, bool) {}
     static void setSecurityIOCap(int) {}
-    static NimBLEServer *createServer() { return &g_ble_srv; }
-    static NimBLEAdvertising *getAdvertising() { static NimBLEAdvertising a; return &a; }
+    static NimBLEServer *createServer() { g_ble_srv.svc.n = 0; return &g_ble_srv; }
+    static NimBLEAdvertising *getAdvertising() { return &g_adv; }
     static void startAdvertising() {}
     static void stopAdvertising() {}
-    static void deinit(bool) {}
+    static void deinit(bool) { g_adv = {}; }
 };

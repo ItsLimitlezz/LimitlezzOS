@@ -25,6 +25,7 @@
 #include "services/mt_position.h"
 #include "services/mt_preset.h"
 #include "services/mcproto.h"
+#include "services/phone_mc.h"
 #include "services/mc_x25519.h"
 #include "mtpki.h"
 #include "services/debug_trace.h"
@@ -1395,6 +1396,7 @@ static void handle_rx_mc(uint8_t *buf, int len, float snr)
             if(mc_advert_replay(a.pubkey, a.timestamp)) return;   /* old/replayed or reflood copy */
             lz_core_on_mc_node(a.pubkey, a.has_name ? a.name : NULL, a.adv_type, snr);  /* persists key for DM ECDH */
             lz_core_on_mesh_time(LZ_NET_MC, a.pubkey, a.timestamp);
+            lz_mcp_on_advert(a.pubkey);
             Serial.printf("[mc] ADVERT %s (snr %.1f)\n", a.has_name ? a.name : "(noname)", snr);
         }
     } else if(p.payload_type == MC_PAYLOAD_GRP_TXT) {
@@ -1409,7 +1411,10 @@ static void handle_rx_mc(uint8_t *buf, int len, float snr)
             bool mine = g.sender[0] && me[0] && strcmp(g.sender, me) == 0;
             Serial.printf("[mc] Public  %s: %s  (snr %.1f)%s\n",
                           g.sender[0] ? g.sender : "?", g.text, snr, mine ? " [self]" : "");
-            if(!mine) lz_core_on_mc_channel_text(g.sender, g.text, snr);  /* not our own from before a restart */
+            if(!mine) {                                            /* not our own from before a restart */
+                lz_core_on_mc_channel_text(g.sender, g.text, snr);
+                lz_mcp_on_public(&g, &p, snr);
+            }
         } else {
             Serial.printf("[mc] GRP_TXT chan=%02x (not Public / undecodable)\n",
                           mc_group_channel_hash(&p));
@@ -1439,7 +1444,9 @@ static void handle_rx_mc(uint8_t *buf, int len, float snr)
 /* a received packet; may be changed in place (relay header) */
 static void handle_rx(int prof, uint8_t *buf, int len, float snr, int rssi)
 {
-    if(prof == PROF_MT) handle_rx_mt(buf, len, snr, rssi); else handle_rx_mc(buf, len, snr);
+    if(prof == PROF_MT) { handle_rx_mt(buf, len, snr, rssi); return; }
+    lz_mcp_on_raw(buf, len, snr, rssi);
+    handle_rx_mc(buf, len, snr);
 }
 
 /* Is everything there that this packet needs? If not, the key task gets it. Nothing else
@@ -1779,12 +1786,11 @@ static void mc_announce(uint32_t now)
 #define MC_PUBLIC_BODY_MAX 140
 
 /* the hash of the queued packet, 0 = not queued */
-static uint32_t mc_send_one(const lz_identity_t *id, const char *text, uint8_t burst)
+static uint32_t mc_send_one(const lz_identity_t *id, const char *text, uint8_t burst, uint32_t ts = lz_svc_epoch())
 {
     uint8_t frame[200];
     mc_pkt_t p;
-    int n = mc_group_encode(frame, sizeof frame, MC_PUBLIC_SECRET,
-                            lz_svc_epoch(), id->long_name, text);
+    int n = mc_group_encode(frame, sizeof frame, MC_PUBLIC_SECRET, ts, id->long_name, text);
     if(n <= 0 || !mc_parse(frame, n, &p)) return 0;
     txq_t *e = tx_frame(PROF_MC, frame, n);
     if(!e) return 0;
@@ -1830,11 +1836,19 @@ extern "C" bool lz_backend_mc_send_public(const char *text)
     return ok;
 }
 
+extern "C" bool lz_backend_mc_public_at(uint32_t ts, const char *text)
+{
+    if(!g_ok || !g_net_mc || !text || !text[0]) return false;
+    uint32_t h = mc_send_one(lz_svc_identity(), text, 0, ts);
+    if(h) lz_core_on_mc_channel_self(text, h);
+    return h != 0;
+}
+
 /* ---- MeshCore direct messages (TXT_MSG, M4) ---------------------------------
  * DMs use a per-peer X25519 ECDH secret from the Ed25519 identities. Peer pubkeys
  * live in the node table (persisted to nodes.db via lz_core_on_mc_node), so DM
  * decode/targeting survives a reboot — no separate RAM cache. */
-#define MC_DM_PEND_N  6
+#define MC_DM_PEND_N  8        /* the phone app repeats, and each try has its own ack */
 static struct { uint8_t ack4[4]; char peer[24]; uint32_t t_ms; bool used; } g_mc_dm_pend[MC_DM_PEND_N];
 
 static void send_mc_ack(const uint8_t ack4[4])
@@ -1901,8 +1915,9 @@ static int mc_admin_find(const uint8_t pub[32])
 }
 
 /* a RESPONSE from a peer; data = bytes after the 4-byte tag. Only answers to a login we sent count. */
-static void mc_on_response(const uint8_t pub[32], const char *pname, const uint8_t *data, int len)
+static void mc_on_response(const uint8_t pub[32], const char *pname, uint32_t tag, const uint8_t *data, int len)
 {
+    lz_mcp_on_response(pub, tag, data, len);           /* it may be for the phone app, which asks more than that */
     int s = mc_admin_find(pub);
     if(s < 0 || !g_mc_admin[s].pending) return;        /* unsolicited */
     own_heard(PROF_MC);
@@ -1947,6 +1962,7 @@ static void handle_mc_dm(const mc_pkt_t *p, float snr)
     memcpy(ppub, peer->pubkey, 32);
     snprintf(pname, sizeof pname, "%s", peer->name);
     if(dm.txt_type == MC_TXT_TYPE_CLI_COMMAND) return;   /* we never execute remote commands */
+    lz_mcp_on_dm(ppub, &dm, p, snr);
     if(dm.txt_type == MC_TXT_TYPE_CLI_DATA) {            /* reply to our CLI command: only from a server we logged in to */
         int s = mc_admin_find(ppub);
         if(s >= 0 && g_mc_admin[s].ok) { own_heard(PROF_MC); mc_cli_output(pname[0] ? pname : "?", dm.text); }
@@ -1970,6 +1986,7 @@ static void handle_mc_ack(const uint8_t *ack4)
         if(g_mc_dm_pend[i].used && memcmp(g_mc_dm_pend[i].ack4, ack4, 4) == 0) {
             Serial.printf("[mc] DM to %s DELIVERED\n", g_mc_dm_pend[i].peer);
             g_mc_dm_pend[i].used = false;
+            lz_mcp_on_ack(ack4, millis() - g_mc_dm_pend[i].t_ms);
             own_heard(PROF_MC);
             return;
         }
@@ -1985,8 +2002,11 @@ static void handle_mc_path(const mc_pkt_t *p)
     const mc_path_msg_t &pm = o.path;
     Serial.printf("[mc] PATH from %s: %d hop(s)\n", n->name, pm.path_len & 63);
     if(pm.extra_type == MC_PAYLOAD_ACK && pm.extra_len >= 4) handle_mc_ack(pm.extra);
-    else if(pm.extra_type == MC_PAYLOAD_RESPONSE && pm.extra_len > 4)
-        mc_on_response(n->pubkey, n->name, pm.extra + 4, pm.extra_len - 4);
+    else if(pm.extra_type == MC_PAYLOAD_RESPONSE && pm.extra_len > 4) {
+        uint32_t tag;
+        memcpy(&tag, pm.extra, 4);
+        mc_on_response(n->pubkey, n->name, tag, pm.extra + 4, pm.extra_len - 4);
+    }
 }
 
 /* a RESPONSE addressed to us (login reply) */
@@ -1994,24 +2014,18 @@ static void handle_mc_response(const mc_pkt_t *p)
 {
     mc_open_t o;
     const lz_node_rt *n = mc_sender(p, &o);
-    if(n) mc_on_response(n->pubkey, n->name, o.resp.data, o.resp.data_len);
+    if(n) mc_on_response(n->pubkey, n->name, o.resp.tag, o.resp.data, o.resp.data_len);
 }
 
 /* remote admin: log in to a repeater / room server (ANON_REQ). The reply shows up
  * as a Terminal line via lz_backend_mc_cli_pop. */
-extern "C" bool lz_backend_mc_login(const char *name, const char *password)
+static bool mc_login_send(const uint8_t ppub[32], const char *pname, bool room, uint32_t since, const char *password)
 {
-    if(!g_ok || !g_mc_id_ok || !g_net_mc || !name || !name[0] || !password) return false;
-    uint8_t ppub[32]; char pname[24]; bool room = false;
-    if(!mc_find_peer(name, ppub, pname, sizeof pname, &room)) return false;
-
     pk_job_t j = pk_secret(PK_MC, ppub);
     const uint8_t *shared = pk_get(&j)->out;
     uint8_t frame[200];
-    uint32_t now_s = lz_svc_epoch();
-    uint32_t sync_since = room ? (now_s ? now_s : 0xFFFFFFFFu) : 0;   /* admin session: no backlog replay */
     int n = mc_login_encode(frame, sizeof frame, shared, ppub[0], g_mc_pub,
-                            now_s, room, sync_since, password);
+                            lz_svc_epoch(), room, since, password);
     if(n <= 0) return false;
     txq_t *e = tx_frame(PROF_MC, frame, n);
     if(e) {
@@ -2030,6 +2044,15 @@ extern "C" bool lz_backend_mc_login(const char *name, const char *password)
         Serial.printf("[mc] login sent to %s%s\n", pname, room ? " (room)" : "");
     }
     return e != NULL;
+}
+
+extern "C" bool lz_backend_mc_login(const char *name, const char *password)
+{
+    if(!g_ok || !g_mc_id_ok || !g_net_mc || !name || !name[0] || !password) return false;
+    uint8_t ppub[32]; char pname[24]; bool room = false;
+    if(!mc_find_peer(name, ppub, pname, sizeof pname, &room)) return false;
+    uint32_t now_s = lz_svc_epoch();
+    return mc_login_send(ppub, pname, room, room ? (now_s ? now_s : 0xFFFFFFFFu) : 0, password);   /* admin session: no backlog replay */
 }
 
 /* remote admin: send one CLI command (needs a successful login first) */
@@ -2112,6 +2135,39 @@ static void keys_service(void)
     g_mc_chat_new = !pk_ask(&j);
 }
 
+/* queue a text for a peer; an ack for it is looked out for, unless it is a command. Returns the length on air, 0 = not queued */
+static int mc_text_send(const uint8_t ppub[32], const char *pname, const lz_mc_text_t *t, uint8_t *ack_out)
+{
+    pk_job_t j = pk_secret(PK_MC, ppub);
+    const uint8_t *shared = pk_get(&j)->out;          /* there since the chat was opened */
+    bool plain = t->type == MC_TXT_TYPE_PLAIN;
+    uint8_t frame[200], ack4[4];
+    int n = mc_dm_encode(frame, sizeof frame, shared, ppub[0], g_mc_pub[0],
+                         t->ts, t->type, t->attempt, t->text, g_mc_pub, ack4);
+    if(n <= 0) return 0;
+    txq_t *e = tx_frame(PROF_MC, frame, n);
+    if(!e) return 0;
+    e->kind = plain ? t->show ? TXK_MC_DM : TXK_NONE : TXK_MC_CLI;
+    e->dwell_from = plain ? ACK_FROM_MC : 0;          /* both on: be on MeshCore when the ACK comes */
+    e->dwell_ms = plain ? ACK_DWELL_MC : ADMIN_DWELL_MC;
+    memcpy(e->pub, ppub, 32);
+    snprintf(e->name, sizeof e->name, "%s", pname);
+    snprintf(e->text, sizeof e->text, "%s", t->text);
+    if(t->show) lz_core_on_mc_dm_self(ppub, pname, t->text);      /* show our send in the thread */
+    if(!plain) return n;
+    int slot = 0;                                     /* a free one, or the oldest */
+    for(int i = 0; i < MC_DM_PEND_N; i++) {
+        if(!g_mc_dm_pend[i].used) { slot = i; break; }
+        if((int32_t)(g_mc_dm_pend[i].t_ms - g_mc_dm_pend[slot].t_ms) < 0) slot = i;
+    }
+    memcpy(g_mc_dm_pend[slot].ack4, ack4, 4);
+    snprintf(g_mc_dm_pend[slot].peer, sizeof g_mc_dm_pend[slot].peer, "%s", pname);
+    g_mc_dm_pend[slot].t_ms = millis();
+    g_mc_dm_pend[slot].used = true;
+    if(ack_out) memcpy(ack_out, ack4, 4);
+    return n;
+}
+
 /* send a direct message to a known MeshCore peer (matched by node-name substring). */
 extern "C" bool lz_backend_mc_dm(const char *name, const char *text)
 {
@@ -2128,31 +2184,97 @@ extern "C" bool lz_backend_mc_dm(const char *name, const char *text)
         }
     if(!found) return false;                          /* unknown peer: need their advert first */
 
-    pk_job_t j = pk_secret(PK_MC, ppub);
-    const uint8_t *shared = pk_get(&j)->out;          /* there since the chat was opened */
-    uint8_t frame[200], ack4[4];
-    uint32_t ts = lz_svc_epoch();
-    int n = mc_dm_encode(frame, sizeof frame, shared, ppub[0], g_mc_pub[0],
-                         ts, MC_TXT_TYPE_PLAIN, 0, text, g_mc_pub, ack4);
-    if(n <= 0) return false;
-    txq_t *e = tx_frame(PROF_MC, frame, n);
-    if(e) {
-        e->kind = TXK_MC_DM;
-        e->dwell_from = ACK_FROM_MC;                  /* both on: be on MeshCore when the ACK comes */
-        e->dwell_ms = ACK_DWELL_MC;
-        memcpy(e->pub, ppub, 32);
-        snprintf(e->name, sizeof e->name, "%s", pname);
-        snprintf(e->text, sizeof e->text, "%s", text);
-        lz_core_on_mc_dm_self(ppub, pname, text);     /* show our send in the thread */
-        int slot = -1;
-        for(int i = 0; i < MC_DM_PEND_N; i++) if(!g_mc_dm_pend[i].used) { slot = i; break; }
-        if(slot < 0) slot = 0;
-        memcpy(g_mc_dm_pend[slot].ack4, ack4, 4);
-        snprintf(g_mc_dm_pend[slot].peer, sizeof g_mc_dm_pend[slot].peer, "%s", pname);
-        g_mc_dm_pend[slot].t_ms = millis();
-        g_mc_dm_pend[slot].used = true;
+    lz_mc_text_t t = { MC_TXT_TYPE_PLAIN, 0, true, lz_svc_epoch(), text };
+    return mc_text_send(ppub, pname, &t, NULL) > 0;
+}
+
+/* ---- the same by key, for the MeshCore app on a phone ---- */
+extern "C" const uint8_t *lz_backend_mc_key(void) { return g_mc_id_ok ? g_mc_pub : NULL; }
+
+extern "C" void lz_backend_mc_radio(lz_mc_radio_t *out)
+{
+    const rf_prof_t *p = &g_prof[PROF_MC];
+    *out = { (uint32_t)lroundf(p->freq * 1000), (uint32_t)lroundf(p->bw * 1000), p->sf, p->cr };
+}
+
+extern "C" bool lz_backend_mc_ready(const uint8_t pub[32])
+{
+    pk_job_t j = pk_secret(PK_MC, pub);
+    return !g_ok || !g_mc_id_ok || pk_ask(&j);
+}
+
+/* as MeshCore reckons for a flood, and with both networks on we are not always there */
+static uint32_t mc_answer_ms(int len) { return 500 + 16 * ((prof_airtime_us(&g_prof[PROF_MC], len) + 500) / 1000) + (g_net_mt ? 4000 : 0); }
+
+static const lz_node_rt *mc_node(const uint8_t pub[32])
+{
+    const lz_node_rt *n;
+    int nn = lz_svc_nodes(&n);
+    for(; nn > 0; nn--, n++) if(n->net == LZ_NET_MC && n->has_key && !memcmp(n->pubkey, pub, 32)) return n;
+    return NULL;
+}
+
+extern "C" bool lz_backend_mc_text(const uint8_t pub[32], const lz_mc_text_t *t, uint8_t ack4[4], uint32_t *wait_ms)
+{
+    const lz_node_rt *n = mc_node(pub);
+    if(!g_ok || !g_mc_id_ok || !g_net_mc || !n) return false;
+    char name[24];
+    snprintf(name, sizeof name, "%s", n->name);
+    int len = mc_text_send(pub, name, t, ack4);
+    *wait_ms = mc_answer_ms(len);
+    return len > 0;
+}
+
+extern "C" bool lz_backend_mc_login_to(const uint8_t pub[32], uint32_t since, const char *password, uint32_t *wait_ms)
+{
+    const lz_node_rt *n = mc_node(pub);
+    if(!g_ok || !g_mc_id_ok || !g_net_mc || !n) return false;
+    char name[24];
+    snprintf(name, sizeof name, "%s", n->name);
+    *wait_ms = mc_answer_ms(2 + 35 + 32);
+    return mc_login_send(pub, name, !strcmp(n->role, "Room"), since, password);
+}
+
+extern "C" bool lz_backend_mc_request(const uint8_t pub[32], const uint8_t *data, int len, uint32_t *tag, uint32_t *wait_ms)
+{
+    if(!g_ok || !g_mc_id_ok || !g_net_mc) return false;
+    pk_job_t j = pk_secret(PK_MC, pub);
+    uint8_t frame[200];
+    *tag = lz_svc_epoch();                            /* servers want each one newer than the last */
+    int n = mc_request_encode(frame, sizeof frame, pk_get(&j)->out, pub[0], g_mc_pub[0], *tag, data, len);
+    txq_t *e = n > 0 ? tx_frame(PROF_MC, frame, n) : NULL;
+    if(!e) return false;
+    e->dwell_ms = ADMIN_DWELL_MC;
+    *wait_ms = mc_answer_ms(n);
+    return true;
+}
+
+extern "C" int lz_backend_mc_self_advert(uint8_t *out, int cap)
+{
+    static uint8_t frame[160];                        /* while it is being signed */
+    static int n;
+    if(!g_mc_id_ok || (lz_store_held() & LZ_FILE_IDENTITY)) return -1;
+    if(!n) {
+        if((n = build_mc_advert(frame, sizeof frame, true)) <= 0 || n > cap) { n = 0; return -1; }
+        memcpy(&g_mc_adv.ts, frame + 2 + 32, 4);      /* the next one is newer */
     }
-    return e != NULL;
+    if(!mc_adv_sign(frame, n, true)) return 0;
+    memcpy(out, frame, n);
+    int len = n;
+    n = 0;
+    return len;
+}
+
+extern "C" int lz_backend_mc_import(const uint8_t *frame, int len)
+{
+    mc_pkt_t p;
+    mc_advert_t a;
+    if(!mc_parse(frame, len, &p) || !mc_advert_decode(&p, &a) || !a.has_name || mc_is_zeroes(a.pubkey, 32) || !memcmp(a.pubkey, g_mc_pub, 32)) return -1;
+    pk_job_t j = mc_adv_job(PK_VERIFY, p.payload, p.payload_len);
+    if(!pk_ask(&j)) return 0;
+    if(!pk_get(&j)->ok) return -1;
+    lz_core_on_mc_node(a.pubkey, a.name, a.adv_type, NAN);
+    return mc_node(a.pubkey) ? 1 : -1;
 }
 
 /* Look out for this frame if everybody who hears it should repeat it, and we listen there */

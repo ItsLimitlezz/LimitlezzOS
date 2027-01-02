@@ -270,6 +270,39 @@ static void test_page(void)
     CHECK(S.view == LZ_V_MESHTASTIC, "Back leads to the Meshtastic screen");
 }
 
+static void test_mc_page(void)
+{
+    bool was = S.net_mc;
+    S.net_mc = true;
+#if LZ_MESHCORE_ENABLED
+    to(LZ_V_MESHCORE, 2);
+    CHECK(now("Phone app") && saw("No phone paired"), "the MeshCore screen has a row for it");
+    lz_ui_key(LZ_K_ENTER, 0);
+    CHECK(S.view == LZ_V_COMPANION && S.phone_mc, "it opens the page for the MeshCore app");
+#else
+    S.phone_mc = true;
+    to(LZ_V_COMPANION, 0);
+#endif
+    CHECK(lz_nav_count() == 1 && now("choose MeshCore-") && !saw("USB cable"), "MeshCore: Bluetooth only, and the name to look for");
+    S.focus = 0; lz_ui_key(LZ_K_ENTER, 0);
+    CHECK(lz_ble_app() == LZ_BLE_MC && now("Waiting for a phone"), "MeshCore: on");
+    sim_pair_phones = 1; pass(1500);
+    S.focus = 1; lz_ui_key(LZ_K_ENTER, 0);
+    CHECK(now("Forget all of them?") && lz_nav_count() == 2, "MeshCore: forgetting asks first");
+    lz_ui_key(LZ_K_BACK, 0);
+    CHECK(S.focus == 1 && lz_ble_app() == LZ_BLE_MC, "MeshCore: back on its row");
+    S.phone_mc = false; S.focus = 0; lz_rebuild();
+    CHECK(now("Now on for the MeshCore app") && lz_nav_count() == 3, "Meshtastic: the other app has Bluetooth");
+    lz_ui_key(LZ_K_ENTER, 0);
+    CHECK(lz_ble_app() == LZ_BLE_MT && now("Waiting for a phone"), "Meshtastic: switching it on takes it over");
+    S.phone_mc = true; lz_rebuild();
+    CHECK(now("Now on for the Meshtastic app"), "and the MeshCore page says so");
+    lz_ble_set_app(LZ_BLE_OFF);
+    sim_pair_phones = 0;
+    S.phone_mc = false;
+    S.net_mc = was;
+}
+
 int mt_phone_ui_test(void)
 {
     s_fails = 0;
@@ -285,6 +318,7 @@ int mt_phone_ui_test(void)
     test_pin();
     test_note();
     test_page();
+    test_mc_page();
     lz_dbg_set_tap(NULL);
     lz_set_backlight_cb(NULL);
     lz_note_activity(); pass(100);

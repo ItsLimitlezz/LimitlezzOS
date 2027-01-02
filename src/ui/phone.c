@@ -14,6 +14,7 @@ void lz_phone_settings(lz_phone_settings_t *out)
     out->tx = (uint8_t)S.settings.tx;
     out->clock24 = S.settings.clock24;
     out->gps = S.settings.gps;
+    out->mc_path = (uint8_t)S.settings.mc_path;
 }
 
 void lz_phone_settings_set(const lz_phone_settings_t *in)
@@ -21,9 +22,11 @@ void lz_phone_settings_set(const lz_phone_settings_t *in)
     S.settings.tx = in->tx;
     S.settings.clock24 = in->clock24;
     S.settings.gps = in->gps;
+    S.settings.mc_path = in->mc_path;
     lz_settings_save();                              /* corrects what is out of range, switches the GPS */
     lz_backend_set_tx_power(MT_ADMIN_TX_DBM[S.settings.tx]);
     lz_svc_set_clock24(S.settings.clock24);
+    lz_backend_set_mc_path(S.settings.mc_path);
     lz_svc_ui_later();                               /* not from in here: the stack is deep enough */
 }
 

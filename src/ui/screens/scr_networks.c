@@ -46,16 +46,17 @@ static uint32_t g_channels_look;
 static void mt_nodes_activate(int idx)
 {
     if(idx == 0) { lz_mtc_set_active(!lz_mtc_active()); lz_rebuild(); return; }
-    if(idx == 1) { lz_mtc_ble_set_enabled(!lz_mtc_ble_enabled()); lz_rebuild(); return; }
-    if(idx == 2) { lz_go(LZ_V_COMPANION); return; }
+    if(idx == 1) { lz_ble_set_app(lz_ble_app() == LZ_BLE_MT ? LZ_BLE_OFF : LZ_BLE_MT); lz_rebuild(); return; }
+    if(idx == 2) { S.phone_mc = false; lz_go(LZ_V_COMPANION); return; }
     open_contact(idx - MT_HEADER_ROWS);
 }
 
-/* MeshCore self-advertise (so other nodes discover us) — only when MeshCore is
- * enabled. With it on, idx 0 = zero-hop, idx 1 = flood, idx 2+ a heard node.
- * With it off there are no advert rows, so idx maps straight to nodes. */
+/* MeshCore self-advertise (so other nodes discover us) and its phone app — only when
+ * MeshCore is enabled. With it on, idx 0 = zero-hop, idx 1 = flood, idx 2 = the page about
+ * the phone app, idx 3+ a heard node. With it off there are no such rows, so idx maps
+ * straight to nodes. */
 static const char *g_mc_note;   /* transient confirmation under the buttons */
-static int mc_adv_rows(void) { return S.net_mc ? 2 : 0; }
+static int mc_adv_rows(void) { return S.net_mc ? 3 : 0; }
 static void mc_activate(int idx)
 {
     int adv = mc_adv_rows();
@@ -68,6 +69,7 @@ static void mc_activate(int idx)
         lz_rebuild();
         return;
     }
+    if(adv && idx == 2) { S.phone_mc = true; lz_go(LZ_V_COMPANION); return; }
     open_contact(idx - adv);
 }
 
@@ -166,7 +168,7 @@ static void mt_companion_header(lv_obj_t *content)
     lv_obj_set_style_pad_hor(ble, 6, 0);
     lv_obj_set_style_pad_column(ble, 4, 0);
     lq_label(ble, "BLE", LQ_F_META, LQ_INK_PRIMARY);
-    lq_toggle(ble, lz_mtc_ble_enabled(), false);
+    lq_toggle(ble, lz_ble_app() == LZ_BLE_MT, false);
     lz_nav_track_lens(ble, 1, 13);
 
     if(S.focus == 0) lq_lens_target(usb, 13);
@@ -375,7 +377,7 @@ void lz_scr_meshcore(lv_obj_t *root)
     char mcn[16]; snprintf(mcn, sizeof mcn, "%d contacts", g_total);
     lq_label(card, mcn, LQ_F_HEAD, LQ_INK_CORE);
 
-    /* --- self-advertise (only when MeshCore is enabled) --- */
+    /* --- self-advertise and the phone app (only when MeshCore is enabled) --- */
     int adv = mc_adv_rows();
     if(adv) {
         const char *labels[2] = { "Advertise to neighbors", "Flood advert (whole mesh)" };
@@ -386,6 +388,11 @@ void lz_scr_meshcore(lv_obj_t *root)
             lq_row_lead_tile(row, ics[b], LQ_TILE_AMBER);
             lz_nav_track_lens(row, b, LQ_R_ROW);
         }
+        lv_obj_t *row = lq_row(grp, "Phone app", NULL, S.focus == 2, false);
+        lq_row_lead_tile(row, LZ_I_CELL_TOWER, LQ_TILE_BLUE);
+        lq_row_value(row, lz_companion_phones());
+        lq_row_chevron(row);
+        lz_nav_track_lens(row, 2, LQ_R_ROW);
         if(g_mc_note) lq_label(head, g_mc_note, LQ_F_META, LQ_INK_CORE);
     }
 
@@ -401,7 +408,7 @@ void lz_scr_meshcore(lv_obj_t *root)
         g_mc_inset = LQ_GROUP_PAD + lv_obj_get_style_border_width(card, 0);
         /* `head`: the card, the advert group, the note and the section label, 5 px apart */
         int top = 46 + 5 + 3 + lv_font_get_line_height(LQ_F_LABEL) + 5;
-        if(adv) top += 2 * LQ_ROW_H1 + LQ_ROW_GAP + 2 * g_mc_inset + 5;
+        if(adv) top += adv * LQ_ROW_H1 + (adv - 1) * LQ_ROW_GAP + 2 * g_mc_inset + 5;
         if(adv && g_mc_note) top += lv_font_get_line_height(LQ_F_META) + 5;
         int panel_h = vis_count * stride - LQ_ROW_GAP + 2 * g_mc_inset;
         lv_obj_add_flag(head, LV_OBJ_FLAG_HIDDEN);

@@ -61,6 +61,7 @@ typedef struct {
     uint8_t        payload_type;
     uint8_t        version;
     uint32_t       relay;       /* flooded: the repeater we have this copy from, its ID = the first 1-3 bytes of its key; 0 = the sender itself */
+    uint8_t        path_len;    /* as sent: bits0-5 hash count, bits6-7 (hash size - 1) */
     const uint8_t *payload;
     int            payload_len;
 } mc_pkt_t;
@@ -111,7 +112,7 @@ typedef struct {
     uint8_t  path[MC_MAX_PATH_SIZE];
     int      path_bytes;        /* hash_count * hash_size */
     uint8_t  extra_type;        /* MC_PAYLOAD_ACK when it carries an ACK; 0xFF = none (dummy) */
-    uint8_t  extra[16];
+    uint8_t  extra[176];        /* an answer to a flooded request is as long as a RESPONSE */
     int      extra_len;
 } mc_path_msg_t;
 
@@ -145,7 +146,9 @@ void mc_dm_ack4_signed(uint8_t out4[4], uint32_t timestamp, uint8_t type_byte,
  * malformed, wrong payload version, or MAC mismatch (=> wrong peer/channel). */
 bool mc_dm_decode(const mc_pkt_t *p, const uint8_t shared32[32], mc_dm_msg_t *out);
 /* build a TXT_MSG frame (FLOOD route, path_len 0). Returns length or -1, and
- * writes the 4-byte expected-ACK so the sender can match the peer's reply. */
+ * writes the 4-byte expected-ACK so the sender can match the peer's reply.
+ * attempt: only 2 bits of it fit in the type byte; from 4 on it also follows the text, so that
+ * each try is another packet for the repeaters. */
 int  mc_dm_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
                   uint8_t dest_hash, uint8_t src_hash, uint32_t timestamp,
                   uint8_t txt_type, uint8_t attempt, const char *text,
@@ -196,6 +199,10 @@ typedef struct {
 int  mc_login_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
                      uint8_t dest_hash, const uint8_t sender_pub[32], uint32_t ts,
                      bool room, uint32_t sync_since, const char *password);
+/* build a REQ frame (FLOOD route, path_len 0): data = [type][...], answered by a RESPONSE with our tag. Returns length or -1. */
+int  mc_request_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
+                       uint8_t dest_hash, uint8_t src_hash, uint32_t tag,
+                       const uint8_t *data, int data_len);
 /* build a RESPONSE frame (FLOOD route, path_len 0) — used by tests/sim. Returns length or -1. */
 int  mc_response_encode(uint8_t *frame, int cap, const uint8_t shared32[32],
                         uint8_t dest_hash, uint8_t src_hash, uint32_t tag,
